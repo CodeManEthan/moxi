@@ -43,7 +43,7 @@ holds the steps):
 Interface 5 is interface 4 and one read of projects' config:
 
 - `packages_left_out(key)`: the names of the packages the agents of project `key` aren't
-  told about, from the setting `packages.left_out`, which only the operator changes.
+  told about, from the setting `packages.left_out_by_project`, which only the operator changes.
 
 A missing store is an answer, not an error: no projects, `NotFound`, None. A store this
 code can't read raises `Unreadable` (with the reason and the fix); one written by a newer
@@ -481,7 +481,7 @@ def take_back(made: MadeProject) -> tuple[str, ...]:
 
 def packages_left_out(key: str) -> tuple[str, ...]:
     """The names of the packages the agents of project `key` aren't told about
-    (interface 5): the entry of projects' setting `packages.left_out` for `key`, matched
+    (interface 5): the entry of projects' setting `packages.left_out_by_project` for `key`, matched
     ignoring case, each name once and in the order written. Empty when the setting holds
     none for it, which is every package told about, and so for a key no project has. A
     name is a package's as written there: it may be one that is not installed. Reads the

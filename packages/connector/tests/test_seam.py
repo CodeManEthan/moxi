@@ -346,7 +346,9 @@ def test_the_host_fields_are_the_request_rows_own():
     from moxi_connector.provider import HOST_FIELDS
 
     full = Call("0123456789ab", "POST", "mcp", 0.0, forwarded_for="203.0.113.9",
-                dropped=True, fields={"facilitate": "on", "reminded": True})
+                dropped=True, fields={"facilitate": "on", "reminded": True,
+                                      "refused_grant": "0a1b2c3d",
+                                      "refused_why": "expired"})
     assert set(full.row()) == HOST_FIELDS
 
 

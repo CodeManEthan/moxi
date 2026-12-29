@@ -1,14 +1,19 @@
 """The install listener: what a render loads is compiled at every module's install, and
 the doctor's bytecode row names what isn't.
 
-Bytecode goes under a prefix in the test's tmp (`sys.pycache_prefix`), so compiling the
-core writes nothing beside its sources."""
+Bytecode goes under a prefix (`sys.pycache_prefix`), so compiling the core writes nothing
+beside its sources. Python puts a source's bytecode at the prefix joined with the source's
+whole path, so for a made-up module the file's path holds two temp folders, one after the
+other. Both are short ones (`short_dir`): under pytest's own, such a path passes the 260
+characters Windows gives a path, and the file is never written."""
 
 import sys
 from pathlib import Path
 
 import pytest
-from statusline_kit import FROM_INPUT
+from statusline_kit import FROM_INPUT, Site
+
+from moxi_dev.testing import short_dir
 
 from moxi_statusline import compile as listener
 from moxi_statusline.doctor import bytecode_row
@@ -16,10 +21,17 @@ from moxi_statusline.render import RENDER_IMPORTS
 
 
 @pytest.fixture
-def prefix(tmp_path, monkeypatch):
-    path = tmp_path / "pycache"
-    monkeypatch.setattr(sys, "pycache_prefix", str(path))
-    return path
+def prefix(monkeypatch):
+    with short_dir("pc-") as path:
+        monkeypatch.setattr(sys, "pycache_prefix", str(path))
+        yield path
+
+
+@pytest.fixture
+def site():
+    """The made-up modules' folder, in a short directory of its own."""
+    with short_dir("st-") as root:
+        yield Site(root)
 
 
 @pytest.fixture

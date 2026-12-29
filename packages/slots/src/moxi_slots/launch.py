@@ -34,9 +34,12 @@ slot's last launch, and sets the run window's ended hook for that token (see `ru
 
 Neither call needs an attached terminal, so a timer can launch into a slot.
 
-The launch file holds the argv under the pane cap when slots' pane figures are on
+On tmux the launch file holds the argv under the pane cap when slots' pane figures are on
 (`shell.launch_argv`), worked out before the module lock: a cap that can't be made, or one
 that is required and absent, refuses the start (`PaneCapError`) before any pane is made.
+On Windows the run worker starts the child in a memory-limited job when configured.
+If the job limit can't be made, the worker reports it and tries the start without a
+limit when the core policy allows it.
 """
 
 from __future__ import annotations

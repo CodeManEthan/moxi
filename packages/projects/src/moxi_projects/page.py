@@ -8,9 +8,12 @@
                              `key`, or null; the opened project asks it apart from the
                              list, so no read waits on git
     GET  /api/folder         what is at `path` as typed (`~` taken as this server's
-                             home): whether it is a directory and a git repository, the
-                             project it is in and how, and the key its last segment
-                             would make, and whether that key is taken
+                             home): whether it is a directory, a git repository and
+                             empty, the project it is in and how, and the key its last
+                             segment would make, and whether that key is taken
+    GET  /api/new-folder     what a new project's folder starts from: the projects folder
+                             (the setting `projects_dir`, or none), this server's home
+                             folder and the separator this system's paths use
     GET  /api/browse         the folders in `path`, or in Browse's first root, under the
                              roots Browse may list (the home folder and `browse.roots`),
                              folders alone and hidden ones left out, at most 200 by name
@@ -33,6 +36,8 @@
                              [--lead NAME] [--notes-root DIR]`
     POST /api/set            `moxi projects set KEY [--root DIR] [--kind KIND]
                              [--lead NAME | --no-lead] [--notes-root DIR | --no-notes-root]`
+    POST /api/projects-dir   `moxi config set projects projects_dir PATH`, with `~`
+                             taken as this server's home
     POST /api/agents-add     `moxi projects agents add KEY NAME`
     POST /api/agents-remove  `moxi projects agents remove KEY NAME`
     POST /api/packages-set   the packages the agents of project `key` aren't told
@@ -45,12 +50,12 @@ before it makes anything.** Each handler calls the act the verb calls
 (`moxi_projects.acts`), and each read the read API's function. Every act first asks ui's
 check whether this server would write where the user's terminal does
 (`moxi_projects.pagecheck`), and refuses while it would not or can't tell. The other
-difference is the mint's bound: a create from the page gives `git init` 20 seconds, not the verb's 30, so
-the answer, the failure message included, comes inside the shell's 30 second deadline for
+difference is the mint's bound: a create from the page gives `git init` and the first
+commit 20 seconds together, not the verb's 30, so the answer, the failure message included, comes inside the shell's 30 second deadline for
 it.
 
 `POST /api/packages-set` is the one act no verb makes: it writes projects' setting
-`packages.left_out`, which only the operator changes, so it also asks for the mark ui
+`packages.left_out_by_project`, which only the operator changes, so it also asks for the mark ui
 gives a request from a page opened from the operator's own terminal, and refuses without
 it (`moxi_projects.pagehandlers`).
 
@@ -139,14 +144,22 @@ KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BRO
 #: other field, for a relative path, `~user`, or a `~` path while nothing places the
 #: home. `exists`: whether it is a directory now; `has_git`: whether `<path>/.git` exists,
 #: null when `exists` is false; each null when its `stat` did not answer within the
-#: bound. `project`: the key of the project the path is in, or null; `how` the path
+#: bound. `is_empty`: whether the directory holds nothing; null when the path is no
+#: directory, or it couldn't be listed or didn't answer within the same bound.
+#: `project`: the key of the project the path is in, or null; `how` the path
 #: stands to it: `root` (its root), `inside` (under its root) or `worktree` (matched
 #: through a linked git worktree's main tree). `key`: the path's last segment when it is a
 #: valid key, else null; `taken`: whether a project already has that key, ignoring case.
 #: `project`, `how` and `taken` are null when the store can't be read; `project` and
 #: `how` are null too when the path's own `stat` did not answer.
 AT_PATH = {"path": _MAYBE_PATH, "exists": _MAYBE_BOOL, "has_git": _MAYBE_BOOL,
-          "project": _MAYBE, "how": _MAYBE, "key": _MAYBE, "taken": _MAYBE_BOOL}
+          "is_empty": _MAYBE_BOOL, "project": _MAYBE, "how": _MAYBE, "key": _MAYBE,
+          "taken": _MAYBE_BOOL}
+#: What a form that makes a new project's folder starts from. `parent`: the projects folder
+#: the setting `projects_dir` names, null when it isn't set or projects' config can't be
+#: read; `home`: this server's home folder, null when nothing places one; `separator`:
+#: the one this system's paths use, since the page may be open on another system.
+NEW_DIR = {"parent": _MAYBE_PATH, "home": _MAYBE_PATH, "separator": _TEXT}
 #: One folder Browse lists or passes through: its name, and its path as the system
 #: writes it.
 _DIR_ROW = lb.Out("table", items={"name": _SAYS, "path": _PATH})
@@ -253,6 +266,8 @@ SET_BODY = {
     "root": _MAYBE_DIR,
 }
 AGENT_BODY = {"key": _KEY, "name": _NAME}
+#: The save of the projects folder: the folder, as typed.
+PROJECTS_DIR_BODY = {"path": lb.Field("string", max=PATH_MAX)}
 #: The most package names a project's list takes.
 LEFT_OUT_MAX = 64
 #: A project's key and `left_out`, every package its agents aren't told about from now
@@ -292,6 +307,7 @@ PAGE = lb.Page(
                  query={"path": lb.Field("string", required=False, max=PATH_MAX)},
                  returns=BROWSE),
         lb.Route("/api/kinds", "read", _target("kinds"), returns=KINDS),
+        lb.Route("/api/new-folder", "read", _target("new_dir"), returns=NEW_DIR),
         lb.Route("/api/questions", "read", _target("questions"),
                  query={
                      "changed": _MAYBE_NAME,
@@ -311,6 +327,8 @@ PAGE = lb.Page(
                  query={"job": lb.Field("string", max=JOB_MAX)}, returns=STATUS),
         lb.Route("/api/add", "act", _target("add"), body=ADD_BODY, returns=ADDED),
         lb.Route("/api/set", "act", _target("set_fields"), body=SET_BODY, returns=ADDED),
+        lb.Route("/api/projects-dir", "act", _target("save_projects_dir"),
+                 body=PROJECTS_DIR_BODY, returns=NEW_DIR),
         lb.Route("/api/agents-add", "act", _target("agents_add"), body=AGENT_BODY,
                  returns=ONE),
         lb.Route("/api/agents-remove", "act", _target("agents_remove"), body=AGENT_BODY,
@@ -323,7 +341,8 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BROWSE", "BUDGET",
-           "GITHUB", "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED", "ONE",
-           "PACKAGE", "PACKAGES", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
+           "GITHUB", "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED",
+           "NEW_DIR", "ONE", "PACKAGE", "PACKAGES", "PAGE", "PROJECT", "PROJECTS",
+           "PROJECTS_DIR_BODY", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",
            "SET_BODY", "STATUS", "STATUS_ROUTE", "WHERE", "WRITTEN"]

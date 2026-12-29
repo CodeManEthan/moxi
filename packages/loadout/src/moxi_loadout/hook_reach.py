@@ -10,17 +10,19 @@ reason says that. The harness's side is in the table (`moxi_loadout.takes`), fro
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
-from moxi_loadout import matchers, patterns, takes
+from moxi_loadout import grok_calls, matchers, patterns, takes
 
 #: The events whose matcher is asked of a tool's name.
-TOOL_EVENTS = ("PermissionRequest", "PostToolUse", "PostToolUseFailure", "PreToolUse")
-#: The events that take no matcher.
-_NO_MATCHER = ("Stop", "UserPromptSubmit")
+TOOL_EVENTS = grok_calls.TOOL_EVENTS
 #: The MCP tools a pattern means and doesn't find, which has no name for them.
 _HYPHENED = "an MCP server or tool with a - in its name"
+_GROK_PLAIN_MISSES = {"apply_patch", "grep_files", "monitor"}
+_GROK_WINDOWS_UNSHOWN = ("Windows runs covered only Grok's normal tool set and did not "
+                         "try every hook answer")
 
 
 class Reach(NamedTuple):
@@ -44,7 +46,8 @@ class _Found(NamedTuple):
     unsure: bool = False
 
 
-def reach(harness: str, hook: Mapping) -> Reach:
+def reach(harness: str, hook: Mapping, *, platform: str = sys.platform,
+          runner: bool | None = None) -> Reach:
     """What of the calls the manifest's `hook` means reaches it in `harness`."""
     row = takes.ROWS[harness]
     event, matcher = hook["event"], hook.get("matcher") or ""
@@ -52,9 +55,12 @@ def reach(harness: str, hook: Mapping) -> Reach:
         return Reach()
     if event not in row.events:
         return Reach(off=f"{harness} starts no hook on {event}")
+    if row.tools is takes.GROK_TOOLS:
+        return _grok(row, event, matcher, platform,
+                     runner=platform != "win32" if runner is None else runner)
     said: list[str] = []
     mendable = False
-    if event not in _NO_MATCHER:
+    if event not in grok_calls.NO_MATCHER:
         ask = _calls if event in TOOL_EVENTS else _values
         other = matchers.for_both(matcher)
         try:
@@ -81,6 +87,131 @@ def reach(harness: str, hook: Mapping) -> Reach:
     if limit is not None and (hook.get("timeout") or 0) > limit:
         said.append(f"{harness} stops it after {limit} s")
     return Reach("; ".join(said), mendable=mendable)
+
+
+def _grok(row: takes.Takes, event: str, matcher: str, platform: str, *, runner: bool) -> Reach:
+    """What Grok delivers with its own input or once the runner has translated it."""
+    gaps = [grok_calls.EVENTS[event]] if grok_calls.EVENTS[event] else []
+    if runner and platform == "win32":
+        gaps.insert(0, _GROK_WINDOWS_UNSHOWN)
+    if event in grok_calls.NO_MATCHER:
+        if not runner:
+            gaps.append("Grok starts Stop twice" if event == "Stop"
+                        else "the hook receives Grok's own prompt input")
+        return Reach(partly=_reason(gaps))
+    try:
+        means = matchers.meaning(matcher)
+    except patterns.Unreadable:
+        return Reach(off=f"Grok can't read the matcher {matcher}")
+    except patterns.Unsure:
+        if runner and event in TOOL_EVENTS:
+            return Reach(partly=_reason([
+                f"The runner refuses every Grok call on {event} because it can't translate {matcher}",
+                "Write the matcher as a list of names",
+            ]))
+        return Reach(partly=f"Loadout can't tell which calls in Grok match {matcher}")
+    try:
+        if event in TOOL_EVENTS:
+            return _grok_tools(event, matcher, means, gaps, platform, runner=runner)
+        unshown = _grok_values(row, event, matcher, means)
+    except patterns.Unsure:
+        return Reach(partly=f"Loadout can't tell which calls in Grok match {matcher}")
+    if unshown:
+        gaps.append(f"Grok has not been shown to start {event} on {_listed(unshown)}")
+    if not runner:
+        gaps.append(_grok_raw_event(event))
+    return Reach(partly=_reason(gaps))
+
+
+def _grok_tools(event: str, matcher: str, means: Callable[[str], bool], gaps: list[str],
+                platform: str, *, runner: bool) -> Reach:
+    tools = [(own, row) for own, rows in grok_calls.CALLS.items() for row in rows
+             if grok_calls.MCP not in row.names
+             and row.matching(own, means, windows=platform == "win32")]
+    mcp = matchers.means_mcp(matcher)
+    every = matcher in ("", "*")
+    if event == "PostToolUseFailure":
+        if not mcp:
+            return Reach(off="Only MCP errors start PostToolUseFailure in Grok")
+        tools = []
+    if not tools and not mcp:
+        return Reach(off=f"No known Grok call matches {matcher}")
+    if not runner:
+        if every and event != "PostToolUseFailure":
+            return Reach(partly=_reason([
+                "Grok sends its own tool names and fields, including patch for apply_patch",
+                "See Grok's manifest hooks in the Loadout README for the tool inputs",
+            ]))
+        missed = sorted({own for own, _ in tools} & _GROK_PLAIN_MISSES) if not every else []
+        if missed:
+            tools = [(own, call) for own, call in tools if own not in missed]
+            line = f"{_listed(missed)} calls don't start this hook without the runner"
+            if not tools and not mcp:
+                return Reach(off=line)
+            gaps.insert(0, line)
+        if not every and not mcp and not any(
+            any(means(name) for name in call.hits) or (call.native and means(own))
+            for own, call in tools
+        ):
+            # A tool observed only under the wildcard is still worth naming in a
+            # mixed matcher, but a matcher that starts none cannot install a guard.
+            if all(own in ("monitor", "workflow") for own, _ in tools):
+                return Reach(off=f"No Grok call starts a hook on {matcher} without the runner")
+            gaps.append("Grok may skip this matcher")
+        gaps.insert(int(bool(missed)), _grok_raw_calls(tools, mcp=mcp, windows=platform == "win32"))
+    else:
+        if mcp:
+            gaps.append("Grok's runner can't provide Claude's mcp_server field")
+        gaps.extend(call.gap for own, call in tools if call.gap
+                    and (own != "monitor" or not means("Bash")))
+        if platform == "win32" and any("Bash" in call.names for _, call in tools):
+            gaps.insert(1, "Grok sends PowerShell commands to the hook")
+    return Reach(partly=_reason(gaps))
+
+
+def _grok_raw_calls(tools: list[tuple[str, grok_calls.Call]], *, mcp: bool,
+                    windows: bool) -> str:
+    names: dict[str, set[str]] = {}
+    for own, call in tools:
+        names.setdefault(own, set()).update(raw if raw == field else f"{raw} for {field}"
+                                            for raw, field in call.fields.items())
+    calls = [f"{name} ({', '.join(sorted(fields))})" if fields else name
+             for name, fields in sorted(names.items())]
+    if mcp:
+        calls.append("server__tool (server fields in tool_input or arguments)")
+    shell = " and reads PowerShell in command" if windows and any(
+        "Bash" in call.names for _, call in tools) else ""
+    return f"Use Grok's tool names and fields in the guard: {', '.join(calls)}{shell}"
+
+
+def _grok_values(row: takes.Takes, event: str, matcher: str,
+                 means: Callable[[str], bool]) -> list[str]:
+    if not row.event_values.get(event):
+        return []
+    values = matchers.listed(matcher)
+    if values is None:
+        values = [value for value in takes.CLAUDE_VALUES[event] if means(value)]
+    return [value for value in values or [matcher or "*"]
+            if value not in row.event_values[event]]
+
+
+def _grok_raw_event(event: str) -> str:
+    if event in ("PostCompact", "PreCompact"):
+        return "Read source where Claude sends trigger"
+    if event == "SessionStart":
+        return "Grok sends source as new or load. Use new for startup and load for resume"
+    if event == "SessionEnd":
+        return "Grok sends shutdown as the reason"
+    if event in ("SubagentStart", "SubagentStop"):
+        return "Read explore where Claude sends Explore"
+    return f"Grok supplies its own {event} input"
+
+
+def _reason(gaps: list[str]) -> str:
+    unique = list(dict.fromkeys(gaps))
+    if len(unique) > 2:
+        return f"{unique[0]}. See Grok's manifest hooks in the Loadout README for other limits"
+    return ". ".join(unique)
 
 
 def _calls(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:

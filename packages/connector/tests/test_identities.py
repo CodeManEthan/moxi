@@ -199,6 +199,8 @@ def test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_gra
                             "module serving old_echo was built before them; upgrade it.")
         assert [c[0] for c in fake.calls] == []
         assert got["structuredContent"]["refusal"] == "identity-unsupported"
+        assert d.rows[-1]["tool"] == "old_echo"
+        assert d.rows[-1]["refusal"] == "identity-unsupported"
         assert (await d.mcp(access, call("new_echo"))).json()["result"].get("isError") is not True
         await d.close()
     run(main())

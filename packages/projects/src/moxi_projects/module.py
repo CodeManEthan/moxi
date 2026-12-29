@@ -35,7 +35,7 @@ INTERNAL_ENV = {}
 #: project's agents aren't told about.
 SETTINGS = "settings.toml"
 #: What a change of the config does that only the operator may: any change of
-#: `packages.left_out`.
+#: `packages.left_out_by_project`.
 CONFIG_FENCE = "moxi_projects.settings:left_out_changed"
 #: The module's whole loader over a config text: the schema, then the chat keys' rules.
 CONFIG_CHECK = "moxi_projects.settings:check_text"

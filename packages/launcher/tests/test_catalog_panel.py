@@ -69,7 +69,7 @@ ASSIGNED = {
     ("lifecycle", None): {"max_turns", "max_model_steps"},
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at", "stop_at_commit",
                                "hand_in_root"},
-    ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
+    ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry", "handoff_before_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {
@@ -119,6 +119,7 @@ LABELS = {
     "extra_flags": "Extra harness flags",
     "hand_in_root": "Hand-in folder",
     "handoff": "Handoff file as first turn",
+    "handoff_before_expiry": "Handoff before cache expiry",
     "handoff_to": "Write hand-off to",
     "harness": "Harness",
     "headless_exit": "Headless exit",

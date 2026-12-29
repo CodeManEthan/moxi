@@ -18,8 +18,21 @@ written row in place.
    an empty directory; for a `git` mint, `git` is on PATH. Any failure refuses (exit 3)
    and nothing is made.
 2. Make the root, with any missing parents. For a `git` mint, then run `git init` on it,
-   with a timeout, reading only its exit status. A `dir` mint stops at the directory.
+   with a timeout, reading only its exit status, and make the first commit (below). A
+   `dir` mint stops at the directory.
 3. Write the row.
+
+**The first commit.** A repository `git init` made has no commit, and so no branch a build
+could start from. Right after `git init`, a `git` mint makes one empty commit with the
+message `FIRST_COMMIT` and no file, so the project can be built in at once. It is made
+under the person's own Git name and email: git is told not to guess them
+(`user.useConfigOnly`), since a guessed address holds the computer's name. It is not
+signed, since signing can bring up a password window. The person's own hooks run, as at
+any commit. `git init` and the commit share one time limit, the mint's. The mint first
+asks `git var` for the author and the committer; when git has no name and email for one
+of them, no commit is tried. A mint whose commit was not made still succeeds: the
+repository stays without a commit, and `Written.warnings` has one sentence that says why
+and names the command that makes it.
 
 A mint refuses before it makes anything, and never leaves a row whose root it failed to
 make. If making the directory or `git init` fails, no row is written (exit 1) and the
@@ -32,7 +45,7 @@ store under the `job` the page minted for that press, so a repeat of it gets the
 (`record_status`, `remove_status`). The verb passes none and keeps nothing.
 
 **What is kept under a project's key goes with the project.** Once a remove has deleted
-the row, it takes the project's entry out of projects' setting `packages.left_out`, then
+the row, it takes the project's entry out of projects' setting `packages.left_out_by_project`, then
 tells every contribution that offers `on_removed`, so nothing kept for a removed project
 comes back for a new one of that name. Neither can undo the remove: where the entry can't
 be cleared, or a contribution can't let go, the project is removed all the same and
@@ -45,7 +58,8 @@ them: every check `add` makes and the defaults; for a kind other than a topic wi
 `create=True`, the mint of the root; the move of the one-off's folder to the row's notes
 folder; then the row. A topic's notes folder is its root, so the move makes it; a topic
 is never minted. A refusal comes before anything is made or moved. If the row write
-fails, the folder is moved back and a minted root stays, as `add` leaves it.
+fails, the folder is moved back and a minted root stays, as `add` leaves it. A root
+promote mints gets its first commit as `add`'s does.
 """
 
 from __future__ import annotations
@@ -56,6 +70,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 
 from . import api, store
@@ -65,9 +80,12 @@ from .contributions import Contributions, Planned
 from .errors import Broken, MintFailed, MoveFailed, NoGit, ProjectsError, Refused, Usage
 from .rules import check_root, same_root
 
-#: How long `git init` may run, in seconds, unless the caller gives another bound. The page
-#: gives a shorter one, so its answer comes inside the shell's deadline for it.
+#: How long `git init` and the first commit may run together, in seconds, unless the caller
+#: gives another bound. The page gives a shorter one, so its answer comes inside the shell's
+#: deadline for it.
 GIT_TIMEOUT = 30
+#: The message of the commit a `git` mint makes.
+FIRST_COMMIT = "First commit"
 
 
 class Written:
@@ -117,7 +135,8 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     default, or the add stops with `Usage`. A contribution that won't load is skipped
     unless the kind may be its own, and `Written.warnings` names it. `contributions` and
     `notes_installed` stand in for the installed contributions and for whether notes is
-    installed. `git_timeout` bounds a `git` mint's `git init`, in seconds.
+    installed. `git_timeout` bounds a `git` mint's `git init` and first commit together,
+    in seconds.
 
     `answers` holds answers to the questions, keyed by `(module, key)`; `ask` is called
     with each question that has no preset and no answer there, and returns the answer or
@@ -139,11 +158,12 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     try:
         project = store.write(planned.insert)
     except ProjectsError as exc:
-        what = _made_words(planned, made)
+        what = _made_words(planned, made.top)
         _amend(exc, f"{exc.reason}; {what}, and is left as it is",
                f"{exc.fix + '; then ' if exc.fix else ''}`{command}` adds its row")
         raise
-    return _put_questions(Written(project, [_made_words(planned, made)], planned.warnings),
+    return _put_questions(Written(project, [_made_words(planned, made.top)],
+                                  [*planned.warnings, *made.warnings]),
                           contributions, mint=planned.kind.kind.mint, answers=answers, ask=ask)
 
 
@@ -230,11 +250,24 @@ def _missing_top(path: str) -> str | None:
     return top
 
 
+class _Minted:
+    """What a mint made: `top`, the topmost directory made, or None when the root was
+    there already, empty; `warnings`, a sentence when a `git` mint left the repository
+    without its first commit, else empty."""
+
+    __slots__ = ("top", "warnings")
+
+    def __init__(self, top: str | None, warnings: list[str] | None = None):
+        self.top = top
+        self.warnings = list(warnings or [])
+
+
 def _mint(planned: Planned, git: str | None, command: str,
-          timeout: float = GIT_TIMEOUT) -> str | None:
-    """Make the root (and `git init` it for a `git` mint, stopped past `timeout`
-    seconds). Returns the topmost directory made, or None when the root was there already,
-    empty."""
+          timeout: float = GIT_TIMEOUT) -> _Minted:
+    """Make the root, and for a `git` mint `git init` it and make its first commit, the
+    two stopped past `timeout` seconds from the start of `git init`. Raises `MintFailed`
+    when the directory or `git init` fails; a first commit that is not made is a
+    warning of the `_Minted` returned."""
     root = planned.row["root"]
     top = _missing_top(root)
     by_hand = ((f"`git init {_quote(root)}`, then " if git else "") + f"`{command}`")
@@ -248,12 +281,14 @@ def _mint(planned: Planned, git: str | None, command: str,
                          f"make {_quote(root)} yourself, then run {by_hand}",
                          left) from exc
     if git is None:
-        return top
+        return _Minted(top)
     import moxi.git
 
+    deadline = time.monotonic() + timeout
     answer = moxi.git.run(None, "init", root, timeout_s=timeout, program=git)
     if answer.ok:
-        return top
+        uncommitted = _first_commit(git, root, deadline, timeout)
+        return _Minted(top, [uncommitted] if uncommitted else [])
     if answer.state == moxi.git.TIMED_OUT:
         why = f"it ran past {timeout:g} s and was stopped"
     elif answer.state == moxi.git.FAILED and answer.answered and answer.err.strip():
@@ -265,6 +300,50 @@ def _mint(planned: Planned, git: str | None, command: str,
             else f"{root} was there before and is left")
     raise MintFailed(f"`git init {root}` failed ({why}); {what}, and no project was added",
                      f"finish by hand: {by_hand}", left)
+
+
+#: git's settings for the first commit: no guessed name or email, and no signature.
+_COMMIT_SETTINGS = ("-c", "user.useConfigOnly=true", "-c", "commit.gpgSign=false")
+
+
+def _first_commit(git: str, root: str, deadline: float, timeout: float) -> str | None:
+    """Make the empty first commit in the repository just made at `root`, with the time
+    left until `deadline` (`time.monotonic()`), `timeout` seconds after `git init`
+    started. Returns None when it is made, else the sentence that says why not and names
+    the command that makes it."""
+    import moxi.git
+
+    by_hand = f'`git -C {_quote(root)} commit --allow-empty -m "{FIRST_COMMIT}"`'
+
+    def stopped(answer) -> str | None:
+        """Why `answer` is no answer of git's, or None when git ran to its end."""
+        if answer.state == moxi.git.TIMED_OUT:
+            return (f"git init and the commit ran past the {timeout:g} s they share and "
+                    "were stopped")
+        return None if answer.answered else answer.said
+
+    why = None
+    for who in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        asked = moxi.git.run(root, *_COMMIT_SETTINGS, "var", who,
+                             timeout_s=deadline - time.monotonic(), program=git)
+        if asked.ok:
+            continue
+        why = stopped(asked)
+        if why is None:
+            return (f"No first commit was made in {root}, because Git doesn't know your "
+                    "name and email. Set them with `git config --global user.name` and "
+                    f"`git config --global user.email`, then run {by_hand}.")
+        break
+    if why is None:
+        done = moxi.git.run(root, *_COMMIT_SETTINGS, "commit", "--allow-empty",
+                            "--no-gpg-sign", "-m", FIRST_COMMIT,
+                            timeout_s=deadline - time.monotonic(), program=git)
+        if done.ok:
+            return None
+        why = stopped(done) or done.said
+    why = why.rstrip(". ")
+    return (f"No first commit was made in {root}, because {why}. Once that is put right, "
+            f"run {by_hand}.")
 
 
 def _made_words(planned: Planned, made: str | None) -> str:
@@ -393,7 +472,7 @@ def promote(slug: str, key: str, *, kind: str = TOPIC, root: str | None = None,
     by_hand = _add_command(planned, notes_root)
     command = _promote_command(slug, planned)
     made = _mint(planned, git, command) if create else None
-    made_words = _made_words(planned, made) if create else None
+    made_words = _made_words(planned, made.top) if made is not None else None
     left = f"; {made_words}, and is left as it is" if made_words else ""
     parent = os.path.dirname(target)
     top_made = _missing_top(parent)
@@ -428,7 +507,8 @@ def promote(slug: str, key: str, *, kind: str = TOPIC, root: str | None = None,
         if note:
             said.append(note)
     said.append(f"moved {source} to {target}")
-    return Written(project, said, planned.warnings)
+    return Written(project, said,
+                   [*planned.warnings, *(made.warnings if made is not None else [])])
 
 
 def _notes():
@@ -549,7 +629,7 @@ Record = Callable[[sqlite3.Connection, dict], None]
 
 
 #: Who the core's settings history names for the entry a remove takes out of
-#: `packages.left_out`.
+#: `packages.left_out_by_project`.
 REMOVE_BY = "projects remove"
 
 
@@ -583,7 +663,7 @@ def remove(key: str, *, contributions: Contributions | None = None,
     Without `record` nothing is written on a refusal.
 
     Once the row is deleted, what is kept under the project's key goes too
-    (`_let_go`): its entry in `packages.left_out`, then each contribution's
+    (`_let_go`): its entry in `packages.left_out_by_project`, then each contribution's
     `on_removed`. The remove stands whatever they do; `say` is called with one sentence
     for each thing that stays, after the delete's write and so after `record` ran."""
     stored, sentences = key, None
@@ -624,7 +704,7 @@ def remove(key: str, *, contributions: Contributions | None = None,
 
 def _let_go(project: Project, found: Contributions) -> list[str]:
     """Let go of what is kept under the removed `project`'s key: its entry in projects'
-    setting `packages.left_out`, then what each contribution keeps (`on_removed`).
+    setting `packages.left_out_by_project`, then what each contribution keeps (`on_removed`).
     Returns a sentence for each that stays, with the command that clears it. Never
     raises."""
     from . import settings
@@ -684,6 +764,6 @@ def remove_agent(key: str, name: str) -> Project:
     return store.write(lambda conn: store.remove_agent(conn, key, name))
 
 
-__all__ = ["GIT_TIMEOUT", "REMOVE_BY", "TOPIC", "Record", "Written", "root_note", "add", "promote",
-           "set_fields", "remove", "record_status", "remove_status", "add_agent",
+__all__ = ["FIRST_COMMIT", "GIT_TIMEOUT", "REMOVE_BY", "TOPIC", "Record", "Written", "root_note", "add",
+           "promote", "set_fields", "remove", "record_status", "remove_status", "add_agent",
            "remove_agent"]

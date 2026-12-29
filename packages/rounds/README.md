@@ -376,19 +376,45 @@ opened (`opened_at`, in every flow) and its frozen `versions`, each `{n, at}`.
 
 ## Flows and steps
 
-A flow is the named list of steps a round follows. Three are built in:
+A flow is the named list of steps a round follows. Four are built in:
 
 | Flow | Steps |
 |---|---|
 | `full` | `design`, `verify-design`, `build`, `verify-build`, `finish`, `retro` |
 | `small` | `design`, `build`, `verify-build`, `finish`, `retro` |
 | `fix` | `build`, `verify-build`, `finish` |
+| `track` | `build`, `finish` |
 
 A flow with a `verify-design` step also has the questions step, `docket`, after it: the
 step is ready while a question of the round is open. A flow with a `build` step also has
 `commission`, `check`, `render` and `ratify`, and one with `verify-build` has `fix`
-right after it. A round that builds nothing follows a flow of your own with no `build`
-step:
+right after it.
+
+**`track` keeps a record of the work and has nobody check it.** A round on it is
+commissioned, built and finished, and closes by itself at the finish. The project's
+check runs as in any flow, where it has one. No page judge looks at the build, and its
+decisions are not put to the operator, so the close waits for no report that declares
+them. Its `build` entry says so with the key `without`:
+
+```toml
+{ step = "build", by = "builder", model = "second", without = ["render", "ratify"] }
+```
+
+`without` is a key of the `build` entry alone, and any flow of your own may use it. It
+takes `render`, `ratify` or both, the two steps that come with `build` and can be left
+out; `moxi config rounds check` refuses any other name, and a step the same flow lists.
+A flow whose `build` entry leaves a step out does not have that step: its row is
+absent from `next` and `show`, the finish waits for no render verdict, a build that
+changes a page raises no question about a render command, and the close reads no
+`ratify` step. A round records its flow's entries when it opens, `without` among them,
+so a later edit of the flow reaches no round already open. A round moved up from
+`track` to `fix` has both steps again, since that flow's entry has no `without`. A move
+between flows compares the steps each flow lists, and neither step is listed in a flow
+that only has it with `build`: a move to a flow of your own whose `build` entry leaves
+out `ratify` is not refused as a move that loses a step, though that round's decisions
+are then no longer put to the operator.
+
+A round that builds nothing follows a flow of your own with no `build` step:
 
 ```toml
 [flows.design]
@@ -2536,7 +2562,24 @@ alpha/ranking   closed at 2026-11-10T10:00:33Z   flow design   design: publishab
 
 The ruling above answered the round's last open question, so its write closed the
 round. `show` gives an open round's `close waits for:` line, and `next` gives it for a
-round at no step. The verb whose write closes a round says so in its last line, `closed
+round at no step, each thing waited for on a line of its own with the command that ends
+it under it:
+
+```text
+$ moxi rounds next alpha/ranking
+round alpha/ranking   flow track   step none: every step of the flow is done or skipped
+close waits for: question Q1, open
+  fix: moxi rounds rule alpha/ranking Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR
+close waits for: waiting item B1.W1, open
+  fix: moxi rounds mark alpha/ranking B1.W1 --done --record PTR
+```
+
+A question's command is the ruling that answers it, a waiting item's and a switch's the
+mark that closes it (`moxi rounds installed` for an install step), a decision's the
+operator's ruling or the lead's settlement, and a missing report's the `verdict` that
+records one, with the `--schema` that prints its block. `--json` has them as `ends` in
+`close`, beside `waits`, in the same order; a step, a stage or an open build has none
+there, since its own step names its command. The verb whose write closes a round says so in its last line, `closed
 ROUND: ...`, whichever verb it is: `open` too, for a round on a flow with no steps. A
 closed round is listed by `list --closed`, and its note says when it closed. Like a
 dropped one it takes no new question and no new ruling; a correction of one of its
@@ -2641,7 +2684,7 @@ how a check runs costs no second one:
 | Changed after the green | Does it still count? |
 |---|---|
 | a lane's words, `workers`, memory or time, or the lane removed | yes |
-| the check's `workers` or `memory_mib` | yes |
+| the check's `workers`, `memory_mib`, `memory_high_mib` or `memory_max_mib` | yes |
 | `check_by`, from `"cloud"` to `"local"` or back | yes |
 | the project's `check.scoped` or `check.command`, whichever ran | no for a run here; yes for one on a lane or in the cloud |
 | a new commit on the build | no |
@@ -3170,8 +3213,10 @@ cancel is not read as a cancelled gate. A run cancelled by someone else after it
 still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
-queue file and is retried on later passes until no run is going. A landed batch is
-never cancelled, so jobs outside the candidate reading may finish after the landing.
+queue file and is retried on later passes until no run is going.
+Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
+candidate runs after landing while another batch runs or a build waits. The setting
+defaults to false and requires a workflow marked `reads_candidates = true` when on.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose
@@ -3424,6 +3469,15 @@ workflows = [
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed local check is started again at once, beside the pass; green then lands.
+Before that rerun is asked, the lander writes what the red attempt showed into a file of
+the batch, `first-red/<batch>.json` in the repo's queue folder: the batch, its candidate,
+the runs, and each failed job with its name, its run, its link (`url`), its conclusion
+and the tests its log names as failed, each with its error line (what follows the test on
+its `FAILED` line). The batch's `rerun` record names the file as `first_red`. So a batch
+that reads green after its rerun still says which test failed first and how, and the
+files can be counted by test. A job whose log gave nothing is kept with the reason
+(`unread`) and no test; when the jobs themselves can't be read, the lander says so and
+asks for the rerun all the same. The file is not removed by the lander.
 While its check is owed, a red batch asks for its rerun and waits: the reruns of
 cancelled jobs, its failures, retest and ranking follow once the check has ended, since
 they judge both together. A job that ended cancelled has given no verdict, so while no
@@ -4428,7 +4482,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.dir` | `"rounds"` | a project's rounds folder: absolute, or relative to the project's notes folder |
 | `defaults.flow` | `"full"` | the flow a round opens with when `--flow` names none |
 | `flows` | `{}` | your own flows by name, each a list of steps; one named like a built-in flow replaces it |
-| `tiers` | `["fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
+| `tiers` | `["track", "fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
@@ -4497,7 +4551,7 @@ dir = "~/work/alpha-rounds"
 flow = "small"
 ```
 
-The built-in flows are `fix`, `small` and `full`. `open` records the flow's steps in the
+The built-in flows are `track`, `fix`, `small` and `full`. `open` records the flow's steps in the
 round, so a later edit of the flow does not change a round already open until `mark
 --flow` moves it. Changing `dir`
 moves no folder: rounds looks in the new place, and the rounds stay where they were until
@@ -4515,6 +4569,13 @@ would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `memory_mib`, the most memory one run of that command holds, `workers`, how many test
 workers one run uses, and `alone`, true where a run must have the check lock to itself
 (see The machine's check lock).
+
+With no `into`, a build lands on the branch checked out at the project's root.
+`commission` refuses a target branch that is not in the repo and says to set `into`. A
+repo with no commit at all has no branch to cut a build's from, whatever `into` says:
+`commission` says so and gives the command that makes its first commit, an empty one,
+`git -C FOLDER commit --allow-empty -m "First commit"` with the project's root as
+`FOLDER`.
 
 A queue project's `check` may also name `pick = { command, timeout_s, folder }`. Before
 a scoped check takes its ticket, rounds runs the command once in the build's worktree,
@@ -4611,15 +4672,17 @@ as it is in a flow that has none. Until it does, only the owed parts that a glob
 `precheck_before_verdict` matches run, and the command says how many passed, that the
 rest waits for a publishable verdict at this tip, and exits 0. A project with no
 pre-check may set it too: its check then waits, and nothing runs. `--early`, with
-`--if-due`, runs only those early parts whatever the verdict reads, and never the check;
-where `wait_for_verdict` is off or no glob is named it runs nothing. With
+`--if-due`, runs only those early parts here, including for builds checked by CI or
+in the cloud. It does so whatever the verdict reads and never runs the check.
+Where `wait_for_verdict` is off or no glob is named it runs nothing. With
 `wait_for_verdict` off, every owed part runs and `precheck_before_verdict` is not read.
 
 **The gate.** `precheck` is the command line of the pre-check's gate, with the check's
 placeholders and `{base}`. Where it is named and applies to the build, `moxi rounds
 check` runs it before the run of the repo's check takes any place in the check lock, is
-sent to a lane or pushes to CI: scoped, `--full`, by CI, `--urgent` and `--no-wait`
-alike; not for `--step`. With `--if-due` the owed parts run first (above). It reads the
+sent to a lane or pushes to CI. A queue project's check by CI or in the cloud skips
+this gate, as does `--step`. With `--if-due` the owed parts run first (above).
+The gate reads the
 settings as above, then runs the gate's command in
 the build's worktree, under `precheck_timeout_s`, with no `GIT_` variable and the parts
 recorded for the build at the tip under its merge-base and that fingerprint on stdin, one
@@ -5138,6 +5201,22 @@ run on it (below).
 ```toml
 [projects.alpha]
 check = { command = "make check MOXI_TEST_WORKERS={workers}", workers = 8 }
+```
+
+`memory_high_mib` and `memory_max_mib`, in a project's `check` only, are the memory
+figures of the scope the check's commands run their tests in, each a whole number of MiB
+of at least 1, `memory_max_mib` no lower than `memory_high_mib`. `{memory_high_mib}` and
+`{memory_max_mib}` in the table's `command`, `scoped` and `precheck_run`, and in a lane
+table's `command` and `scoped`, are filled with them; where the table declares none, the
+placeholder stays as written. rounds reads them for nothing else: admission goes by
+`memory_mib`. Written as keys, they are no part of the words a run here is recorded with,
+so raising them leaves every recorded check counting; a figure written as a literal
+inside the command line changes those words, and a check that ran here before the change
+stops counting (What a green counts for, under The merge queue).
+
+```toml
+[projects.alpha]
+check = { command = "make check HIGH={memory_high_mib} MAX={memory_max_mib}", memory_high_mib = 9216, memory_max_mib = 10752 }
 ```
 
 A check that starts small grows as it runs, so free memory read when a second check

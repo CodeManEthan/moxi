@@ -78,7 +78,7 @@ def test_a_git_mint_makes_the_root_with_its_parents_runs_git_init_then_adds_the_
     code, out, err = run(capsys, "add", "web", "--root", str(root), "--create")
     assert code == 0, err
     assert root.is_dir() and (root / ".git").is_dir()
-    assert git_ok.read_text().split() == ["init", str(root)]
+    assert git_ok.read_text().splitlines()[0] == f"init {root}"
     assert f"made {tmp_path / 'a'}" in err and "git init" in err
     assert api.get("web").root == str(root)
     assert out.splitlines()[0] == "web"
@@ -364,6 +364,207 @@ def test_a_git_dir_in_the_shell_does_not_draw_the_new_repository_away(tmp_path, 
     acts.add("web", root=str(root), create=True)
     assert (root / ".git" / "HEAD").is_file()
     assert os.listdir(elsewhere) == []
+
+
+# --- the first commit ---------------------------------------------------------------------
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+#: The variables that give git a name or an email without its config.
+IDENT_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+             "GIT_COMMITTER_EMAIL", "EMAIL")
+
+
+def own_git_config(tmp_path, monkeypatch, text: str) -> None:
+    """The person's own git config for this test: `text` as the global file, no system
+    file, and no name or email from the environment."""
+    config = tmp_path / "own.gitconfig"
+    config.write_text(text)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in IDENT_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def git_says(root, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          check=False, timeout=60)
+
+
+def no_commit_line(root, why: str | None = None) -> str:
+    """The warning of a mint that made no first commit in `root`: for no name and email,
+    or with git's own words `why`."""
+    by_hand = f'`git -C {acts._quote(str(root))} commit --allow-empty -m "First commit"`'
+    if why is None:
+        return (f"No first commit was made in {root}, because Git doesn't know your name "
+                "and email. Set them with `git config --global user.name` and `git config "
+                f"--global user.email`, then run {by_hand}.")
+    return (f"No first commit was made in {root}, because {why}. Once that is put right, "
+            f"run {by_hand}.")
+
+
+@needs_git
+def test_a_git_mint_makes_one_empty_commit_under_the_persons_name_and_unsigned(
+        tmp_path, monkeypatch):
+    # The person signs every commit, with a program that isn't there: a signed commit
+    # would fail, and this one is made.
+    own_git_config(tmp_path, monkeypatch, "[user]\n\tname = Jane Doe\n"
+                   "\temail = jane@example.com\n[commit]\n\tgpgSign = true\n"
+                   "[gpg]\n\tprogram = no-such-signing-program\n")
+    root = tmp_path / "code" / "robotics"
+    added = acts.add("robotics", root=str(root), create=True)
+    assert added.warnings == []
+    assert added.notes == [f"made {tmp_path / 'code'} and ran git init in {root}"]
+    assert git_says(root, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+    shown = git_says(root, "log", "-1", "--format=%s|%an|%ae|%cn|%ce|%G?")
+    assert shown.stdout.strip() == ("First commit|Jane Doe|jane@example.com|Jane Doe|"
+                                    "jane@example.com|N")
+    assert git_says(root, "ls-tree", "-r", "HEAD").stdout == ""
+    assert sorted(os.listdir(root)) == [".git"]
+    assert git_says(root, "status", "--porcelain").stdout == ""
+
+
+@needs_git
+@pytest.mark.parametrize("config", ["", "[user]\n\tname = Jane Doe\n",
+                                    "[user]\n\temail = jane@example.com\n"],
+                         ids=["neither", "name-only", "email-only"])
+def test_a_git_with_no_name_and_email_leaves_the_repo_without_a_commit_and_the_add_stands(
+        tmp_path, monkeypatch, capsys, config):
+    own_git_config(tmp_path, monkeypatch, config)
+    root = tmp_path / "robotics"
+    code, out, err = run(capsys, "add", "robotics", "--root", str(root), "--create")
+    assert code == 0, err
+    assert out.splitlines()[0] == "robotics"
+    assert no_commit_line(root) in err
+    assert api.get("robotics").root == str(root)
+    assert (root / ".git" / "HEAD").is_file()
+    # No commit, under a guessed name or any other.
+    assert git_says(root, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0
+
+
+@needs_git
+def test_the_first_commit_line_is_one_of_the_adds_warnings(tmp_path, monkeypatch):
+    own_git_config(tmp_path, monkeypatch, "")
+    root = tmp_path / "my code" / "robotics"
+    added = acts.add("robotics", root=str(root), create=True)
+    assert added.warnings == [no_commit_line(root)]
+    assert acts._quote(str(root)) != str(root) and acts._quote(str(root)) in added.warnings[0]
+
+
+@needs_git
+def test_a_name_and_email_from_the_env_are_the_persons_own(tmp_path, monkeypatch):
+    own_git_config(tmp_path, monkeypatch, "")
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "Jane Doe")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "jane@example.com")
+    root = tmp_path / "robotics"
+    assert acts.add("robotics", root=str(root), create=True).warnings == []
+    assert git_says(root, "log", "-1", "--format=%ae").stdout.strip() == "jane@example.com"
+
+
+@needs_git
+def test_a_hook_of_the_persons_own_that_refuses_leaves_no_commit_and_its_words(
+        tmp_path, monkeypatch):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'no commits on a Friday.' >&2\nexit 1\n", newline="\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    own_git_config(tmp_path, monkeypatch, "[user]\n\tname = Jane Doe\n"
+                   "\temail = jane@example.com\n[core]\n\thooksPath = "
+                   f"{hooks.as_posix()}\n")
+    root = tmp_path / "robotics"
+    added = acts.add("robotics", root=str(root), create=True)
+    assert added.warnings == [no_commit_line(root, "no commits on a Friday")]
+    assert api.get("robotics").root == str(root)
+    assert git_says(root, "rev-parse", "--verify", "--quiet", "HEAD").returncode != 0
+
+
+@needs_git
+def test_a_hook_of_the_persons_own_runs_at_the_first_commit(tmp_path, monkeypatch):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    seen = tmp_path / "hook-ran"
+    hook = hooks / "post-commit"
+    hook.write_text(f"#!/bin/sh\necho ran > '{seen.as_posix()}'\n", newline="\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    own_git_config(tmp_path, monkeypatch, "[user]\n\tname = Jane Doe\n"
+                   "\temail = jane@example.com\n[core]\n\thooksPath = "
+                   f"{hooks.as_posix()}\n")
+    root = tmp_path / "robotics"
+    assert acts.add("robotics", root=str(root), create=True).warnings == []
+    assert seen.read_text().strip() == "ran"
+
+
+@posix_only
+def test_git_is_asked_for_both_names_then_told_to_commit_with_no_guess_and_no_signature(
+        tmp_path, git_ok):
+    root = tmp_path / "web"
+    assert acts.add("web", root=str(root), create=True).warnings == []
+    settings = f"-C {root} -c user.useConfigOnly=true -c commit.gpgSign=false"
+    assert git_ok.read_text().splitlines() == [
+        f"init {root}",
+        f"{settings} var GIT_AUTHOR_IDENT",
+        f"{settings} var GIT_COMMITTER_IDENT",
+        f"{settings} commit --allow-empty --no-gpg-sign -m First commit",
+    ]
+
+
+@posix_only
+def test_no_commit_is_tried_once_git_has_no_name(tmp_path, monkeypatch):
+    log = tmp_path / "git.log"
+    monkeypatch.setenv("PATH", fake_git(
+        tmp_path / "bin", f'echo "$@" >> "{log}"\n'
+                          'case " $* " in *" var "*) echo "fatal: no name" >&2; exit 128;; '
+                          'esac\nexit 0'))
+    root = tmp_path / "web"
+    assert acts.add("web", root=str(root), create=True).warnings == [no_commit_line(root)]
+    assert [line.split()[-2] for line in log.read_text().splitlines()[1:]] == ["var"]
+
+
+@posix_only
+def test_git_init_and_the_first_commit_share_one_time_limit(tmp_path, monkeypatch):
+    import moxi.git
+
+    # git init takes 0.3 s of the 20 the mint has; each later call gets what is left.
+    monkeypatch.setenv("PATH", fake_git(
+        tmp_path / "bin", 'case "$1" in init) sleep 0.3;; esac\nexit 0'))
+    given: list[tuple[str, float]] = []
+    real = moxi.git.run
+
+    def spy(root, *args, timeout_s, **named):
+        given.append((args[-2] if root is not None else args[0], timeout_s))
+        return real(root, *args, timeout_s=timeout_s, **named)
+
+    monkeypatch.setattr(moxi.git, "run", spy)
+    assert acts.add("web", root=str(tmp_path / "web"), create=True,
+                    git_timeout=20).warnings == []
+    assert [what for what, _ in given] == ["init", "var", "var", "-m"]
+    limits = [limit for _, limit in given]
+    assert limits[0] == 20
+    assert all(limit <= 20 - 0.3 for limit in limits[1:])
+    assert limits == sorted(limits, reverse=True)
+
+
+@posix_only
+def test_a_first_commit_that_runs_out_the_shared_limit_is_stopped_and_the_add_stands(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", fake_git(
+        tmp_path / "bin", 'case " $* " in *" commit "*) sleep 30;; esac\nexit 0'))
+    root = tmp_path / "web"
+    started = time.monotonic()
+    added = acts.add("web", root=str(root), create=True, git_timeout=1)
+    # Stopped at the mint's own limit, well before the 30 s the commit sleeps.
+    assert time.monotonic() - started < 15
+    assert added.warnings == [no_commit_line(
+        root, "git init and the commit ran past the 1 s they share and were stopped")]
+    assert api.get("web").root == str(root)
+
+
+@posix_only
+def test_a_dir_mint_asks_git_nothing(tmp_path, site, git_ok):
+    site.contribution("notes", KINDS)
+    added = acts.add("t1", root=str(tmp_path / "t1"), kind="topic", create=True)
+    assert added.warnings == [] and not git_ok.exists()
 
 
 # --- the commands a message names --------------------------------------------------------

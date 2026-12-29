@@ -17,8 +17,8 @@ check's own gate runs it, prints a JSON object whose `owed` lists the parts, eac
 an object with `part`. A gate that lists none has its parts run as `moxi rounds precheck`
 runs them, the first one owed each time, until it passes; none of those is early. The gate
 is asked again once the list is used up, and after a part that was cut, which the project
-splits. A build checked elsewhere, one the pre-check is skipped for or doesn't apply to,
-and a project with no gate owe nothing.
+splits. A build checked elsewhere plans its early parts here with `--early`. A build the
+pre-check is skipped for or doesn't apply to, and a project with no gate, owe nothing.
 
 **One part, one place.** Each part takes a ticket, waits its turn, holds one place of the
 machine's check line for its run (`part_place`), and lets it go before the next ticket is
@@ -203,11 +203,12 @@ def run_owed(name: str, stage: str, *, by: str, where: write.Where, held, settin
     reaches. Raises what the check raises: `_AlreadyChecked` when a
     run is recorded at the tip, and `Refused` for what stands in the way."""
     run = _Run(name=name, stage=stage, by=by, where=where, held=held, settings=settings,
-               look=look, wait_s=wait_s, at=at, env=env, check_in_line=check_in_line)
+               look=look, wait_s=wait_s, at=at, env=env, early=early,
+               check_in_line=check_in_line)
     if first:
         run.standing.priority = check_line.above_all(checking.lock_file(env))
         run.standing.priority_by = by
-    return run.owed_parts(early=early), run.standing.fields()
+    return run.owed_parts(), run.standing.fields()
 
 
 @dataclass
@@ -226,6 +227,7 @@ class _Run:
     wait_s: float
     at: str | None
     env: object
+    early: bool
     check_in_line: bool = True
     standing: _Standing = field(default_factory=_Standing)
     tip: str | None = None
@@ -240,19 +242,19 @@ class _Run:
     def stopped(self, code: int, *lines: str) -> Stopped:
         return Stopped(self.name, self.stage, self.tip, code, lines)
 
-    def owed_parts(self, *, early: bool) -> Stopped | None:
-        if not early and self._is_elsewhere():
+    def owed_parts(self) -> Stopped | None:
+        if not self.early and self._is_elsewhere():
             return None
         state, build, found = self._read()
         table = self._table_of(build)
         holds = table.get("wait_for_verdict") is True
         counts = not holds or self._counts(state)
         where = f"{self.name} {self.stage} at {(self.tip or 'no tip')[:12]}"
-        if early and not holds:
+        if self.early and not holds:
             return self.stopped(0, f"{where}: no part runs early: the project's check "
                                    "table does not set wait_for_verdict")
         only = None
-        if early or not counts:
+        if self.early or not counts:
             only = tuple(table.get("precheck_before_verdict") or ())
         else:
             waits = checking.finding_waits(state, build, name=self.name)
@@ -265,6 +267,8 @@ class _Run:
         if only is None:
             return None
         parts = f"{self.passed} early part{'' if self.passed == 1 else 's'} passed"
+        if self.early and not self.passed:
+            parts += " (none owed)"
         rest = ("the other parts and the check wait for a publishable verdict at this tip"
                 if not counts else
                 "the other parts and the check are for a run without --early")
@@ -283,8 +287,8 @@ class _Run:
         return table if isinstance(table, Mapping) else {}
 
     def _read(self) -> tuple[states.State, builds.Build, object]:
-        """The round's state, the stage's open build and, unless its check runs
-        elsewhere, what the check's look reads of it; the tip is kept, and one that moved
+        """The round's state, the stage's open build and, for an early run or a check
+        here, what the check's look reads of it. The tip is kept, and one that moved
         since the last read refuses."""
         state, build, found, tip = self._looked()
         already = checking._checked_already(state, self.stage, checking.CHECK,
@@ -306,7 +310,8 @@ class _Run:
         view = write.look(self.where, wait_s=self.wait_s, env=self.env)
         build = builds.current(view.state, self.stage)
         if (build is None or build.ended is not None or view.state.status != states.OPEN
-                or not checking.checked_elsewhere(self.settings, build.repo)):
+                or not checking.checked_elsewhere(self.settings, build.repo)
+                or (self.early and self._table_of(build).get("wait_for_verdict") is True)):
             found = self.look(view)
             if found.scratch_line:
                 self.say(found.scratch_line)
@@ -450,7 +455,7 @@ class _Run:
     def _precheck(self, **how) -> prechecking.Ran:
         return prechecking.precheck(self.name, self.stage, by=self.by,
                                     settings=self.settings, wait_s=self.wait_s, at=self.at,
-                                    env=self.env, **how)
+                                    env=self.env, early=self.early, **how)
 
     def _runs_on(self, found) -> bool:
         """Whether the round's log holds a part rounds started at this tip with no

@@ -932,6 +932,12 @@ shell proxied from a browser or phone session opened from the operator's own ter
 `MOXI_UI_PERSON` child hand-off. A browser-supplied copy of the header is stripped before
 the shell adds its own.
 
+Interface 5 adds the job runner, `found.api.loopback.jobs`: one thread that runs a page's
+slow acts apart from their requests, in the order they came, and a record of each for the
+page's status route. The handler answers 202 at once, and a second press of the same job
+runs nothing. [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md), "Jobs", has
+its rules.
+
 ## Page servers
 
 The shell starts each module's page server on the first request for its page, as

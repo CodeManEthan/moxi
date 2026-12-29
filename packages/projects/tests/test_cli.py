@@ -197,7 +197,7 @@ def write_left_out(text: str) -> None:
 
 def test_remove_clears_the_packages_the_projects_agents_werent_told_about(
         capsys, golden_copy):
-    write_left_out('[packages.left_out]\nGAMMA = ["machines"]\nBeta = ["notes"]\n')
+    write_left_out('[packages.left_out_by_project]\nGAMMA = ["machines"]\nBeta = ["notes"]\n')
     code, out, err = run(capsys, "remove", "gamma")
     assert code == 0 and "warning" not in err, err
     assert settings.read_packages_left_out() == {"Beta": ("notes",)}
@@ -210,20 +210,20 @@ def test_remove_by_an_agent_clears_the_list_without_asking(capsys, golden_copy,
 
     monkeypatch.setattr(terminal, "agent", lambda *a, **k: "claude")
     monkeypatch.setattr(terminal, "person", lambda *a, **k: False)
-    write_left_out('[packages.left_out]\ngamma = ["machines"]\n')
+    write_left_out('[packages.left_out_by_project]\ngamma = ["machines"]\n')
     code, _out, err = run(capsys, "remove", "gamma")
     assert code == 0 and "warning" not in err, err
     assert settings.read_packages_left_out() == {}
 
 
 def test_remove_stands_and_warns_when_the_list_cant_be_cleared(capsys, golden_copy):
-    write_left_out('[packages.left_out]\ngamma = "machines"\n')
+    write_left_out('[packages.left_out_by_project]\ngamma = "machines"\n')
     code, out, err = run(capsys, "remove", "gamma")
     assert code == 0 and out.startswith("removed project gamma")
     with pytest.raises(api.NotFound):
         api.get("gamma")
     assert "warning: project 'gamma' is removed, but its entry in projects' setting " \
-           "packages.left_out could not be cleared" in err
+           "packages.left_out_by_project could not be cleared" in err
     assert "fix: run `moxi config projects check" in err
 
 

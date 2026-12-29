@@ -62,6 +62,7 @@ order, and stops at the first that answers:
 keeps the session id and the number of the turn it opened; a later ask starts a new run
 when the session's id differs from the last nudge's (a clear starts a new id, with turn
 numbers from 0 again), or the id is the same and the turn number is past the nudge's.
+While a handoff prompt's mark stands, the nudges it met and any nudges since it count.
 
 **The subagent case comes first; one nudge per ask.** Its texts (`keep_warm.subagent_texts`)
 go in order of the case's own count, the live subagents named after each. With directed
@@ -702,9 +703,29 @@ def _run_record(conn: sqlite3.Connection,
 def run_of_nudges(conn: sqlite3.Connection, request_id: str, session_id: str | None,
                   turn_number: int | None) -> list[store.Run]:
     """The current run of nudges on a launch, newest first: empty when the session's id
-    is not the last nudge's, or its turn number is past the turn that nudge opened."""
-    nudged = [r for r in store.runs(conn, request_id=request_id)
-              if r.kind == KIND and r.outcome == "nudged"]
+    is not the last nudge's, or its turn number is past the turn that nudge opened.
+    A standing handoff mark preserves the run the prompt met and any nudges since."""
+    from . import handoff_prompt
+
+    if session_id and (mark := handoff_prompt.standing_mark(conn, session_id)) is not None:
+        later, earlier = [], []
+        passed = False
+        for run in store.runs(conn, session_id=session_id):
+            if run.run_id == mark.run_id:
+                passed = True
+            elif run.kind == KIND and run.outcome == "nudged":
+                if not passed:
+                    later.append(run)
+                elif run.request_id == mark.request_id:
+                    earlier.append(run)
+        return later + _consecutive_nudges(earlier, session_id, mark.turn_number)
+    return _consecutive_nudges(
+        [r for r in store.runs(conn, request_id=request_id)
+         if r.kind == KIND and r.outcome == "nudged"], session_id, turn_number)
+
+
+def _consecutive_nudges(nudged: Sequence[store.Run], session_id: str | None,
+                        turn_number: int | None) -> list[store.Run]:
     if not nudged:
         return []
     last = nudged[0]
@@ -986,8 +1007,10 @@ def asked_before_shut(ttl: Any, age: Any, tick_s: float | None) -> bool:
 def _ended_since(conn: sqlite3.Connection, request_id: str, since: float) -> bool:
     """Whether the launch's newest keep-warm run ended other than `nudged` after `since`
     (epoch seconds)."""
+    from . import handoff_prompt
+
     for run in store.runs(conn, request_id=request_id):
-        if run.kind != KIND:
+        if run.kind != KIND or run.mode == handoff_prompt.MODE:
             continue
         if run.open or run.outcome == "nudged":
             return False

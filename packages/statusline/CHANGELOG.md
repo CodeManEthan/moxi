@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Status line page keeps "Saved" after a Save. A preview asked just before the Save
+  and answered after it no longer puts "The saved config changed since the page read
+  it" in its place.
+
 - The doctor gives different fixes for a render that cannot start and one that times
   out, and distinguishes unavailable modules from modules without a status line segment.
 

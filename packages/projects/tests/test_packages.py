@@ -1,4 +1,4 @@
-"""`packages.left_out`, the packages a project's agents aren't told about: the setting
+"""`packages.left_out_by_project`, the packages a project's agents aren't told about: the setting
 read and checked, its two writers, the API's read of it (interface 5), and the hold that
 turns an agent's `moxi config set` of it into a request. A stand-in takes the launcher's
 place for the request."""
@@ -14,7 +14,7 @@ import moxi.paths
 from moxi import config
 from moxi_projects import api, settings
 
-KEY = "packages.left_out"
+KEY = "packages.left_out_by_project"
 
 
 def config_file():
@@ -47,17 +47,17 @@ def test_the_list_is_empty_as_shipped_and_says_what_it_is():
 
 
 def test_a_list_written_by_hand_is_read_back_as_written():
-    write_config('[packages.left_out]\nrobotics = ["machines", "memory"]\n'
+    write_config('[packages.left_out_by_project]\nrobotics = ["machines", "memory"]\n'
                  '"delta.web" = ["notes"]\n')
     assert held() == {"robotics": ("machines", "memory"), "delta.web": ("notes",)}
 
 
 @pytest.mark.parametrize(("text", "said"), [
-    ('[packages.left_out]\nrobotics = "machines"\n', "isn't a list of strings"),
-    ('[packages.left_out]\nrobotics = [3]\n', "isn't a list of strings"),
-    ('[packages.left_out]\nrobotics = ["Not A Package"]\n', "which no package is named"),
-    ('[packages.left_out]\nrobotics = [""]\n', "which no package is named"),
-    ('[packages.left_out]\nrobotics = ["machines"]\nRobotics = ["memory"]\n',
+    ('[packages.left_out_by_project]\nrobotics = "machines"\n', "isn't a list of strings"),
+    ('[packages.left_out_by_project]\nrobotics = [3]\n', "isn't a list of strings"),
+    ('[packages.left_out_by_project]\nrobotics = ["Not A Package"]\n', "which no package is named"),
+    ('[packages.left_out_by_project]\nrobotics = [""]\n', "which no package is named"),
+    ('[packages.left_out_by_project]\nrobotics = ["machines"]\nRobotics = ["memory"]\n',
      "names one project twice"),
 ], ids=["a string", "a number", "no package's name", "empty", "one project twice"])
 def test_the_module_check_refuses_a_list_no_reader_could_use(text, said):
@@ -67,7 +67,7 @@ def test_the_module_check_refuses_a_list_no_reader_could_use(text, said):
 
 
 def test_keys_match_in_any_case_and_a_name_counts_once():
-    write_config('[packages.left_out]\nRobotics = ["machines", "memory", "machines"]\n')
+    write_config('[packages.left_out_by_project]\nRobotics = ["machines", "memory", "machines"]\n')
     for asked in ("robotics", "ROBOTICS", "Robotics"):
         assert api.packages_left_out(asked) == ("machines", "memory")
     assert api.packages_left_out("other") == ()
@@ -83,7 +83,7 @@ def test_the_api_offers_the_read_at_interface_5_and_an_older_ask_still_loads():
 
 
 def test_the_api_read_names_the_file_and_the_fix_when_the_config_cant_be_read():
-    write_config('[packages.left_out]\nrobotics = "machines"\n')
+    write_config('[packages.left_out_by_project]\nrobotics = "machines"\n')
     with pytest.raises(api.ProjectsError) as caught:
         api.packages_left_out("robotics")
     assert str(config_file()) in caught.value.reason
@@ -94,7 +94,7 @@ def test_the_api_read_names_the_file_and_the_fix_when_the_config_cant_be_read():
 
 def test_a_write_keeps_one_project_and_leaves_the_others_and_the_rest_of_the_file():
     write_config('# mine\nagents_dir = ""\n\n[chat]\nread = ["alpha"]\n\n'
-                 '[packages.left_out]\nalpha = ["notes"]\n')
+                 '[packages.left_out_by_project]\nalpha = ["notes"]\n')
     assert settings.write_left_out("robotics", ["machines", "memory", "machines"],
                                    by="test") is True
     assert held() == {"alpha": ("notes",), "robotics": ("machines", "memory")}
@@ -104,7 +104,7 @@ def test_a_write_keeps_one_project_and_leaves_the_others_and_the_rest_of_the_fil
 
 
 def test_a_write_replaces_the_entry_kept_under_another_case_of_the_key():
-    write_config('[packages.left_out]\nROBOTICS = ["notes"]\n')
+    write_config('[packages.left_out_by_project]\nROBOTICS = ["notes"]\n')
     assert settings.write_left_out("robotics", ["machines"], by="test") is True
     assert held() == {"robotics": ("machines",)}
 
@@ -134,20 +134,20 @@ def test_a_write_refuses_a_name_no_package_could_have_and_writes_nothing():
 
 
 def test_a_clear_takes_one_entry_and_says_whether_there_was_one():
-    write_config('[packages.left_out]\nRobotics = ["machines"]\nalpha = ["notes"]\n')
+    write_config('[packages.left_out_by_project]\nRobotics = ["machines"]\nalpha = ["notes"]\n')
     assert settings.clear_left_out("robotics", by="test") is True
     assert held() == {"alpha": ("notes",)}
     assert settings.clear_left_out("robotics", by="test") is False
 
 
 def test_a_write_over_a_file_that_changed_meanwhile_reads_it_again(monkeypatch):
-    write_config('[packages.left_out]\nalpha = ["notes"]\n')
+    write_config('[packages.left_out_by_project]\nalpha = ["notes"]\n')
     real, calls = config.set_many, []
 
     def changed_once(module, changes, *, by, base=None):
         calls.append(base)
         if len(calls) == 1:
-            write_config('[packages.left_out]\nalpha = ["notes"]\nbeta = ["memory"]\n')
+            write_config('[packages.left_out_by_project]\nalpha = ["notes"]\nbeta = ["memory"]\n')
         return real(module, changes, by=by, base=base)
 
     monkeypatch.setattr(config, "set_many", changed_once)
@@ -169,10 +169,10 @@ def test_a_write_gives_up_when_the_file_keeps_changing(monkeypatch):
 def test_the_clear_command_sets_the_table_without_the_project():
     from moxi.terminal import pasted_line
 
-    write_config('[packages.left_out]\nRobotics = ["machines"]\n"delta.web" = ["notes"]\n')
+    write_config('[packages.left_out_by_project]\nRobotics = ["machines"]\n"delta.web" = ["notes"]\n')
     assert settings.clear_command("robotics") == pasted_line(
         ["moxi", "config", "set", "projects", KEY, '{"delta.web" = ["notes"]}'])
-    write_config('[packages.left_out]\nrobotics = "machines"\n')
+    write_config('[packages.left_out_by_project]\nrobotics = "machines"\n')
     assert settings.clear_command("robotics").startswith("moxi config projects check")
 
 
@@ -180,7 +180,7 @@ def test_the_command_the_clear_names_is_one_the_core_takes(capsys, monkeypatch):
     from moxi import cli, terminal
 
     monkeypatch.setattr(terminal, "person", lambda *a, **k: True)
-    write_config('[packages.left_out]\nRobotics = ["machines"]\n"delta.web" = ["notes"]\n')
+    write_config('[packages.left_out_by_project]\nRobotics = ["machines"]\n"delta.web" = ["notes"]\n')
     assert cli.main(["config", "set", "projects", KEY, '{"delta.web" = ["notes"]}']) == 0
     assert held() == {"delta.web": ("notes",)}
 
@@ -266,8 +266,8 @@ def test_an_agents_config_set_becomes_a_request_and_writes_nothing(agent, capsys
     assert config_text() is None
     (module, words, _, command), = agent.launcher.asked
     assert module == "moxi"
-    assert words.startswith("Changing `packages.left_out`, which packages a project's "
-                            "agents are told about.\nsetting: projects packages.left_out\n")
+    assert words.startswith("Changing `packages.left_out_by_project`, which packages a project's "
+                            "agents are told about.\nsetting: projects packages.left_out_by_project\n")
     assert "machines" in words and "robotics" in words
     assert command == ["moxi", "config", "set", "projects", KEY, LIST]
     assert "needs the operator's approval. Nothing has changed." in err
@@ -276,7 +276,7 @@ def test_an_agents_config_set_becomes_a_request_and_writes_nothing(agent, capsys
 
 
 def test_an_agents_unset_of_a_list_that_is_kept_becomes_a_request_too(agent, capsys):
-    write_config('[packages.left_out]\nrobotics = ["machines"]\n')
+    write_config('[packages.left_out_by_project]\nrobotics = ["machines"]\n')
     before = config_text()
     code, err = run(capsys, "unset", "projects", KEY)
     assert code == 75, err
@@ -305,7 +305,7 @@ def test_the_operator_at_their_own_terminal_changes_it_at_once(agent, capsys):
 
 
 def test_another_setting_of_projects_passes_for_an_agent(agent, capsys):
-    write_config('[packages.left_out]\nrobotics = ["machines"]\n')
+    write_config('[packages.left_out_by_project]\nrobotics = ["machines"]\n')
     code, err = run(capsys, "set", "projects", "chat.read", "--add", "alpha")
     assert code == 0, err
     assert settings.read().read == ("alpha",)
@@ -317,10 +317,10 @@ def test_the_fence_names_a_change_of_the_list_and_nothing_else():
     schema = settings.schema()
     empty = config.check_text("projects", schema, "")
     kept = config.check_text("projects", schema,
-                             '[packages.left_out]\nrobotics = ["machines"]\n')
-    other = config.check_text("projects", schema, '[packages.left_out]\nrobotics = '
+                             '[packages.left_out_by_project]\nrobotics = ["machines"]\n')
+    other = config.check_text("projects", schema, '[packages.left_out_by_project]\nrobotics = '
                               '["machines"]\n\n[chat]\nread = ["alpha"]\n')
-    assert settings.left_out_changed(empty, kept).startswith("Changing `packages.left_out`")
+    assert settings.left_out_changed(empty, kept).startswith("Changing `packages.left_out_by_project`")
     assert settings.left_out_changed(kept, empty) is not None
     assert settings.left_out_changed(kept, other) is None
     assert settings.left_out_changed(empty, empty) is None

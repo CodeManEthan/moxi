@@ -40,6 +40,8 @@ def no_installed_listeners(monkeypatch):
     real = modules.extensions
     monkeypatch.setattr(modules, "extensions",
                         lambda group: [] if group == listeners.GROUP else real(group))
+    # No installed module's announced start line joins a test's start either.
+    monkeypatch.setattr(listeners, "announced_lines", dict)
 
 
 @pytest.fixture(autouse=True)

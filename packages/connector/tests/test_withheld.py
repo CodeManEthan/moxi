@@ -84,8 +84,8 @@ def test_the_control_status_names_the_withheld_tools(fake):
     with Running(host, ORIGIN):
         got = checks.ask("status")
     assert got["withheld"] == ["agents", "read_note"]
-    assert got["tools"] == [{"name": "facilitate", "provider": "connector"},
-                            {"name": "echo", "provider": "demo"}]
+    assert got["tools"] == [{"name": "facilitate", "provider": "connector", "title": None},
+                            {"name": "echo", "provider": "demo", "title": None}]
 
 
 def test_the_providers_row_counts_served_tools_and_names_each_withheld_one():

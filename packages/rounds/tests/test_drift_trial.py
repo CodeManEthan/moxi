@@ -519,13 +519,16 @@ def test_drift_merge_takes_only_its_two_values(configure):
 
 
 def test_the_doctor_s_git_row_names_the_version_a_trial_needs(configure, monkeypatch):
-    monkeypatch.setattr(doctor, "git_version", lambda: ((2, 39, 5), "git version 2.39.5"))
+    monkeypatch.setattr(doctor, "_git_version", lambda: ((2, 39, 5), "git version 2.39.5", None))
     row = doctor._git()
+    assert row.problem == "This version of Git is too old to try a merge without changing the build branch"
+    assert row.fix_words == "Install Git 2.40 or later and put it first on PATH"
+    assert row.fix_command is None
     assert row.state == "warn" and "proj-a" in row.detail and "2.40" in row.detail
     configure("always", land="finish")
     assert doctor._git().state == "ok"
     configure()
-    monkeypatch.setattr(doctor, "git_version", lambda: ((2, 40, 0), "git version 2.40.0"))
+    monkeypatch.setattr(doctor, "_git_version", lambda: ((2, 40, 0), "git version 2.40.0", None))
     assert doctor._git().state == "ok"
 
 
@@ -639,12 +642,15 @@ def test_a_project_that_lands_by_finish_runs_no_trial_for_a_bookkeeping_meeting(
 
 def test_the_doctor_s_git_row_names_a_queue_project_with_bookkeeping_files(
         write_config, monkeypatch):
-    monkeypatch.setattr(doctor, "git_version", lambda: ((2, 39, 5), "git version 2.39.5"))
+    monkeypatch.setattr(doctor, "_git_version", lambda: ((2, 39, 5), "git version 2.39.5", None))
     write_config('[projects.proj-a]\nland = "queue"\n'
                  f"check = {{ command = {json.dumps(FULL)}, "
                  f"scoped = {json.dumps(SCOPED)} }}\n"
                  'bookkeeping = { paths = ["NOTES.md"] }\n')
     row = doctor._git()
+    assert row.problem == "This version of Git is too old to try a merge without changing the build branch"
+    assert row.fix_words == "Install Git 2.40 or later and put it first on PATH"
+    assert row.fix_command is None
     assert row.state == "warn" and "proj-a" in row.detail
     write_config('[projects.proj-a]\nbookkeeping = { paths = ["NOTES.md"] }\n')
     assert doctor._git().state == "ok"

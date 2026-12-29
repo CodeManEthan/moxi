@@ -31,7 +31,7 @@ moved) go to stderr. So does a warning: an `add` or `promote` goes ahead past a
 contribution that won't load, unless the kind may be its own, and says on one line which
 it skipped and the fix; with `--json` the project also carries it, as `warnings`.
 
-`remove` also takes the project's entry out of projects' setting `packages.left_out` and
+`remove` also takes the project's entry out of projects' setting `packages.left_out_by_project` and
 tells the modules that keep something under the project's key. Where one of them can't
 let go, the project is removed all the same, and a `warning:` line on stderr names what
 stays and the command that clears it; with `--json` the project carries those lines as

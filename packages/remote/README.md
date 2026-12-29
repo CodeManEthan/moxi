@@ -44,9 +44,11 @@ The directory therefore takes the command's temporary files with it.
 
 ## Work directories
 
-Each run uses `<work_dir>/<job>-<8 hex>`. The default `work_dir` is `~/moxi-work` on the
-far machine. To choose another one for a recorded machine, edit the file printed by
-`moxi config remote path`:
+Each run uses `<work_dir>/r<8 hex>`. The `job=` line in the marker and the run's
+output show the full label from `--job` or the worktree's name, with JSON string
+escapes for characters such as newlines. The default `work_dir` is `~/moxi-work` on
+the far machine. To choose another one for a recorded machine, edit the file printed
+by `moxi config remote path`:
 
 ```toml
 [machines.build-box]
@@ -152,13 +154,13 @@ regular file `moxi-work.marker` with these lines, written before anything else g
 
 ```
 tool=moxi remote run
-job=<the folder's name>
+job=<a nonempty job label on one line>
 made=<the far machine's UTC time, YYYY-MM-DDTHH:MM:SSZ>
 by=hand
 ```
 
-The sweep names such a folder as made by hand. A folder without the marker is never
-removed.
+Choose a job label independently of the folder name. The sweep names such a folder
+as made by hand. A folder without the marker is never removed.
 
 ### Age and the first-seen file
 
