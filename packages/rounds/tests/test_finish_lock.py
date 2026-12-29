@@ -435,11 +435,10 @@ def test_the_doctors_finish_lock_clear_command_handles_the_root(
     assert_finish_lock_remedy(row, root, REF, blob)
     assert points_at(git_repo, REF) == blob
     _, _, command = row.fix_words.partition("clear the lock with ")
-    env = git_repo.env()
+    env = {**os.environ, **git_repo.env()}
     if sys.platform == "win32":
         shell = shutil.which("powershell") or shutil.which("pwsh")
         assert shell is not None
-        env["SystemRoot"] = os.environ["SystemRoot"]
         argv = [shell, "-NoProfile", "-NonInteractive", "-Command", command]
     else:
         argv = ["sh", "-c", command]
