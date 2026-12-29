@@ -1,0 +1,17 @@
+{
+  "tip": "a9317ade6a3abac54f41ea126451de9b86bc10b7",
+  "base": "a1b34f74b9e9cf30c4f59bcb3f5304510d113dbb",
+  "command": "uv run --locked moxi-dev check --base a1b34f74b9e9cf30c4f59bcb3f5304510d113dbb",
+  "exit": 0,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44
+  },
+  "duration_s": 1107,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; older than 2.54); Chromium linked from preinstalled 1243 as 1248. Readers sessions, comms, usage, launcher, services, notes, loadout, rounds, memory, directories, fleet, cloud, machines, browsers all passed."
+}
