@@ -258,7 +258,7 @@ def _hidden_ok(plan: planner.Plan, rows: list[Row]) -> list[Row]:
     fields_by_file: dict[Path, dict] = {}
     out = []
     for r in rows:
-        if (r.harness, r.state) == ("grok", "ok") and r.kind in ("agent", "skill"):
+        if r.harness == "grok" and r.state == "ok" and r.kind in ("agent", "skill"):
             if not config:
                 config.append(borrowed.read_config("grok"))
             said = _grok_ok_reasons(plan, r, config[0], fields_by_file)
