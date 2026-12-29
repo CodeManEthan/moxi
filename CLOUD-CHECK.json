@@ -1,0 +1,17 @@
+{
+  "tip": "95d8ab0247e2702f68b0aa77cae323b8f79035af",
+  "base": "c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "command": "uv run --locked moxi-dev check --base c8606453674171f77c2b6a291c7bbf4991dbc972",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 4
+  },
+  "duration_s": 535,
+  "notes": "All steps and the loadout suite passed (2727 passed, 4 skipped); reader suites connector (30) and cloud (41) passed. git 2.43.0 (git-core PPA blocked by sandbox); Chromium linked from /opt/pw-browsers 1243 as 1248."
+}
