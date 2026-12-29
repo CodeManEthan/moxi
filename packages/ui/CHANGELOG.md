@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Collect Settings timing marks in the browser from the start of navigation.
 - Give step labels room below the selected marker's ring.
 - Seed install-choice answers in one step when setting up Settings browser tests.
 - Read all Settings sections in a single helper process on requests for the full list.
