@@ -76,8 +76,8 @@ def rows() -> Iterator[Row]:
                   f"Git registrations in {places.root} can't be read: {exc}",
                   problem="Git could not say whether notes looks after the notes folder, "
                           "so it does nothing there",
-                  fix_words="Mend what the error names in the folder's .git, so that git "
-                            "can read its config there")
+                  fix_words="Check that Git runs here, then fix any problem the error "
+                            "names in the folder's .git")
         return
     found = where(places.root)
     if found.exists and not looks_after_root:
@@ -469,13 +469,15 @@ def _exports(places) -> Row:
                    fix_words="List the exports with what is wrong with each",
                    fix_command=["moxi", "notes", "export", "list"])
     if history:
-        return Row(MODULE, "exports", "warn", "; ".join(history + waits),
-                   problem="Files that an export took out still stay in the history of "
-                           "its remote",
+        said.insert(0, "Files that an export took out still stay in the history of "
+                       "its remote")
+    warning = ". ".join(dict.fromkeys(said))
+    if history:
+        return Row(MODULE, "exports", "warn", "; ".join(history + waits), problem=warning,
                    fix_words=HISTORY_FIX[0].upper() + HISTORY_FIX[1:] + _also(rest))
     if waits:
         (words, command), *rest = rest
-        return Row(MODULE, "exports", "warn", "; ".join(waits), problem=said[0],
+        return Row(MODULE, "exports", "warn", "; ".join(waits), problem=warning,
                    fix_words=words + _also(rest), fix_command=command)
     noun = "row" if len(fine) == 1 else "rows"
     return Row(MODULE, "exports", "ok", f"{len(fine)} {noun}: " + "; ".join(fine))

@@ -142,12 +142,30 @@ def test_unreadable_git_registrations_fail_closed(monkeypatch):
     assert said(row) == (
         "Git could not say whether notes looks after the notes folder, so it does "
         "nothing there",
-        "Mend what the error names in the folder's .git, so that git can read its "
-        "config there", None)
+        "Check that Git runs here, then fix any problem the error names in the "
+        "folder's .git", None)
     out = io.StringIO()
     assert setup.setup(out=out) == 1
     assert "can't read the Git registrations" in out.getvalue()
     assert git_config.read_bytes() == contents
+
+
+@pytest.mark.parametrize("result, detail", [("not-run", "no git is on PATH"),
+                                            ("timed-out", "git gave no answer in 2 seconds")])
+def test_git_that_cannot_answer_gives_the_root_remedy(monkeypatch, result, detail):
+    from moxi import git
+
+    repo(home() / "notes")
+    monkeypatch.setattr(git, "run", lambda root, *args, timeout_s, keep_config: (
+        git.Answer(("git", *args), result, None, b"", b"", timeout_s)))
+    [row] = rows().values()
+    assert (row.name, row.state) == ("root", "fail")
+    assert row.detail.endswith(detail)
+    assert said(row) == (
+        "Git could not say whether notes looks after the notes folder, so it does "
+        "nothing there",
+        "Check that Git runs here, then fix any problem the error names in the "
+        "folder's .git", None)
 
 
 def test_a_config_that_cannot_be_read_fails_the_root_row():
@@ -639,7 +657,9 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
                "export, then delete the old repo")
     timer = pasted_line(["moxi", "config", "set", "notes", "snapshot.timer", "true"])
     assert said(found) == (
-        "Files that an export took out still stay in the history of its remote",
+        "Files that an export took out still stay in the history of its remote. "
+        "Notes from cloud sessions land only while a session runs here, because the "
+        "snapshot timer is off",
         f"{history}; also run {timer} to turn the snapshot timer on", None)
     assert found.fix == found.fix_words
     export_state.update("api", land={"at": "2026-12-06T10:00:00Z", "ok": False,
@@ -647,7 +667,10 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
     found = rows()["exports"]
     land = pasted_line(["moxi", "notes", "export", "land", "api"])
     assert said(found) == (
-        "Files that an export took out still stay in the history of its remote",
+        "Files that an export took out still stay in the history of its remote. "
+        "The last landing of notes from cloud sessions did not succeed. Notes from "
+        "cloud sessions land only while a session runs here, because the snapshot "
+        "timer is off",
         f"{history}; also run {land} to see what landing api would do, then run it "
         f"again with --apply to land; also run {timer} to turn the snapshot timer on",
         None)
@@ -656,6 +679,32 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
     set_row("api", folder="work/api", clone=str(fresh))
     configure(export__auto_land=False)
     assert rows()["exports"].state == "ok"
+
+
+def test_exports_warns_on_waiting_items_failed_landing_and_timer(tmp_path, monkeypatch):
+    from moxi_notes import export_state
+
+    from export_kit import world
+
+    no_projects(monkeypatch)
+    world(tmp_path)
+    export_state.update("api", made="2026-12-06T09:00:00Z",
+                        waiting=[{"kind": "moved", "path": "work/api/plan.md"}],
+                        land={"at": "2026-12-06T10:00:00Z", "ok": False,
+                              "line": "failed: origin can't be reached"})
+    found = rows()["exports"]
+    assert found.state == "warn"
+    assert "1 waiting from cloud sessions" in found.detail
+    land = pasted_line(["moxi", "notes", "export", "land", "api"])
+    timer = pasted_line(["moxi", "config", "set", "notes", "snapshot.timer", "true"])
+    assert said(found) == (
+        "Notes from cloud sessions wait for you to look at them. The last landing of "
+        "notes from cloud sessions did not succeed. Notes from cloud sessions land "
+        "only while a session runs here, because the snapshot timer is off",
+        f"List what landing wrote or left for you to look at; also run {land} to see "
+        f"what landing api would do, then run it again with --apply to land; also run "
+        f"{timer} to turn the snapshot timer on",
+        pasted_line(["moxi", "notes", "export", "waiting"]))
 
 
 def test_the_announcement_gives_the_short_line_and_the_timers_words():

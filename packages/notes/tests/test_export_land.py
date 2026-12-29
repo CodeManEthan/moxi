@@ -770,7 +770,9 @@ def test_the_doctor_warns_while_items_wait(tmp_path):
     from moxi.terminal import pasted_line
 
     timer = pasted_line(["moxi", "config", "set", "notes", "snapshot.timer", "true"])
-    assert found.problem == "Notes from cloud sessions wait for you to look at them"
+    assert found.problem == ("Notes from cloud sessions wait for you to look at them. "
+                             "Notes from cloud sessions land only while a session runs "
+                             "here, because the snapshot timer is off")
     assert found.fix_words == ("List what landing wrote or left for you to look at; also "
                                f"run {timer} to turn the snapshot timer on")
     assert found.fix_command == pasted_line(["moxi", "notes", "export", "waiting"])

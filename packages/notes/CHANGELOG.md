@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Notes doctor says to check whether Git runs when it cannot read the notes folder's
+  registrations. Its exports warning names every kind of problem it finds.
 - The doctor now explains every Notes problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Notes' short line and says which page its snapshot shows on, and the snapshot
