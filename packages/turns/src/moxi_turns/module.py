@@ -42,7 +42,10 @@ read-only.
 #: does not name and a package that only announces a line are entries, marked
 #: `StartEntry.is_unlisted` unless listed, and `SKIPPED_LEFT_OUT` and
 #: `SKIPPED_LISTED_ONLY` are the reasons of a name in `start.left_out` and of a module
-#: whose `start` rows are asked only while listed.
+#: whose `start` rows are asked only while listed. With it the start count gives the room
+#: in the start's own steps: `StartCost.no_room`, `no_room_line_chars` and `left_out`,
+#: `StartCostRow.is_unlisted` and `has_no_room`, and `StartParts.by_itself`, `lines` and
+#: `left_out`.
 INTERFACES = frozenset({
     2,
     3,

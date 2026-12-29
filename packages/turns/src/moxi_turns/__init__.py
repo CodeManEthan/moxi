@@ -98,13 +98,18 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # StartParts: every package's start preview (group
                               # moxi.turns.start_previews, a list of StartPart(kind, text,
                               # later_text, route, kept, most_chars, note, if_off) each),
-                              # the start list, its files and the last start's sizes,
-                              # asked at once; changes nothing
+                              # the start list, what a start asks besides it, the
+                              # lines the packages announce, the list's files and the
+                              # last start's sizes, asked at once; changes nothing
     cost = turns.start_cost(parts, *, off=(), reached=True)
                               # StartCost(harness, rows, total_chars, total_tokens,
                               # at_least, room_chars, used_chars, later_chars,
-                              # later_tokens, unlisted, reached, own_files): one count
-                              # of the start, a StartCostRow per package part;
+                              # later_tokens, unlisted, reached, own_files, no_room,
+                              # no_room_line_chars, left_out): one count
+                              # of the start with its room in the start's own steps, a
+                              # StartCostRow per package part, listed or not; no_room
+                              # names each package that would get no room or lose its
+                              # line, left_out the ones start.left_out turns off;
                               # as_dict() is plain JSON with no text in it
     cost.own_files            # OwnFiles(is_known, reason, files, total_chars,
                               # total_tokens, at_least, gaps): the instruction files of

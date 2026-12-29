@@ -1693,9 +1693,10 @@ A preview has no side effect and answers fast: it starts no process, writes no f
 nothing and uses no network. It builds its text by the same function its `start` row
 uses, so the count is the start's. A part's `kind` is `text`, `tools` (`text` the names
 as the tool lists them, `later_text` the full definitions) or `skill`. Its `route` is
-`start-list`, the default, for text that comes through the start list: it counts only
-while the module is on `start.order`, and it is shared and cut as the start shares and
-cuts. `launch` is for text the package puts in another way: it counts in the total, takes
+`start-list`, the default, for text that comes through the module's `start` row: it
+counts while a start asks that row, on `start.order` or not (a row asked only while
+listed, such as fleet's, counts only then), and it is shared and cut as the start
+shares and cuts. `launch` is for text the package puts in another way: it counts in the total, takes
 no room and doesn't depend on the list. `kept` marks text the start row answers as
 `KeptText`; `most_chars` is the most it grows to. turns' own preview is its session id
 line, with an id of the usual length.
@@ -1707,11 +1708,29 @@ cost.as_dict()
 ```
 
 `start_parts` asks every package at once, each in a thread of its own, and waits 2 s
-(`wait_s`) for them together; it reads the start list from turns' config of the request's
-environment and the list's files as a start reads them. `start_cost` gives one count: a
-row for each package's part of each kind and route (the start list's order first, then by
-name), the total in characters and in rounded tokens, the room and how much of it the
-start-list text uses, and what comes later. `rounded_tokens(chars, harness)` estimates
+(`wait_s`) for them together; it reads the start list and `start.left_out` from turns'
+config of the request's environment, what a start asks besides the list, the line each
+package announces and the list's files as a start reads them. `start_cost` gives one
+count: a row for each package's part of each kind and route (the start list's order
+first, then by name), the total in characters and in rounded tokens, the room and how
+much of it the start-list text uses, and what comes later.
+
+The count gives the room in the start's own four steps, through the code the start
+itself shares with, so for the same texts its figures are the start's. The list's
+entries come first, with the numbers they have without anything else. A package the
+list doesn't name has a row like a listed one (`is_unlisted`), counted in the room the
+list's entries leave; a package's constant line is counted by turns from its
+announcement, as the block of package lines writes it, with the package's facts under
+it. `no_room` names each package that comes by itself and would get no room at all or
+lose its line, as the line `[turns: no room for ...]` names them at a start
+(`has_no_room` on its row); the count names them also where that line itself wouldn't
+fit, which a start can't. `no_room_line_chars` is that line's length when it is in the
+start. A name in `start.left_out` shows as off in every count, as one the launch turns
+off does, and `left_out` names those; no launch brings one back. `unlisted` names only
+the modules no start asks while they are off the list, fleet and turns' own line: a
+package off the list is no longer off for every agent.
+
+`rounded_tokens(chars, harness)` estimates
 3 characters a token on Claude Code and 4 on other tools. It rounds to the nearest 5
 under 100 and the nearest 10 from there. `off` names entries whose text
 the launch goes without, as `start_plan`'s does: their rows stay, with what the agent
@@ -1725,7 +1744,7 @@ unknown when they disagree or point elsewhere than Anthropic's API.
 
 What the count doesn't say: what isn't known is unknown, never 0, and the total is then a
 lower bound (`at_least`). A preview that raises, is late, doesn't load or answers
-something else is unknown with a short reason, and spoils no other row. A module with a
+something else is unknown with a short reason, and spoils no other row. A listed module with a
 `start` row and no preview, and a run entry, take the size their answer had at the last
 real start (`sized_at`, and `sized_elsewhere` when that start was in another folder), and
 are unknown with none on record. The answer holds sizes, names and short notes, never a
@@ -1884,9 +1903,24 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   so does any module's plain text with no `Line`.
   `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
   caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
-  smallest total turns gives any harness. With `off=(name, ...)` the plan is that of a
+  smallest total turns gives any harness. Its entries are everything a start asks
+  (interface 21): the list's entries, with the shares they have when nothing comes by
+  itself, and after them by name the modules the list doesn't name and the packages
+  that only announce a line (kind `line`), each marked `is_unlisted` unless the list
+  names it. An unlisted entry's share is what the listed entries' nominal shares leave,
+  which is 0 on a list with an entry that shares; the plan has no text's length, so only
+  the start count says how much room a package that comes by itself really gets and
+  which gets none. With `off=(name, ...)` the plan is that of a
   launch that goes without those entries' texts: they take no share and stand in
-  `skipped`, with `off for this launch`. The plan never reads the stamp itself.
+  `skipped`, with `off for this launch`. The plan never reads the stamp itself. A name in
+  `start.left_out` stands in `skipped` with `moxi_turns.SKIPPED_LEFT_OUT`, and a module
+  off the list whose `start` row is asked only while listed with
+  `moxi_turns.SKIPPED_LISTED_ONLY`.
+  `moxi doctor turns` names in its `start list` row what the list asks, what a start asks
+  besides the list, and what is skipped with why. It warns, in a row `start list: NAME`,
+  for a module off the list whose `start` row is asked only while it is listed (fleet,
+  and turns' own line), and for a file or run entry that adds nothing; a package off the
+  list whose row is asked all the same gets no warning.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `kill_guard.enabled`, `guards.no_nested_agents`,

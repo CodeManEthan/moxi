@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The start plan, the start count and the doctor say what a start really asks.**
+  `start_plan` lists every entry a start asks: after the start list's entries, by name,
+  each package the list doesn't name and each package that only announces a line, marked
+  `is_unlisted` unless listed (a line package has the kind `line`). A name in
+  `start.left_out` stands under `skipped` with `SKIPPED_LEFT_OUT`, and a module off the
+  list whose start row is asked only while listed with `SKIPPED_LISTED_ONLY`, in place
+  of "registers a start row but is not on start.order". The listed entries' numbers are
+  unchanged. The start count gives the room in the start's own four steps, through the
+  start's own sharing code: a package off the list has a row and is no longer "off for
+  every agent", a constant line is counted from the announcement, `no_room` names each
+  package that would get no room or lose its line, and a name in `start.left_out` shows
+  as off. `moxi doctor turns` no longer warns that a package off the list adds no start
+  context; it warns only for fleet's row and turns' own line while they are off the
+  list, and its `start list` row names what is asked besides the list. turns' interface
+  is 21. A reader of `StartPlan.skipped` that looked for a package off the list there
+  now finds it among the entries.
 - **A package you left off `start.order` speaks again.** A start now asks every
   installed package's `start` row, on the list or not: the list sets the order, a
   listed package keeps its place and the others follow by name. If you set your own
