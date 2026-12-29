@@ -760,10 +760,18 @@ def _request(port, method, path, browser, body=None):
     return status, json.loads(answer.split(b"\r\n\r\n", 1)[1] or b"null")
 
 
-def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
+def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site, monkeypatch):
     from moxi_ui.snapshot import ModuleSnapshot
     from test_snapshot import _serve
 
+    batches = []
+    read_shows = settings.read_shows
+
+    def read_batch(names, **kwargs):
+        batches.append(list(names))
+        return read_shows(names, **kwargs)
+
+    monkeypatch.setattr(settings, "read_shows", read_batch)
     shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
                                                    dirs=[str(site)]))
     try:
@@ -776,6 +784,7 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         sections = {section["module"]: section for section in data["sections"]}
         assert list(sections)[0] == "moxi" and "ui" in sections
         assert data["listed"] == list(sections)
+        assert batches == [data["listed"]]
         assert {k["name"] for k in sections["ui"]["keys"]} == {
             "port", "idle_s", "theme.mode", "theme.palette", "panels.keys", "gateway.enabled", "gateway.port"}
         status, data = _request(port, "POST", "/m/ui/api/settings/set", browser,
@@ -786,6 +795,7 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         assert status == 200 and data["ok"] and data["warning"] is None
         status, data = _request(port, "GET", "/m/ui/api/settings?module=ui", browser)
         assert [s["module"] for s in data["sections"]] == ["ui"]
+        assert batches == [list(sections)]
         assert data["listed"][0] == "moxi" and "ui" in data["listed"]
         assert _by_name(data["sections"][0]["keys"])["idle_s"]["value"] == "60"
         status, data = _request(port, "POST", "/m/ui/api/settings/unset", browser,

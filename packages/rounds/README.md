@@ -2641,7 +2641,7 @@ how a check runs costs no second one:
 | Changed after the green | Does it still count? |
 |---|---|
 | a lane's words, `workers`, memory or time, or the lane removed | yes |
-| the check's `workers` or `memory_mib` | yes |
+| the check's `workers`, `memory_mib`, `memory_high_mib` or `memory_max_mib` | yes |
 | `check_by`, from `"cloud"` to `"local"` or back | yes |
 | the project's `check.scoped` or `check.command`, whichever ran | no for a run here; yes for one on a lane or in the cloud |
 | a new commit on the build | no |
@@ -3170,8 +3170,10 @@ cancel is not read as a cancelled gate. A run cancelled by someone else after it
 still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
-queue file and is retried on later passes until no run is going. A landed batch is
-never cancelled, so jobs outside the candidate reading may finish after the landing.
+queue file and is retried on later passes until no run is going.
+Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
+candidate runs after landing while another batch runs or a build waits. The setting
+defaults to false and requires a workflow marked `reads_candidates = true` when on.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose
@@ -3424,6 +3426,15 @@ workflows = [
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed local check is started again at once, beside the pass; green then lands.
+Before that rerun is asked, the lander writes what the red attempt showed into a file of
+the batch, `first-red/<batch>.json` in the repo's queue folder: the batch, its candidate,
+the runs, and each failed job with its name, its run, its link (`url`), its conclusion
+and the tests its log names as failed, each with its error line (what follows the test on
+its `FAILED` line). The batch's `rerun` record names the file as `first_red`. So a batch
+that reads green after its rerun still says which test failed first and how, and the
+files can be counted by test. A job whose log gave nothing is kept with the reason
+(`unread`) and no test; when the jobs themselves can't be read, the lander says so and
+asks for the rerun all the same. The file is not removed by the lander.
 While its check is owed, a red batch asks for its rerun and waits: the reruns of
 cancelled jobs, its failures, retest and ranking follow once the check has ended, since
 they judge both together. A job that ended cancelled has given no verdict, so while no
@@ -4611,15 +4622,17 @@ as it is in a flow that has none. Until it does, only the owed parts that a glob
 `precheck_before_verdict` matches run, and the command says how many passed, that the
 rest waits for a publishable verdict at this tip, and exits 0. A project with no
 pre-check may set it too: its check then waits, and nothing runs. `--early`, with
-`--if-due`, runs only those early parts whatever the verdict reads, and never the check;
-where `wait_for_verdict` is off or no glob is named it runs nothing. With
+`--if-due`, runs only those early parts here, including for builds checked by CI or
+in the cloud. It does so whatever the verdict reads and never runs the check.
+Where `wait_for_verdict` is off or no glob is named it runs nothing. With
 `wait_for_verdict` off, every owed part runs and `precheck_before_verdict` is not read.
 
 **The gate.** `precheck` is the command line of the pre-check's gate, with the check's
 placeholders and `{base}`. Where it is named and applies to the build, `moxi rounds
 check` runs it before the run of the repo's check takes any place in the check lock, is
-sent to a lane or pushes to CI: scoped, `--full`, by CI, `--urgent` and `--no-wait`
-alike; not for `--step`. With `--if-due` the owed parts run first (above). It reads the
+sent to a lane or pushes to CI. A queue project's check by CI or in the cloud skips
+this gate, as does `--step`. With `--if-due` the owed parts run first (above).
+The gate reads the
 settings as above, then runs the gate's command in
 the build's worktree, under `precheck_timeout_s`, with no `GIT_` variable and the parts
 recorded for the build at the tip under its merge-base and that fingerprint on stdin, one
@@ -5138,6 +5151,22 @@ run on it (below).
 ```toml
 [projects.alpha]
 check = { command = "make check MOXI_TEST_WORKERS={workers}", workers = 8 }
+```
+
+`memory_high_mib` and `memory_max_mib`, in a project's `check` only, are the memory
+figures of the scope the check's commands run their tests in, each a whole number of MiB
+of at least 1, `memory_max_mib` no lower than `memory_high_mib`. `{memory_high_mib}` and
+`{memory_max_mib}` in the table's `command`, `scoped` and `precheck_run`, and in a lane
+table's `command` and `scoped`, are filled with them; where the table declares none, the
+placeholder stays as written. rounds reads them for nothing else: admission goes by
+`memory_mib`. Written as keys, they are no part of the words a run here is recorded with,
+so raising them leaves every recorded check counting; a figure written as a literal
+inside the command line changes those words, and a check that ran here before the change
+stops counting (What a green counts for, under The merge queue).
+
+```toml
+[projects.alpha]
+check = { command = "make check HIGH={memory_high_mib} MAX={memory_max_mib}", memory_high_mib = 9216, memory_max_mib = 10752 }
 ```
 
 A check that starts small grows as it runs, so free memory read when a second check

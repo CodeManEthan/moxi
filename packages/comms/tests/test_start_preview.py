@@ -103,6 +103,15 @@ def preview(harness: str, **kw):
     return start_preview.preview(request(harness, **kw))
 
 
+def assert_the_others_answer(parts) -> None:
+    """turns' start parts hold a good answer from the other packages beside comms: from
+    turns, which comms requires, and from directories where it is installed. turns holds
+    an answer for every preview installed, so directories has none only where it isn't."""
+    assert parts.answers["turns"].reason is None
+    if "directories" in parts.answers:
+        assert parts.answers["directories"].reason is None
+
+
 def by_kind(parts) -> dict:
     assert len({p.kind for p in parts}) == len(parts)
     return {p.kind: p for p in parts}
@@ -513,7 +522,7 @@ def test_turns_shows_a_silent_daemons_comms_unknown_and_the_others_rows(silent,
                                                                          tmp_path):
     parts = moxi_turns.start_parts(request("codex", cwd=str(tmp_path)))
     assert parts.answers["comms"].reason == "its preview raised TimeoutError"
-    assert parts.answers["directories"].reason is None
+    assert_the_others_answer(parts)
     rows = moxi_turns.start_cost(parts).rows
     (comms,) = [r for r in rows if r.name == "comms"]
     assert not comms.is_known and comms.chars is None
@@ -648,7 +657,7 @@ def test_a_preview_changes_nothing(request, bind_answered, monkeypatch, capsys, 
         start_preview.preview(one)
     parts = moxi_turns.start_parts(request_of("claude", cwd=str(tmp_path)))
     assert parts.answers["comms"].reason is None, parts.answers["comms"].reason
-    assert parts.answers["directories"].reason is None
+    assert_the_others_answer(parts)
     assert tree(*roots()) == before
     if on:
         assert client.call("agents") == agents
@@ -682,7 +691,7 @@ def set_order(order) -> None:
 def test_turns_asks_both_installed_previews(serving, tmp_path, harness):
     parts = moxi_turns.start_parts(request_of(harness, cwd=str(tmp_path)))
     assert parts.answers["comms"].reason is None
-    assert parts.answers["directories"].reason is None
+    assert_the_others_answer(parts)
     assert [(p.kind, p.route, p.text, p.later_text) for p in parts.answers["comms"].parts] \
         == [(p.kind, p.route, p.text, p.later_text)
             for p in start_preview.preview(request_of(harness, cwd=str(tmp_path)))]

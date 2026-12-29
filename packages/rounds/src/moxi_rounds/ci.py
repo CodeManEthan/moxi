@@ -235,7 +235,8 @@ class Declared:
     project's check by CI reads (empty when it names none), `systems`, each target
     system with the job names and patterns of the full run that test it (empty when it
     names none), `systems_reference`, the branch of the target's reference run for
-    them (None when it names none), and its queued-job `move` (None when absent)."""
+    them (None when it names none), its queued-job `move` (None when absent), and
+    whether to `cancel_landed_runs` while another batch runs or a build waits."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -257,6 +258,7 @@ class Declared:
     systems: tuple[tuple[str, tuple[str, ...]], ...] = ()
     systems_reference: str | None = None
     move: Move | None = None
+    cancel_landed_runs: bool = False
 
     def system_jobs(self, system: str) -> tuple[str, ...] | None:
         """The job names and patterns `systems` gives `system`, or None where it gives
@@ -329,7 +331,8 @@ def declared(settings, repo: str) -> Declared | None:
         systems=tuple((str(system), tuple(str(one) for one in jobs))
                       for system, jobs in (found.get("systems") or {}).items()),
         systems_reference=found.get("systems_reference"),
-        move=_move_of(found))
+        move=_move_of(found),
+        cancel_landed_runs=found.get("cancel_landed_runs", False))
 
 
 def _move_of(found: Mapping) -> Move | None:

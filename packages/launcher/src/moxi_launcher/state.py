@@ -404,11 +404,13 @@ def _armed_untold(row: store.LaunchRow) -> bool:
 def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[store.Run],
                lines: Mapping[str, RunLine], sid: str, cache: Any,
                env: Mapping[str, str]) -> KeepWarmState:
+    from . import handoff_prompt
+
     # On only where keep-warm can act: a launch on an install without turns or cache is
     # nudged by nothing, whatever its row says.
     if not (keepwarm.can_act(row) and keepwarm.on(conn, row, sid)):
         return KeepWarmState(on=False)
-    warm = [r for r in own if r.kind == keepwarm.KIND]
+    warm = [r for r in own if r.kind == keepwarm.KIND and r.mode != handoff_prompt.MODE]
     nudged = next((r for r in warm if r.outcome == "nudged"), None)
     nudges = (len(keepwarm.run_of_nudges(conn, row.request_id, nudged.session_id, None))
               if nudged is not None else 0)

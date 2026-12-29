@@ -87,6 +87,7 @@ RLO = "\u202e"
 
 #: Each tool's call-log fields: the names the call log's design gives each read tool
 #: (memory's count of dropped hits is `hits_dropped`, since `dropped` is the host's own).
+#: Each logs `refusal`, which the row keeps only for an answer that is a refusal.
 LOG_FIELDS = {
     "search_memory": {"words", "hits", "hits_dropped", "unscanned", "redactions", "cut",
                       "refusal"},
@@ -316,8 +317,8 @@ def test_each_call_log_row_carries_its_tools_fields_and_nothing_the_log_refuses(
              and r.get("rpc") == "tools/call"}
     assert sorted(calls) == sorted(NAMES)
     for name, row in calls.items():
-        assert LOG_FIELDS[name] <= set(row), (name, sorted(row))
-        assert row["refusal"] is None, (name, row)
+        assert LOG_FIELDS[name] - {"refusal"} <= set(row), (name, sorted(row))
+        assert "refusal" not in row, (name, row)
         assert row["provider"] in TOOLS and name in TOOLS[row["provider"]]
     assert calls["read_note"]["note"] == "plans/rollout.md"
     assert calls["search_memory"]["words"] == 2 and calls["search_memory"]["hits"] >= 1

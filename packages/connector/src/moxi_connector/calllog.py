@@ -14,8 +14,9 @@ The door builds its rows (`moxi_connector.app`) and gives each one to a `Writer`
   second of those;
 - `collapse` is None, or the class name of a row a caller without a token can cause.
   Every request row without a valid grant is collapsed, whatever its status, in the class
-  `<route>-<status>` (`prm-200`, `token-400`, `mcp-401`); so are registrations
-  (`register`). Rows of calls with a valid grant and the other events are never
+  `<route>-<status>` (`prm-200`, `token-400`, `mcp-401`), or `<route>-<status>-<why>`
+  (`mcp-401-expired`) when its token belongs to a grant the file holds and was refused
+  for `<why>`; so are registrations (`register`). Rows of calls with a valid grant and the other events are never
   collapsed.
 
 `flush()` is called every 30 s and `close()` at the process's stop.

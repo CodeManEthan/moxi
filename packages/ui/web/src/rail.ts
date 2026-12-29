@@ -44,6 +44,7 @@ const MARK_CSS = `
   display: block; flex: none; position: relative; box-sizing: border-box;
   width: var(--moxi-rail-cell, 56px); height: 34px; font-size: 11px; color: var(--moxi-text);
 }
+:host([word]) { height: 46px; }
 :host([wide]) { width: var(--moxi-rail-label, 132px); }
 :host([plain]) { display: inline-flex; vertical-align: -1px; width: auto; height: auto; line-height: 0; }
 :host(:state(small)) { display: inline-flex; align-items: center; width: auto; height: 11px; }
@@ -67,7 +68,8 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .open button.mk { background: var(--moxi-accent-soft); box-shadow: inset 0 0 0 1.5px var(--moxi-accent);
                   --mark-bg: var(--moxi-accent-soft); }
 .mk svg { position: absolute; left: 9px; top: 6px; width: 16px; height: 16px; overflow: visible; }
-.word { position: absolute; top: 21px; left: 50%; transform: translateX(-50%); font-size: 11px; line-height: 11px;
+.word { position: absolute; top: calc(100% + 2px); left: 50%; transform: translateX(-50%);
+        font-size: 11px; line-height: 11px;
         color: var(--moxi-text-dim); white-space: nowrap; pointer-events: none; }
 .s-done .word { color: var(--moxi-rail-done); }
 .s-failed .word { color: var(--moxi-rail-failed); }
@@ -105,7 +107,7 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .p-stalled { fill: none; stroke: var(--moxi-rail-stalled); stroke-width: 1.4; stroke-dasharray: 2.4 1.6; }
 .p-pause-bg { fill: var(--mark-bg); }
 .p-pause { fill: var(--moxi-rail-stalled); }
-/* The ring passes under the word and the count, which keep the marker's background. */
+/* The word and the count use the marker's background while it moves or stalls. */
 .moving .word, .stalled .word, .moving .count, .stalled .count { padding: 0 1px; border-radius: 2px;
                                                                  background: var(--mark-bg); }
 .moving .count, .stalled .count { margin-left: -1px; }

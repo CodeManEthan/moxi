@@ -33,10 +33,11 @@ DRAWN_S = 2.0
 READ_S = 5.0 if sys.platform == "win32" else 4.0
 WAIT_MS = 60_000
 
-# Run at each animation frame: notes the time the shown module's pane draws its rows and
-# foot, and the time the list stops reading, and answers both once both are seen.
-MARKS = """module => {
-  const marks = window.__settingsMarks ??= {};
+# Start before the page's scripts so these times come from the browser's first matching
+# frames, even if Playwright is late to ask for the result.
+MARKS = """(() => {
+  if (window !== window.top) return;
+  const marks = {};
   const find = root => {
     const hit = root.querySelector("moxi-ui-settings");
     if (hit) return hit;
@@ -46,27 +47,33 @@ MARKS = """module => {
     }
     return null;
   };
-  const root = find(document)?.shadowRoot;
-  if (!root) return null;
-  if (marks.drawn === undefined
-      && root.querySelector(`[data-part=pane][data-module="${module}"] [data-part=foot]`)) {
-    marks.drawn = performance.now();
-  }
-  const list = root.querySelector("[data-part=list]");
-  if (marks.read === undefined && list && !list.hasAttribute("data-reading")) {
-    marks.read = performance.now();
-    marks.listed = [...list.querySelectorAll("a[data-list]")].map(link => link.dataset.list);
-  }
-  return marks.drawn !== undefined && marks.read !== undefined ? marks : null;
-}"""
+  const sample = () => {
+    const root = find(document)?.shadowRoot;
+    if (root) {
+      if (marks.drawn === undefined
+          && root.querySelector('[data-part=pane][data-module="moxi"] [data-part=foot]')) {
+        marks.drawn = performance.now();
+      }
+      const list = root.querySelector("[data-part=list]");
+      if (marks.read === undefined && list && !list.hasAttribute("data-reading")) {
+        marks.read = performance.now();
+        marks.listed = [...list.querySelectorAll("a[data-list]")].map(link => link.dataset.list);
+      }
+    }
+    if (marks.drawn !== undefined && marks.read !== undefined) window.__settingsMarks = marks;
+    else requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+})()"""
 
 
 @pytest.mark.skipif(not {m.name for m in modules.scan()} >= set(FULL),
                     reason="the full install's time: not every module is installed")
 def test_on_the_full_install_the_shown_module_draws_within_2_s_and_every_section_is_read_within_4_s(ui_page,
                                                                                                      timed_reading):
+    ui_page.add_init_script(MARKS)
     ui_page.goto("/m/ui/settings", wait_until="commit")
-    marks = ui_page.wait_for_function(MARKS, arg="moxi", polling="raf", timeout=WAIT_MS).json_value()
+    marks = ui_page.wait_for_function("() => window.__settingsMarks", timeout=WAIT_MS).json_value()
     drawn_s, read_s = marks["drawn"] / 1000, marks["read"] / 1000
     load = ", ".join(f"{one:.1f}" for one in os.getloadavg()) if hasattr(os, "getloadavg") else "unknown"
     print(f"\nSettings on the full install ({len(marks['listed'])} modules listed): the core drawn at "

@@ -421,6 +421,18 @@ group = "lifecycle"
 sub = "Cache"
 label = "Recycle on cache expiry"
 
+[handoff_before_expiry]
+type = "enum"
+default = "off"
+values = ["off", "on"]
+requires = ["turns", "cache"]
+condition = "cache-timer"
+doc = "Ask an idle session once, shortly before its prompt cache expires, to write its handoff. The turn keeps the cache one more hour; at the next expiry nothing is sent. Only a named Claude session in a terminal or a slot takes it, in a permission mode that writes the handoff without asking."
+fork = "drop"
+group = "lifecycle"
+sub = "Cache"
+label = "Handoff before cache expiry"
+
 [recycle_at_limit]
 type = "enum"
 default = "off"

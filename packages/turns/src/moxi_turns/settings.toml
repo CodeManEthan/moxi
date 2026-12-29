@@ -145,10 +145,11 @@ label = "The most after-tool listeners may take"
 group = "Waits"
 unit = "ms"
 
-# The start list: what adds context when a session starts, resumes, is cleared or is
-# compacted, in this order. An entry is a module name or a file path (one holding a `/`
-# or starting with `~`). A module not installed is skipped; a module not on the list adds
-# no start context. Setting the key replaces the whole list.
+# The start list: the order of what adds context when a session starts, resumes, is
+# cleared or is compacted. An entry is a module name or a file path (one holding a `/`
+# or starting with `~`). A module not installed is skipped; a module not on the list is
+# asked after the list's entries, unless its row is `listed_only`. Setting the key
+# replaces the whole list.
 [start.order]
 type = "list"
 items = "str"
@@ -179,6 +180,18 @@ read = "start"
 label = "Start context limit"
 line = "0, or more than the harness allows, means the harness's own ceiling."
 unit = "characters"
+
+# The names whose start text no session on this computer gets: a package named here is
+# still asked at a start, and its text, its line and its facts are dropped. The names add
+# to the ones a launch leaves out, and a launch can't bring one back.
+[start.left_out]
+type = "list"
+items = "str"
+default = []
+doc = "The names whose start text no session on this computer gets, as start.order writes them; a package named here is still asked at each start."
+read = "use"
+label = "Packages that say nothing at a start"
+line = "Names whose start text no agent on this computer gets, such as machines."
 
 [claude.endpoint]
 type = "path"

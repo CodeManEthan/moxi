@@ -32,7 +32,7 @@ PROGRESS_MARK = "moxi-remote-progress"
 LOW_SPACE = "too little free space:"
 SILENCE_S = 60
 _ARGS = {
-    "prepare": ("work_dir", "job", "from_name", "age_hours", "tar_bytes", "silence_s",
+    "prepare": ("work_dir", "job", "run_name", "from_name", "age_hours", "tar_bytes", "silence_s",
                 "min_free_bytes"),
     "run": ("work_dir", "run_dir", "cwd", "timeout_s", "silence_s", "system_temp", "mode",
             "line", "env_count", "arg_count"),

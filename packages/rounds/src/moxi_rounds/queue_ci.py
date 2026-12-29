@@ -425,6 +425,23 @@ def _log_failed(argv: Sequence[str], log: Said) -> ci.ReadFailed:
     return ci.ReadFailed(argv, f"exited {log.code}{tail}", said=log.said)
 
 
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def red_tests(text: str) -> list[dict]:
+    """The tests one job's log names as failed, in the order first named, each as its
+    `test` and its `error`: what follows the test on a `FAILED` line of it, colour left
+    out, the first such line that says anything; "" where none does."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        plain = _COLOUR.sub("", line)
+        for match in failing.FAILED_LINE.finditer(plain):
+            error = plain[match.end():].strip().removeprefix("-").strip()
+            if not found.get(match.group(1)):
+                found[match.group(1)] = error
+    return [{"test": test, "error": error} for test, error in found.items()]
+
+
 @gh_auth.group()
 def failed_tests(found: ci.Declared, run: str, jobs: Sequence[Mapping], *, cwd,
                  timeout_s: float,
@@ -743,6 +760,47 @@ class QueueCi:
                                  timeout_s=timeout_s or PUSH_TIMEOUT_S)
             found.extend(failing.of_run([str(one.get("name")) for one in failed], tests,
                                         stands_for))
+        return found
+
+    @gh_auth.group()
+    def red_jobs(self, place: Path, commit: str, read: Read, *,
+                 timeout_s: float | None = None) -> list[dict]:
+        """Each failed job of the runs `read` read, as its newest attempt stands now: its
+        name (`job`), its run (`run`), its link (`url`), its `conclusion`, and the
+        `tests` its own log names as failed with their error lines (`red_tests`). The
+        logs are read one after another within `timeout_s` seconds for them all; a job
+        whose log gave nothing says why under `unread` and names no test. Raises
+        `ci.ReadFailed` when a run's jobs can't be read."""
+        names = None
+        if read.workflows and all("jobs" in one for one in read.workflows):
+            names = [str(job.get("name")) for one in read.workflows for job in one["jobs"]]
+        named = gh_repo(self.found)
+        bound_s = timeout_s or PUSH_TIMEOUT_S
+        deadline = time.monotonic() + bound_s
+        found: list[dict] = []
+        for run in read.runs:
+            _argv, jobs = ci.run_jobs(self.found, run, values={"tip": commit}, cwd=place)
+            for job in failing.failed_of(jobs, names):
+                entry = {"job": str(job.get("name")), "run": str(run),
+                         "url": job.get("url"), "conclusion": job.get("conclusion"),
+                         "tests": []}
+                found.append(entry)
+                if job.get("databaseId") is None:
+                    entry["unread"] = "the job has no id to read its log by"
+                    continue
+                argv = [word.replace(ci.JOB, str(job["databaseId"])) for word
+                        in ci.gh_api_argv(ci.PICK_LOG, named[1] if named else None)]
+                left_s = deadline - time.monotonic()
+                log = _said(argv, cwd=place, timeout_s=left_s) if left_s > 0 else None
+                if log is None or log.ran_out:
+                    entry["unread"] = (f"its log gave no answer within the {bound_s:g} "
+                                       "seconds the failed logs may take")
+                elif log.code != 0:
+                    lines = log.said.splitlines()
+                    entry["unread"] = (f"the read of its log exited {log.code}"
+                                       + (f": {lines[-1]}" if lines else ""))
+                else:
+                    entry["tests"] = red_tests(log.said)
         return found
 
     @gh_auth.group()

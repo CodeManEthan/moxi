@@ -2098,6 +2098,11 @@ dependencies = [
     { name = "moxi" },
 ]
 
+[package.optional-dependencies]
+launcher = [
+    { name = "moxi-launcher" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
@@ -2105,7 +2110,11 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
+]
+provides-extras = ["launcher"]
 
 [package.metadata.requires-dev]
 dev = [
