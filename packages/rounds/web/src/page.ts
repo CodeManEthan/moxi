@@ -44,7 +44,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, duration, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
+import { api, duration, installed, kitStyles, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
@@ -78,6 +78,7 @@ import type { BoxHands } from "./boxes.ts";
 import { boardForProject, boxesOf, keepOrder, walkClosedWords, walkItems } from "./boxes-model.ts";
 import { NOW_STYLES, nowView } from "./now.ts";
 import type { NowHands } from "./now.ts";
+import { SUBTITLE, summaryParts } from "./now-model.ts";
 import type { Ask } from "./now-model.ts";
 import { PATH_STYLES, roundPath } from "./path.ts";
 import { roundSteps } from "./path-model.ts";
@@ -142,7 +143,7 @@ function browserStore(): Store | null {
 export class RoundsPage extends LitElement {
   static properties = { route: { type: String } };
 
-  static styles = [NOW_STYLES, BOX_STYLES, PATH_STYLES, TIME_STYLES, css`
+  static styles = [kitStyles, NOW_STYLES, BOX_STYLES, PATH_STYLES, TIME_STYLES, css`
     :host { display: block; font: var(--moxi-font-size, 13px) var(--moxi-font-sans); color: var(--moxi-text);
             --moxi-rail-cell: 56px; position: relative; overflow-anchor: none; }
     button { font: inherit; color: inherit; }
@@ -157,7 +158,6 @@ export class RoundsPage extends LitElement {
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
     .keeps { white-space: pre-line; }
-    .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
     .waiting { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px;
@@ -210,7 +210,8 @@ export class RoundsPage extends LitElement {
     .closed .name { color: var(--moxi-text-dim); }
     .closedfold { margin-top: 18px; }
     .closedfold .foldin { grid-column: 1 / -1; }
-    .emptyhead { font-size: 18px; margin: 24px 0 6px; }
+    .nowsub { margin: var(--moxi-space-1) 0 0; }
+    moxi-ui-notice[data-line="cant-read"] { margin-bottom: 20px; }
 
     .foot { margin-top: 24px; color: var(--moxi-text-dim); display: flex; flex-direction: column; gap: 2px; }
 
@@ -916,25 +917,47 @@ export class RoundsPage extends LitElement {
 
   render(): TemplateResult | typeof nothing {
     const feed = this.#feed;
-    if (!feed || feed.gone) return nothing;
-    const value = feed.value;
-    if (value === null) {
-      if (feed.failure) return html`<p class="lead">${CANT_READ}</p><p class="dim">${feed.failure.why}</p>`;
-      if (feed.reading) return this.#soFar(feed);
-      return this.#slow ? html`<p class="dim">${READING}</p>` : nothing;
+    if (feed?.gone) return nothing;
+    return html`<div class="moxi-page">${this.#state(feed)}</div>`;
+  }
+
+  /** The header, then the page in the state its feed is in. The title stands in every
+   * state; the summary line once a board, or part of one, is read. */
+  #state(feed: Feed<Board> | null): TemplateResult {
+    const value = feed?.value ?? null;
+    if (!feed || value === null) {
+      if (feed?.failure) return html`${this.#header(null)}${this.#cantRead(feed.failure.why)}`;
+      if (feed?.reading) {
+        const soFar = parseBoard(feed.soFar);
+        return html`${this.#header(soFar, { reading: true })}${this.#soFar(feed, soFar)}`;
+      }
+      return html`${this.#header(null)}${this.#slow ? html`<p class="dim" data-line="reading">${READING}</p>` : nothing}`;
     }
-    if (value.state === "error") {
-      return html`<p class="lead">${CANT_READ}</p><p class="dim">${value.detail ?? ""}</p>${this.#foot(value)}`;
-    }
-    return this.#phone ? this.#phoneView(value) : this.#desk(value);
+    if (value.state === "error") return html`${this.#header(null)}${this.#cantRead(value.detail ?? "")}${this.#foot(value)}`;
+    return html`${this.#header(value)}${this.#phone ? this.#phoneView(value) : this.#desk(value)}`;
+  }
+
+  /** The title, the summary line of the picked project's counts and the sentence on what a
+   * round is. */
+  #header(value: Board | null, { reading = false } = {}): TemplateResult {
+    const parts = value === null ? [] : summaryParts(boardForProject(value, this.#project), reading);
+    return html`<header class="moxi-header"><div><h1 class="moxi-title">Rounds</h1>
+      ${parts.length ? html`<p class="moxi-summary" data-line="summary">${parts.map((one, at) =>
+        html`${at > 0 ? " · " : ""}<b>${one.n}</b> ${one.words}`)}</p>` : nothing}
+      <p class="dim nowsub">${SUBTITLE}</p></div></header>`;
+  }
+
+  /** The failure notice of a board that can't be read: today's words, its cause under them. */
+  #cantRead(why: string): TemplateResult {
+    return html`<moxi-ui-notice kind="failure" data-line="cant-read" summary=${CANT_READ}
+      cause=${why || nothing}></moxi-ui-notice>`;
   }
 
   /** The reading line while the server reads its first board, and on the desk under it
    * what it has read so far: what waits on the operator, the queue notices and the rows
    * made so far. What is pressed there opens once the board is whole. */
-  #soFar(feed: Feed<Board>): TemplateResult {
+  #soFar(feed: Feed<Board>, soFar: Board | null): TemplateResult {
     const line = html`<p class="dim" data-line="reading">${readingWords(feed.reading!)}</p>`;
-    const soFar = parseBoard(feed.soFar);
     if (soFar === null) return line;
     if (this.#phone) return html`${line}<div class="phone" data-so-far>${this.#now(soFar, { reading: true })}</div>`;
     return html`${line}
@@ -1115,9 +1138,10 @@ export class RoundsPage extends LitElement {
     else this.#open(address, { anchor: { kind: "strip", card } });
   }
 
+  /** No round open: the kit's empty state with the round icon, then the closed rounds. */
   #empty(value: Board): TemplateResult {
-    return html`<p class="emptyhead">${EMPTY_HEAD}</p>
-      <p class="dim">${EMPTY_TEXT}</p>${this.#closedFold(value)}`;
+    return html`<moxi-ui-empty data-part="empty" icon="round" line=${EMPTY_HEAD} detail=${EMPTY_TEXT}></moxi-ui-empty>
+      ${this.#closedFold(value)}`;
   }
 
   /** Drops a round that has left the board. A project picker does not: the set is by name. */
