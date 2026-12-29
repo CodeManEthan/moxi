@@ -135,15 +135,23 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
         return _grok_file_reasons(kind, name, config, fields_by_file, root=root)
     if kind != "skill":
         return []
-    rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
+    # A project row asks the user's locations too: the harness reads them in every project.
+    bases = (None,) if root is None else (root, None)
     home = paths.home()
     reasons = []
-    for rule in rules:
-        file = (root or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
-        fields = _frontmatter(file, fields_by_file)
-        if (fields.get("description") and fields.get("name", name) == name
-                and _skill_enabled(harness, config, name, file, root=root)):
-            when = " in a trusted project" if root is not None and harness == "pi" else ""
+    files = set()
+    for base in bases:
+        for rule in _sources(harness, kind, project=base is not None, env=os.environ,
+                             config=config):
+            file = (base or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
+            if file in files:
+                continue
+            files.add(file)
+            fields = _frontmatter(file, fields_by_file)
+            if not (fields.get("description") and fields.get("name", name) == name
+                    and _skill_enabled(harness, config, name, file, root=root)):
+                continue
+            when = " in a trusted project" if base is not None and harness == "pi" else ""
             hint = switch(rule)
             reason = f"{harness} still reads a copy at {file}{when}."
             if hint:
