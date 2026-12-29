@@ -242,8 +242,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # nothing under a folder of untouched is opened or stated
     turns.START_TEXT_OFF_ENV  # the variable a launcher stamps with the start-list entries
                               # whose text the session goes without, a JSON list
-    turns.start_text_off(env)    # those names as a frozenset; empty with no stamp or an
-                              # unreadable one
+    turns.start_text_off(env)    # the names whose start text the session goes without,
+                              # as a frozenset: the stamp's (none with no stamp or an
+                              # unreadable one) and those of turns' setting
+                              # start.left_out, together
     turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
                               # the session's main agent once its process holds old code
 

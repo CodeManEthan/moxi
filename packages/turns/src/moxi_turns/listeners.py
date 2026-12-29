@@ -136,10 +136,11 @@ same texts. At the end of each start that asks the list, turns records each answ
 entry's sizes, never its text, on a thread of its own (`start_sizes`); the count reads
 them for an entry with no preview.
 
-An entry whose text the session's launch switched off (`START_TEXT_OFF_ENV`, read at each
-start by `start_text_off`) is asked, run and waited for like the others, so what it does
+An entry whose text is off is asked, run and waited for like the others, so what it does
 at a start still happens. Its answer, kept text included, is dropped before the total is
-shared.
+shared. `start_text_off` reads the names at each start: the ones the session's launch
+stamped (`START_TEXT_OFF_ENV`) and the ones turns' setting `start.left_out` names for
+every session on the computer, together.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -604,14 +605,25 @@ RUN = "run:"
 START_TEXT_OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
 #: Why a start plan skips an entry its caller names as off (`start_plan`'s `off`).
 OFF_FOR_LAUNCH = "off for this launch"
+#: turns' setting with the names whose start text no session on this computer gets.
+LEFT_OUT_KEY = "start.left_out"
 #: The stamps already logged as unreadable, so each is logged once per process.
 _unreadable_stamps: set[str] = set()
+#: The config faults already logged by `_left_out`, so each is logged once per process.
+_unreadable_configs: set[str] = set()
 
 
 def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
-    """The names whose start text the session of `env` goes without, as its launch stamped
-    them (`START_TEXT_OFF_ENV`). Empty with no stamp, and with one that is not a JSON list
-    of strings, which is logged once: such a session gets every text."""
+    """The names whose start text the session of `env` goes without: the ones its launch
+    stamped (`START_TEXT_OFF_ENV`) and the ones turns' setting `start.left_out` names for
+    every session on the computer, together. The stamp adds nothing when it is absent or
+    is not a JSON list of strings, which is logged once; the setting adds nothing when
+    turns' config does not read, logged once."""
+    return _stamped_off(env) | _left_out(env)
+
+
+def _stamped_off(env: Mapping[str, str]) -> frozenset[str]:
+    """The names the launch of `env`'s session stamped (`START_TEXT_OFF_ENV`)."""
     stamp = (env.get(START_TEXT_OFF_ENV) or "").strip()
     if not stamp:
         return frozenset()
@@ -626,6 +638,23 @@ def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
         log.warning("%s is not a JSON list of names, so every start text stays",
                     START_TEXT_OFF_ENV)
     return frozenset()
+
+
+def _left_out(env: Mapping[str, str]) -> frozenset[str]:
+    """The names turns' setting `start.left_out` holds in the config `env` places."""
+    from moxi.config import ConfigError
+
+    from . import config
+
+    try:
+        return frozenset(config.load(env)[LEFT_OUT_KEY])
+    except ConfigError as exc:
+        said = str(exc)
+        if said not in _unreadable_configs:
+            _unreadable_configs.add(said)
+            log.warning("turns' config does not read (%s), so %s names nothing", exc,
+                        LEFT_OUT_KEY)
+        return frozenset()
 
 
 def is_run_entry(entry: str) -> bool:
