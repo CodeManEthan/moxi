@@ -1,0 +1,30 @@
+{
+  "tip": "0b1b1005cf64267bc2051b0252e41909efa300b0",
+  "base": "838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "command": "uv run --locked moxi-dev check --base 838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "fleet": "passed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[claude-terminal-interactive]",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[pi-terminal-interactive]",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[opencode-terminal-host]",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[copilot-acp-acp]"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "fleet": 2
+  },
+  "duration_s": 1038,
+  "notes": "Check exit 1: launcher reader suite failed 4 tests (fleet LISTENERS now has more than one entry; test_lead_fleet.py:91 unpacks exactly one); all 4 failed again on rerun alone. git 2.43.0 (PPA blocked); browser tests ran.",
+  "failure_text": {
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[claude-terminal-interactive]": "        [listener_entry] = modules.extensions(\"moxi.turns.listeners\", module=\"fleet\")\n>       [((event_name,), target)] = listener_entry.load().LISTENERS\n         ^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: too many values to unpack (expected 2)\n\ntests/test_lead_fleet.py:91: ValueError",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[pi-terminal-interactive]": "        [listener_entry] = modules.extensions(\"moxi.turns.listeners\", module=\"fleet\")\n>       [((event_name,), target)] = listener_entry.load().LISTENERS\n         ^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: too many values to unpack (expected 2)\n\ntests/test_lead_fleet.py:91: ValueError",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[opencode-terminal-host]": "        [listener_entry] = modules.extensions(\"moxi.turns.listeners\", module=\"fleet\")\n>       [((event_name,), target)] = listener_entry.load().LISTENERS\n         ^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: too many values to unpack (expected 2)\n\ntests/test_lead_fleet.py:91: ValueError",
+    "packages/launcher/tests/test_lead_fleet.py::test_the_whole_lead_text_goes_between_identity_and_own_instructions[copilot-acp-acp]": "        [listener_entry] = modules.extensions(\"moxi.turns.listeners\", module=\"fleet\")\n>       [((event_name,), target)] = listener_entry.load().LISTENERS\n         ^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: too many values to unpack (expected 2)\n\ntests/test_lead_fleet.py:91: ValueError"
+  }
+}
