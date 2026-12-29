@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An open round on the Rounds page shows how long it has taken as one bar under its
+  path, with the longest single thing marked and named. `Show each build's time` opens
+  a bar for the design and each started build, each with its longest stretch named.
+  `How long does a build usually take?` opens a box above the rows with the usual time
+  of a build and of each of its five parts, for the projects the picker shows. The
+  addresses `usual`, `usual/<project>` and `times/<project>/<slug>` open them.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - Open a round to see its builds in dependency columns, connected to the builds
