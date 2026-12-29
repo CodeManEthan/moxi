@@ -196,4 +196,8 @@ def test_the_doctor_checks_funnel_and_shields_for_the_old_funnel(half, tailscale
     got = {r.name: r for r in doctor.rows(connect_wait=0.05)}
     assert got["Funnel allowed"].state == "ok"
     assert got["shields up"].state == "fail"
+    assert got["shields up"].problem == ("Tailscale's shields are up, so Funnel can't take "
+                                         "connections")
     assert got[KEY].state == "fail" and got[KEY].fix == "moxi tunnel repair"
+    assert (got[KEY].problem, got[KEY].fix_words, got[KEY].fix_command) == (
+        "A change to this address stopped part way", None, None)
