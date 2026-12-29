@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the door a supervisor-held port under systemd and launchd. Cap the number
+  of open connections and check for an HTTP answer in `moxi doctor tracker`.
 - Add the door, a listener behind `door.enabled` that takes in reports sent with a key,
   and `moxi tracker key` to add, list and remove keys. Each key gives its own facts.
   Tunnel can give the door an address with `tracker/door` or `tracker/door-public`.

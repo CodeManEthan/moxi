@@ -2,9 +2,11 @@
 
 CLI = "moxi_tracker.cli:main"
 CONFIG_FENCE = "moxi_tracker.settings:person_only"
-#: The door, behind its switch: it runs only while `door.enabled` is on.
+#: The door runs behind its switch. Its socket unit holds the port during restarts.
 DAEMONS = {"door": {"command": "moxi-tracker-door",
                     "doc": "the door that takes in reports from your phone",
+                    "socket": {"addresses": ["127.0.0.1"],
+                               "setting": "door.port", "start": "login"},
                     "switch": "door.enabled"}}
 DOCTOR = "moxi_tracker.doctor:rows"
 INTERNAL_ENV = {

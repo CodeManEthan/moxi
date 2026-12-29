@@ -72,7 +72,9 @@ was stolen, remove it and then run
 `moxi tracker report remove --sender NAME --since TIME`.
 
 With `door.enabled` on, Moxi runs the door as a service that listens on the
-loopback port `door.port`. The computer must be on to hear a report. The door
+loopback port `door.port`. Systemd and launchd hold that port while the service
+restarts. On Windows or in a manual run, the door binds it when it starts.
+The computer must be on to hear a report. The door
 takes a POST to `/` of one report, or a list of up to 500, in the JSON form
 `moxi tracker add` reads, and answers `200` with `[]`. It also takes the
 OwnTracks app's `location` and `transition` messages, and accepts and drops
@@ -82,9 +84,11 @@ add reports and read nothing.
 Each key is admitted for 120 calls a minute. Calls without a valid key share
 one budget of 30 a minute and get `401`. Past a budget the answer is `429`
 with `Retry-After`. A body over 256 KiB is refused. No caller is shut out by
-address or for a time, and calls without a key never use up a key's budget.
-`moxi tracker status` counts the refused calls for each key and for calls
-with no valid key. The door notices a key you add or remove within a second.
+address, and calls without a key never use up a key's budget. When all 32
+connection slots are busy, the door sends an empty `429` with `Retry-After: 1`
+and closes the connection before reading the key. `moxi tracker status` counts
+refusals after a key check, by key and for calls with no valid key. The door
+notices a key you add or remove within a second.
 
 The door is reachable on this computer only until you give it an address.
 With Tunnel installed, `moxi tunnel add tracker/door` gives it an address on

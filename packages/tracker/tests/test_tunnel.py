@@ -11,6 +11,9 @@ def test_the_door_is_a_daemon_behind_its_switch():
     found = modules.load("tracker")
     assert found.ok
     assert found.daemons["door"]["command"] == "moxi-tracker-door"
+    assert found.daemons["door"]["socket"] == {
+        "addresses": ("127.0.0.1",), "setting": "door.port", "start": "login",
+    }
     assert found.daemons["door"]["switch"] == "door.enabled"
     assert settings.current()["door.enabled"] is False
 

@@ -10,10 +10,11 @@ sign-in. What the door answers, each with an empty body except the first:
     404, 405   a valid key on another path, or with another method
     411, 413   a valid key with no body length, or a body over `BODY_MAX_BYTES`
     429        past a budget, with `Retry-After`; a call without a valid key is not read
+    429        all connection slots are full, before the door reads a key
     500        the store could not take the reports
 
-Each key has a budget of its own, and calls without a valid key share one, so nothing
-they do keeps a valid key out. Nothing goes by a caller's address: behind a tunnel every
+Each key has a budget of its own, and the shared keyless budget cannot keep a valid key
+out. Nothing goes by a caller's address: behind a tunnel every
 call comes from the loopback address. The door reads the keys from the store again at
 most once every `KEYS_FRESH_S`, so a key added or removed counts within that time, and a
 removed key stores nothing from the moment it is removed. Refusals are counted by key
@@ -29,6 +30,7 @@ import binascii
 import json
 import math
 import signal
+import socket
 import sqlite3
 import sys
 import threading
@@ -40,11 +42,15 @@ from moxi import exit as codes
 from moxi.config import ConfigError
 from moxi.store import StoreError
 
-from . import keys, reports, settings, store
+from . import keys, listen, reports, settings, store
 
-ADDRESS = "127.0.0.1"
 BODY_MAX_BYTES = 256 * 1024
+CONNECTIONS_MAX = 32
 REPORTS_MAX = 500
+SERVER_NAME = "moxi-tracker"
+#: The accept loop can send this without waiting for a free connection slot.
+_BUSY_RESPONSE = (f"HTTP/1.1 429 Too Many Requests\r\nServer: {SERVER_NAME}\r\n"
+                  "Retry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").encode("ascii")
 #: Calls a minute one key is admitted for, and calls a minute answered 401.
 KEY_CALLS_MAX = 120
 NO_KEY_CALLS_MAX = 30
@@ -79,8 +85,10 @@ class Door(ThreadingHTTPServer):
     # A second door on the port is refused on every system.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, port: int, *, keys_fresh_s: float = KEYS_FRESH_S, clock=time.monotonic):
+    def __init__(self, port: int, *, listener: socket.socket | None = None,
+                 keys_fresh_s: float = KEYS_FRESH_S, clock=time.monotonic):
         self.clock = clock
+        self._connections = threading.BoundedSemaphore(CONNECTIONS_MAX)
         self._lock = threading.Lock()
         self._keys_fresh_s = keys_fresh_s
         self._hashes: dict[str, str] = {}
@@ -88,7 +96,39 @@ class Door(ThreadingHTTPServer):
         self._budgets: dict[str, Budget] = {}
         self._no_key = Budget(NO_KEY_CALLS_MAX)
         self._refused: Counter[str] = Counter()
-        super().__init__((ADDRESS, port), _Handler)
+        super().__init__((listen.ADDRESS, port), _Handler, bind_and_activate=listener is None)
+        if listener is not None:
+            self.socket.close()
+            self.socket = listener
+            self.server_address = listener.getsockname()
+            self.server_name, self.server_port = self.server_address
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def process_request(self, request, client_address):
+        if not self._connections.acquire(blocking=False):
+            try:
+                request.settimeout(0)
+                request.sendall(_BUSY_RESPONSE)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connections.release()
 
     def handle_error(self, request, client_address):
         # A caller that hangs up or goes silent is no fault of the door's.
@@ -165,7 +205,7 @@ def _sent_key(header: str | None) -> str | None:
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "moxi-tracker"
+    server_version = SERVER_NAME
     sys_version = ""
     timeout = IDLE_S
     server: Door
@@ -256,7 +296,7 @@ def main() -> int:
             print(f"{prog}: the door is off. Turn it on with "
                   "moxi config set tracker door.enabled true", file=sys.stderr)
             return codes.REFUSED
-        door = Door(config["door.port"])
+        door = Door(config["door.port"], listener=listen.inherited())
     except (ConfigError, OSError) as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return codes.ERROR

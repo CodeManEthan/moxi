@@ -3,7 +3,12 @@
 import base64
 import http.client
 import json
+import os
+import socket
+import sys
 import threading
+from contextlib import ExitStack
+from queue import Queue
 
 import pytest
 
@@ -146,6 +151,43 @@ def test_calls_without_a_valid_key_share_one_budget_and_keep_no_key_out(listener
     assert [item.report.at for item in stored_reports()] == [5]
 
 
+def test_idle_connections_fill_and_release_the_door_cap(monkeypatch):
+    started = Queue()
+    finished = Queue()
+    run = door.Door.process_request_thread
+
+    def watch(server, request, client_address):
+        started.put(client_address)
+        try:
+            run(server, request, client_address)
+        finally:
+            finished.put(client_address)
+
+    monkeypatch.setattr(door.Door, "process_request_thread", watch)
+    server = door.Door(0)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        key = add_key("phone")
+        with ExitStack() as clients:
+            for _ in range(32):
+                clients.enter_context(socket.create_connection(("127.0.0.1", server.port), 3))
+                started.get(timeout=3)
+            with socket.create_connection(("127.0.0.1", server.port), 3) as extra:
+                with http.client.HTTPResponse(extra) as answer:
+                    answer.begin()
+                    assert (answer.status, answer.read(), answer.getheader("Retry-After")) == (
+                        429, b"", "1")
+            assert started.empty()
+        for _ in range(32):
+            finished.get(timeout=3)
+        assert call(server, {"at": 1}, key=key)[:2] == (200, b"[]")
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 def test_each_key_has_a_budget_of_its_own(listener):
     busy = add_key("busy", "asleep")
     quiet = add_key("quiet", "place")
@@ -242,6 +284,51 @@ def test_the_daemon_refuses_to_run_while_the_door_is_off(capsys):
     assert "door.enabled" in line
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Task Scheduler passes no socket")
+@pytest.mark.parametrize("supervisor", ["systemd", "launchd"])
+def test_the_daemon_serves_on_the_supervisors_socket(supervisor, monkeypatch):
+    from moxi_tracker import listen
+
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        passed = held.dup()
+        if supervisor == "systemd":
+            monkeypatch.setenv("LISTEN_PID", str(os.getpid()))
+            monkeypatch.setenv("LISTEN_FDS", "1")
+            monkeypatch.setenv("LISTEN_FDNAMES", "tracker-door")
+            monkeypatch.setattr(listen, "_FIRST_FD", passed.detach())
+        else:
+            monkeypatch.delenv("LISTEN_PID", raising=False)
+            monkeypatch.delenv("LISTEN_FDS", raising=False)
+            monkeypatch.setattr(listen, "_launchd_fd", passed.detach)
+            monkeypatch.setattr(listen, "_USES_LAUNCHD", True)
+        monkeypatch.setattr(settings, "current", lambda: {
+            "door.enabled": True, "door.port": port, "keep_days": 0})
+        monkeypatch.setattr(door.signal, "signal", lambda *_: None)
+        key = add_key("phone")
+
+        def serve(server, stop):
+            assert server.port == port
+            assert not server.socket.get_inheritable()
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            thread.start()
+            try:
+                assert call(server, {"at": 1, "asleep": True}, key=key)[:2] == (200, b"[]")
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+        monkeypatch.setattr(door, "serve", serve)
+        assert door.main() == 0
+        assert held.getsockname() == ("127.0.0.1", port)
+        if supervisor == "systemd":
+            assert not ({"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} & os.environ.keys())
+    assert [item.report.at for item in stored_reports()] == [1]
+
+
 def test_the_doctor_shows_the_door_and_each_keys_last_report(listener, monkeypatch):
     key = add_key("phone")
     add_key("tablet", "asleep", "--take")
@@ -254,6 +341,9 @@ def test_the_doctor_shows_the_door_and_each_keys_last_report(listener, monkeypat
     assert rows["door"].state == "ok" and str(listener.port) in rows["door"].detail
     assert rows["door key phone"].detail.startswith("last report ")
     assert rows["door key tablet"].detail == "no report yet"
+    listener.write_refusals()
+    with store.reading() as conn:
+        assert keys.read_refusals(conn) == {}
 
     free = door.Door(0)
     port = free.port
@@ -261,3 +351,12 @@ def test_the_doctor_shows_the_door_and_each_keys_last_report(listener, monkeypat
     monkeypatch.setattr(settings, "current", lambda: {
         **values, "door.enabled": True, "door.port": port})
     assert {row.name: row.state for row in doctor.rows()}["door"] == "fail"
+
+
+def test_the_doctor_requires_an_answer_from_the_door(monkeypatch):
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        monkeypatch.setattr(settings, "current", lambda: {
+            "door.enabled": True, "door.port": held.getsockname()[1]})
+        assert {row.name: row.state for row in doctor.rows()}["door"] == "fail"
