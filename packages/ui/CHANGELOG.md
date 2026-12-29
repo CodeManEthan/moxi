@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Scale the full install's Settings timing limits by the machine's measured start of the
+  core's CLI, at most to where a section that waits out its read's limit still fails.
 - Drop the README's and the panels doc's word that no shipped module announces a pin
   kind: launcher and rounds announce theirs, and their pages place the control.
 - Record the take count in the screenshot index when a shot needs more than two.
