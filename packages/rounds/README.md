@@ -3423,6 +3423,15 @@ workflows = [
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed local check is started again at once, beside the pass; green then lands.
+Before that rerun is asked, the lander writes what the red attempt showed into a file of
+the batch, `first-red/<batch>.json` in the repo's queue folder: the batch, its candidate,
+the runs, and each failed job with its name, its run, its link (`url`), its conclusion
+and the tests its log names as failed, each with its error line (what follows the test on
+its `FAILED` line). The batch's `rerun` record names the file as `first_red`. So a batch
+that reads green after its rerun still says which test failed first and how, and the
+files can be counted by test. A job whose log gave nothing is kept with the reason
+(`unread`) and no test; when the jobs themselves can't be read, the lander says so and
+asks for the rerun all the same. The file is not removed by the lander.
 While its check is owed, a red batch asks for its rerun and waits: the reruns of
 cancelled jobs, its failures, retest and ranking follow once the check has ended, since
 they judge both together. A job that ended cancelled has given no verdict, so while no
