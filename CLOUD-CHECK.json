@@ -1,0 +1,22 @@
+{
+  "tip": "b4ff3660f7da57facd32e811c017a2cef8d2b26d",
+  "base": "32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "command": "uv run --locked moxi-dev check --base 32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2211,
+  "failure_text": {
+    "tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches": "        for harness in (\"claude\", \"codex\", \"grok\"):\n            box = _box(page, harness)\n            running = int(box.locator(\"[data-line='sub']\").inner_text().split()[0])\n            expect(_lines(page, harness)).to_have_count(running)\n        expect(page.get_by_role(\"region\", name=\"Claude Code\")).to_be_visible()\n        expect(page.get_by_role(\"region\", name=\"Sessions\")).to_be_visible()\n        # Claude Code's meters, their labels cut short; Grok Build's count is no meter.\n>       expect(_box(page, \"claude\").locator(\".meter\")).to_have_count(2)\nE       AssertionError: Locator expected to have count '2'\nE       Actual value: 0 \nE       Call log:\nE         - Expect \"to_have_count\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\".meter\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\".meter\")\nE           43 \u00d7 locator resolved to 0 elements\nE              - unexpected value \"0\""
+  },
+  "notes": "launcher: 1 failed, 15395 passed, 10 skipped; the one failure (browser tools meter count) passed when rerun alone, so it is flaky. Check exited 1 for that failure only. git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248."
+}
