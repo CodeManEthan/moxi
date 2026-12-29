@@ -2989,7 +2989,10 @@ def resolve(request, *, presets: Presets | None = None,
     relaunch itself is refused, or left out when it came from `[defaults]` (a queue run
     or a child session says nothing about that), unless it is a queued run's own stop
     (the request's `queue_stop`). Once the mode is known,
-    `_settle_cache_rows`: a `keep_warm` or `recycle_on_expiry` from `[defaults]` that the
+    `_settle_handoff_prompt`: a `handoff_before_expiry` the launch can't use is left
+    out, with a line or, from `[defaults]` on a queue run or a child session, with
+    nothing said; then
+    `_settle_cache_rows`: a cache-timer row from `[defaults]` that the
     composer would refuse here is left out with a warning. Over ACP, a saved
     `[defaults]` mode where nothing asks, for a harness whose mode row takes fewer values
     there (`compose.acp.ACP_MODE_VALUES`), is the launch's mode and effective default
@@ -3078,6 +3081,10 @@ def resolve(request, *, presets: Presets | None = None,
                                 "comms' wrapper takes it")
 
     _headless_rows(harness, target, named, values, chosen, warnings)
+    warnings += _settle_handoff_prompt(
+        harness, target, values, sources, cwd=cwd, quiet=quiet,
+        own_name=named or (preset.name if preset is not None and preset.kind == "seat"
+                           else None))
     warnings += _settle_cache_rows(harness, mode, target, values, sources)
     catalog.refuse_wrapper_flags(harness, named, values.get(catalog.EXTRA) or ())
 
@@ -3413,6 +3420,111 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
                        "or 2h") from None
     if getattr(parsed, "cold_gap", False):
         warnings.append(COLD_GAP)
+
+
+#: The row that asks an idle session for its handoff before its cache expires.
+HANDOFF_BEFORE_EXPIRY = "handoff_before_expiry"
+#: The line of a `handoff_before_expiry` left out of a launch that can't use it:
+#: `{why}` is one of the `HANDOFF_PROMPT_NO_*` reasons.
+HANDOFF_PROMPT_LEFT_OUT = "handoff_before_expiry on is left out: {why}"
+HANDOFF_PROMPT_NO_DIR = "this launch has no handoff folder"
+HANDOFF_PROMPT_NO_NAME = "this launch has no name of its own"
+HANDOFF_PROMPT_ASKS = "this launch asks before it writes a file"
+HANDOFF_PROMPT_REFUSES = "this launch refuses a file write no rule allows"
+HANDOFF_PROMPT_HEADLESS = ("a headless session ends by its own exit rule, and a headless "
+                           "start shows no handoff")
+#: The permission modes in which a Claude session writes any file with nobody there, and
+#: the one that writes unasked only inside its working folder and the added ones.
+_WRITES_UNASKED = ("auto", "bypassPermissions")
+_WRITES_IN_REACH = "acceptEdits"
+#: The permission mode that refuses what no rule allows, which a tool limit runs in.
+_REFUSES_UNALLOWED = "dontAsk"
+
+
+def _settle_handoff_prompt(harness: str, target: str, values: dict, sources: dict, *,
+                           cwd: str | None, own_name: str | None,
+                           quiet: bool = False) -> list[str]:
+    """Settle `handoff_before_expiry = on` once the launch's target and name are known,
+    and return the warnings. The row ships `off`. One from `[defaults]` on a queue run
+    or a child session (`quiet`) is left out with nothing said. On any other launch that
+    can't use it, the row is left out whoever set it (`off`, source `left-out`), with one
+    line (`HANDOFF_PROMPT_LEFT_OUT`) naming the first of these the launch fails
+    (`handoff_prompt_problem`): a headless launch of any harness; then, for Claude in a
+    terminal or a slot, no handoff folder, no name of its own, and a permission mode
+    that can't write the handoff with nobody there. A launch of another harness in a
+    window, and an ACP launch, is left for `_settle_cache_rows` and its composer, which
+    leave the row out of `[defaults]` and refuse it chosen, as they do `keep_warm`."""
+    if values.get(HANDOFF_BEFORE_EXPIRY) != "on":
+        return []
+    if sources.get(HANDOFF_BEFORE_EXPIRY) == DEFAULTS and quiet:
+        values[HANDOFF_BEFORE_EXPIRY], sources[HANDOFF_BEFORE_EXPIRY] = "off", LEFT_OUT
+        return []
+    why = handoff_prompt_problem(harness, target, values, cwd=cwd, own_name=own_name)
+    if why is None:
+        return []
+    values[HANDOFF_BEFORE_EXPIRY], sources[HANDOFF_BEFORE_EXPIRY] = "off", LEFT_OUT
+    return [HANDOFF_PROMPT_LEFT_OUT.format(why=why)]
+
+
+def handoff_prompt_problem(harness: str, target: str, values: Mapping[str, object], *,
+                           cwd: str | None, own_name: str | None) -> str | None:
+    """Why a launch leaves `handoff_before_expiry` out (one of the `HANDOFF_PROMPT_*`
+    reasons), or None: it takes the row, or its composer decides (another harness in a
+    window, any ACP launch). `own_name` is the launch's comms name or its seat's name,
+    None for a launch with neither. The launch's own `permission_mode` and tool limit
+    alone decide whether it writes unasked: no allow rule, saved rule or later change of
+    mode is read."""
+    from . import handoffs
+    from . import tool_limit
+
+    if target == "headless":
+        return HANDOFF_PROMPT_HEADLESS
+    if harness != "claude" or target not in ("slot", "terminal"):
+        return None
+    handoff_dir = None
+    if not values.get("scratch"):
+        try:
+            handoff_dir = handoffs.handoff_dir(
+                str(cwd or "."), notes_dir=str(values.get("notes_dir") or "") or None,
+                create=False, create_own=False, warn=False)
+        except handoffs.NoNotesDir:
+            pass
+    if handoff_dir is None:
+        return HANDOFF_PROMPT_NO_DIR
+    if own_name is None or (own_name != _STAND_IN and handoffs.check_key(
+            own_name.split("@", 1)[0], warn=False) is None):
+        return HANDOFF_PROMPT_NO_NAME
+    permission_mode = str(values.get("permission_mode") or "default")
+    if tool_limit.is_limited(values) or permission_mode == _REFUSES_UNALLOWED:
+        return HANDOFF_PROMPT_REFUSES
+    if permission_mode in _WRITES_UNASKED:
+        return None
+    if permission_mode == _WRITES_IN_REACH and _in_reach(handoff_dir, cwd, values):
+        return None
+    return HANDOFF_PROMPT_ASKS
+
+
+def _in_reach(handoff_dir: Path, cwd: str | None, values: Mapping[str, object]) -> bool:
+    """Whether `handoff_dir` lies in the launch's working folder `cwd` or in one of its
+    `add_dir` folders, a relative one read from `cwd`."""
+    if cwd is None:
+        return False
+    base = Path(cwd)
+    wanted = _real(handoff_dir)
+    added = values.get("add_dir") or ()
+    for one in (base, *(base / str(entry) for entry in added  # type: ignore[union-attr]
+                        if str(entry))):
+        if wanted.is_relative_to(_real(one)):
+            return True
+    return False
+
+
+def _real(path: Path) -> Path:
+    """`path` with its links followed where it exists, as given where it can't be read."""
+    try:
+        return path.resolve()
+    except OSError:
+        return path
 
 
 #: The warning of a cache-timer row from `[defaults]` that the launch's composer would
