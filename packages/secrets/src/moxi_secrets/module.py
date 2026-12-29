@@ -10,6 +10,7 @@ ANNOUNCES = 1
 INTERFACES = frozenset({1})
 API = "moxi_secrets"
 CLI = None
+SHORT_SUMMARY = "pattern sets that find credentials in text"
 SUMMARY = "Named pattern sets for credentials, catch-alls, private names and personal data, and one way to scan text for them."
 OPTIONAL = {
     "re2": "the fast engine: every pattern on RE2, so no text is held back as unscanned",

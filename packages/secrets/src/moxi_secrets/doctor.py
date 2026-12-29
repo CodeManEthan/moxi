@@ -26,8 +26,11 @@ MODULE = "secrets"
 #: Entries shorter than this, once normalised, get a warning.
 SHORT = 3
 
-_REINSTALL = "reinstall moxi-secrets"
 _ADD_NAME = "moxi config set secrets private_names.words --add NAME"
+#: The words of each rules row that fails: the package's own files are damaged.
+_REINSTALL = "Reinstall the moxi-secrets package so its rule files are whole again"
+#: The command that installs the fast engine.
+_INSTALL_RE2 = ["moxi", "install", "secrets", "--with", "re2"]
 
 
 # -- rules ----------------------------------------------------------------------------------
@@ -53,19 +56,27 @@ def rules_row() -> Row:
         sets = scan.load_sets()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return Row(MODULE, "rules", "fail",
-                   f"sets.json will not load ({type(exc).__name__})", _REINSTALL)
+                   f"sets.json will not load ({type(exc).__name__})",
+                   problem="Secrets' rule sets will not load, so no text can be scanned "
+                           "with them",
+                   fix_words=_REINSTALL)
     try:
         with open(_upstream_path(), "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
     except OSError as exc:
         return Row(MODULE, "rules", "fail",
                    f"the pinned gitleaks rules cannot be read ({type(exc).__name__})",
-                   _REINSTALL)
+                   problem="The pinned copy of the gitleaks rules cannot be read, so the "
+                           "rule sets cannot be checked against it",
+                   fix_words=_REINSTALL)
     pin = sets.upstream
     if digest != pin.get("sha256"):
         return Row(MODULE, "rules", "fail",
                    f"sets.json's pin (gitleaks {pin.get('tag')}) does not match the bytes "
-                   "of the vendored rules/upstream/gitleaks.toml", _REINSTALL)
+                   "of the vendored rules/upstream/gitleaks.toml",
+                   problem="The rule sets do not match the gitleaks rules they were built "
+                           "from",
+                   fix_words=_REINSTALL)
     raw = sets.data["sets"]
     credentials = raw["credentials"]["rules"]
     upstream = sum(1 for r in credentials if r["source"] == "gitleaks")
@@ -77,7 +88,11 @@ def rules_row() -> Row:
     if dropped:
         return Row(MODULE, "rules", "warn",
                    f"{detail}: {', '.join(dropped)} left out of this release's sets, so "
-                   "neither engine runs them")
+                   "neither engine runs them",
+                   problem=("A rule is left out of this release's sets, so no scan runs it"
+                            if len(dropped) == 1 else
+                            "Some rules are left out of this release's sets, so no scan "
+                            "runs them"))
     return Row(MODULE, "rules", "ok", detail)
 
 
@@ -98,6 +113,27 @@ def _worker_failure() -> str | None:
     return fallback.last_failure or "the worker did not scan the text"
 
 
+def _re2_installed() -> bool:
+    """Whether google-re2 is installed, imported or not."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        version("google-re2")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+def _re2_fix(why: str) -> dict:
+    """The fix of an engine row where a google-re2 wheel fits: install it, or, when it is
+    installed and will not import, reinstall it, which installing the extra again
+    doesn't do."""
+    if _re2_installed():
+        return {"fix_words": "Reinstall google-re2, which is installed but will not "
+                             f"import, {why}"}
+    return {"fix_words": f"Install the RE2 engine {why}", "fix_command": _INSTALL_RE2}
+
+
 def engine_row() -> Row:
     """RE2 where google-re2 imports; else the fallback, with its worker checked."""
     from . import engine
@@ -105,14 +141,22 @@ def engine_row() -> Row:
     if engine.re2_module() is not None:
         return Row(MODULE, "engine", "ok", f"RE2 (google-re2 {engine._re2_version()})")
     fits = engine.re2_wheel_fits()
-    install = "moxi install secrets --with re2" if fits else None
     failure = _worker_failure()
     if failure is not None:
+        fix = (_re2_fix("so secrets scans without the worker") if fits else
+               {"fix_words": "Mend what stops the worker, as the detail says, then run the "
+                             "doctor again"})
         return Row(MODULE, "engine", "fail",
-                   f"fallback: its worker failed a short scan: {failure}", install)
+                   f"fallback: its worker failed a short scan: {failure}",
+                   problem="The fallback engine's worker failed a test scan, so texts come "
+                           "back unscanned",
+                   **fix)
     if fits:
         return Row(MODULE, "engine", "warn",
-                   "fallback: large or unusual texts may come back unscanned", install)
+                   "fallback: large or unusual texts may come back unscanned",
+                   problem="Secrets scans with the slower fallback engine, so large or "
+                           "unusual texts may go unscanned",
+                   **_re2_fix("so every text is scanned"))
     return Row(MODULE, "engine", "ok",
                "fallback: Python re with a deadline (no google-re2 wheel for this platform)")
 
@@ -128,25 +172,51 @@ def private_names_row() -> Row:
         listed = names.private_names()
     except SetUnavailable as exc:
         # The message names the key and the item's position, never a value.
-        return Row(MODULE, "private-names", "fail", str(exc), "moxi config secrets check")
+        return Row(MODULE, "private-names", "fail", str(exc),
+                   problem="The private names list cannot be read, so no scan can look for "
+                           "private names",
+                   fix_words="Check the secrets settings to see which entry is wrong, then "
+                             "correct it",
+                   fix_command=["moxi", "config", "secrets", "check"])
     counts = (f"words {len(listed.words)}, anywhere {len(listed.anywhere)}, "
               f"emails {len(listed.emails)}, allowed {len(listed.allowed)}")
     problems = []
+    short = empty = 0
     for key in names.KEYS:
         for i, entry in enumerate(getattr(listed, key.rpartition(".")[2]), 1):
             norm = names.normalise(entry)
             if not norm:
+                empty += 1
                 problems.append(f"{key} entry {i} is empty once separators are trimmed, "
                                 "so it is left out")
             elif len(norm) < SHORT:
+                short += 1
                 problems.append(f"{key} entry {i} is shorter than {SHORT} characters")
     if problems:
         return Row(MODULE, "private-names", "warn", f"{counts}; {'; '.join(problems)}",
-                   "moxi config secrets")
+                   problem=_entries_problem(short, empty),
+                   fix_words="See the secrets settings, then lengthen or remove each entry "
+                             "the detail names by its key and position",
+                   fix_command=["moxi", "config", "secrets"])
     if not (listed.words or listed.anywhere or listed.emails):
         return Row(MODULE, "private-names", "off",
                    "the list is empty, so the private-names set finds nothing", _ADD_NAME)
     return Row(MODULE, "private-names", "ok", counts)
+
+
+def _entries_problem(short: int, empty: int) -> str:
+    """The sentence of the private-names warning, for `short` entries under the length
+    and `empty` ones."""
+    if short and empty:
+        return ("Private names entries under three characters may match more than meant, "
+                "and empty ones find nothing")
+    if short:
+        return ("A private names entry is under three characters, so it may match more "
+                "than meant" if short == 1 else
+                "Some private names entries are under three characters, so they may match "
+                "more than meant")
+    return ("A private names entry is empty once trimmed, so it finds nothing" if empty == 1
+            else "Some private names entries are empty once trimmed, so they find nothing")
 
 
 def _work_tree_above(candidate_dir) -> bool:
@@ -176,9 +246,11 @@ def private_names_location_row() -> Row:
                    "parent directory holds .git, directly or through a link): a repo there, "
                    "such as a dotfiles repo, could publish the private names list in the "
                    "config file and a private allowlist kept beside it",
-                   f"move the config root outside every work tree with "
-                   f"{layout.prefix}CONFIG_HOME or {paths.HOME_ENV}, and move the file "
-                   "`moxi config secrets path` names there")
+                   problem="The secrets settings are inside a git work tree, where a repo "
+                           "could publish your private names",
+                   fix_words=f"Move the config root outside every git work tree with "
+                             f"{layout.prefix}CONFIG_HOME or {paths.HOME_ENV}, then move "
+                             "the file moxi config secrets path names there")
     return Row(MODULE, "private-names-location", "ok",
                "the config file, and a private allowlist kept beside it, are outside every "
                "git work tree")
@@ -212,7 +284,11 @@ def personal_data_row() -> Row:
                        _INSTALL_PERSONAL, needs="secrets[personal-data]")
         return Row(MODULE, "personal-data", "fail",
                    f"python-stdnum {installed} is installed but will not import "
-                   f"({type(exc).__name__})", _INSTALL_PERSONAL)
+                   f"({type(exc).__name__})",
+                   problem="The python-stdnum library is installed but will not load, so "
+                           "the personal-data set cannot run",
+                   fix_words="Reinstall python-stdnum by hand, since installing the "
+                             "personal-data extra again skips a library already installed")
     installed = _stdnum_version()
     return Row(MODULE, "personal-data", "ok",
                f"python-stdnum {installed} imports" if installed else "python-stdnum imports")
