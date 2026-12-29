@@ -8,7 +8,8 @@ from dataclasses import asdict
 from moxi import times
 
 from . import answers
-from .reports import Place, StoredReport, distance_m
+from .keys import Key
+from .reports import FACTS, Place, StoredReport, distance_m
 
 
 def fact_view(name: str, fact: answers.Fact | None, places: dict[str, Place], *,
@@ -64,8 +65,10 @@ def fact_line(name: str, data: dict) -> str:
 def report_view(stored: StoredReport, *, coordinates: bool) -> dict:
     fields = {name: value for name, value in asdict(stored.report).items()
               if value is not None and (coordinates or name not in ("lat", "lon"))}
+    counts = {} if stored.counts is None else {
+        "counts_for": [fact for fact in FACTS if fact in stored.counts]}
     return {"id": stored.report_id, "sender": stored.sender, "arrived": stored.arrived,
-            "too_far_ahead": stored.too_far_ahead, **fields}
+            "too_far_ahead": stored.too_far_ahead, **counts, **fields}
 
 
 def report_line(data: dict) -> str:
@@ -85,6 +88,8 @@ def report_line(data: dict) -> str:
     if data["too_far_ahead"]:
         fields.append("too far ahead on arrival")
     detail = ", ".join(fields) or "no readings"
+    if "counts_for" in data:
+        detail += f"; counts for {', '.join(data['counts_for']) or 'nothing'}"
     return f"{data['id']}  {report_at}  {data['sender']} (received {arrived})  {detail}"
 
 
@@ -101,6 +106,18 @@ def place_line(data: dict) -> str:
         return f"{name} (events only)"
     position = f", {data['lat']:g}, {data['lon']:g}" if "lat" in data else ""
     return f"{name} ({radius_m:g} m radius{position})"
+
+
+def key_view(key: Key) -> dict:
+    return {"name": key.name, "gives": list(key.gives), "made": key.made,
+            "last_report": key.last_report}
+
+
+def key_line(data: dict) -> str:
+    gives = ", ".join(data["gives"]) or "nothing"
+    last = ("no report yet" if data["last_report"] is None
+            else f"last report {times.moment(data['last_report'])}")
+    return f"{data['name']}  gives {gives}  added {times.moment(data['made'])}  {last}"
 
 
 def show(data, lines, *, as_json: bool) -> int:
