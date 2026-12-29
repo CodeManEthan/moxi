@@ -38,9 +38,10 @@ change of session id or one hour also ends it.
 `Session.relaunch_ask(session_id)` reads the standing request's time in epoch seconds,
 or returns `None`. Typing the slash command at the terminal is the supported way to
 make a request. Moxi exposes no command, flag or input file for an agent to create
-one. A program that enters text through an unguarded route, or uses the endpoint's
-socket as the same user, can imitate a terminal request. Doing so can make a restart
-that has its handoff skip the wait for a person at the terminal.
+one. A program can imitate a terminal request by sending keys or text to the
+session's own pane, for example with tmux `send-keys` or WezTerm `send-text`, or by
+using the endpoint's socket as the same user. Doing so can make a restart that has
+its handoff skip the wait for a person at the terminal.
 
 The registered modules' listeners run in the endpoint's own process and read that
 process's environment, their threads and children too. So an endpoint that loads them

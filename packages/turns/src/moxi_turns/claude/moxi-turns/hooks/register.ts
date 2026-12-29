@@ -3155,6 +3155,7 @@ function ownCommand(name: string | undefined): boolean {
 }
 
 const NEW_LAUNCHER = "/relaunch needs a version of Moxi's launcher that supports this command."
+const UNREADABLE_LAUNCHER_ANSWER = "Moxi's launcher returned an unreadable answer."
 const RELAUNCH_HOLDS = 'A draft in the prompt box or a pane in scroll mode holds the restart. Sending a line of your own takes back the request.'
 
 async function askRelaunch($: Dollar, origin: string | undefined, args: string): Promise<string> {
@@ -3165,19 +3166,24 @@ async function askRelaunch($: Dollar, origin: string | undefined, args: string):
   if (moxiCommand === undefined) return NEW_LAUNCHER
   const sessionId = await sessionIdOf($)
   if (!sessionId || ended) return 'The restart was not hurried. Turns could not identify this session.'
-  let probe: Json
+  let result
   try {
-    const result = await $.process.run(
+    result = await $.process.run(
       [moxiCommand, 'launcher', 'relaunch', '--self', '--dry-run', '--json'],
       { timeoutMs: RELAUNCH_PROBE_MS },
     )
-    if (result.exitCode === 2) return NEW_LAUNCHER
-    if (result.exitCode !== 0) return result.stderr.trim() || NEW_LAUNCHER
+  } catch {
+    return "Moxi's launcher did not answer in time."
+  }
+  if (result.exitCode === 2) return NEW_LAUNCHER
+  if (result.exitCode !== 0) return result.stderr.trim() || UNREADABLE_LAUNCHER_ANSWER
+  let probe: Json
+  try {
     probe = JSON.parse(result.stdout)
   } catch {
-    return NEW_LAUNCHER
+    return UNREADABLE_LAUNCHER_ANSWER
   }
-  if (probe?.outcome !== 'dry-run' || typeof probe.run_open !== 'boolean') return NEW_LAUNCHER
+  if (probe?.outcome !== 'dry-run' || typeof probe.run_open !== 'boolean') return UNREADABLE_LAUNCHER_ANSWER
   const expiresAt = (Date.now() + REPORT_WAIT_MS) / 1000
   const answer = await Promise.race([
     report($, 'relaunch.asked', {

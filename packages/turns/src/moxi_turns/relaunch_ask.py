@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -13,10 +14,14 @@ from moxi import files
 log = logging.getLogger("moxi.turns.relaunch_ask")
 
 MAX_AGE_S = 3600
+KEEP_DAYS = 1
 DIR = "relaunch-asks"
 PROMPT = ("The person typed /relaunch. Use the handoff skill to write your handoff and "
           "arm the relaunch as the skill says, as your last act. If you are already "
           "doing that, carry on without writing the handoff twice.")
+
+# Threads in one process queue here before taking the store's cross-process lock.
+_gate = threading.Lock()
 
 
 def _path(state_dir: Path, session_id: str) -> Path:
@@ -27,7 +32,31 @@ def _path(state_dir: Path, session_id: str) -> Path:
 def record(state_dir: Path, session_id: str, *, at: float) -> None:
     """Write the request for this session, replacing any earlier request."""
     path = _path(state_dir, session_id)
-    files.atomic_write(path, json.dumps({"session_id": session_id, "at": at}))
+    with _gate, files.lock(path.parent / ".lock"):
+        files.atomic_write(path, json.dumps({"session_id": session_id, "at": at}))
+
+
+def remove_old(state_dir: Path) -> None:
+    """Remove request files last written more than a day ago when an endpoint opens."""
+    asks_dir = state_dir / DIR
+    cutoff = time.time() - KEEP_DAYS * 86400
+    try:
+        paths = list(asks_dir.glob("*.json"))
+        if not paths:
+            return
+        with _gate, files.lock(asks_dir / ".lock", timeout_s=0):
+            for path in paths:
+                try:
+                    if path.stat().st_mtime < cutoff:
+                        path.unlink(missing_ok=True)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    log.warning("the old relaunch request %s could not be removed: %s", path, exc)
+    except files.LockTimeout:
+        return
+    except OSError as exc:
+        log.warning("old relaunch requests could not be removed: %s", exc)
 
 
 def standing(state_dir: Path, session_id: str) -> float | None:

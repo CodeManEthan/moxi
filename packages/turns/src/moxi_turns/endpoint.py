@@ -679,6 +679,7 @@ class Endpoint:
             turns_held_copy.remove_old(self.env)
         except Exception:  # noqa: BLE001 - a sweep that fails never stops an open
             log.exception("removing old held copies failed")
+        relaunch_ask.remove_old(self.layout.state_dir(self.env))
         log.info("endpoint %s for %s pid %s at %s", self.nonce, self.harness.name,
                  self.harness.pid, self.address)
         return self

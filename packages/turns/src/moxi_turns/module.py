@@ -214,7 +214,7 @@ STORES = {
                      "private": True, "retention": "128M", "rebuildable": False,
                      "lazy": True},
     "relaunch-asks": {"root": "state", "path": "relaunch-asks", "kind": "dir",
-                      "private": True, "retention": "keep", "rebuildable": False,
+                      "private": True, "retention": "1d", "rebuildable": False,
                       "lazy": True},
     "run-limit": {"root": "state", "path": "run-limit", "kind": "dir",
                   "retention": "30d", "rebuildable": False, "lazy": True},

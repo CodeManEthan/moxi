@@ -104,6 +104,29 @@ describe('/relaunch', () => {
     expect(w.kinds()).toEqual(['session'])
   })
 
+  test('a probe timeout or an unreadable answer posts no request', async ($: E, on) => {
+    const w = world(on)
+    let timesOut = true
+    let stdout = 'not JSON'
+    let exitCode = 0
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => {
+      if (timesOut) throw new Error('process.run timed out')
+      return { value: { exitCode, stdout, stderr: '',
+        isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher did not answer in time.")
+    timesOut = false
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    stdout = '{"outcome":"dry-run"}'
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    exitCode = 3
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    expect(w.kinds()).toEqual(['session'])
+  })
+
   test('turns passes its command through both prompt hooks without reporting a submission', async ($: E, on) => {
     const w = world(on)
     on('command.register', ($, e) => ({ value: { command: e.name } }))

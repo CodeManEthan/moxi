@@ -20,7 +20,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol, relaunch_ask
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
@@ -100,6 +100,25 @@ def test_relaunch_ask_survives_reload_and_expires_at_one_hour(claude, monkeypatc
         assert session_obj.relaunch_ask("s-1") == next_at
         now = next_at + 3600
         assert session_obj.relaunch_ask("s-1") is None
+
+
+def test_relaunch_ask_store_removes_old_files_when_an_endpoint_opens(claude):
+    ep, runner = claude()
+    at, answer = ask_relaunch(runner)
+    assert answer["taken"]
+    state_dir = ep.layout.state_dir(ep.env)
+    expired_at = at - 2 * 86400
+    relaunch_ask.record(state_dir, "replaced-session", at=expired_at)
+    old_path = relaunch_ask._path(state_dir, "replaced-session")
+    os.utime(old_path, (expired_at, expired_at))
+    end_endpoint(ep)
+
+    claude()
+
+    assert not old_path.exists()
+    assert module.STORES[relaunch_ask.DIR]["retention"] == f"{relaunch_ask.KEEP_DAYS}d"
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") == at
 
 
 @pytest.mark.parametrize("opens", [True, False])
