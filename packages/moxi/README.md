@@ -704,6 +704,18 @@ registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a termi
 command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
 where each came from. Stored times (files, `--json`, logs) stay in UTC.
 
+`moxi doctor moxi` has a `disk` line: the room left on the disk that holds your home
+folder ("81.0 GiB of 641 GiB free on the disk of your home folder; no limit is set
+(disk.min_free_gib)"). Where Moxi's data, state, cache or config folder is on another
+disk, the line names the one with the least room. It sets no limit until you give one:
+
+    moxi config set moxi disk.min_free_gib 60        # in GiB; 0 sets no limit
+
+From then on the line fails while less than that is free, and says to free some space or
+lower the limit. The figure is what the system reports as free for your files. Some
+filesystems, btrfs among them, keep their file records in an area of their own that can
+fill first, and the line does not see that.
+
 ## Troubleshooting
 
 **`moxi: command not found` after installing a module.** Only the core provides the

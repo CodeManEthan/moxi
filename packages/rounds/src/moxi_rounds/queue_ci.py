@@ -709,12 +709,17 @@ class QueueCi:
     def read(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=True)
 
+    def read_batch(self, place: Path, commit: str, ref: str) -> Read:
+        """Read the runs started by the push to a batch's own branch."""
+        return self._read(place, commit, is_candidate=True, pushed_ref=ref)
+
     def read_full(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=False)
 
-    def _read(self, place: Path, commit: str, *, is_candidate: bool) -> Read:
+    def _read(self, place: Path, commit: str, *, is_candidate: bool,
+              pushed_ref: str | None = None) -> Read:
         reading, runs = ci.read_runs(self.found, values={"tip": commit}, cwd=place,
-                                     is_candidate=is_candidate)
+                                     is_candidate=is_candidate, pushed_ref=pushed_ref)
         # A run with no id is still named, so it still holds the read at pending.
         going = tuple(str(run.get("databaseId", "unknown")) for run in runs
                       if run.get("status") != "completed")

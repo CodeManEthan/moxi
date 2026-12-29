@@ -1142,7 +1142,8 @@ def confirm_of(part):
 
 
 def name_of(shell, ident: str) -> str:
-    return {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]
+    return listed["title"] or listed["name"]
 
 
 def done_after(page, press) -> dict:

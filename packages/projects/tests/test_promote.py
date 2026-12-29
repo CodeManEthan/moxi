@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -151,9 +152,37 @@ def test_a_project_promoted_with_create_mints_its_root_first(git_ok):
     root = Path.home() / "code" / "alpha"
     added = acts.promote("sketch", "alpha", kind="project", root=str(root), create=True)
     assert (root / ".git").is_dir()
-    assert git_ok.read_text().split() == ["init", str(root)]
+    assert git_ok.read_text().splitlines()[0] == f"init {root}"
     assert not source.exists() and untouched(notes() / "code" / "alpha")
     assert added.notes[0].startswith("made ") and "git init" in added.notes[0]
+    assert added.warnings == []
+
+
+@needs_notes
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+@pytest.mark.parametrize("named", [True, False], ids=["a-git-name", "no-git-name"])
+def test_a_root_promote_mints_gets_its_first_commit_as_an_adds_does(tmp_path, monkeypatch,
+                                                                    named):
+    config = tmp_path / "own.gitconfig"
+    config.write_text("[user]\n\tname = Jane Doe\n\temail = jane@example.com\n"
+                      if named else "")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                 "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    one_off()
+    root = Path.home() / "code" / "alpha"
+    added = acts.promote("sketch", "alpha", kind="project", root=str(root), create=True)
+    head = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%s"],
+                          capture_output=True, text=True, check=False, timeout=60)
+    if named:
+        assert added.warnings == [] and head.stdout.strip() == "First commit"
+    else:
+        assert head.returncode != 0
+        assert len(added.warnings) == 1 and added.warnings[0].startswith(
+            f"No first commit was made in {root}, because Git doesn't know your name")
+    assert api.get("alpha").root == str(root)
 
 
 @needs_notes

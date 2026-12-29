@@ -59,9 +59,14 @@
         (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
         each present module's daemon that declares a `slice`, with it, or that this
         system's supervisor ignores it (`moxi.memgate.doctor_rows`);
-    17. each `moxi.doctor` extension entry's rows;
-    18. each module's `DOCTOR` rows;
-    19. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    17. the disk row, on module `moxi`: the room left on the disks that hold the home
+        folder and the core's data, state, cache and config roots, naming the one with
+        the least, failing once that is under `disk.min_free_gib` (0, the default, sets
+        no limit) or on a figure below 0, and warning on a disk it can't read
+        (`disk_row`);
+    18. each `moxi.doctor` extension entry's rows;
+    19. each module's `DOCTOR` rows;
+    20. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -136,7 +141,7 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
               _check_stores, _check_home, _check_strays, _check_dependents, _check_setup,
               _check_source,
               _check_records, _check_refusals, _check_placements, _check_terminal, _check_units_path,
-              _check_time, _check_memory_cap, _check_entries, _check_doctors]
+              _check_time, _check_memory_cap, _check_disk, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -1479,7 +1484,7 @@ def _placement_row(placed, entry: Mapping, found, *, present: bool) -> Row:
                problem=problem, fix_words=words, fix_command=command)
 
 
-# -- 17. moxi.doctor entries, 18. DOCTOR ----------------------------------------------------------
+# -- 18. moxi.doctor entries, 19. DOCTOR ----------------------------------------------------------
 
 def _check_entries(ctx: _Context) -> list[Row]:
     from .. import modules
@@ -1617,7 +1622,7 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
 
 
-# -- 19. costs ---------------------------------------------------------------------------------
+# -- 20. costs ---------------------------------------------------------------------------------
 
 _floor: list[float] = []
 
@@ -1974,6 +1979,98 @@ def _check_memory_cap(ctx: _Context) -> list[Row]:
         return []
     present = [found for found in ctx.scan if ctx.is_present(found.name)]
     return [*_cap.doctor_rows(fix=ctx.fix), *memgate.doctor_rows(present)]
+
+
+# -- 17. the disk ------------------------------------------------------------------------------
+
+#: The setting the disk row reads: the room, in GiB, a disk must keep.
+DISK_KEY = "disk.min_free_gib"
+#: The core's roots the disk row reads after the home folder, in the order it names one
+#: when several are on one disk. The runtime root is left out: it is a small disk in
+#: memory on most systems, and nothing kept is saved there.
+DISK_ROOTS = ("data", "state", "cache", "config")
+_GIB = 1024 ** 3
+
+
+def _check_disk(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    return [disk_row()] if ctx.wanted(names.HARNESS) else []
+
+
+def disk_row(*, env: Mapping[str, str] | None = None,
+             usage: Callable[[str], tuple] | None = None,
+             device: Callable[[str], object] | None = None) -> Row:
+    """The doctor's disk row: the room left on the disk that holds the home folder
+    ("81.0 GiB of 641 GiB free on the disk of your home folder; no limit is set
+    (disk.min_free_gib)"), or on the one with the least room when the core's data, state,
+    cache or config root is on another. It fails once that room is under
+    `disk.min_free_gib`, which is no limit while it is 0, and on a figure below 0; it
+    warns when a disk can't be read and no disk it could read is under the limit.
+
+    A folder that does not exist yet is read at its nearest existing parent. `usage`
+    gives a path's `(total, used, free)` in bytes, as `shutil.disk_usage` does, and
+    `device` what tells its disk from another, as `os.stat`'s `st_dev` does; tests pass
+    their own."""
+    import shutil
+
+    from .. import config, names, paths
+
+    usage = usage or shutil.disk_usage
+    device = device or (lambda path: os.stat(path).st_dev)
+    try:
+        settings = config.load(names.HARNESS, config._core_schema(), env=env)
+        limit = settings[DISK_KEY]
+        if limit < 0:
+            raise config.ConfigError(settings.file, DISK_KEY, f"is {limit:g}, below 0",
+                                     "set it to 0 or more GiB")
+    except config.ConfigError as exc:
+        return Row(names.HARNESS, "disk", "fail", exc.problem if exc.key else str(exc),
+                   exc.fix, problem="Moxi could not use its setting for the room a disk must keep")
+    layout = paths.core()
+    places: list[tuple[str, Callable[[], Path]]] = [
+        ("your home folder", lambda: paths.home(env))]
+    for kind in DISK_ROOTS:
+        places.append((f"Moxi's {kind} folder",
+                       lambda kind=kind: getattr(layout, f"{kind}_root")(env)))
+    disks: dict[object, tuple[int, int, str]] = {}
+    unread = []
+    for label, place in places:
+        try:
+            at = _existing(place())
+            key = device(str(at))
+            if key not in disks:
+                read = usage(str(at))
+                disks[key] = (int(read[2]), int(read[0]), label)
+        except (OSError, LookupError) as exc:
+            unread.append(f"{label} ({_describe(exc)})")
+    problem = "Moxi could not read how much room a disk has, so it can't tell when that disk runs low"
+    if not disks:
+        return Row(names.HARNESS, "disk", "warn",
+                   "can't read the disk of " + "; of ".join(unread), problem=problem)
+    free, total, label = min(disks.values(), key=lambda disk: disk[0])
+    detail = (f"{free / _GIB:.1f} GiB of {total / _GIB:.0f} GiB free on the disk of "
+              f"{label}")
+    if limit > 0 and free < limit * _GIB:
+        return Row(names.HARNESS, "disk", "fail",
+                   f"{detail}, under your limit of {limit:g} GiB",
+                   problem="The disk is running out of room. When it is full, Moxi can't "
+                           "save messages, records or work",
+                   fix_words=f"Free some space on it, or lower {DISK_KEY}")
+    detail += f"; the limit is {limit:g} GiB" if limit > 0 else f"; no limit is set ({DISK_KEY})"
+    if unread:
+        return Row(names.HARNESS, "disk", "warn",
+                   f"{detail}; can't read the disk of " + "; of ".join(unread),
+                   problem=problem)
+    return Row(names.HARNESS, "disk", "ok", detail)
+
+
+def _existing(path: Path) -> Path:
+    """`path`, or its nearest parent that exists."""
+    for one in (path, *path.parents):
+        if one.exists():
+            return one
+    return path
 
 
 def _check_terminal(ctx: _Context) -> list[Row]:

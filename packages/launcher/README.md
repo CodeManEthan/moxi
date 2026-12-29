@@ -5296,6 +5296,18 @@ previewed and handed to a detached job, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
+When you add a project on the page, the box shows it at once: the line moves to the new
+project, a seat or a project preset applied before comes off, and the project's lead fills
+the comms name, with `Clear`, so pressing the button starts the lead. The lead goes before
+the name an earlier project of the same key last launched under, and takes the place of a
+name you typed in Options or one the page's address gave, since that name was for what the
+line held before; a project added with no lead leaves such a name. What you typed in the
+box stays, and so does every other row you set. A lead that has a seat gets its seat, as
+any project on the line does. A box open on a session to resume or on an earlier launch
+stays as it is. The box listens for the event projects' add form sends
+(`moxi-projects-added`) and imports nothing of projects; an event it can't read is passed
+over, and where projects is not installed none arrives.
+
 An address opens the same box on one thing and applies no preset, unless it names a
 seat's comms name, a preset, or a project that fills a seat's comms name, as a project
 picked on the line does. It sends nothing: only a press of the button does.
@@ -5776,7 +5788,9 @@ and refreshes the count at midnight.
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
 anyone started by name. Pinned agents come first, in the order they were pinned; then
 running agents, newest start first, then the rest by their last start, as many as fit the
-row, then `All N agents` and `New agent`. A pin is ui's: of the kind `agent`, its key and
+row, then `All N agents` and `New agent`. `All N agents` always stands, as `All agents`
+with no number while there is no agent to count: before the first answer, with none, and
+when the agents couldn't be read. A pin is ui's: of the kind `agent`, its key and
 label the agent's name, kept with the shell's other pins and heard on the topic `ui.pins`,
 so a pin made in another tab moves the tiles at once with no other request; a pin whose
 agent the read doesn't hold draws nothing and stays. The first tiles wait for the pins at
@@ -5787,11 +5801,39 @@ A tile carries no pin control. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
 `waiting on you`, come first while the agent runs, with ui's amber diamond, and so do the
-words its newest session's fact marks `yours`), with `Open` (its newest launch,
-`#launch-<request id>`), `Start` (Home's box on `/m/ui/box/name/<name>`) or `Edit`.
+words its newest session's fact marks `yours`), with its acts. Each act is a link to an
+address under Home, so it opens in a new tab too and starts nothing by itself: the box
+does, on its press. A running agent has `Open` (its newest launch, `#launch-<request id>`).
+A seat has `Start` (`/m/ui/box/seat/<seat preset>`) and `Edit`, which opens the preset's
+side sheet (`/m/ui/box/edit-seat/<seat preset>`). A name only a project preset starts has
+`Start` through that preset under its own name (`/m/ui/box/preset/<preset>:<name>`), so the
+launch takes that name and not the preset's next free one, and `Edit`
+(`/m/ui/box/edit-preset/<preset>`). A name only the launch log knows has `Run again`
+(`/m/ui/box/again/<request id>`), on the newest of its launches that can run again; with
+none, `Start` opens the box with the name alone (`/m/ui/box/name/<name>`) and says so, as
+it does for an agent project with no preset, where the box takes the project's place too.
+An agent whose folder is gone has `Edit` of its preset and no `Start`; an agent project
+whose folder is gone has no act.
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
-filters All, Running, Own folder and In a project, a row per agent with where its settings
-come from when two sources hold its name, and the helpers (child presets) at its foot.
+filters All, Running, Own folder and In a project, and a row per agent with the tile's
+acts and where its settings come from when two sources hold its name. A name several
+presets start, seat or project, has a line under it for each: `settings from seat preset
+planner`, `also the seat preset planner-codex`, `also the project preset crew in proj-a`.
+Each line has that preset's own `Start` and `Edit`, a project preset's `Start` under the
+row's name; while the name runs a line has `Edit` alone, and `folder missing` takes only
+the `Start` of the preset the row's settings come from. Each act's name for a screen reader
+says what it uses (`Start planner from seat preset planner-codex`, `Edit project preset
+crew`), and no name, word or line is cut. `New project preset`
+(`/m/ui/box/new/project-preset`) stands under the heading. Helpers (child presets) are at
+its foot, each with where it comes from, the shipped one it replaces, the helper it starts
+from and how many presets attach it: `Edit` on your own (`/m/ui/box/edit-helper/<helper>`),
+`Copy` (`/m/ui/box/new/helper/<helper>`) and `Edit` on one a module ships, none on a name
+two modules ship, and `New helper` (`/m/ui/box/new/helper`). All agents opens in every
+state: with no agent it says `No agents yet.` in place of the search, the filters and the
+list, and `The agents could not be read.` when the read failed; when the helpers couldn't
+be read the foot says so, and both New links stand. The helpers are read as All agents
+opens, and the agents and the helpers again when the pointer or the focus comes into it, at
+most once in 5 seconds, so what a side sheet saved shows there.
 Each agent's row has ui's `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin
 <name>` or `Unpin <name>`; `Pin` shows while the row is hovered or holds the focus, and
 always on a device without hover. Pinning changes the row on Home, not All agents' order;
@@ -5821,7 +5863,7 @@ list of start texts, it uses your defaults and offers **Try again**.
 
 The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
-log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
+log of 14,000 launches a read takes about 20 ms. The phone's Home has no Agents row.
 
 `GET /api/agents?limit=N` joins four sources by name, writing nothing: seat presets, the
 names project presets start (their `identity`, else the first name of their sequence and
@@ -5836,7 +5878,11 @@ box opens on the name, or null), `seats` (every seat preset under the name, by p
 `presets` (`{name, project}` of each project preset that starts it), `project_key`,
 `cwd`, `works` (`own`, `project`, `folder` or null), `folder_missing`, `harness`, `running`
 (how many of its launches run), `open` (the newest running launch's request id),
-`session` (`<harness>/<session id>` of that launch), `last_started` and `last_request`.
+`session` (`<harness>/<session id>` of that launch), `last_started`, `last_request` and
+`again`: the request id of the newest launch under the name, in any spelling the row
+joined, that you may run again, or null. It is seldom `last_request`: a failed launch, a
+relaunch, a resume, a fork, a scratch launch, another user's and one that recorded no
+sources can't run again. The log is read in one query, however many names it holds.
 
 `GET /api/agents-dir` says where New agent would make an agent its own folder, making
 nothing: `own_folder` (whether projects is installed and offers interface 4; false, with
@@ -6055,7 +6101,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
-| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
+| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |

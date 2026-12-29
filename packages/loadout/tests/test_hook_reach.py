@@ -263,3 +263,123 @@ def test_no_made_up_pattern_is_said_to_find_or_miss_what_it_doesnt():
                 if asked.search(name):
                     assert mended.search(name) and mended.search(name.replace("-", "_")), matcher
     assert min(seen.values()) > 15, seen
+
+
+def grok(matcher=None, event="PreToolUse", **options):
+    return reach("grok", {"event": event, "matcher": matcher}, **options)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Read", "Grep", "Agent"])
+def test_grok_runner_delivers_whole_calls(tool):
+    assert grok(tool, platform="linux") == Reach()
+
+
+@pytest.mark.parametrize("matcher", ["mcp__srv__ping", "mcp__two-b__.*"])
+def test_grok_mcp_hooks_report_the_missing_server_field(matcher):
+    assert "mcp_server" in grok(matcher, platform="linux").partly
+
+
+@pytest.mark.parametrize("tool, gap", [
+    ("Edit", "hashline_edit"),
+    ("Write", "apply_patch"),
+    ("Glob", "no glob pattern"),
+    ("LS", "no glob pattern"),
+    ("NotebookEdit", "NotebookEdit fields"),
+    ("WebFetch", "web_fetch hook calls"),
+    ("WebSearch", "web_search hook calls"),
+])
+def test_grok_runner_names_the_calls_that_cannot_be_whole(tool, gap):
+    assert gap in grok(tool, platform="darwin").partly
+
+
+@pytest.mark.parametrize("tool, shown", [
+    ("Bash", ("run_terminal_command", "Shell", "PowerShell")),
+    ("Read", ("read_file", "Read", "hashline_read", "target_file", "path", "file_path")),
+    ("Write", ("write", "Write", "apply_patch", "contents", "content")),
+    ("Edit", ("search_replace", "StrReplace", "hashline_edit", "apply_patch", "file_path")),
+    ("Grep", ("grep", "Grep", "hashline_grep")),
+    ("Glob", ("list_dir", "Glob", "target_directory", "dir_path", "glob_pattern")),
+    ("mcp__srv__ping", ("server__tool", "tool_input", "arguments")),
+])
+def test_windows_plain_hook_names_each_shape(tool, shown):
+    result = grok(tool, platform="win32")
+    assert not result.off
+    assert all(name in result.partly for name in shown)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize(("matcher", "miss"), [
+    ("Bash", "monitor"),
+    ("Edit", "apply_patch"),
+    ("Grep", "grep_files"),
+    ("Write", "apply_patch"),
+])
+def test_plain_hook_names_missed_calls_instead_of_advising_more_names(platform, matcher, miss):
+    reason = grok(matcher, platform=platform, runner=False).partly
+    assert reason.startswith(f"{miss} calls don't start")
+    assert miss not in reason.partition(". ")[2]
+
+
+def test_unrestricted_plain_hook_names_the_patch_field():
+    reason = grok(platform="win32", runner=False).partly
+    assert "patch for apply_patch" in reason
+
+
+@pytest.mark.parametrize(("event", "matcher"), [
+    ("Notification", "permission_prompt"),
+    ("PostCompact", "manual"),
+    ("PreToolUse", "Agent"),
+    ("PreToolUse", "Grep"),
+    ("PreToolUse", "Read"),
+    ("PreToolUse", "mcp__s__t"),
+    ("Stop", None),
+])
+def test_grok_only_hooks_name_what_hasnt_been_shown_on_windows(event, matcher):
+    got = grok(matcher, event, platform="win32", runner=True)
+    assert not got.off
+    assert "normal tool set" in got.partly
+    assert "every hook answer" in got.partly
+
+
+def test_grok_reason_summarizes_a_hook_on_every_tool():
+    reason = grok(platform="linux", runner=True).partly
+    assert "mcp_server" in reason and "Loadout README" in reason
+    assert reason.count(". ") == 1
+
+
+def test_grok_reason_explains_unknown_matcher_refusals():
+    reason = grok("(?i)bash", platform="linux", runner=True).partly
+    assert "refuses every Grok call on PreToolUse" in reason
+    assert "list of names" in reason
+
+
+@pytest.mark.parametrize("tool", ["Monitor", "Workflow", "Monitor|Workflow"])
+def test_windows_plain_hook_skips_matchers_that_never_start(tool):
+    assert grok(tool, platform="win32").off
+    assert not grok(tool, platform="win32", runner=True).off
+
+
+@pytest.mark.parametrize("event, matcher, partly, off", [
+    ("Notification", "permission_prompt", "", ""),
+    ("PostCompact", "auto|manual", "", ""),
+    ("PostToolUse", "Bash", "tool_response still has Grok's fields", ""),
+    ("PostToolUseFailure", "Bash", "", "Only MCP errors start PostToolUseFailure in Grok"),
+    ("PostToolUseFailure", "mcp__srv__.*", "only MCP errors start this hook in Grok. "
+     "Grok's runner can't provide Claude's mcp_server field", ""),
+    ("PermissionRequest", None, "", "grok starts no hook on PermissionRequest"),
+    ("PreCompact", None, "Grok compacts even when the hook refuses", ""),
+    ("SessionEnd", "other", "Grok also starts this hook for each subagent", ""),
+    ("SessionStart", "startup", "Grok drops text the hook adds", ""),
+    ("Stop", "[", "", ""),
+    ("SubagentStart", "Explore", "Grok ignores a stop at subagent start", ""),
+    ("SubagentStop", "Explore", "a stop ends only the subagent in Grok", ""),
+])
+def test_grok_event_limits_follow_the_event(event, matcher, partly, off):
+    assert grok(matcher, event, platform="linux") == Reach(partly=partly, off=off)
+    if not off:
+        assert grok(matcher, event, platform="win32").partly
+
+
+def test_windows_power_shell_on_a_runner_hook_warns_about_the_commands():
+    assert "Grok sends PowerShell commands to the hook" in grok(
+        "Bash", platform="win32", runner=True).partly

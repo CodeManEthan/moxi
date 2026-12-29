@@ -21,6 +21,7 @@ from gateway_kit import windows_profile_env
 from moxi import exit as codes
 from moxi import modules
 from moxi.paths import Layout
+from moxi.terminal import pasted_line
 from moxi_ui import cli, settings
 from moxi_ui import tunnel as decl
 from moxi_ui.gateway import doctor, endpoint, pairing, verbs
@@ -238,6 +239,8 @@ def test_devices_lists_and_revoke_deletes_and_writes_its_row(clock, stamp):
     assert f"paired {stamp}, last used {stamp}" in said[0]
     assert_no_raw_times("\n".join(said), clock)
     verbs.cmd_revoke(_ns(id=one.id), said.append)
+    assert [(entry.device, entry.credential) for entry in Devices.of(state).read()[1]] == [
+        (one.id, one.credential)]
     assert Devices.of(state).get(one.id) is None
     rows = [r for r in read_rows(state) if r.get("kind") == "revoke"]
     assert rows and rows[-1]["device"] == one.id
@@ -465,62 +468,123 @@ def test_the_gateway_row_is_off_then_ok_with_what_it_serves(tmp_path):
     assert row.state == "ok" and row.detail.endswith("off: Moxi isn't running")
 
 
-@pytest.mark.parametrize(("change", "detail", "fix"), [
-    ({"moved": "MOXI_HOME moves the shell's runtime directory"}, "MOXI_HOME", None),
-    ({"extra": False}, "extra isn't installed", "moxi install ui --with gateway"),
+@pytest.mark.parametrize(("change", "detail", "problem", "command"), [
+    ({"moved": "MOXI_HOME moves the shell's runtime directory"}, "MOXI_HOME",
+     "Your terminal and the browser service look for the gateway's files in different folders", None),
+    ({"extra": False}, "extra isn't installed", "The phone gateway is on, but its extra is missing",
+     "moxi install ui --with gateway"),
     ({"tunnel": "absent", "address": None}, "tunnel isn't installed",
+     "The phone gateway is on, but the tunnel it needs is missing",
      "moxi install ui --with tunnel"),
     ({"tunnel": "old", "tunnel_reason": "offers interfaces {1}"}, "too old for the gateway",
-     "uv"),
-    ({"gateway_port": 8460, "hold": None}, "the shell's own port", "gateway.port"),
-    ({"kind": "unix", "path_problem": "the gateway's socket can't live under /x"}, "/x", None),
+     "The installed tunnel does not provide the support this gateway needs", "uv tool upgrade moxi"),
+    ({"gateway_port": 8460, "hold": None}, "the shell's own port",
+     "The phone gateway and browser shell are set to use the same port", None),
+    ({"kind": "unix", "path_problem": "the gateway's socket can't live under /x"}, "/x",
+     "The phone gateway cannot use its socket path", None),
     ({"held": {"reason": "taken"}, "hold": None},
      "port 8461 was held by another program; the tunnel entry was removed",
-     "free the port and run `moxi ui gateway enable`"),
+     "Another program was using the phone gateway's port", None),
     ({"held": {"reason": "taken", "removed": None}, "hold": None},
      "port 8461 was held by another program; there was no tunnel entry to remove",
-     "free the port and run `moxi ui gateway enable`"),
-    ({"address": None}, "no ui/gateway tunnel entry", "moxi ui gateway enable"),
+     "Another program was using the phone gateway's port", None),
+    ({"kind": "unix", "held": {"reason": "taken"}}, "the gateway couldn't hold its socket",
+     "The phone gateway could not listen on its socket", "moxi ui gateway enable"),
+    ({"address": None}, "no ui/gateway tunnel entry",
+     "The phone gateway is on, but the tunnel has no entry for it", "moxi ui gateway enable"),
     ({"address": None, "retired_problem": "/s/retired.json can't be read (not a list)"},
      "retired origins, /s/retired.json can't be read (not a list), so tunnel refuses",
-     "the copy refills from tunnel's record, unless tunnel was purged"),
-    ({"address": Address(state="applying")}, "entry is applying", "moxi tunnel repair"),
+     "The gateway's list of old addresses is unreadable, so it cannot add a new one", None),
+    ({"address": Address(state="applying")}, "entry is applying",
+     "The tunnel entry for the phone gateway is not active", "moxi tunnel repair"),
     ({"kind": "unix", "acts": {"acts": False, "reason": "target"}},
-     "doesn't forward to this Moxi", "moxi tunnel repair"),
-    ({"uid_found": False}, "can't tell which user tailscaled runs as", None),
-    ({"uid_found": False, "system": "wsl"}, "outside this VM", None),
+     "doesn't forward to this Moxi",
+     "Phone controls are off because the tunnel forwards to the wrong place", "moxi tunnel repair"),
+    ({"kind": "unix", "acts": {"acts": False, "reason": "persist"}},
+     "the tunnel entry outlives Moxi",
+     "Phone controls are off because the tunnel entry stays up when Moxi stops", "moxi tunnel repair"),
+    ({"uid_found": False}, "can't tell which user tailscaled runs as",
+     "Moxi could not identify the account that runs Tailscale", None),
+    ({"uid_found": False, "system": "wsl"}, "outside this VM",
+     "Moxi could not identify the account that runs Tailscale", None),
     ({"acts": {"acts": False, "reason": "tcp", "uid_found": False}},
-     "the running Moxi hasn't yet found which user tailscaled runs as", None),
+     "the running Moxi hasn't yet found which user tailscaled runs as",
+     "Phone access is blocked while Moxi looks for the account that runs Tailscale", None),
 ])
-def test_each_failure_is_named_with_its_fix(tmp_path, change, detail, fix):
+def test_each_failure_is_named_with_its_fix(tmp_path, monkeypatch, change, detail,
+                                           problem, command):
+    monkeypatch.setattr(doctor.sys, "prefix", str(tmp_path))
+    (tmp_path / "uv-receipt.toml").write_text("[tool]\n")
     row = doctor.gateway_row(_facts(tmp_path, **change))
     assert row.state == "fail", row
     assert detail in row.detail
-    assert (row.fix is None) if fix is None else (fix in row.fix)
+    assert (row.problem, row.fix_command) == (problem, command)
+    if command:
+        assert row.fix == f"{row.fix_words}. Run: {command}"
 
 
-@pytest.mark.parametrize(("change", "detail", "fix"), [
+@pytest.mark.parametrize(("python", "uv"), [
+    (r"C:\Python\python.exe", "/bin/uv"),
+    (r"C:\Program Files\Python\python.exe", None),
+    ("/some folder/python", "/bin/uv"),
+])
+def test_the_tunnel_update_uses_the_python_path_as_one_word(tmp_path, monkeypatch, python, uv):
+    import shutil
+
+    import moxi.paths
+
+    monkeypatch.setattr(doctor.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda name: uv)
+    monkeypatch.setattr(moxi.paths, "python", lambda: python)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [wanted] = project["optional-dependencies"]["tunnel"]
+    words = (["uv", "pip", "install", "--python", python, wanted]
+             if uv else [python, "-P", "-m", "pip", "install", wanted])
+    row = doctor.gateway_row(_facts(tmp_path, tunnel="old"))
+    assert row.problem == "The installed tunnel does not provide the support this gateway needs"
+    assert row.fix_command == doctor.raise_tunnel() == pasted_line(words)
+
+
+@pytest.mark.parametrize(("change", "detail", "problem", "words", "command"), [
     ({"address": REFUSED, "tunnel_reason": "applied.json is newer"}, "applied.json is newer",
+     "Phone controls are off because the tunnel's record could not be read",
+     "Run the tunnel's checks to find out why its record cannot be read",
      "moxi doctor tunnel"),
-    ({"switch": False}, "gateway.enabled is off while", "moxi tunnel remove ui/gateway"),
-    ({"address": Address(exposure="internet")}, "from the internet", None),
+    ({"switch": False}, "gateway.enabled is off while",
+     "The phone gateway is off, but the tunnel still has an entry for it",
+     "Remove the unused tunnel entry", "moxi tunnel remove ui/gateway"),
+    ({"address": Address(exposure="internet")}, "from the internet",
+     "The phone gateway's address is reachable from the internet", None, None),
     ({"kind": "unix", "acts": {"acts": False, "reason": "origin"}}, "outlived Moxi",
-     "moxi tunnel remove ui/gateway, then moxi ui gateway enable"),
+     "Phone controls are off because this address once outlasted Moxi",
+     "moxi tunnel remove ui/gateway, then moxi ui gateway enable", None),
     ({"kind": "unix", "acts": {"acts": False, "reason": "origin"},
       "address": Address(provider="cloudflare", port=443, exposure="own-devices")},
-     "outlived Moxi", "--hostname <new>"),
+     "outlived Moxi", "Phone controls are off because this address once outlasted Moxi",
+     "--hostname <new>", None),
+    ({"acts": {"acts": False, "reason": "tether"}}, "the shell is tethering again",
+     "Phone controls are off while the browser shell reconnects to the tunnel", None, None),
 ])
-def test_each_warning_is_named_with_its_fix(tmp_path, change, detail, fix):
+def test_each_warning_is_named_with_its_fix(tmp_path, change, detail, problem, words, command):
     row = doctor.gateway_row(_facts(tmp_path, **change))
     assert row.state == "warn", row
     assert detail in row.detail
-    assert (row.fix is None) if fix is None else (fix in row.fix)
+    assert (row.problem, row.fix_command) == (problem, command)
+    assert (row.fix is None) if words is None else (words in row.fix_words and words in row.fix)
 
 
 def test_a_stale_device_is_a_warning(tmp_path):
     stale = SimpleNamespace(stale=True, name="old phone")
     row = doctor.gateway_row(_facts(tmp_path, devices=[stale]))
     assert row.state == "warn" and "old phone" in row.detail and "1 device," in row.detail
+    assert (row.problem, row.fix_command) == (
+        "Some paired devices need to pair again to use the phone gateway", None)
+    assert "moxi ui gateway revoke <id>" in row.fix_words
+    row = doctor.gateway_row(_facts(tmp_path, switch=False, devices=[stale]))
+    assert (row.problem, row.fix_command) == (
+        "The phone gateway is off, but the tunnel still has an entry for it",
+        "moxi tunnel remove ui/gateway")
+    assert "moxi ui gateway revoke <id>" in row.fix
 
 
 REFUSAL = "the act /api/go reaches the gateway but its status route /api/job doesn't"
@@ -532,6 +596,8 @@ def test_each_module_the_running_gateway_refuses_is_a_warning_naming_its_route(t
                                                       "isn't a confirmed act"}}
     row = doctor.gateway_row(_facts(tmp_path, acts=acts))
     assert row.state == "warn" and row.fix is None
+    assert (row.problem, row.fix_command) == (
+        "The phone gateway leaves out a module whose controls it cannot offer safely", None)
     assert row.detail.startswith(f"fixture gets no gateway mount: {REFUSAL}; other gets no "
                                  "gateway mount: the act /x")
     assert row.detail.endswith(doctor.ACTS_LINES["tcp"]), "what it serves is still said"
@@ -539,9 +605,13 @@ def test_each_module_the_running_gateway_refuses_is_a_warning_naming_its_route(t
                                     tunnel_reason="applied.json is newer"))
     assert row.detail.startswith("the tunnel's record can't be read")
     assert f"fixture gets no gateway mount: {REFUSAL}" in row.detail
-    assert row.fix == "moxi doctor tunnel"
+    assert (row.problem, row.fix_command) == (
+        "Phone controls are off because the tunnel's record could not be read",
+        "moxi doctor tunnel")
     # A failure still comes first, and a stopped shell or a malformed list names nothing.
-    assert doctor.gateway_row(_facts(tmp_path, acts=acts, extra=False)).state == "fail"
+    row = doctor.gateway_row(_facts(tmp_path, acts=acts, extra=False))
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", "The phone gateway is on, but its extra is missing", "moxi install ui --with gateway")
     assert doctor.gateway_row(_facts(tmp_path, acts=acts, shell_running=False)).state == "ok"
     for bad in ([REFUSAL], {"no/name": REFUSAL}, {"fixture": 3}, "fixture"):
         row = doctor.gateway_row(_facts(tmp_path, acts={**acts, "refusals": bad}))
@@ -556,18 +626,29 @@ def test_the_login_row_follows_the_resolved_start_and_the_unit(tmp_path):
     row = doctor.login_row(_facts(tmp_path, system="darwin", starts="login", unit=unit))
     assert row.detail.endswith("from the next login")
     row = doctor.login_row(_facts(tmp_path, starts="connection", unit=unit))
-    assert (row.state, row.fix) == ("warn", "moxi install ui")
+    first = "The phone gateway is on, but the browser shell is not set up to start at login"
+    assert (row.state, row.problem, row.fix_command) == ("warn", first, "moxi install ui")
     row = doctor.login_row(_facts(tmp_path, starts="login",
                                   unit=SimpleNamespace(state="missing", enabled=None)))
-    assert row.state == "warn"
+    assert (row.state, row.problem, row.fix_command) == ("warn", first, "moxi install ui")
     row = doctor.login_row(_facts(tmp_path, system="win32", starts="connection", unit=unit))
     assert row.state == "ok" and "every logon" in row.detail
+    row = doctor.login_row(_facts(tmp_path, system="win32", unit=None))
+    unconfirmed = "Moxi could not confirm that the browser shell is set to start at login"
+    assert (row.state, row.problem, row.fix_command) == ("warn", unconfirmed, "moxi install ui")
+    row = doctor.login_row(_facts(tmp_path, starts=None, unit=unit))
+    assert (row.state, row.problem, row.fix_command) == ("warn", unconfirmed, "moxi install ui")
+    row = doctor.login_row(_facts(tmp_path, system="win32",
+                                  unit=SimpleNamespace(state="inactive", enabled=False)))
+    assert (row.state, row.problem, row.fix_command) == (
+        "warn", "The phone gateway is on, but its Windows logon task will not start the shell",
+        "moxi install ui")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows keeps no mode bits, so its audit "
                     "row reads none")
 def test_the_audit_row_checks_modes(tmp_path):
-    facts = _facts(tmp_path, switch=False)
+    facts = _facts(tmp_path, switch=False, state_dir=str(tmp_path / "phone state"))
     assert doctor.audit_row(facts).state == "off"
     audit = Audit(facts.state_dir)
     audit("held", {"reason": "x"})
@@ -577,9 +658,16 @@ def test_the_audit_row_checks_modes(tmp_path):
     day.chmod(0o644)
     row = doctor.audit_row(facts)
     assert row.state == "fail" and "644" in row.detail
+    problem = "The phone gateway's audit log has permissions that allow other accounts in"
+    assert (row.problem, row.fix_command) == (problem, pasted_line(["chmod", "600", str(day)]))
     day.chmod(0o600)
     day.parent.chmod(0o755)
-    assert doctor.audit_row(facts).state == "fail"
+    row = doctor.audit_row(facts)
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", problem, pasted_line(["chmod", "700", str(day.parent)]))
+    row = doctor.audit_row(facts, uid=os.getuid() + 1)
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", "Part of the phone gateway's audit log belongs to another account", None)
 
 
 def test_the_doctor_reads_a_current_hold_failure_from_the_audit_log(monkeypatch):
@@ -620,9 +708,9 @@ def test_the_command_that_raises_an_installed_tunnel(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
     text = doctor.raise_tunnel(str(plain), which=lambda name: "/bin/uv", python="/env/python")
-    assert text == f"uv pip install --python /env/python '{wanted}'"
+    assert text == pasted_line(["uv", "pip", "install", "--python", "/env/python", wanted])
     text = doctor.raise_tunnel(str(plain), which=lambda name: None, python="/env/python")
-    assert text == f"/env/python -m pip install '{wanted}'"
+    assert text == pasted_line(["/env/python", "-P", "-m", "pip", "install", wanted])
 
 
 def test_the_installer_counts_any_installed_tunnel_as_the_extra():

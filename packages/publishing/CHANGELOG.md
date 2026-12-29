@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The release workflow's `build` and `siblings` jobs each have 120 minutes, where they
+  had 60, and `ci siblings` gives the suite 6000 s, where it gave 3600 s, so a package
+  whose suite takes about an hour is no longer cut short. Run `moxi publishing
+  workflows write` to take the new `release.yml`.
 - publishing's link with projects offers `mark_public(project, github)`: it marks a
   project's repo public as `moxi publishing enable PATH --github OWNER/REPO` does and
   gives back the lines that command prints. A repo left out of project add stays

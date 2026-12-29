@@ -11,11 +11,14 @@ from collections.abc import Sequence
 
 from moxi import exit as codes
 from moxi import store as sqlite_store
-from moxi import times
+from moxi import terminal, times
 from moxi.config import ConfigError
 
-from . import access, answers, removal, reports, settings, store, views
+from . import access, answers, keys, removal, reports, settings, store, views
 from .module import SUMMARY
+
+_KEY_HELP = ("Tracker keeps only the key's hash and cannot show it again. Give it to the "
+             "sender as a bearer token or as the password of Basic sign-in.")
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> int:
@@ -66,6 +69,22 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     select.add_argument("--all", action="store_true", help="Remove every report")
     report_remove.add_argument("--since", type=_time, help="With --sender, limit by arrival time")
     _removal_flags(report_remove)
+    key = commands.add_parser("key", help="Add, claim, list or remove the door's keys")
+    key_commands = key.add_subparsers(dest="key_command", required=True)
+    key_add = key_commands.add_parser("add", help="Add a key for one sender")
+    key_add.add_argument("name")
+    key_add.add_argument("--gives", metavar="FACTS",
+                         help="Facts the key gives, from place,driving,asleep. Defaults to all")
+    key_add.add_argument("--take", action="store_true",
+                         help="Move a fact another key gives over to this key")
+    _removal_flags(key_add, what="change")
+    key_commands.add_parser("claim", help="Get an agent-added key at your own terminal").add_argument(
+        "name")
+    key_commands.add_parser("list", help="List the keys and what each gives").add_argument(
+        "--json", action="store_true", help="Write JSON")
+    key_remove = key_commands.add_parser("remove", help="Remove a key")
+    key_remove.add_argument("name")
+    _removal_flags(key_remove)
     args = parser.parse_args(argv)
 
     try:
@@ -85,6 +104,14 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
             if args.report_command == "remove":
                 return _remove_reports(args, caller.caller)
             return _list_reports(args)
+        if args.command == "key":
+            if args.key_command == "add":
+                return _add_key(args, caller.caller)
+            if args.key_command == "claim":
+                return _claim_key(args, caller.caller)
+            if args.key_command == "remove":
+                return _remove_key(args, caller.caller)
+            return _list_keys(args)
     except removal.Withheld as exc:
         label = "refused: " if exc.exit_code == codes.REFUSED else ""
         print(f"{prog}: {label}{' '.join(str(exc).splitlines())}", file=sys.stderr)
@@ -101,9 +128,9 @@ def _read_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="Write JSON")
 
 
-def _removal_flags(parser: argparse.ArgumentParser) -> None:
+def _removal_flags(parser: argparse.ArgumentParser, *, what: str = "removal") -> None:
     parser.add_argument("--json", action="store_true", help="Write JSON")
-    parser.add_argument("--request", help="Use the person's approval of this removal")
+    parser.add_argument("--request", help=f"Use the person's approval of this {what}")
 
 
 def _time(text: str) -> float:
@@ -246,6 +273,49 @@ def _remove_reports(args: argparse.Namespace, caller: access.Caller) -> int:
                       as_json=args.json)
 
 
+def _add_key(args: argparse.Namespace, caller: access.Caller) -> int:
+    change = keys.KeyAdd(keys.key_name(args.name), keys.facts(args.gives), take=args.take,
+                         defer_claim=caller is not access.Caller.PERSON)
+    removal.run(change, caller, args.request)
+    data = {"name": change.name, "gives": list(change.gives), "took": change.took}
+    lines = [f"Added key {change.name}, which gives {', '.join(change.gives)}",
+             *(f"Took {fact} from the key {name}" for fact, name in change.took.items())]
+    if caller is access.Caller.PERSON:
+        data["key"] = change.key
+        lines.extend((f"Key: {change.key}", _KEY_HELP))
+    else:
+        command = terminal.pasted_line(("moxi", "tracker", "key", "claim", change.name))
+        message = f"Get the key at your own terminal with {command}"
+        data["message"] = message
+        lines.append(message)
+    return views.show(data, lines, as_json=args.json)
+
+
+def _claim_key(args: argparse.Namespace, caller: access.Caller) -> int:
+    if caller is not access.Caller.PERSON:
+        raise removal.Withheld("run at your own terminal to claim the key")
+    name = keys.key_name(args.name)
+    if not store.store_path().exists():
+        raise ValueError(f"no key named {name!r}")
+    with store.changing() as conn:
+        key = keys.claim(conn, name)
+    print(f"Key: {key}", _KEY_HELP, sep="\n")
+    return codes.OK
+
+
+def _remove_key(args: argparse.Namespace, caller: access.Caller) -> int:
+    count = removal.run(keys.KeyRemove(keys.key_name(args.name)), caller, args.request)
+    return views.show({"removed": count}, [f"Removed {count} {'key' if count == 1 else 'keys'}"],
+                      as_json=args.json)
+
+
+def _list_keys(args: argparse.Namespace) -> int:
+    with store.reading() as conn:
+        rows = [views.key_view(key) for key in keys.read_keys(conn)]
+    lines = [views.key_line(row) for row in rows] if not args.json else []
+    return views.show(rows, lines or ["No keys"], as_json=args.json)
+
+
 def _status(*, as_json: bool) -> int:
     config = settings.current()
     switches = {key: config[key] for key in settings.SWITCHES}
@@ -254,14 +324,22 @@ def _status(*, as_json: bool) -> int:
     problem = store.privacy_issue(path)
     private = False if problem else True if exists else None
     report_count = place_count = 0
+    key_names: list[str] = []
+    refusals: dict[str, int] = {}
     if exists and private:
         with store.reading() as conn:
             if conn is not None:
                 report_count = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
                 place_count = conn.execute("SELECT COUNT(*) FROM places").fetchone()[0]
+                key_names = [key.name for key in keys.read_keys(conn)]
+                refusals = keys.read_refusals(conn)
+    no_key = refusals.pop(keys.NO_KEY, 0)
+    by_key = {name: refusals.get(name, 0) for name in key_names}
     if as_json:
         print(json.dumps({"store": {"path": str(path), "exists": exists, "private": private},
-                          "reports": report_count, "places": place_count, "switches": switches}))
+                          "reports": report_count, "places": place_count, "switches": switches,
+                          "door": {"port": config["door.port"],
+                                   "refused": {"keys": by_key, "no_key": no_key}}}))
     else:
         print(f"Store: {path}")
         if problem:
@@ -274,4 +352,9 @@ def _status(*, as_json: bool) -> int:
         print(f"Places:  {place_count}")
         for key, enabled in switches.items():
             print(f"{key}: {'on' if enabled else 'off'}")
+        print(f"Door: port {config['door.port']}, {len(key_names)} "
+              f"{'key' if len(key_names) == 1 else 'keys'}")
+        for name, refused in by_key.items():
+            print(f"  Refused calls with the key {name}: {refused}")
+        print(f"  Refused calls with no valid key: {no_key}")
     return 0

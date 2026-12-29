@@ -1339,7 +1339,8 @@ export class LoadoutPage extends LitElement {
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
       ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
-      ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
+      ${entry && what.length > 0 ? html`<h3>${detail.kind === "hook" ? "Hook from loadout.toml" : "What it writes"}</h3>
+        <div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
       ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);

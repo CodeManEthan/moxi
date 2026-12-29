@@ -686,10 +686,11 @@ extension from the folder and is unguarded unless a launch's `-e` names it.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. Turns ships
-six. Four have switches. A new install turns on the removal guard without asking, even
+seven. Four have switches. A new install turns on the removal guard without asking, even
 when nobody is at the keyboard. The kill guard, no-nested-agents guard and question mode
-start off. Updates keep your choices. The other two guards run only in a session whose
-launch stamps their limit. The install list shows the guard settings and which harnesses
+start off. Updates keep your choices. Two more guards run only in a session whose
+launch stamps their limit. The seventh, the own-pane-keys guard, runs in every session
+with no setting, and one setting turns it off. The install list shows the guard settings and which harnesses
 have turns' hooks. To turn the removal guard off, run
 `moxi config set turns guards.removal false`.
 
@@ -845,6 +846,53 @@ have turns' hooks. To turn the removal guard off, run
   `turns.run_limit_reached(harness, session_id)` reads: True, False, or None when it
   can't tell. `turns.run_limit_covers(
   harness)` says which harnesses the guard judges; Claude Code alone today.
+
+- **The own-pane-keys guard** (`turns.own-pane-keys`, no switch): on in every session
+  with no setting. Keys an agent sends to the pane its own session runs in read as typed
+  by the person at that terminal. The guard reads shell commands before they run and
+  refuses one that sends keys or text to the session's own pane: tmux's `send-keys`
+  (`send`) and `paste-buffer` (`pasteb`), under any prefix tmux takes for them and in any
+  command of a `\;` sequence, and WezTerm's `wezterm cli send-text`. The agent reads the
+  reason. It covers Claude Code's `Bash`, `PowerShell` and `Monitor` command and Pi's
+  `bash` and `powershell`, for main agents and subagents, and reads substitutions and
+  text handed to another shell as the kill guard does. It names no Codex and no OpenCode
+  call, because it is on with no setting: a shell guard that is on brings the plain-shell
+  check, below, to every Codex Moxi started, and has turns refuse an OpenCode launch
+  where its OpenCode plugin is not in place. It does not run in a Claude Code cloud
+  session.
+
+  The session's own pane is the one its environment names: `TMUX_PANE` on the server
+  `TMUX` names, and `WEZTERM_PANE`. For tmux the guard asks tmux itself which pane the
+  command's `-t` reaches, on the server the command names (`-L`, `-S`) or the session's
+  own, so a session's name, `{last}` or no `-t` at all (tmux then takes the active pane
+  of the session's current window) is read as tmux would read it when the command runs.
+  For WezTerm it compares `--pane-id`, or `WEZTERM_PANE` when the command gives none. A
+  command aimed at another pane runs, and so does one whose target tmux does not find. A
+  target fed at run time (a variable, a substitution) can't be checked and is refused,
+  and so is a command whose tmux lookup does not finish within 1.5 seconds. A session
+  that is in no tmux pane, or no WezTerm pane, has no own pane of that kind, and every
+  command of that kind runs. If the judge itself breaks or takes over two seconds, the
+  call runs with a line saying so.
+
+  To turn it off, run `moxi config set turns guards.own_pane_keys_allowed true`. A
+  session reads the setting when it starts, so one that is already running keeps the
+  guard until it ends. `moxi doctor turns` shows the guard on its `guards` row, or as
+  off with the command that sets the setting back.
+
+  **What it cannot catch.** A script file that makes the call (the guard reads the
+  command, never a file the command runs), and a tmux command that tmux itself runs
+  later (`run-shell`, `if-shell`, a key binding). Another multiplexer or another way to
+  type: GNU screen, kitty, `xdotool`, a script for the system's accessibility service.
+  Another agent typing into this session's pane: the guard knows only the pane of the
+  session that runs the command. A program that talks to the session endpoint's socket
+  as the same user, as any program running under your account can.
+
+  **What faking the person's ask gains.** Where a session lets the person ask for its
+  relaunch by typing at its terminal, an agent that gets keys into its own pane past the
+  guard can fake that ask. What is gained by faking it is only this: a relaunch that has
+  its handoff does not wait for a person at the terminal. No command, flag or file of
+  Moxi makes the ask, and this guard refuses typing it directly; the ways above stay
+  open, and that limit is accepted.
 
 - **The plain-shell check** (`turns.plain-shell`, no switch of its own): on Codex only, in
   a Codex Moxi started (every launch, queued run and resume of the launcher, and a Codex a
@@ -1882,6 +1930,22 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   under the line as its facts, and leaves with the line when the line is out. A listed
   module's plain text stays an entry of its own at its place, also beside a `Line`, and
   so does any module's plain text with no `Line`.
+  A module whose text says of other packages what their own lines say, such as a list of
+  modules, answers `moxi_turns.PartedText(text, parts, instead)` (interface 21), alone or
+  in a list. `text` is its plain text whole; `parts` maps a package's name to the piece
+  of `text` about it, an exact piece with its line break; `instead` is a sentence. The
+  start counts, shares and cuts `text` exactly as it would the same plain text, so every
+  other entry and every line gets the same room. Once the room is shared, turns takes
+  out of what the entry was given the piece of each package whose line stands in that
+  start's block, where the piece still stands whole, and puts `instead` once, on a line
+  of its own, where the first piece stood. A package that is off, silent, late or
+  failing, or whose line had no room, keeps its piece, and so does a piece the cut
+  broke. A name that is no package, a piece not found in `text` and pieces that overlap
+  are never taken out, and a taking-out that would make the text longer than it was
+  given is not done, so a start only gets shorter. Pieces in the facts under a line stay
+  as they are. The record of a start's sizes and the start count take the whole `text`.
+  A module answers one only where the installed turns offers interface 21, and its
+  plain text otherwise.
   `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
   caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
   smallest total turns gives any harness. With `off=(name, ...)` the plan is that of a
@@ -1891,6 +1955,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   guard files. Default none.
 - `guards.removal`, `kill_guard.enabled`, `guards.no_nested_agents`,
   `guards.question_mode`: the switches of turns' four guards. Default off.
+- `guards.own_pane_keys_allowed`: true lets an agent's shell command send keys or text
+  to its own session's pane, which turns the own-pane-keys guard off. Default false. A
+  session reads it when it starts.
 - `guards.max_wait_ms`: the most any guard may take on one tool call, in milliseconds.
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,

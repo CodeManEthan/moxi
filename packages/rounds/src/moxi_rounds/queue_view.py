@@ -663,6 +663,8 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said.append(f"unresolved notices: {len(messages)}")
     for sends in list(messages.values())[-UNDELIVERED_SHOWN:]:
         said.append(f"  {sends[0].get('about')}: " + "; ".join(map(_send, sends)))
+        if path := sends[0].get("notice_file"):
+            said.append(f"    full notice: {path}")
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
             fix for fix in map(_fix, sends) if fix is not None)]
     return said

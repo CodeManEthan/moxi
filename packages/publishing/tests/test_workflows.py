@@ -121,10 +121,18 @@ def test_the_siblings_test_runs_each_resolution_in_a_job_of_its_own():
     assert run == 'uv run --locked moxi publishing ci siblings "$TAG" --artifact dist ' \
                   '--resolution "$RESOLUTION"'
     assert "RESOLUTION: ${{ matrix.resolution }}" in block
-    assert re.search(r"^    timeout-minutes: 60$", block, re.M)
+    assert re.search(r"^    timeout-minutes: 120$", block, re.M)
     # verify needs the job, so it waits for every job of the matrix.
     assert needs(found["verify"]) == "siblings"
     assert [job for job, b in found.items() if "matrix" in b] == ["siblings"]
+
+
+def test_each_job_that_runs_the_suite_has_room_for_the_install_and_the_suite():
+    found = jobs(release.template("release.yml").decode())
+    for job in ("build", "siblings"):
+        (limit,) = re.findall(r"^    timeout-minutes: (\d+)$", found[job], re.M)
+        assert int(limit) == 120, job
+        assert release.INSTALL_TIMEOUT_S + release.SUITE_TIMEOUT_S < int(limit) * 60, job
 
 
 def test_each_job_holds_only_the_permissions_it_needs():
