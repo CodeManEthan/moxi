@@ -325,15 +325,17 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
     expect(panel.locator('header [data-line="count"]')).to_have_text(f"{len(listed)} services")
     expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
 
-    # Every fail by name, then failed last runs oldest first, then rows it can't tell.
+    # Every fail, then failed last runs oldest first, then rows it can't tell.
+    # Within each rank and time, sort by title or name, ignoring case.
     def rank(r: dict) -> tuple | None:
         cause, state = r["verdict"]["cause"], r["verdict"]["state"]
+        title = (r["title"] or r["name"]).casefold()
         if state == "fail":
-            return (0, "", r["name"])
+            return (0, "", title)
         if cause == "last-run":
-            return (1, r["last_run"]["at"] or "~", r["name"])
+            return (1, r["last_run"]["at"] or "~", title)
         if cause == "unknown":
-            return (2, "", r["name"])
+            return (2, "", title)
         return None
     want = [r["id"] for r in sorted((r for r in listed if rank(r) is not None), key=rank)]
     assert {"services/queue-worker", "services/sync-down", "services/dep-audit"} <= set(want), want
@@ -398,8 +400,9 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     moxi = panel.locator('[data-part="group"]').last
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
-    # By module then name, the rows switched off last.
-    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"], r["name"]))
+    # Switched-off rows come last. Sort each set by module, then by casefolded title or name.
+    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"],
+                                      (r["title"] or r["name"]).casefold()))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
