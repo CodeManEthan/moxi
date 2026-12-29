@@ -898,7 +898,8 @@ ROW_EDGES = """(rows) => rows.map((row) => {
   const grid = row.parentElement.getBoundingClientRect();
   return { name: row.dataset.roundRow, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
            gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
-           radius: style.borderTopLeftRadius, sizing: style.boxSizing };
+           radius: style.borderTopLeftRadius, sizing: style.boxSizing,
+           large: style.getPropertyValue("--moxi-radius-lg").trim() };
 })"""
 
 
@@ -912,7 +913,8 @@ def test_each_round_sits_in_one_box(install_page):
     assert {row["name"] for row in rows} >= {BUSY, page_kit.SMALL}
     assert len(rows) == len({row["name"] for row in rows})
     for row in rows:
-        assert row["border"] == "1px" and row["radius"] == "8px", row
+        # The kit's edge and large corners.
+        assert row["border"] == "1px" and row["radius"] == row["large"], row
         assert row["sizing"] == "border-box", row
         assert abs(row["left"] - row["gridLeft"]) < 0.5, row
         assert abs(row["right"] - row["gridRight"]) < 0.5, row

@@ -117,8 +117,8 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
     <div class="moxi-section-head roundsbar">
       <h2 class="sentence" id="rounds-head"><moxi-ui-icon name="round"></moxi-ui-icon><span>${view.sentence}</span></h2>
       <div class="moxi-section-acts">${hands.usualLink}
-      <button type="button" class="btn" @click=${() => hands.onExpand()}>Expand all</button>
-      <button type="button" class="btn" @click=${() => hands.onCollapse()}>Collapse all</button>
+      <button type="button" class="btn moxi-button" @click=${() => hands.onExpand()}>Expand all</button>
+      <button type="button" class="btn moxi-button" @click=${() => hands.onCollapse()}>Collapse all</button>
       <select aria-label="Project" @change=${(event: Event) => {
         const picked = (event.target as HTMLSelectElement).value;
         hands.onProject(picked === "" ? null : picked);
@@ -152,9 +152,8 @@ export const BOX_STYLES = css`
   .roundsbar .moxi-section-acts { flex: none; max-width: 100%; }
   .roundsarea > .board { min-width: 0; }
   .roundrow { display: grid; grid-template-columns: subgrid; box-sizing: border-box;
-              border: 1px solid var(--moxi-border); border-radius: 8px; margin: 0 0 8px;
+              border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); margin: 0 0 8px;
               --row-room: calc(var(--board-room, 100%) - 2px); }
-  .roundrow.open { border-color: var(--moxi-border-strong); }
   .roundrow > .span, .door, .door > *, .shared { grid-column: 1 / -1; }
   .roundrow > .span, .door > .span, .shared { min-width: 0; }
   .roundrow > h3.span, .doorhead, .shared, .unrow { position: sticky; left: 0; min-width: 0;
