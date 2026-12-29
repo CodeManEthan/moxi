@@ -1330,6 +1330,97 @@ def test_places_stop_at_five(log):
         f"/work/{number}" for number in (6, 5, 4, 3, 2)]
 
 
+# --- again on the launch log -----------------------------------------------------------
+
+SOURCED = {"sources": {"harness": "request"}}
+
+
+def every_kind(conn) -> dict[str, str]:
+    """One launch the reader can run again, and one of each kind that can't: a failed, a
+    relaunched, a resumed, a forked and a scratch launch, another user's, and one with no
+    sources recorded. Returns each kind's request id."""
+    kinds = {
+        "good": {},
+        "failed": {},
+        "relaunch": {"relaunch_of": "r-good"},
+        "resume": {"resume_of": "r-good"},
+        "fork": {"fork_of": "s-good"},
+        "scratch": {"values": {**SOURCED, "scratch": True}},
+        "other-user": {"by": f"not-{first.actor()}"},
+        "no-sources": {"values": {}},
+    }
+    for number, (kind, more) in enumerate(kinds.items()):
+        launched(conn, f"r-{kind}", f"2026-01-01T1{number}:00:00.000000Z",
+                 **{"values": SOURCED, **more})
+    store.set_state(conn, "r-failed", "failed", reason="exited")
+    return {kind: f"r-{kind}" for kind in kinds}
+
+
+def test_each_launch_says_whether_the_reader_may_run_it_again_by_made_again(log):
+    ids = every_kind(log)
+    _, said, _ = get("/api/launches")
+    again = {row["request_id"]: row["again"] for row in said["launches"]}
+    assert again == {request_id: kind == "good" for kind, request_id in ids.items()}
+    # The one rule, and no second copy of it.
+    me = first.actor()
+    assert again == {row.request_id: pagehandlers.made_again(row, me)
+                     for row in store.log(log)}
+    assert all(type(value) is bool for value in again.values())
+
+
+def test_again_is_in_every_page_and_in_the_read_by_id(log):
+    ids = every_kind(log)
+    _, said, _ = get("/api/launches", "limit=3")
+    assert [row["again"] for row in said["launches"]] == [False, False, False]
+    before = said["launches"][-1]["created_at"]
+    _, said, _ = get("/api/launches", f"limit=50&before={before}")
+    assert {row["request_id"]: row["again"] for row in said["launches"]} == {
+        ids["good"]: True, ids["failed"]: False, ids["relaunch"]: False,
+        ids["resume"]: False, ids["fork"]: False}
+    for kind, request_id in ids.items():
+        _, said, _ = get("/api/launches", f"request={request_id}")
+        assert said["launches"][0]["again"] is (kind == "good"), kind
+
+
+def test_the_launches_topic_carries_again_as_the_route_does(log):
+    ids = every_kind(log)
+    found = pagehandlers.gather_launches()
+    assert found["state"] == "up"
+    assert {row["request_id"]: row["again"] for row in found["launches"]} == {
+        request_id: kind == "good" for kind, request_id in ids.items()}
+    # The page server cuts each topic's rows to what it declares.
+    assert "again" in declared_by_route()["/api/events topic launches"]
+
+
+def test_again_costs_no_query_of_its_own_with_3_launches_or_300(log, monkeypatch):
+    # The run is read for each row on its own; the rest is the one read of the page.
+    monkeypatch.setattr(listing, "run_state", lambda conn, row: ("ended", None))
+    seen: list[str] = []
+    real = store.connect
+
+    def traced(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(store, "connect", traced)
+
+    def selects(count: int) -> int:
+        for number in range(count):
+            launched(log, f"r{number}", f"2026-01-01T10:00:00.{number:06d}Z", values=SOURCED)
+        log.commit()
+        seen.clear()
+        found = pagehandlers.launches(limit=300)
+        assert len(found["launches"]) == count
+        assert all(row["again"] for row in found["launches"])
+        return len([text for text in seen if text.lstrip().upper().startswith("SELECT")])
+
+    few = selects(3)
+    log.execute("DELETE FROM launches")
+    log.commit()
+    assert selects(300) == few
+
+
 def test_places_say_whether_a_launch_may_name_a_project(monkeypatch):
     assert get("/api/places")[1]["projects"] is False
     monkeypatch.setattr(pagehandlers, "_available", lambda: lambda name: name == "projects")
