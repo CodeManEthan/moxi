@@ -5,8 +5,9 @@
 - A cloud session made under a Claude Code account that is not the default one of the
   core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
   default first, keeps the account that held the session for later pulls, and counts "no
-  such session" once when every account gave it. A try under another account is stopped
-  by a pull that used a model, and stops every pull itself, like any other.
+  such session" once when every account gave it. The same spending stop applies to every
+  account. If a try uses a model, it leaves the stop in place and Moxi asks no account
+  until the stop is cleared.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.
