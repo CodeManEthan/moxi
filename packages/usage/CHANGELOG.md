@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi usage limits` no longer ages an account's line by a window Claude has stopped
+  reporting: the age at the end of the line is the oldest among the windows still
+  reported.
 - The usage-point floor counts a current Claude answer of no window as 100 points left
   before the job's predicted share. The connector and Usage page explain the absence,
   and `moxi doctor usage` counts direct answers when it lists the windows read.

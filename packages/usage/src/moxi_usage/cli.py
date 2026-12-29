@@ -420,9 +420,12 @@ def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) ->
 
 def limits_lines(result: Any) -> list[str]:
     """The text of `moxi usage limits`: per harness one line of cells, the oldest age on
-    it, then any note under it."""
+    it, then any note under it. A window Claude reports no longer does not age the line:
+    the oldest age is taken among the other cells, and among all of them only when every
+    window is such a one."""
     from moxi_sessions.api import UNKNOWN
 
+    from .claude_limits import NO_WINDOW
     from .limits import unscheduled_reset_words
 
     lines = []
@@ -439,7 +442,9 @@ def limits_lines(result: Any) -> list[str]:
         cells = [f"{name:<{width}}"] + [_cell(row, result.now, result.projection_minutes)
                                         for row in rows]
         line = "   ".join(cells)
-        ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
+        aged = [row for row in rows if row.age_s is not UNKNOWN]
+        ages = ([row.age_s for row in aged if row.reason != NO_WINDOW]
+                or [row.age_s for row in aged])
         if ages:
             line += f"   as of {format_age(max(ages))} ago"
         lines.append(line)
