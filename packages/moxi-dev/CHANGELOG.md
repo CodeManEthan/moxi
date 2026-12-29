@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The check's durations records are bounded: each write keeps the newest 50 by their
+  last write and removes the rest. They grew by one per checked commit before.
 - A change to a package's `module.py` picks services as well, in the check's touched
   pick and with the dependents: services' page and its browser tests draw every
   installed module's timers and daemons.
