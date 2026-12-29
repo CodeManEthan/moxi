@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
+  batch runs or a build waits.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - Open a round to see its builds in dependency columns, connected to the builds

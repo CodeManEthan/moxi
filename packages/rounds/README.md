@@ -3170,8 +3170,10 @@ cancel is not read as a cancelled gate. A run cancelled by someone else after it
 still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
-queue file and is retried on later passes until no run is going. A landed batch is
-never cancelled, so jobs outside the candidate reading may finish after the landing.
+queue file and is retried on later passes until no run is going.
+Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
+candidate runs after landing while another batch runs or a build waits. The setting
+defaults to false and requires a workflow marked `reads_candidates = true` when on.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose

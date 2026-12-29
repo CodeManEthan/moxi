@@ -27,6 +27,9 @@ from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused, Unmet
 
+CANCEL_LANDED_CI = ('ci = { workflows = ["ci.yml", { path = "queue.yml", '
+                    'jobs = ["gate"], reads_candidates = true }], local = "none", '
+                    'cancel_landed_runs = true }')
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 FULL = shlex.join([sys.executable, "-c", "print('the full check')"])
@@ -1492,6 +1495,58 @@ def test_a_completed_candidate_is_not_cancelled_and_a_landed_one_is_never_cancel
     assert fake.cancels == []
     assert not any(one.get("event") == queue_file.CANCEL
                    and one.get("batch") == landed_batch.id for one in queue().events)
+
+
+@pytest.mark.parametrize("stacked", [False, True], ids=["waiting-build", "running-batch"])
+def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
+        repo, ready, fake, lander_pass, configure, stacked):
+    configure(f"batches_at_once = {2 if stacked else 1}\n{CANCEL_LANDED_CI}")
+    fake.word = ci.PENDING
+    fake.full_word = ci.GREEN
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    first = queue().running()
+    ready(OTHER, branch="other", file="other.txt")
+    if stacked:
+        lander_pass()
+        assert queue().running().on == first.id
+        assert queue().waiting() == []
+    else:
+        assert [member.name for member in queue().waiting()] == [OTHER]
+
+    fake.words[first.candidate] = ci.GREEN
+    lander_pass()
+
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    assert fake.cancels == [("101",)]
+
+
+@pytest.mark.parametrize("later_join", [False, True], ids=["stays-quiet", "becomes-busy"])
+def test_a_landed_run_stays_owed_in_a_quiet_queue(
+        repo, ready, fake, lander_pass, configure, later_join):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+    lander_pass()
+
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert fake.cancels == []
+    assert [one["state"] for one in queue().events if one.get("event") == queue_file.CANCEL
+            and one.get("batch") == batch.id] == ["owed"]
+
+    if later_join:
+        ready(OTHER, branch="other", file="other.txt")
+        lander_pass()
+        assert fake.cancels == [("101",)]
+        lander_pass()
+        assert fake.cancels == [("101",)]
+        assert next(one for one in reversed(queue().events)
+                    if one.get("event") == queue_file.CANCEL
+                    and one.get("batch") == batch.id)["state"] == "done"
 
 
 def test_an_absent_run_is_pushed_again_under_the_next_number_then_pauses(
