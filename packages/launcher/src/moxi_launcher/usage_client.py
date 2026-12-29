@@ -13,6 +13,8 @@ from moxi import files, modules
 from moxi.paths import Layout
 
 USAGE_INTERFACE = 12
+#: The usage interface whose `begin_job` takes a run's label, `group` and `part`.
+LABEL_INTERFACE = 23
 STORE_FILE = "usage-store.json"
 
 
@@ -151,12 +153,28 @@ def launch_env(selected: Selected | None, env: Mapping[str, str] | None = None
     return child
 
 
+def offers_labels(api: Any) -> bool:
+    """Whether `api` is usage's API as installed and offers `LABEL_INTERFACE`: an older
+    usage, or none, is given no label."""
+    if api is None:
+        return False
+    found = modules.load("usage", interface=LABEL_INTERFACE)
+    return found.ok and found.api is api
+
+
 def begin(api: Any, run_id: str, entry: str, selected: Selected, work: str,
-          model: str | None, started_at: float, *,
+          model: str | None, started_at: float, *, label: tuple[str, str] | None = None,
           env: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Begin a usage observation and return its JSON-safe handle."""
-    start = api.begin_job(run_id, entry, selected.harness, selected.id, work, model,
-                          started_at, env=env)
+    """Begin a usage observation and return its JSON-safe handle. `label`, the run's
+    group and part, goes with it where usage offers labels (`offers_labels`); an older
+    usage begins the observation as before, with none."""
+    if label is not None and offers_labels(api):
+        group, part = label
+        start = api.begin_job(run_id, entry, selected.harness, selected.id, work, model,
+                              started_at, group=group, part=part, env=env)
+    else:
+        start = api.begin_job(run_id, entry, selected.harness, selected.id, work, model,
+                              started_at, env=env)
     return dict(start.as_dict())
 
 
@@ -193,6 +211,7 @@ def recorded_state_home(env: Mapping[str, str] | None = None) -> str | None:
     return str(value) if value else None
 
 
-__all__ = ["STORE_FILE", "USAGE_INTERFACE", "Selected", "UsageMissing", "account_checker",
-           "api", "begin", "finish", "launch_env", "limit_rows", "observe", "record_path",
-           "record_state_home", "recorded_state_home", "select"]
+__all__ = ["LABEL_INTERFACE", "STORE_FILE", "USAGE_INTERFACE", "Selected", "UsageMissing",
+           "account_checker", "api", "begin", "finish", "launch_env", "limit_rows",
+           "observe", "offers_labels", "record_path", "record_state_home",
+           "recorded_state_home", "select"]

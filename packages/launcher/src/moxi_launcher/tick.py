@@ -2972,7 +2972,8 @@ class _Tick:
                 handle = usage_client.begin(
                     self.usage_api, request_id, item.name, selected, job.work,
                     str(resolved.values.get("model")) if resolved.values.get("model")
-                    else None, float(started_at), env=self.env)
+                    else None, float(started_at), label=round_step.run_label(job),
+                    env=self.env)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
                 self._fail(job, "usage-begin", _words(exc), expect=("launching",))
                 return None
@@ -3173,7 +3174,8 @@ class _Tick:
             try:
                 run["usage_job"] = usage_client.begin(
                     self.usage_api, request_id, item.name, observed, job.work,
-                    str(model) if model else None, float(started_at), env=self.env)
+                    str(model) if model else None, float(started_at),
+                    label=round_step.run_label(job), env=self.env)
                 run.pop("usage_error", None)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
                 run["usage_error"] = _words(exc) or type(exc).__name__

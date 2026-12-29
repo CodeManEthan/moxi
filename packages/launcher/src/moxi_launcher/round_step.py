@@ -28,7 +28,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from moxi import exit as codes
 
@@ -87,6 +87,32 @@ def brief_round(brief: str) -> BriefRound | None:
         matched = _BRIEF_FIXED_LINE.fullmatch(line)
         if matched is not None:
             return BriefRound(**matched.groupdict())
+    return None
+
+
+class RunLabel(NamedTuple):
+    """The label a queue run gives usage at its start: its build's `group`, which reads
+    `<round>:<stage>` (the round's name holds its project), and its `part` there."""
+
+    group: str
+    part: str
+
+
+def run_label(job: Any) -> RunLabel | None:
+    """The label of a queue run of `job`: from its round step on a stage, whose part is
+    the step's role and step (`<role>/<step>`, the step alone where the step names no
+    role); else from rounds' fixed brief line, whose part is the line's role. None for a
+    round's own step, which is no build's, and for a job with neither."""
+    mark = job.settings.get(ROUND_STEP)
+    if isinstance(mark, Mapping):
+        found_round, stage, step = mark.get("round"), mark.get("stage"), mark.get("step")
+        if not (found_round and stage and step):
+            return None
+        role = mark.get("role")
+        return RunLabel(f"{found_round}:{stage}", f"{role}/{step}" if role else str(step))
+    fixed = brief_round(job.brief or "")
+    if fixed is not None:
+        return RunLabel(f"{fixed.round}:{fixed.stage}", fixed.role)
     return None
 
 
@@ -259,9 +285,10 @@ def no_tier_model(found: Step, harness: str) -> StepRefused:
 
 
 __all__ = ["BriefRound", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD",
-           "ROUND_STEP", "ROUND_TIER", "STAGE_BUILD_INTERFACE", "STEP_SCRATCH_INTERFACE",
-           "Step", "StepRefused",
+           "ROUND_STEP", "ROUND_TIER", "RunLabel", "STAGE_BUILD_INTERFACE",
+           "STEP_SCRATCH_INTERFACE", "Step", "StepRefused",
            "brief_round", "facts",
            "from_json", "is_build_job",
            "job_model", "no_tier_model", "place_typed", "refuse_place",
-           "rounds_api", "stage_build_api", "step_scratch_api", "tier_model", "tier_of"]
+           "rounds_api", "run_label", "stage_build_api", "step_scratch_api", "tier_model",
+           "tier_of"]
