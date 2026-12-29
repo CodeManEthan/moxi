@@ -71,6 +71,8 @@ def test_a_call_cut_after_the_drain_reports_what_it_did_and_settles_false(front,
         assert text.endswith("- msg 42 was sent to planner. Don't send it again.")
         assert "call again" not in text
         assert fake.written == [False]
+        [row] = [r for r in f.host.calllog.rows if r.get("tool") == "sent"]
+        assert row["refusal"] == "restarting"
         await f.close()
 
     run(main())
