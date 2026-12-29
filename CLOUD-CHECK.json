@@ -1,0 +1,17 @@
+{
+  "tip": "b6bf13858c6fe888a2a2370f596bea0ab6042749",
+  "base": "793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "command": "uv run --locked moxi-dev check --base 793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 4
+  },
+  "duration_s": 417,
+  "notes": "All static steps and the loadout suite passed (2729 passed, 4 skipped); readers connector and cloud passed. git 2.43.0 (PPA blocked), Python 3.12, Chromium 1243 linked as 1248."
+}
