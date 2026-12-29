@@ -697,10 +697,18 @@ def _flip_band(page: Any, *, show: bool) -> None:
     It reads the band only once the page has drawn a frame since the call: the shell
     shows or hides the band for a new width (`NARROW_BAND`) in a media query listener,
     which runs at the page's next frame, so a band read sooner still holds the old width's
-    state and, under load, gives way to the new one after the flip."""
+    state and, under load, gives way to the new one after the flip.
+
+    If the press leaves the band in the wrong state, let any reads that can move the
+    button finish. Press once more if the band still needs to move."""
     page.evaluate(_NEXT_FRAME)
     if _band_open(page) != show:
-        page.locator(_BAND_BUTTON).click()
+        button = page.locator(_BAND_BUTTON)
+        button.click()
+        if _band_open(page) != show:
+            settled(page)
+            if _band_open(page) != show:
+                button.click()
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
 
 

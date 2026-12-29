@@ -46,7 +46,10 @@ GATED = {}
 #: The send-only name moxi cloud triggers check tells under, through comms' teller.
 RESERVED_NAMES = ["cloud"]
 #: CLAUDE_CODE_REMOTE is Claude Code's own, set to true in a cloud session's VM.
-INTERNAL_ENV = {}
+INTERNAL_ENV = {
+    "MOXI_CLOUD_LAST_PASS": "set by the notes watcher on the pushes of its last pass at a "
+                            "stop, so the push gate knows that time is short",
+}
 #: The module keys: the session's modules and extras, where it installs Moxi from, the
 #: environment, the loadout repo, the env lines, the longest start --cli run, the
 #: scheduled tasks api.fire may start, the trigger gate's two switches, the trigger

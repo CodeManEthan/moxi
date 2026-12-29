@@ -22,8 +22,10 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - ci: for each repo that declares `ci`, `warn` when the first word of its `status` or
   `ids` command, or of its `jobs` command where a workflow is read by its jobs, is not
   on PATH, or, where they are the default `gh` commands, when
-  `gh auth status` does not exit 0 (only its exit code is read), naming `moxi rounds
-  check --full` as the way through; else `ok`. A repo whose `ci.local` is `"none"` is
+  `gh auth status` does not exit 0 (only its exit code is read) or the desktop keyring
+  is locked; else `ok`. The warning says how to restore CI access. For a missing command
+  or unverified login, it also names `moxi rounds check --full` as a way through. A repo
+  whose `ci.local` is `"none"` is
   named as meeting the check gate on CI alone, and a queue project whose builds are
   checked by CI (`check_by = "ci"`) as such, with the build workflows it reads.
   Pending CI rows are read at the end. If they are still pending at the lanes'
@@ -379,11 +381,12 @@ def _ci(auth: _CiAuth) -> Iterator[Row]:
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
         return
+    local_fix = "run the full check locally with moxi rounds check ROUND B<n> --full"
     for repo, table in settings["projects"].items():
         if not isinstance(table, dict) or "ci" not in table:
             continue
         found = ci.declared(settings, repo)
-        name, way = f"ci {repo}", "moxi rounds check ROUND B<n> --full, in place of CI"
+        name = f"ci {repo}"
         # Each such repo is named at any level of its row: its check rests on CI.
         about = (" It meets the check gate on CI alone: its ci.local is \"none\"."
                  if found.local is None else "")
@@ -396,19 +399,25 @@ def _ci(auth: _CiAuth) -> Iterator[Row]:
         if missing:
             yield Row(MODULE, name, "warn",
                       f"{', '.join(dict.fromkeys(missing))} is not on PATH, so CI can't be "
-                      f"read for a build in it.{about}", way)
+                      f"read for a build in it.{about}",
+                      problem="Moxi cannot read CI because it cannot find a command it needs",
+                      fix_words=f"Make the missing command available on PATH, or {local_fix}")
             continue
         uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
                            or (found.reads_jobs and found.jobs is None))
         if uses_default_gh and auth.logged_in is None:
             yield Row(MODULE, name, "warn",
                       f"GitHub CI is waiting because {gh_auth.LOCKED}.{about}",
-                      gh_auth.UNLOCK)
+                      problem="The desktop keyring is locked, so Moxi cannot read GitHub CI",
+                      fix_words=gh_auth.UNLOCK.removesuffix("."))
             continue
         if uses_default_gh and not auth.logged_in:
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
-                      f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
+                      f"host, so CI can't be read.{about}",
+                      problem="Moxi could not verify your GitHub CLI login to read CI",
+                      fix_words=f"Sign in with the GitHub CLI, or {local_fix}",
+                      fix_command=["gh", "auth", "login"])
             continue
         yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
 

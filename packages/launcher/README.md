@@ -398,11 +398,33 @@ Trust a folder from the Sessions page for an ACP launch. Moxi replaces your expo
 to Grok, including over ACP. Grok can therefore ask in a Moxi launch even if your
 export would suppress the question when you type `grok` yourself.
 
-The session's shell inherits the trust variable when Moxi sets it. If you start
-another Grok from that shell in a different folder, it inherits the variable too and
-can load that folder's project hooks and MCP servers. To see the trust question in a
-new folder, type `grok` from your own shell. Where an administrator locks folder
+When Moxi sets the trust variable, it adds the name to Grok's shell exclusions for
+that run. A Grok started by the session's shell commands then uses its own folder
+trust record and can ask about a new folder. An inner headless Grok in an untrusted
+folder runs without that folder's instructions, skills, MCP servers and hooks.
+The launched Grok's environment holds the names and patterns from your exclude
+list. Moxi keeps your inline `GROK_CONFIG` settings and passes the merged value
+only to the launched process. If Moxi can't safely merge the exclusions, it
+prints the reason and an inner Grok still inherits folder trust. This includes
+using `GROK_CONFIG_PATH` without a nonempty `GROK_CONFIG`.
+
+Your own `!` commands and Grok's hooks still receive the trust variable. MCP
+servers, language servers, the status line, the editor and the pager start with
+Grok's whole environment. Grok's daemon route has its own `Shell` tool, where
+the exclusion is unverified. Device management and a settings patch from Grok's
+server can override the exclusions. Moxi reads Grok's record of experiments from
+its server. If an experiment names `shell_environment_policy` or `[env]`, Moxi
+leaves your settings as they are and prints the reason. When Moxi adds its list,
+it replaces any exclusions from a server campaign if neither your `GROK_CONFIG`
+nor `config.toml` sets an `exclude` list. Where an administrator locks folder
 trust on, Grok still asks.
+
+A command can set the variable itself. A trusted project's `.grok/config.toml`
+`[env]` or its `.envrc` when enabled can set it too, as can Claude `env` settings
+when Grok applies them. A login shell startup file can export it after filtering
+in Grok's persistent shell. These settings can also change after launch. If your
+inline `GROK_CONFIG` travels to an inner Grok under a different Grok home, its
+merged list takes precedence over that home's exclusions.
 
 Grok windows Moxi starts without a comms name run outside Grok's shared leader so
 turns' hooks can run. Background runs end with the window, and it keeps its sessions
@@ -1990,6 +2012,18 @@ carries the queue's stamp on a command job's run. A person's launch is never ref
 its name, whatever the name; nor is anyone's launch through `--seat`, a name a preset or
 `[defaults]` gives or a project preset draws, a launch asked on Home, or a launch the
 launcher makes (a relaunch, restore, resume or fork, a child, a queue run).
+
+**Launch settings for a project lead.** When you add a project in a terminal or change
+its lead, Projects can offer to set up the lead's context warning and self-restart.
+Your answers go in the lead's seat. The offer skips settings the seat already holds.
+Turning on self-restart runs the lead in a slot, so the question appears only where
+that launch can use a slot and restart. Without a terminal, the add prints a command
+you can run later.
+
+To use the settings on the lead's next start, pick its name under Agents or run
+`moxi launcher run --seat NAME`. If you type the lead with `--identity`, the launcher
+starts it as typed and points you to `--seat`. A running session and its relaunch
+keep the settings it started with.
 
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
