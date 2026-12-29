@@ -759,6 +759,46 @@ def test_the_doctor_row_warns_when_turns_did_not_take_a_guard_that_is_on(
 
     monkeypatch.setattr(guards, "load", load)
     row = doctor.schedule_guard_row()
-    assert (row.state, row.fix) == ("warn", "moxi doctor turns")
+    assert row.state == "warn"
     assert ("no guards today" if loader_does == "raises"
             else schedule.SCRIPTS_GUARD_ID) in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The schedule guard is on, but turns reports a problem with it"
+        if loader_does == "raises" else
+        "The schedule guard is on, but turns does not run every part of it",
+        "Run turns' checks to see what its guard loader reports", "moxi doctor turns")
+    assert row.fix == f"{row.fix_words}. Run: moxi doctor turns"
+
+
+def test_the_doctor_row_warns_while_turns_is_broken(monkeypatch):
+    from moxi import modules
+
+    real = modules.load
+
+    def load(name, *a, **kw):
+        if name == "turns":
+            return modules.Found(name="turns", state=modules.BROKEN, reason="no entry point")
+        return real(name, *a, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+    row = doctor.schedule_guard_row()
+    assert (row.state, row.detail) == (
+        "warn", "turns is broken (no entry point), so a shell command that turns on a "
+                "timer isn't refused")
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Turns is broken, so a shell command that turns on a timer is not refused",
+        "Run turns' checks to see what is wrong with it", "moxi doctor turns")
+
+
+def test_the_doctor_row_warns_when_services_settings_dont_read(monkeypatch):
+    def unread(*a, **k):
+        raise config.ConfigError("services.toml", schedule.SWITCH,
+                                 "the file is malformed", "fix services.toml")
+
+    monkeypatch.setattr(config, "load", unread)
+    row = doctor.schedule_guard_row()
+    # The fix is the config error's own, so it stays whole beside the sentence.
+    assert (row.state, row.fix, row.fix_words, row.fix_command) == (
+        "warn", "fix services.toml", None, None)
+    assert row.problem == ("Services' settings could not be read, so it is not known "
+                           "whether the schedule guard is on")
