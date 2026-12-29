@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The retention lines for Claude Code and Muse Code read a settings file that starts with
+  a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
+  cannot be parsed.
 - With `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set in the shell that starts the reading
   process, the harness's default folder (`~/.claude`, `~/.codex`) stays a live root when
   it exists, so its sessions no longer leave the Sessions page or read as an archive.
