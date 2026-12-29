@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Plain `moxi loadout status` lists an `ok` row that carries a reason, with its reason
+  (Grok's own line hides the item, or a raw file in a project wins over yours), and the
+  opened item's table gives such a row its why. `install` and the doctor print as before.
 - The shelf's Show select names the harness of a `show/<harness>` address on load, where
   it read `Show: all`.
 - A project's own skill in `.claude/skills` that Codex and Muse both want reads `ok`

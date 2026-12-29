@@ -134,13 +134,15 @@ class Outcome:
                 "strays": [s.as_json() for s in self.strays],
                 "codex_skills": [s.as_json() for s in self.codex_skills]}
 
-    def text(self) -> list[str]:
+    def text(self, *, ok_reasons: bool = False) -> list[str]:
+        """The run's lines as printed: a row for each item that is not `ok`, and with
+        `ok_reasons` (plain `status`) for each `ok` one that carries a reason too."""
         out = [] if self.reinstall_failed is None else [
             f"The last automatic reinstall failed "
             f"({times.moment(self.reinstall_failed['at'])}): "
             f"run {REINSTALL_FIX}"]
         out += self.lines
-        out += [r.line() for r in self.rows if r.state != "ok"]
+        out += [r.line() for r in self.rows if r.state != "ok" or (ok_reasons and r.reason)]
         if self.strays:
             out.append(STRAYS_HEADING)
             out += [f"  {s.path}" for s in self.strays]
