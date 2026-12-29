@@ -112,6 +112,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.Line(text)          # a start row's answer for its package's one line in the
                               # block of package lines; plain text an unlisted package
                               # gives beside it stands under the line as its facts
+    turns.PartedText(text, parts, instead)   # a start row's plain text with a piece for
+                              # each of other packages: shared as `text`, then the piece
+                              # of each package whose line is in the block is taken out,
+                              # `instead` once in their place
     turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host

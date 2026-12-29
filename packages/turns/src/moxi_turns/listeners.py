@@ -19,7 +19,7 @@ named options. The events:
   asked for every installed module, on the start list (below) or not, unless the row
   carries the option `listed_only`, and returns text, a `results.KeptText` the start
   keeps whole, a `results.Line` for the module's line in the block of package lines
-  (below), a list of them, or None.
+  (below), a `results.PartedText` (below), a list of them, or None.
   A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
   the fork carries its parent's conversation, start context included. Its `ready` rows
   are still told.
@@ -165,6 +165,14 @@ where the list names none. Plain text a listed package gives stays its own entry
 place, also beside a `Line`. Plain text an unlisted package gives beside a `Line` is its
 facts: each of its lines that holds something stands indented under the package's line.
 Plain text with no `Line` is an entry of the package's own, listed or not.
+
+A `PartedText` is plain text with a piece for each of other packages: its `text` is
+counted, shared and cut as plain text, so no other entry or line gets other room for it.
+After the room is shared (`_taken_out`), the piece of each package whose line is in the
+block is taken out of what the entry was given, where it still stands whole, and the
+value's `instead` stands once, on a line of its own, where the first one was; a
+taking-out that would make the text longer is not done. Pieces in facts under a line
+stay. The record of a start's sizes counts the whole `text`.
 
 An entry whose text is off is asked, run and waited for like the others, so what it does
 at a start still happens. Its answer, kept text, line and facts included, is dropped
