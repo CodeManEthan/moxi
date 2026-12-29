@@ -32,7 +32,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
   share of them and the change against the newest record on `main` (one record per
-  commit, kept under git's own directory). On Linux it runs in a memory-capped scope of
+  commit, kept under git's own directory; each write keeps the newest 50 records by
+  their last write and removes the older ones, which only stand in for a newer one the
+  comparison and the pre-check's shard plan would read first). On Linux it runs in a memory-capped scope of
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
