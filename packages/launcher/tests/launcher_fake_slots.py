@@ -143,6 +143,15 @@ class RunEnd:
 
 
 @dataclass(frozen=True)
+class PaneScope:
+    unit: str
+    cgroup: str | None
+    pid: int
+    max_mib: int | None
+    swap_mib: int
+
+
+@dataclass(frozen=True)
 class Last:
     at: float
     label: str
@@ -151,12 +160,15 @@ class Last:
     server: str | None = None
     status_trusted: bool = True
     ended: RunEnd | None = None
+    scope: PaneScope | None = None
 
 
 def _last(entry: dict) -> Last:
     fields = dict(entry)
     if fields.get("ended"):
         fields["ended"] = RunEnd(**fields["ended"])
+    if fields.get("scope"):
+        fields["scope"] = PaneScope(**fields["scope"])
     return Last(**fields)
 
 

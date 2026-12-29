@@ -398,11 +398,33 @@ Trust a folder from the Sessions page for an ACP launch. Moxi replaces your expo
 to Grok, including over ACP. Grok can therefore ask in a Moxi launch even if your
 export would suppress the question when you type `grok` yourself.
 
-The session's shell inherits the trust variable when Moxi sets it. If you start
-another Grok from that shell in a different folder, it inherits the variable too and
-can load that folder's project hooks and MCP servers. To see the trust question in a
-new folder, type `grok` from your own shell. Where an administrator locks folder
+When Moxi sets the trust variable, it adds the name to Grok's shell exclusions for
+that run. A Grok started by the session's shell commands then uses its own folder
+trust record and can ask about a new folder. An inner headless Grok in an untrusted
+folder runs without that folder's instructions, skills, MCP servers and hooks.
+The launched Grok's environment holds the names and patterns from your exclude
+list. Moxi keeps your inline `GROK_CONFIG` settings and passes the merged value
+only to the launched process. If Moxi can't safely merge the exclusions, it
+prints the reason and an inner Grok still inherits folder trust. This includes
+using `GROK_CONFIG_PATH` without a nonempty `GROK_CONFIG`.
+
+Your own `!` commands and Grok's hooks still receive the trust variable. MCP
+servers, language servers, the status line, the editor and the pager start with
+Grok's whole environment. Grok's daemon route has its own `Shell` tool, where
+the exclusion is unverified. Device management and a settings patch from Grok's
+server can override the exclusions. Moxi reads Grok's record of experiments from
+its server. If an experiment names `shell_environment_policy` or `[env]`, Moxi
+leaves your settings as they are and prints the reason. When Moxi adds its list,
+it replaces any exclusions from a server campaign if neither your `GROK_CONFIG`
+nor `config.toml` sets an `exclude` list. Where an administrator locks folder
 trust on, Grok still asks.
+
+A command can set the variable itself. A trusted project's `.grok/config.toml`
+`[env]` or its `.envrc` when enabled can set it too, as can Claude `env` settings
+when Grok applies them. A login shell startup file can export it after filtering
+in Grok's persistent shell. These settings can also change after launch. If your
+inline `GROK_CONFIG` travels to an inner Grok under a different Grok home, its
+merged list takes precedence over that home's exclusions.
 
 Grok windows Moxi starts without a comms name run outside Grok's shared leader so
 turns' hooks can run. Background runs end with the window, and it keeps its sessions
@@ -1332,7 +1354,7 @@ launch it. In the preset sheet, open **Instructions** and fill in **Writes in my
 Use the skill's name or its folder path. For example, a seat could set
 `writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
 Leave the field empty to start without writing rules. The setting applies on this
-computer only. Cloud sessions do not get the skill.
+computer only. Cloud sessions start without the rules or the stop.
 
 The launcher adds the main page after the seat's standing instructions. It gives the
 whole page up to 6,000 characters, subject to the available start space on hosted
@@ -1342,9 +1364,31 @@ read it. A relaunch or fork keeps the setting and reads the current page.
 A Markdown page can name where its rules apply with a `place:` line in its front matter.
 For example, `applications.md` with `place: drafts` names the project's
 `drafts/applications/` folder. When the project has a notes folder, the agent gets
-the drafts path and the page names at startup. The launch and `moxi launcher preview`
-point out invalid `place:` lines, existing drafts folders without pages, and limits
-on startup delivery. This setting gives the agent instructions to follow.
+the drafts path and the page names at startup. Each page that names drafts or a code-site
+place has a folder of the same name under `drafts/`. Put new drafts in a page's folder.
+
+The launcher stops writes to a page's drafts folder until the agent reads the page.
+Code-site pages use `code commit`, `code pull-request`, `code comment`, or `code release`.
+They cover `git commit` and commands in `gh` and `glab` that create or edit pull requests,
+comments, reviews, or releases. Reviews use `code comment`. If two pages name the same
+place, the agent reads both. Code-site rules also apply to projects without a drafts
+folder.
+
+Helpers and sessions that only inherit the setting must read the main page too.
+Read marks belong to each agent and session. A resume keeps them. A clear or a fork
+starts fresh. When Moxi hears of a compaction, it clears the main agent's read marks.
+
+Launches and `moxi launcher preview` report invalid `place:` lines, existing drafts
+folders without pages, and launches that can deliver the main page but have no stop.
+The stop needs both turns and sessions.
+
+The stop checks the destination and whether the agent opened the page. Chat text,
+scripts, typing into another program, text handed off to another agent, and `gh api`
+can pass without a check. The guard can't inspect words in a file, editor, or picture.
+Changes to files already directly under `drafts/`, existing folders without pages,
+and another project's drafts remain free. The guard takes the page from the folder
+the agent chooses. Reads and writes submitted side by side may be checked out of
+order. Read marks survive compactions Moxi misses.
 
 ### Tool limits
 
@@ -1968,6 +2012,18 @@ carries the queue's stamp on a command job's run. A person's launch is never ref
 its name, whatever the name; nor is anyone's launch through `--seat`, a name a preset or
 `[defaults]` gives or a project preset draws, a launch asked on Home, or a launch the
 launcher makes (a relaunch, restore, resume or fork, a child, a queue run).
+
+**Launch settings for a project lead.** When you add a project in a terminal or change
+its lead, Projects can offer to set up the lead's context warning and self-restart.
+Your answers go in the lead's seat. The offer skips settings the seat already holds.
+Turning on self-restart runs the lead in a slot, so the question appears only where
+that launch can use a slot and restart. Without a terminal, the add prints a command
+you can run later.
+
+To use the settings on the lead's next start, pick its name under Agents or run
+`moxi launcher run --seat NAME`. If you type the lead with `--identity`, the launcher
+starts it as typed and points you to `--seat`. A running session and its relaunch
+keep the settings it started with.
 
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
@@ -3013,11 +3069,14 @@ watcher's log, only when there is something to read:
   `unknown`, or a list not read whole (`unreadable`).
 
 When keep-warm cannot read a session's cache (`unknown`, whatever cache's code, or
-`cache-unloadable`), it also tells the launch's directors and the operator once for that
-unread spell, with cache's code and reason. A successful read closes the spell, so a
-later unread spell is told again. It does not nudge without a clock. The watch reads each
-live keep-warm launch too, so the spell is found even when cache's timer cannot schedule
-an ask.
+`cache-unloadable`), it records an unread spell and tells nobody. The next pass that
+still cannot read that session tells the launch's directors and the operator once for
+that spell, with cache's code and reason. A successful read closes the spell, so a
+later unread spell starts again and is told on its second pass. It does not nudge
+without a clock, so the pass that only records the spell sends no nudge. The watch
+reads each live keep-warm launch at the time of that read, so a request made while the
+pass runs is not a future stamp, and the spell is found even when cache's timer cannot
+schedule an ask.
 
 An ask with nothing to do (no launch holds the session, the act is off, the cache outside
 the window, the session busy or idle) writes nothing and exits 0; an act other than
@@ -3207,6 +3266,27 @@ On the shell there it judges only `taskkill`. PowerShell's `Stop-Process` is jud
 on any system, and Codex's shell tool, which runs PowerShell on Windows, is read as
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
+
+## Memory limits and how a launch ended
+
+`moxi doctor launcher` suggests memory and swap limits for sessions on this computer
+and gives the commands to set them. If the computer cannot limit a session, the
+doctor gives the reason. When `memory_gate.reserve_mib` is positive, the doctor
+explains how a capped session's unused limit can make queue jobs wait.
+
+When a Linux launch has its own scope, `moxi launcher show` reads the system journal
+for up to three recent processes killed at the scope's memory limit, even while the
+launch is running. It gives the process names and times. A record for the launch's
+own process, or for a unit ended by systemd-oomd, can explain why the launch ended.
+If the limit ended the launch, the end names the figure and the setting to change
+(`memory.session_max_mib` for a launch, `memory.job_max_mib` for a queue job).
+
+For a headless launch, the waiter records an end it saw. It can say that another
+process was killed shortly before the end. If the launch ended with signal 9 and
+the journal was unavailable or the computer restarted, the end says the cause
+could not be determined. A queue job also shows this information in `queue show`
+and its end notice. On Windows the job's exit status identifies an end by its own
+memory limit.
 
 ## The scope-leave guard
 
@@ -4833,7 +4913,8 @@ when its launched session goes cold with work out. The queue's check acts while
 `watch.queue_stop` is on, as shipped (`moxi config set launcher watch.queue_stop false`
 turns it off), and the cold-lead check only while `watch.enabled` is on (`moxi config set
 launcher watch.enabled true`, off as shipped). Every pass also
-reads each live launch keep-warm is on for and tells an unread-cache spell as described
+reads each live launch keep-warm is on for at the time of that read, records an unread
+cache, and tells that spell on the next pass that still can't read it, as described
 under "What a timer ask writes," even while `watch.enabled` is off, and tells a launch's
 directors when its session runs on a model usage can't price (below), on or off too. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
@@ -4979,6 +5060,45 @@ dropped, and one it can't read is sent. A session usage can't size (a harness it
 reader for, a transcript gone) is one line of the pass's output, and nothing is kept.
 Without usage at interface 21 nothing is read; without comms nothing is told or kept. A
 dry run says each tell comms doesn't already hold.
+
+## Early memory warning
+
+The launcher has a one-minute memory timer on Linux, macOS and Windows. It ships off.
+Set `memory_warning.to` to the comms names to try in order, then enable the timer.
+Choose a receiver whose running turn can be interrupted.
+
+```sh
+moxi config set launcher memory_warning.to '["receiver"]'
+moxi config set launcher memory_warning.enabled true
+```
+
+An empty list uses comms' queue owner if set. A held or waiting delivery gives the next
+receiver a turn. When no receiver can be reached, comms leaves you a copy without a ring.
+If an agent's session drove the growth, the warning also goes to that agent when it has a
+comms name. Without comms, the timer still saves the reading and `moxi doctor launcher`
+warns that nobody will hear it.
+
+The timer checks available memory, fast drops and sessions that keep growing. It also
+takes account of critical memory pressure on macOS and low commit headroom on Windows.
+It starts warning when available memory falls below 10% by default. Another message can
+follow if the shortage gets worse, and an update follows when it is over. The warning
+reports what it can account for and suggests what to do. It only sends messages.
+
+`moxi launcher memory` shows the saved reading and last shortage update. The timer needs
+enough memory to start. If the process list stalls, it can send the memory figures alone.
+In a day of readings from one Linux machine with 32 GB of RAM, replaying the available
+memory readings produced one warning. On that machine, a calm pass took 0.28 seconds of
+CPU time and used about 33 MiB at its peak.
+
+So far, only Linux has been tested under a real memory shortage. On Windows, available
+memory and commit headroom both tracked a small test fill. Reading the Windows
+process list took about 3 seconds of CPU time for about 250 processes, compared with
+0.3 seconds on Linux. When the list is that slow, the timer reads it only every five
+minutes while memory is healthy. On a Windows machine already short of memory, it reads
+the list every five seconds, which costs a lot of CPU time. On macOS, a calm pass took less
+than 0.2 seconds of CPU time. Available memory fell by less than half the size of a 1 GB
+test fill, so the warning may come later than on Linux. In testing, memory pressure on
+macOS stayed below critical and commit headroom on Windows stayed above the low threshold.
 
 ## In the UI shell
 
@@ -5878,6 +5998,7 @@ line saying it couldn't be read.
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
 | `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, a keep-warm cache that can't be read, or a launch on a model usage can't price (see "The watch") |
+| `moxi launcher memory` | show the memory timer's last saved reading and shortage update |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
@@ -6009,6 +6130,11 @@ if you want them gone.
 
 Set with `moxi config set launcher <key> <value>`:
 
+- `memory_warning.enabled` (false) starts the one-minute memory timer when set to true.
+- `memory_warning.low_percent` (10) sets the percentage of physical memory below which
+  available memory counts as low.
+- `memory_warning.to` (empty list) names the comms recipients in order. An empty list
+  uses comms' queue owner if set.
 - `page.launch_wait_s` (600): how long a launch made from Home's box may take, and how long
   a preview stays good for launching.
 - `ready.wait_s` (60): how long a slot launch, and the first-turn sender, wait for the session to be ready.

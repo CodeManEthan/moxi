@@ -48,19 +48,22 @@ A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
 A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
 and `enabled`, and a timer there may have no `switch`.
 
-Two names give a person words about the module, each optional:
+An announcement can give optional text about the module.
 
 - `SHORT_SUMMARY`: a few words that read on from the module's name, such as
   `git hooks and one shared committer` for repo; at most 48 characters, with no full
   stop. The core holds it to one non-empty line and to no length.
+- `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
+  the package, without the package's name in front. Use `row` when the package's `start`
+  row in turns supplies the line.
 - `SHOWN_ON`: for a module with no page of its own, the modules whose pages show its
   work, each with the words read before that page's title, such as
   `{"repo": "its snapshot shows"}` (read as "its snapshot shows on Git hooks"). Each key
   is spelled as a module's name and each value is one non-empty line; whether the named
   module is installed, or known, is the reader's to look at.
 
-Neither needs a raised `ANNOUNCES`: a core that doesn't know a name ignores it, so a
-module of any schema may give them. Only a new key inside a `DAEMONS`, `TIMERS` or
+An older core ignores any of these names it doesn't know, so a module of any schema may
+give them. Only a new key inside a `DAEMONS`, `TIMERS` or
 `STORES` entry comes with a raised schema.
 
 ## What it needs
@@ -117,7 +120,7 @@ commands:
   gives its source.
   In `moxi modules --json` the top-level `short_summary` is the core's own line,
   `the core every module builds on`, and each module's object carries its
-  `short_summary` and `shown_on` as declared, empty when not. A catalogue row's
+  `short_summary`, `start_line` and `shown_on` as declared, empty when omitted. A catalogue row's
   `requires` lists the modules it needs outright besides the core (`[]` for none; a row
   without it leaves them unknown). In `moxi modules --available --json` each row's
   `brings` is what installing it here would add beside it, sorted: `requires` followed

@@ -37,6 +37,7 @@ ELLIPSIS_SHARE = 0.25
 #: The most tiles, each a viewport high, one shot of a page is taken in; a longer page is
 #: shot to that depth and marked cut.
 SHOT_TILES = 3
+_SHOT_TAKES = 4
 #: The most characters of a page's name a shot's file name keeps (`shot_stem`).
 STEM_CHARS = 60
 #: A run of characters a shot's file name may not hold: any outside `[A-Za-z0-9._-]`.
@@ -696,10 +697,18 @@ def _flip_band(page: Any, *, show: bool) -> None:
     It reads the band only once the page has drawn a frame since the call: the shell
     shows or hides the band for a new width (`NARROW_BAND`) in a media query listener,
     which runs at the page's next frame, so a band read sooner still holds the old width's
-    state and, under load, gives way to the new one after the flip."""
+    state and, under load, gives way to the new one after the flip.
+
+    If the press leaves the band in the wrong state, let any reads that can move the
+    button finish. Press once more if the band still needs to move."""
     page.evaluate(_NEXT_FRAME)
     if _band_open(page) != show:
-        page.locator(_BAND_BUTTON).click()
+        button = page.locator(_BAND_BUTTON)
+        button.click()
+        if _band_open(page) != show:
+            settled(page)
+            if _band_open(page) != show:
+                button.click()
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
 
 
@@ -841,7 +850,7 @@ def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
 
 
 def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
-               again: bool = True,
+               again: bool = True, require_stable: bool = False,
                ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
                                                                 list[dict[str, Any]]]:
     """Shoot `page`, already open on the page to shoot, at its viewport's size, into
@@ -854,6 +863,10 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     page top down in viewport-high tiles, at most `SHOT_TILES` (3), and is `cut` when the
     page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
     only when it has more than one tile, and `-dark` when `theme` is `dark`.
+
+    With `require_stable`, each shot needs two consecutive takes with the same tile
+    bytes. It waits for the page to settle before each take and raises after four
+    takes without a match, naming the shot.
 
     `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
     them, across every call for one page: a shot equal to one already kept writes no file
@@ -879,6 +892,17 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
             _flip_band(page, show=show)
         settled(page)
         tiles, cut = _tiles(page, width, height)
+        if require_stable:
+            for _ in range(_SHOT_TAKES - 1):
+                settled(page)
+                next_tiles, cut = _tiles(page, width, height)
+                if tiles == next_tiles:
+                    break
+                tiles = next_tiles
+            else:
+                raise AssertionError(
+                    f"{stem} ({page.url}) at {width} px, band {band}, {theme}: "
+                    f"no two consecutive takes matched in {_SHOT_TAKES} takes")
         shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
         digest = hashlib.sha256()
         for tile in tiles:

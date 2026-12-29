@@ -60,6 +60,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
   git's index, as the next commit lands, and in a git hook the index the hook was given.
+  `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
+  the package, without the package's name in front. Use `row` when the package's `start`
+  row in turns supplies the line.
   It also holds each failing or warning doctor row in `src/` to its words (`problem=`,
   and a fix the package writes itself given in parts), but in the files a package lists
   in `tests/rows-pending.txt`, one path per line, which only shrinks; and it holds a

@@ -2,7 +2,7 @@
 // it: times and ages, each marker's attributes and accessible name, the groups and the
 // order they keep while a popover is open, the filters and folds, what waits on the
 // operator and the order the walk takes it in, the addresses both ways, every popover's sections, the
-// key, the strip, the foot and the phone's words. The page draws what this returns and
+// strip, the foot and the phone's words. The page draws what this returns and
 // decides nothing about a step: the board gives every cell, and this only words it. Every
 // string goes into the page as text, never as markup. The clock is passed in, so the
 // tests read the same words in any zone and locale.
@@ -255,11 +255,6 @@ export function liveMotion(worker: Worker | null, sessions: readonly LiveSession
 export function lineWorker(line: Line, columns: readonly Column[]): Worker | null {
   const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
   return currentWorker(line.workers, line.cells[position]?.by ?? null);
-}
-
-/** Motion for one board line. Round-only cells never carry it. */
-export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
-  return liveMotion(lineWorker(line, columns), sessions);
 }
 
 /** Motion for one recent-build card. */
@@ -620,14 +615,9 @@ export interface Item {
   holder: string;
   id: string;
   text: string | null;
-  /** The open round whose marker it opens at, or null for a project-level item. */
+  /** The open round it belongs to, or null when no round is open for the item. */
   round: string | null;
 }
-
-/** The column whose marker an item opens at. */
-export const ITEM_COLUMN: Record<ItemKind, string> = {
-  question: "docket", decision: "ratify", wait: "close",
-};
 
 const ITEM_ORDER: ItemKind[] = ["question", "decision", "wait"];
 
@@ -698,7 +688,7 @@ export function walkStep(at: number, step: number, n: number): number {
 /** The address of one of the operator's items. */
 export type ItemAddress = { kind: ItemKind; holder: string; id: string };
 
-/** What the page has open, as its address names it. */
+/** What an address names, including the former Key so its old links get a foot line. */
 export type Address =
   | { kind: "round"; round: string }
   | { kind: "card"; round: string }
@@ -736,7 +726,7 @@ export function addressRoute(address: Address | null): string {
   }
 }
 
-/** The address a route names, or null for one that names nothing the page opens. */
+/** The address a route names, or null for an unrecognized route. */
 export function parseAddress(route: string): Address | null {
   const parts = route.replace(/^\/+|\/+$/g, "").split("/");
   let words: string[];
@@ -828,7 +818,7 @@ export function isOpenNow(address: Address, board: Board): boolean {
       || board.recent.some((one) => one.round === address.round && one.stage === address.stage);
     case "walk": return items.length > 0 && (address.item === null
       || hasItem(address.item.kind, address.item.holder, address.item.id));
-    case "key": return true;
+    case "key": return false;
     case "ruling": return true;
     default: return hasItem(address.kind, address.holder, address.id)
       || (address.kind === "question" && parkedOf(board, address.holder, address.id) !== null);
@@ -838,12 +828,6 @@ export function isOpenNow(address: Address, board: Board): boolean {
 /** An item's address. */
 export function itemAddress(item: Item): ItemAddress {
   return { kind: item.kind, holder: item.holder, id: item.id };
-}
-
-/** Where an item opens on the board: its round's round line and the column of its
- * marker; null for a project-level item, which opens under the waiting line. */
-export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string; key: string } | null {
-  return item.round === null ? null : { round: item.round, key: markKey(ITEM_COLUMN[item.kind], null) };
 }
 
 // --- popovers ------------------------------------------------------------------------------
@@ -1484,56 +1468,6 @@ export function dropReceipt(receipt: { state: string; reason?: string | null; re
   return made;
 }
 
-// --- the key -------------------------------------------------------------------------------
-
-/** The key's lines: each state's marker and its words, then what `▼` means and the
- * columns. */
-export const KEY_STATES: readonly { state: string; words: string }[] = [
-  { state: "done", words: "Done. The solid line runs through what is done, up to where the round is." },
-  { state: "none", words: "Done with nothing owed, or skipped." },
-  { state: "yours", words: "Waiting on you, with how many. Opens the question, decision or job." },
-  { state: "failed", words: "Failed or sent back: a red check, red CI, a fold-first." },
-  { state: "owed", words: "Owed by an agent; the record names which one." },
-  { state: "waiting", words: "Waiting on something else first: a question, another stage, a gate." },
-  { state: "todo", words: "Not reached yet." },
-  { state: "child", words: "Built in a round of its own." },
-];
-export const KEY_HERE = "▼ marks where a line is: on a build's line, its stage's next step; on the round line, "
-  + "the round's own step and its lead stage's next step, which can be two. On an owed step it shows how long "
-  + "the line has been on it, such as 14m; every mark's title gives its times.";
-export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, then ratify, retro and the close. "
-  + "One line per build in flight; landed and unstarted stages are folded. The last column is how long since "
-  + "the round's newest event, and on a build's line since its commission.";
-export const KEY_USUAL = "Under a build's line, while its builder has it: when the builder started and how long "
-  + "building usually takes in its project, from the builder's start to the hand-over for review, by its last 40 "
-  + "builds once it has 20. A small project with fewer shows a guess, called one; a large one says its usual time "
-  + "is not known yet. Once handed over only the start shows; with no start on record, when it was commissioned. "
-  + "No finish time is given.";
-export const KEY_TITLE = "Key";
-
-/** The where-it-is codes and their words, as the key lists them. A code's own words are
- * its hover title on the board. */
-export const KEY_CODES_HEAD = "Where it is";
-export const KEY_CODES: readonly { code: string; words: string }[] = [
-  { code: "21Q", words: "21 questions wait on you." },
-  { code: "2D", words: "2 decisions for you to accept or reject." },
-  { code: "9J", words: "9 jobs for you." },
-  { code: "design back", words: "The design was sent back." },
-  { code: "design changed", words: "The design changed since the version its builds were cut from." },
-  { code: "B2 CI red", words: "CI is red on B2." },
-  { code: "B2 back", words: "B2's build was sent back." },
-  { code: "B2 check failed", words: "B2's check failed; any other step that failed reads the same way." },
-  { code: "B2 waits", words: "B2's finish waits on something; hover for what." },
-  { code: "B7 start L", words: "B7 is ready to start, by the lead." },
-  { code: "3 start L", words: "3 stages are ready to start, by the lead." },
-  { code: "check B", words: "A check is owed, by the builder." },
-  { code: "B3 verify C", words: "B3's verify is owed, by the checker." },
-  { code: "3 check", words: "3 checks are owed." },
-  { code: "-", words: "Nothing is owed." },
-];
-export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; any other role in full. "
-  + "On a stage's own line, its codes leave out its stage id.";
-
 // --- the strip -----------------------------------------------------------------------------
 
 export const STRIP_HEAD = "Last acted on";
@@ -1670,22 +1604,7 @@ export function popoverWidth(address: Address | null): number {
 export const PHONE_PX = 720;
 export const AT_DESK = "Answer these at your desk.";
 /** How many builds in flight the phone's sheet draws. */
-export const SHEET_BUILDS = 3;
-
-/** The words of a round's open builds the phone's list shows under the round's phrase:
- * up to `SHEET_BUILDS`, then how many more (`and 2 more builds`). */
-export function phoneUsual(round: Round, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
-                           lengths: Lengths): string[] {
-  const words = usualAll(round, usual, columns, lengths).map((one) => one.text);
-  const rest = words.length - SHEET_BUILDS;
-  return rest > 0 ? [...words.slice(0, SHEET_BUILDS), `and ${count(rest, "more build")}`] : words;
-}
-
-/** The words of every open build of a round, in the order of its lines. */
-export function usualAll(round: Round, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
-                         lengths: Lengths): UsualWords[] {
-  return round.lines.map((line) => usualWords(line, usual, columns, lengths)).filter((one) => one !== null);
-}
+const SHEET_BUILDS = 3;
 
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
  * flight, each step a row named for the step and its state, with its times when `lengths`
@@ -1698,7 +1617,7 @@ export function sheetMarks(round: Round, columns: readonly Column[], lengths?: L
   const at = round.step;
   const made = [];
   for (const [n, line] of lines.entries()) {
-    const motion = lineMotion(line, columns, sessions);
+    const motion = liveMotion(lineWorker(line, columns), sessions);
     for (const [i, column] of columns.entries()) {
       if (n > 0 && column.part !== "stage") continue;
       const cell = line.cells[i] ?? null;

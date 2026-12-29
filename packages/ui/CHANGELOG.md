@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Disable partial raster in the Chromium test browser so repeated shots of a still
+  page match.
+- Render tests keep a picture after two consecutive identical takes and fail if
+  four takes produce no matching pair.
+- Start each Chromium screenshot context with one shell load, after fixing its clock.
+- For module authors: when a press of the Pages button misses during a layout check,
+  the test kit lets the page settle and presses again if the band is still in the
+  wrong state.
+
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 

@@ -297,9 +297,13 @@ COMPONENTS = {
 ANNOUNCES = 3
 #: The run queue's tick, every minute behind its switch. What a tick starts (a run's
 #: waiter and the harness under it) outlives the tick: `stop = "process"`.
-TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
-                    "switch": "queue.enabled", "stop": "process",
-                    "doc": "run the next queued jobs that have room"}}
+TIMERS = {
+    "memory": {"command": "moxi-launcher-memory", "every": "1m",
+               "switch": "memory_warning.enabled", "doc": "check for a memory shortage"},
+    "queue": {"command": "moxi-launcher-queue", "every": "1m",
+              "switch": "queue.enabled", "stop": "process",
+              "doc": "run the next queued jobs that have room"},
+}
 #: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
 #: every 15 minutes), declared at run time because neither has a switch: a config file
 #: the gate can't read would stop a gated timer with the queue's, so each reads its own
@@ -315,6 +319,9 @@ STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
+    "memory-warning": {"root": "state", "path": "memory-warning.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": True,
+                       "lazy": True},
     "runs": {"root": "state", "path": "runs", "kind": "dir",
              "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
     "skills": {"root": "state", "path": "skills", "kind": "dir",
@@ -345,8 +352,9 @@ DOCTOR = "moxi_launcher.doctor:rows"
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
     "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
-    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
-                              "pointer",
+    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch with a handoff. The session's first start "
+                              "shows no handoff pointer. A later clear or resume shows the "
+                              "pointer if a handoff is waiting",
     "MOXI_LAUNCHER_SCRATCH": "the absolute path of the launch's own scratch folder",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "

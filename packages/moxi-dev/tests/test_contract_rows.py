@@ -1,5 +1,4 @@
-"""Contract checks 10 and 11 and the short line's length: a doctor row's words, the list of
-files still waiting for them, and a catalogue row's `requires` against the package."""
+"""Contract checks for doctor rows, catalogue dependencies and announcement text."""
 
 import pytest
 from test_contract_rules import Repo, announcement, pyproject
@@ -326,3 +325,41 @@ def test_a_module_the_catalogue_does_not_list_as_its_own_is_not_read(repo, liste
 def test_the_short_line_is_a_few_words_with_no_full_stop(repo, short, found):
     repo.src("module.py", announcement(SHORT_SUMMARY=short))
     assert repo.findings("7") == found
+
+
+@pytest.mark.parametrize(("line", "message"), [
+    ("First line\nSecond line", "has START_LINE = 'First line\\nSecond line'; "
+     "it must be one non-empty line"),
+    ("First line\n", "has START_LINE = 'First line\\n'; it must be one non-empty line"),
+    ("é" * 300, None),
+    ("é" * 301, "has a START_LINE of 301 characters, past 300"),
+    (None, None),
+])
+def test_a_start_line_is_optional_and_fits_on_one_line(repo, line, message):
+    if line is not None:
+        repo.src("module.py", announcement(START_LINE=repr(line)))
+    assert repo.findings("7") == (
+        [] if message is None else [f"src/moxi_alpha/module.py:0: the announcement {message}"])
+
+
+@pytest.mark.parametrize(("entry", "rows", "has_start"), [
+    ("", '[(("start",), "moxi_alpha.listener:answer")]', False),
+    ('beta = "moxi_alpha.listeners"', '[(("start",), "moxi_alpha.listener:answer")]', False),
+    ('alpha = "moxi_alpha.missing"', '[(("start",), "moxi_alpha.listener:answer")]', False),
+    ('alpha = "moxi_alpha.listeners"', '[(("ready",), "moxi_alpha.listener:start")]', False),
+    ('alpha = "moxi_alpha.listeners"', '[("restart", "moxi_alpha.listener:answer")]', False),
+    ('alpha = "moxi_alpha.listeners"', '[("start", "moxi_alpha.listener")]', False),
+    ('alpha = "moxi_alpha.listeners"', '[(("ready", "start"), "moxi_alpha.listener:answer",'
+     ' {"listed_only": True})]', True),
+    ('alpha = "moxi_alpha.listeners"', '(("start", "moxi_alpha.listener:answer"),)', True),
+])
+def test_the_row_start_line_requires_a_registered_start_row(repo, entry, rows, has_start):
+    repo.src("module.py", announcement(START_LINE="'row'"))
+    repo.src("listeners.py", f"raise RuntimeError('read this without importing')\n"
+             f"LISTENERS = {rows}\n")
+    if entry:
+        repo.write("pyproject.toml", pyproject(tool=f'[project.entry-points."moxi.turns.listeners"]'
+                                                    f"\n{entry}\n"))
+    assert repo.findings("7") == ([] if has_start else [
+        "src/moxi_alpha/module.py:0: the announcement sets START_LINE to 'row' but the "
+        "package has no start row in its moxi.turns.listeners entry"])
