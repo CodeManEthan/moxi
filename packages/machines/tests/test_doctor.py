@@ -1,5 +1,6 @@
 """`moxi doctor machines`' rows: the record, the ssh client here and the start line, with
-the record and turns' settings in the test's config root. No row reaches a machine."""
+the record and turns' settings in the test's config root, or a start plan the test
+writes. No row reaches a machine."""
 
 from __future__ import annotations
 
@@ -64,17 +65,101 @@ def test_the_ssh_client_row(tmp_path):
     assert "moxi machines set win-b --ssh" in row.fix
 
 
-def test_the_start_line_row_reads_turns_start_list():
+def with_plan(monkeypatch, *, entries=(), skipped=()) -> list[str]:
+    """Stands a turns whose start plan holds `entries` and `skipped` in for the one
+    installed, and gives the list of the harnesses the row asks it for."""
+    asked: list[str] = []
+
+    def start_plan(harness):
+        asked.append(harness)
+        return types.SimpleNamespace(
+            entries=tuple(types.SimpleNamespace(name=name) for name in entries),
+            skipped=tuple(skipped))
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        types.SimpleNamespace(state=modules.PRESENT, reason=None,
+                              api=types.SimpleNamespace(start_plan=start_plan))
+        if name == "turns" else real(name, **kw)))
+    return asked
+
+
+SEEN = "every session's start names your machines"
+OFF_LIST = (f"{SEEN}; machines is not on turns' start.order, which only sets the line's "
+            "place")
+
+
+def test_the_start_line_row_is_ok_on_turns_start_list():
     write_record(BOX)
     write_order(["machines", "comms"])
     row = by_name()["start line"]
     assert row.state == "ok", row.detail
+    assert row.detail == SEEN and row.fix is None
+
+
+def test_the_start_line_row_is_quiet_for_machines_off_the_list():
+    write_record(BOX)
     write_order(["comms"])
     row = by_name()["start line"]
+    assert row.state == "ok", row.detail
+    assert row.detail in (SEEN, OFF_LIST)
+    assert row.fix is None and "--add" not in row.detail
+
+
+def test_the_start_line_row_is_quiet_where_the_plan_skips_machines_as_not_listed(
+        monkeypatch):
+    write_record(BOX)
+    asked = with_plan(monkeypatch, entries=["comms"], skipped=[
+        ("machines", "registers a start row but is not on start.order")])
+    row = by_name()["start line"]
+    assert asked == ["claude"]
+    assert row.state == "ok" and row.detail == OFF_LIST and row.fix is None
+
+
+def test_the_start_line_row_is_quiet_where_the_plan_holds_unlisted_machines_as_an_entry(
+        monkeypatch):
+    write_record(BOX)
+    with_plan(monkeypatch, entries=["comms", "machines"])
+    row = by_name()["start line"]
+    assert row.state == "ok" and row.detail == SEEN and row.fix is None
+
+
+def test_the_start_line_row_is_quiet_where_the_plan_has_no_word_of_machines(monkeypatch):
+    write_record(BOX)
+    with_plan(monkeypatch, entries=["comms"], skipped=[("notes", "not installed")])
+    row = by_name()["start line"]
+    assert row.state == "ok" and row.detail == SEEN and row.fix is None
+
+
+def test_the_start_line_row_warns_with_the_plans_reason_for_a_skip(monkeypatch):
+    write_record(BOX)
+    with_plan(monkeypatch, entries=["comms"], skipped=[
+        ("machines", "named in a setting that silences it")])
+    row = by_name()["start line"]
     assert row.state == "warn"
-    assert row.detail == ("machines is not on turns' start.order, so no session sees "
-                          "your machines")
-    assert row.fix == "moxi config set turns start.order --add machines"
+    assert row.detail == ("turns skips machines (named in a setting that silences it), so "
+                          "no session's start names your machines")
+    assert row.fix is None
+
+
+def test_the_start_line_row_names_the_install_for_a_registration_turns_cannot_use(
+        monkeypatch):
+    write_record(BOX)
+    for why in ("its listener registration does not load", "registers no start row"):
+        with_plan(monkeypatch, skipped=[("machines", why)])
+        row = by_name()["start line"]
+        assert row.state == "warn" and f"({why})" in row.detail
+        assert row.fix == "moxi install machines"
+
+
+def test_the_start_line_row_reads_past_a_not_listed_word_to_the_skip(monkeypatch):
+    write_record(BOX)
+    with_plan(monkeypatch, skipped=[
+        ("machines", "registers a start row but is not on start.order"),
+        ("machines", "off for this launch")])
+    row = by_name()["start line"]
+    assert row.state == "warn" and "(off for this launch)" in row.detail
+    assert "not on start.order" not in row.detail
 
 
 def test_the_start_line_row_names_the_turns_doctor_when_turns_is_broken(monkeypatch):
