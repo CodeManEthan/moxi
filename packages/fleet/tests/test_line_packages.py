@@ -45,7 +45,7 @@ def installed_with(monkeypatch, *names):
 @pytest.fixture
 def today():
     """The lead's text and its launch instructions before any package announces a line."""
-    assert not [tool.name for tool in belt.read().present if tool.line]
+    assert not [tool.name for tool in belt.read().present if tool.has_line]
     return api.text(), api.instructions()
 
 
@@ -207,14 +207,14 @@ def test_turns_offers_its_reader_from_the_interface_the_list_asks_for():
 
 
 def test_read_marks_a_module_that_announces_a_line(line_packages):
-    marked = {tool.name for tool in belt.read().present if tool.line}
+    marked = {tool.name for tool in belt.read().present if tool.has_line}
     assert marked == {CONSTANT, ROW}
 
 
 def test_at_start_keeps_the_broken_and_the_not_installed_lines():
     tools = Tools(present=(Tool("alpha", "Does a thing."),
-                           Tool("beta", "Has a line.", line=True),
-                           Tool("gamma", "Has a line and is off.", line=True)),
+                           Tool("beta", "Has a line.", has_line=True),
+                           Tool("gamma", "Has a line and is off.", has_line=True)),
                   broken=("delta",), missing=("epsilon",))
     got = belt.at_start(tools, {turns.START_TEXT_OFF_ENV: '["gamma"]', **config_free()})
 
@@ -234,7 +234,8 @@ def test_at_start_keeps_the_broken_and_the_not_installed_lines():
 
 
 def test_a_list_whose_every_module_has_a_line_still_says_so():
-    only = Tools(present=(Tool("beta", "Has a line.", line=True),), broken=(), missing=())
+    only = Tools(present=(Tool("beta", "Has a line.", has_line=True),), broken=(),
+                 missing=())
     got = belt.at_start(only, config_free())
 
     assert got.present == () and belt.lines(got) == belt.LEFT_OUT
