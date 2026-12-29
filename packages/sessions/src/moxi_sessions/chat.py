@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .claude import SAFE_ID_RE, parse_timestamp
@@ -63,6 +64,34 @@ def head(line: bytes) -> dict | None:
     return row
 
 
+def message_row(row: Mapping) -> bool:
+    return (row.get("type") == "message" and isinstance(row.get("id"), str)
+            and bool(row["id"]) and row.get("role") in ("user", "assistant")
+            and isinstance(row.get("blocks"), list))
+
+
+class InvalidChat(ValueError):
+    """A chat's header or message is missing a field the line format needs."""
+
+
+def lines(meta: dict, messages: Iterable[Mapping[str, Any]]) -> Iterator[bytes]:
+    """Make the stored lines of a chat, checking its header and each message."""
+    first = _line({"type": "chat", "format": 1, **meta})
+    if head(first) is None:
+        raise InvalidChat("a chat has a missing or invalid header field")
+    yield first
+    for row in messages:
+        if not isinstance(row, Mapping) or not message_row(row):
+            raise InvalidChat("a chat has a missing or invalid message field")
+        if parse_timestamp(row.get("at")) is None:
+            raise InvalidChat("a chat has a missing or invalid message time")
+        yield _line(dict(row))
+
+
+def _line(row: dict) -> bytes:
+    return (json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
+
+
 class Mapper:
     """Turn the line format into session records."""
 
@@ -86,9 +115,7 @@ class Mapper:
                 why = NOT_OBJECT
             elif offset == 0 and head(raw) is not None:
                 return []
-            elif (row.get("type") == "message" and isinstance(row.get("id"), str)
-                  and row["id"] and row.get("role") in ("user", "assistant")
-                  and isinstance(row.get("blocks"), list)):
+            elif message_row(row):
                 return self.message(row, common)
             else:
                 why = BAD_STRUCTURE

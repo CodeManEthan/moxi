@@ -221,7 +221,7 @@ Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say h
 * `formats()`: every format an upload asks, in order. A format (`FORMATS_GROUP`, the
   entry-point group `moxi.sessions.formats`) has `name`, `doc`, `claims(member)`,
   `read(member)` and optionally `pick(members)`; it reads a `Member` and yields a
-  `FileSession` or an `OpenCodeSession` (`MemberSession`), and `pick` answers a `Pick`.
+  `ChatSession`, `FileSession` or `OpenCodeSession` (`MemberSession`), and `pick` answers a `Pick`.
   `STORED_GROUP` names `moxi.sessions.stored`.
 
 The list of sessions (interface 4; `moxi_sessions.lists` says what each answers):
@@ -347,7 +347,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("cowork_dirs",), "cowork"),
     **dict.fromkeys(("upload_files", "uploads", "remove_upload", "UploadResult",
                      "MemberResult", "SessionResult", "StoredSession"), "uploads"),
-    **dict.fromkeys(("formats", "Member", "Pick", "FileSession", "OpenCodeSession",
+    **dict.fromkeys(("formats", "ChatSession", "Member", "Pick", "FileSession", "OpenCodeSession",
                      "MemberSession"), "formats"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",

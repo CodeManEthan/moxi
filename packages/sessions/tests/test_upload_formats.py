@@ -415,8 +415,9 @@ def test_an_installed_format_is_asked_after_the_built_ins_and_bad_ones_are_named
         SimpleNamespace(name="bad-name", load=lambda: SimpleNamespace(
             name="Bad Name", doc="x", claims=lambda m: False, read=lambda m: iter(()))),
     ])
-    assert [f.name for f in have.formats] == ["claude-code", "codex", "opencode-export",
-                                              "my-format"]
+    assert [f.name for f in have.formats] == [
+        "claude-code", "codex", "opencode-export", "claude-ai-export", "my-format",
+    ]
     assert [name for name, _why in have.broken] == ["a-broken", "bad-name", "dup"]
     assert dict(have.broken)["a-broken"] == "won't load: no module named nowhere"
 
@@ -437,7 +438,9 @@ def test_the_formats_group_is_read_through_the_core_and_a_lost_target_is_named(m
     monkeypatch.setattr(modules, "extensions", extensions)
     have = installed()
     assert asked == [GROUP]
-    assert [f.name for f in have.formats] == ["claude-code", "codex", "opencode-export"]
+    assert [f.name for f in have.formats] == [
+        "claude-code", "codex", "opencode-export", "claude-ai-export",
+    ]
     assert have.broken == (("lost", "won't load: No module named 'moxi_sessions_nowhere'"),)
 
 
