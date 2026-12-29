@@ -45,7 +45,8 @@ from moxi.config import ConfigError
 
 from . import claude, codex, copilot, grok, pi
 from .errors import Unreadable
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+from . import chat
+from .shape import (ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
                     PI, UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
@@ -561,6 +562,16 @@ def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     return reader(source, handle, end)
 
 
+def chat_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """The first line's title, app and creation time."""
+    meta = chat.head(handle.readline(end))
+    if meta is None:
+        return Header(harness=CHAT, session_id=source.session_id, cwd=None)
+    return Header(harness=CHAT, session_id=source.session_id, cwd=None, title=meta.get("title"),
+                  started=claude.parse_timestamp(meta["created_at"]),
+                  extra={"app": meta["app"]})
+
+
 def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     return codex_header(source, codex_head(handle, end))
 
@@ -568,13 +579,13 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
                 MUSE: muse_header, GROK: grok_header, ANTIGRAVITY: simple_header,
-                PI: pi_header, COPILOT: copilot_header}
+                PI: pi_header, COPILOT: copilot_header, CHAT: chat_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
 
 #: The config key that names each harness's root.
-ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
+ROOT_KEYS = {CHAT: None, CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database", MUSE: "muse.sessions",
              GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions",
              PI: "pi.root", COPILOT: "copilot.sessions"}
@@ -780,6 +791,8 @@ def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
     """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
     `pi_root`, `copilot_root`)."""
+    if harness == CHAT:
+        return upload_root(CHAT, env)
     if harness == CLAUDE:
         return claude.projects_root(env)
     if harness == CODEX:
@@ -830,8 +843,10 @@ def root_origin(harness: str) -> RootOrigin:
     from .settings import current
 
     settings = current()
-    key = ROOT_KEYS[harness]
     path = root(harness)
+    if harness == CHAT:
+        return RootOrigin(harness, path, UPLOADED, "the upload store")
+    key = ROOT_KEYS[harness]
     if settings[key] is not None:
         return RootOrigin(harness, path, "config", f"{key} in {settings.file}")
     if harness == CLAUDE:
@@ -931,7 +946,7 @@ def _norm_path(path: str | os.PathLike) -> str:
 #: The upload store's folder under sessions' data dir, and where each harness's sessions
 #: sit in it: a Claude Code projects root, a Codex sessions root, an OpenCode database.
 UPLOADS_DIR = "uploads"
-UPLOAD_PARTS = {CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
+UPLOAD_PARTS = {CHAT: ("chat",), CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
 
 
 def uploads_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -996,6 +1011,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
+    if harness == CHAT:
+        store = upload_root(CHAT, env)
+        return (HarnessRoot(store, UPLOADED),) if not existing_only or store.exists() else ()
     roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}

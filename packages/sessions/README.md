@@ -850,6 +850,30 @@ upload and named by the doctor's `uploads` row until then. The page server takes
 to `uploads.max_file_mib` as it stood when the page server started. The phone has no
 `Upload`.
 
+### Chat line format
+
+The `chat` harness reads Moxi chat files from the upload store under
+`chat/<app>/<id>.jsonl`. The first line is a JSON object with `type: "chat"`,
+`format: 1`, `app`, `id`, `title` (text or null), `created_at`, `updated_at`, and
+`read_by` (the format that wrote it). Timestamps are ISO 8601.
+
+Each following line has `type: "message"`, an `id`, `role` (`user` or `assistant`),
+`at` (ISO 8601), and a list of `blocks`. A block has a `type` and the fields below.
+
+| Block | Fields |
+| --- | --- |
+| `text` | `text` |
+| `thinking` | `text` |
+| `tool_use` | `id`, `name`, `input` |
+| `tool_result` | `tool_use_id`, `text`, `is_error` |
+| `attachment` | `name`, `text` |
+| `file` | `name` |
+| `other` | `kind`, `text` |
+
+The reader uses fields it knows in newer versions and treats an unknown block type as
+`other`. Use `moxi sessions list --harness chat` to list chats. To read one, use
+`moxi sessions read ID --harness chat`. Use `APP:ID` when more than one app has that ID.
+
 ## Archive folders
 
 A harness deletes or moves old transcripts, so you may keep copies elsewhere: copied out

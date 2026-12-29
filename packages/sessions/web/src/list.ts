@@ -619,10 +619,10 @@ const count = (n: number, one: string, many: string): string => `${fmtCount(n)} 
  * the row names one, else the folder's last segment. With a typed name: the name, and
  * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
  * it runs alone when the start was not read, and `<harness> session` in its place when
- * the folder was not read. Never an id, and never a title a harness made. A row held in
+ * the folder was not read. Chat rows show their title and app. A row held in
  * `cowork`, `cloud` or `uploaded` carries that mark after its name (in `where`).
  */
-export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in">,
+export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in" | "title" | "app">,
                         today: string, times: Times): { name: string; where: string | null } {
   const folder = typeof row.project === "string" && row.project !== "" ? row.project
     : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
@@ -630,6 +630,9 @@ export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "star
     ? row.held_in : null;
   const withMark = (where: string | null): string | null =>
     mark === null ? where : where !== null ? `${where} · ${mark}` : mark;
+  if (row.harness === "chat") {
+    return { name: row.title?.trim() || "Chat session", where: withMark(row.app || null) };
+  }
   if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: withMark(folder) };
   const what = folder ?? `${harnessWords(row.harness)} session`;
   if (typeof row.started !== "number") return { name: what, where: mark };

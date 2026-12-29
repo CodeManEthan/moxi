@@ -209,7 +209,7 @@ def test_the_page_declares_ten_reads_and_one_gateway_read():
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -280,7 +280,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity", "pi", "copilot"],
+                                           "antigravity", "pi", "copilot", "chat"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -338,7 +338,7 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     assert body["harness_names"] == {
         "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
         "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi",
-        "copilot": "Copilot CLI"}
+        "copilot": "Copilot CLI", "chat": "Chat"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

@@ -128,14 +128,15 @@ from moxi.doctor import Row
 from moxi.paths import Layout
 
 from . import archived
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
+from .shape import ANTIGRAVITY, CHAT, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
 
 from .source import ROOT_KEYS, root_origin
 
 MODULE = "sessions"
 
 #: Each row's name and what it calls the root.
-NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
+NAMES = {CHAT: ("chat", "chat upload store"),
+         CLAUDE: ("claude", "Claude Code projects root"),
          CODEX: ("codex", "Codex sessions root"),
          OPENCODE: ("opencode", "OpenCode database"),
          MUSE: ("muse", "Muse Code sessions root"),
@@ -159,6 +160,8 @@ def _absent(harness: str, path: Path, *, configured: bool) -> Row | None:
         pass
     except OSError as exc:
         return Row(MODULE, name, "warn", f"the {what} {path} cannot be read: {_why(exc)}")
+    if harness == CHAT:
+        return Row(MODULE, name, "off", f"no {what} at {path}")
     if configured:
         return Row(MODULE, name, "warn",
                    f"{ROOT_KEYS[harness]} names {path}, which does not exist")

@@ -164,7 +164,7 @@ COMPONENTS = {
                "attributes": {
                    "harness": {"type": "enum",
                                "values": ["claude", "codex", "opencode", "muse", "grok",
-                                          "antigravity", "pi", "copilot"],
+                                          "antigravity", "pi", "copilot", "chat"],
                                "required": True, "doc": "the harness that wrote the session"},
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},

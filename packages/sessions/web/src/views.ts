@@ -6,11 +6,12 @@ import { displayName } from "./harness-names.ts";
 import type { Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
-export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot", "chat"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
 export const HARNESS_LABELS: Record<Harness, string> = {
+  get chat() { return displayName("chat"); },
   get claude() { return displayName("claude"); },
   get codex() { return displayName("codex"); },
   get opencode() { return displayName("opencode"); },

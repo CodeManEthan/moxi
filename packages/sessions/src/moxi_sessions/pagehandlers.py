@@ -97,7 +97,7 @@ from .read import window as read_window
 from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import Source
-from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
+from .view import (INT as _INT, STRING as _STRING, cut_message, harness_label, header_row,
                    put as _put, view_row)
 from .writer import writer
 
@@ -224,11 +224,9 @@ def window(call: Any) -> dict[str, Any]:
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
     path = target.source.path if agent is not None else source.path
-    from moxi.harnesses import display_name
-
     return {
         "shape": SHAPE,
-        "harness_names": {name: display_name(name) for name in HARNESSES},
+        "harness_names": {name: harness_label(name) for name in HARNESSES},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -443,12 +441,10 @@ def listing(call: Any) -> dict[str, Any]:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    from moxi.harnesses import display_name
-
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
     out = {"shape": SHAPE,
-           "harness_names": {name: display_name(name) for name in HARNESSES},
+           "harness_names": {name: harness_label(name) for name in HARNESSES},
            **answer, "home": _home(), "groups": groups}
     if prompts is not None:
         out["finds_typed"], out["typed_late"] = prompts.finds_typed, prompts.is_late

@@ -571,10 +571,10 @@ ROLE_LABELS = {"user": "User", "assistant": "Assistant", "system": "System",
 
 
 def harness_label(name: str) -> str:
-    """Harness `name` as the core's harness table names it."""
+    """The label sessions shows for a harness."""
     from moxi.harnesses import display_name
 
-    return display_name(name)
+    return "Chat" if name == "chat" else display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
 

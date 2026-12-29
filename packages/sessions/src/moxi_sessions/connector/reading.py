@@ -120,7 +120,7 @@ _PI_FILE_OPEN, _PI_FILE_CLOSE = '<file name="', "</file>\n"
 _PI_SKILL_OPEN, _PI_SKILL_CLOSE = '<skill name="', "\n</skill>"
 _PI_FILES = re.compile(r'(?<=</file>\n)(?=<file name=")')
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
-WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
+WHOLE_LISTINGS = {"chat": False, CLAUDE: True, "codex": False, "opencode": False, "muse": False,
                   "grok": False, "antigravity": False, "pi": False, "copilot": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
@@ -129,7 +129,7 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Muse Code, Grok Build, Antigravity, Pi, Copilot CLI): the last turns, or the "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi, Copilot CLI, Chat): the last turns, or the "
     "turns "
     "around a time. What the person "
     "typed, the "
