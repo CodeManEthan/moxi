@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new round setting, `drive_rounds`, keeps the driver's `drive` switch to the rounds it
+  names, by slug or as `<project>/<slug>`, so it can be tried on one round; the
+  project's other rounds are driven as with `drive` off. Empty as shipped, which is
+  every round.
 - `drive --dry-run` reads row 1 as the self-start's pass reads it: a parked stage says
   it is parked, with its hold, and is passed over, where the dry run said the self-start
   would commission it.

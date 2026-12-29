@@ -528,6 +528,30 @@ def test_with_drive_off_a_verb_drives_nothing(built, write_config, monkeypatch):
     assert driving.any_on(own.load(), "proj-a") is False
 
 
+def test_drive_kept_to_other_rounds_leaves_this_one_to_hand(built, write_config, comms,
+                                                            monkeypatch):
+    write_config(ON + 'drive_rounds = ["another-round", "proj-a/b-fix"]\n')
+    stand_in(monkeypatch, Launcher())
+
+    handed_in(built, verb=True)
+
+    assert not events(built, driving.DID) and not marks(built)
+    assert driving.drive(ROUND, comms=comms).decisions == ()
+    assert comms.told == {}
+
+
+@pytest.mark.parametrize("named", ["a-fix", ROUND])
+def test_drive_kept_to_named_rounds_drives_each_of_them(built, write_config, monkeypatch,
+                                                        named):
+    write_config(ON + f'drive_rounds = ["another-round", "{named}"]\n')
+    stand_in(monkeypatch, Launcher())
+
+    handed_in(built, verb=True)
+
+    [did] = events(built, driving.DID)
+    assert (did["row"], did["stage"], did["step"]) == (3, "B1", "verify-build")
+
+
 def test_with_only_start_when_ready_on_a_verb_commissions_nothing(planned, write_config):
     own_dir = planned()
     finished(own_dir)
