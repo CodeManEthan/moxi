@@ -1,0 +1,22 @@
+{
+  "tip": "1a752e2afbdc76faaf4e9422d2abc9e413c4ba54",
+  "base": "cccd615353ee3c86a65efbe32f9055e6b693d898",
+  "command": "uv run --locked moxi-dev check --base cccd615353ee3c86a65efbe32f9055e6b693d898",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2360,
+  "failure_text": {
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file": "        launch(work, **BYPASS)\n        old = time.time() - 40 * 86400\n        os.utime(run_file(), (old, old))\n        conn = store.connect()\n        try:\n            swept = targets.sweep(conn, keep_days=30)\n        finally:\n            conn.close()\n>       assert run_file().name in swept.removed and not run_file().exists()\nE       AssertionError: assert ('r1.settings.json' in ())\nE        +  where 'r1.settings.json' = PosixPath('/var/tmp/mx-9e740i/8/z/launcher/state/launcher/runs/r1.settings.json').name\nE        +    where PosixPath('/var/tmp/mx-9e740i/8/z/launcher/state/launcher/runs/r1.settings.json') = run_file()\nE        +  and   () = Swept(removed=(), cut=()).removed\n\ntests/test_bypass_key.py:389: AssertionError"
+  },
+  "notes": "Static steps all passed; launcher suite ran to its end (15409 passed, 1 failed, 10 skipped) and its one failure passed when rerun alone, so it is flaky; check exited 1 for it. Git is 2.43.0 (git-core PPA blocked by the proxy), older than 2.54; browsers ran using the preinstalled Chromium 1243, symlinked to the 1248 folders."
+}
