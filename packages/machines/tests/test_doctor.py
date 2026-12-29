@@ -8,6 +8,7 @@ import json
 import sys
 import types
 
+import pytest
 from moxi import doctor as moxi_doctor
 from moxi import modules, paths
 
@@ -65,7 +66,7 @@ def test_the_ssh_client_row(tmp_path):
     assert "moxi machines set win-b --ssh" in row.fix
 
 
-def with_plan(monkeypatch, *, entries=(), skipped=()) -> list[str]:
+def with_plan(monkeypatch, *, entries=(), skipped=(), interfaces=frozenset({20})) -> list[str]:
     """Stands a turns whose start plan holds `entries` and `skipped` in for the one
     installed, and gives the list of the harnesses the row asks it for."""
     asked: list[str] = []
@@ -78,7 +79,7 @@ def with_plan(monkeypatch, *, entries=(), skipped=()) -> list[str]:
 
     real = modules.load
     monkeypatch.setattr(modules, "load", lambda name, **kw: (
-        types.SimpleNamespace(state=modules.PRESENT, reason=None,
+        types.SimpleNamespace(state=modules.PRESENT, interfaces=interfaces,
                               api=types.SimpleNamespace(start_plan=start_plan))
         if name == "turns" else real(name, **kw)))
     return asked
@@ -116,6 +117,18 @@ def test_the_start_line_row_is_quiet_where_the_plan_skips_machines_as_not_listed
     assert row.state == "ok" and row.detail == OFF_LIST and row.fix is None
 
 
+@pytest.mark.parametrize("skipped", [
+    (),
+    (("machines", "registers a start row but is not on start.order"),),
+])
+def test_the_start_line_row_warns_for_unlisted_machines_on_older_turns(monkeypatch, skipped):
+    write_record(BOX)
+    with_plan(monkeypatch, entries=["comms"], skipped=skipped, interfaces=frozenset({19}))
+    row = by_name()["start line"]
+    assert row.state == "warn" and "machines is not on turns' start.order" in row.detail
+    assert row.fix == "moxi config set turns start.order --add machines"
+
+
 def test_the_start_line_row_is_quiet_where_the_plan_holds_unlisted_machines_as_an_entry(
         monkeypatch):
     write_record(BOX)
@@ -142,14 +155,22 @@ def test_the_start_line_row_warns_with_the_plans_reason_for_a_skip(monkeypatch):
     assert row.fix is None
 
 
+@pytest.mark.parametrize(("is_broken", "why"), [
+    (True, "its listener registration does not load"),
+    (False, "registers no start row"),
+])
 def test_the_start_line_row_names_the_install_for_a_registration_turns_cannot_use(
-        monkeypatch):
+        monkeypatch, is_broken, why):
     write_record(BOX)
-    for why in ("its listener registration does not load", "registers no start row"):
-        with_plan(monkeypatch, skipped=[("machines", why)])
-        row = by_name()["start line"]
-        assert row.state == "warn" and f"({why})" in row.detail
-        assert row.fix == "moxi install machines"
+    write_order(["machines"])
+    registration = types.SimpleNamespace(LISTENERS=None if is_broken else ())
+    entry = types.SimpleNamespace(name="machines", load=lambda: registration)
+    extensions = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group, **kw: (
+        [entry] if group == "moxi.turns.listeners" else extensions(group, **kw)))
+    row = by_name()["start line"]
+    assert row.state == "warn" and f"({why})" in row.detail
+    assert row.fix == "moxi install machines"
 
 
 def test_the_start_line_row_reads_past_a_not_listed_word_to_the_skip(monkeypatch):

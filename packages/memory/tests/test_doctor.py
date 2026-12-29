@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from moxi import modules
 from moxi.doctor import Row
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
@@ -267,7 +268,7 @@ ASKED = "turns asks memory at each start for its start line and lists"
 OFF_LIST = "; memory is not on turns' start.order, which only sets their place"
 
 
-def with_plans(monkeypatch, plans) -> None:
+def with_plans(monkeypatch, plans, *, interfaces=frozenset({20})) -> None:
     """Stands start plans the test writes in for turns': `plans` maps a harness to the
     names of its plan's entries and its skipped pairs; a harness it leaves out has no
     start, as turns says it."""
@@ -284,6 +285,11 @@ def with_plans(monkeypatch, plans) -> None:
             skipped=tuple(skipped))
 
     monkeypatch.setattr(moxi_turns, "start_plan", start_plan)
+    turns = modules.Found(name="turns", state=modules.PRESENT, api=moxi_turns,
+                          interfaces=interfaces)
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        turns if name == "turns" else real(name, **kw)))
 
 
 def listener_rows() -> str:
@@ -315,6 +321,18 @@ def test_the_start_row_is_quiet_where_the_plan_skips_memory_as_not_listed(monkey
     assert row.detail == ASKED + OFF_LIST + listener_rows() and row.fix is None
 
 
+@pytest.mark.parametrize("skipped", [
+    (),
+    (("memory", "registers a start row but is not on start.order"),),
+])
+def test_the_start_row_warns_for_unlisted_memory_on_older_turns(monkeypatch, skipped):
+    with_plans(monkeypatch, {"claude": (["comms"], skipped)}, interfaces=frozenset({19}))
+    row = by_name()["start"]
+    assert row.state == "warn" and "claude (" in row.detail
+    assert "not on start.order" in row.detail
+    assert row.fix == "moxi config set turns start.order --add memory"
+
+
 def test_the_start_row_is_quiet_where_the_plan_holds_unlisted_memory_as_an_entry(
         monkeypatch):
     with_plans(monkeypatch, {"claude": (["comms", "memory"], []),
@@ -335,14 +353,24 @@ def test_the_start_row_warns_with_the_plans_reason_for_each_harness_it_skips(mon
     assert row.fix is None
 
 
-def test_the_start_row_names_the_install_for_a_registration_turns_cannot_use(monkeypatch):
-    for why in ("its listener registration does not load", "registers no start row"):
-        with_plans(monkeypatch, {"claude": ([], [("memory", why)]),
-                                 "codex": ([], [("memory", why)])})
-        row = by_name()["start"]
-        assert row.state == "warn"
-        assert f"claude ({why}), codex ({why})" in row.detail
-        assert row.fix == "moxi install memory"
+@pytest.mark.parametrize(("is_broken", "why"), [
+    (True, "its listener registration does not load"),
+    (False, "registers no start row"),
+])
+def test_the_start_row_names_the_install_for_a_registration_turns_cannot_use(
+        monkeypatch, is_broken, why):
+    from types import SimpleNamespace
+
+    write_config("turns", '[start]\norder = ["memory"]\n')
+    registration = SimpleNamespace(LISTENERS=None if is_broken else ())
+    entry = SimpleNamespace(name="memory", load=lambda: registration)
+    extensions = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group, **kw: (
+        [entry] if group == "moxi.turns.listeners" else extensions(group, **kw)))
+    row = by_name()["start"]
+    assert row.state == "warn"
+    assert f"claude ({why}), codex ({why})" in row.detail
+    assert row.fix == "moxi install memory"
 
 
 def test_the_start_row_reads_past_a_not_listed_word_to_the_skip(monkeypatch):

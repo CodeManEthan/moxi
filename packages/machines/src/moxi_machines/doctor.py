@@ -10,9 +10,10 @@ No row reaches a machine or writes anything; `moxi machines check` asks the mach
   missing, with the fix `moxi machines check` gives. `off` when no machine is reached by
   ssh.
 - start line: with turns installed and a machine recorded, `ok` when turns' start plan
-  holds machines or says only that it is not on turns' `start.order`: every session's
-  start names the machines, and the list only sets the line's place. `warn` when the
-  plan skips machines for another reason, in the plan's words, with
+  holds machines. With turns interface 20, machines can also be off `start.order`:
+  every session's start names the machines, and the list only sets the line's place.
+  With older turns, `warn` with the command to add machines to the list. `warn` when
+  the plan skips machines for another reason, in the plan's words, with
   `moxi install machines` as the fix for a listener registration that doesn't load or
   holds no start row. With turns installed but broken, `warn` naming
   `moxi doctor turns`. `off` without turns or without a machine.
@@ -26,13 +27,15 @@ from moxi.doctor import Row
 
 MODULE = "machines"
 TURNS = "turns"
+#: The turns interface that asks unlisted start rows.
+UNLISTED_START_INTERFACE = 20
 ADD = "moxi machines add NAME"
+ON_LIST = f"moxi config set turns start.order --add {MODULE}"
 REINSTALL = f"moxi install {MODULE}"
 #: The harness whose start plan the row reads. turns keeps one start list for every
 #: harness; only each entry's share differs between them.
 PLAN_HARNESS = "claude"
-#: turns' reason for a module with a start row that its list leaves out. A start asks
-#: such a module all the same, after the list's entries.
+#: turns' reason for a module with a start row that its list leaves out.
 NOT_LISTED = "not on start.order"
 #: turns' reasons that installing machines again mends: its listener registration.
 MENDED_BY_INSTALL = ("its listener registration does not load", "registers no start row")
@@ -113,6 +116,10 @@ def _start(machines) -> Row:
         return Row(MODULE, "start line", "warn",
                    f"turns skips {MODULE} ({why}), so no session's start names your "
                    "machines", fix)
+    if UNLISTED_START_INTERFACE not in turns.interfaces:
+        return Row(MODULE, "start line", "warn",
+                   f"{MODULE} is not on turns' start.order, so no session sees your "
+                   "machines", ON_LIST)
     if said:
         return Row(MODULE, "start line", "ok",
                    f"{SEEN}; {MODULE} is not on turns' start.order, which only sets the "

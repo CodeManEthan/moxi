@@ -46,8 +46,9 @@
   `off` with no project set and no import.
 - start: turns' start plan for each harness memory reads that turns has a start for (the
   others are passed by), and memory's listener rows import. `ok` when each plan holds
-  memory or says only that it is not on turns' `start.order`: turns asks memory at each
-  start either way, and the list only sets the place of its start line and lists. `warn`
+  memory. With turns interface 20, memory can also be off `start.order`, which only
+  sets the place of its start line and lists. With older turns, `warn` with the command
+  to add memory to the list. `warn`
   when a plan skips memory for another reason, naming the harness and the plan's words,
   with `moxi install memory` as the fix for a listener registration that doesn't load or
   holds no start row; `fail` when a row doesn't import.
@@ -495,9 +496,11 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
 
 # -- start ------------------------------------------------------------------------------
 
+ON_LIST = "moxi config set turns start.order --add memory"
 REINSTALL = "moxi install memory"
-#: turns' reason for a module with a start row that its list leaves out. A start asks
-#: such a module all the same, after the list's entries.
+#: The turns interface that asks unlisted start rows.
+UNLISTED_START_INTERFACE = 20
+#: turns' reason for a module with a start row that its list leaves out.
 NOT_LISTED = "not on start.order"
 #: turns' reasons that installing memory again mends: its listener registration.
 MENDED_BY_INSTALL = ("its listener registration does not load", "registers no start row")
@@ -507,6 +510,7 @@ def _start(harnesses) -> Row:
     import importlib
 
     import moxi_turns
+    from moxi import modules
 
     from .listeners import LISTENERS
 
@@ -521,6 +525,8 @@ def _start(harnesses) -> Row:
     if broken:
         return Row(MODULE, "start", "fail", "listener rows don't import: "
                    + "; ".join(broken), f"reinstall memory: {REINSTALL}")
+    turns = modules.load("turns")
+    asks_unlisted = UNLISTED_START_INTERFACE in turns.interfaces
     skipped, is_off_list = [], False
     for harness in harnesses:
         try:
@@ -533,11 +539,16 @@ def _start(harnesses) -> Row:
         other = [why for why in said if NOT_LISTED not in why]
         if other:
             skipped.append(f"{harness} ({'; '.join(other)})")
-        elif said:
+        elif said or not asks_unlisted:
             is_off_list = True
+            if not asks_unlisted:
+                why = "; ".join(said) or NOT_LISTED
+                skipped.append(f"{harness} ({why})")
     if skipped:
         words = ", ".join(skipped)
         fix = REINSTALL if any(known in words for known in MENDED_BY_INSTALL) else None
+        if fix is None and is_off_list and not asks_unlisted:
+            fix = ON_LIST
         return Row(MODULE, "start", "warn", "turns skips memory, so it adds no start line "
                    f"or lists for {words}", fix)
     place = (f"; {MODULE} is not on turns' start.order, which only sets their place"

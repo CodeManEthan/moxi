@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the `start.order` warning and repair in `moxi doctor machines` when an older
+  turns requires machines to be listed for its start line to appear.
 - `moxi doctor machines`' `start line` row no longer warns when `machines` is not on
   turns' `start.order`: turns asks machines for its start line at every start, and the
   list only sets the line's place. The row is `ok` there and says so, and its fix

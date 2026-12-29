@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the `start.order` warning and repair in `moxi doctor memory` when an older
+  turns requires memory to be listed for its start text to appear.
 - `moxi doctor memory`'s `start` row no longer warns when `memory` is not on turns'
   `start.order`: turns asks memory at every start, and the list only sets the place of
   its start line and lists. The row is `ok` there and says so, and its fix
