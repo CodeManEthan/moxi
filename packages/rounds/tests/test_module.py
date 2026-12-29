@@ -50,8 +50,9 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
         "rounds folder, and the notes root the chat's open_questions gives a question's "
         "file references from, so read_note opens them.")
     assert dict(found.optional)["turns"] == (
-        "Runs the leftover sweep at a session's start, when sweep.at_start is on, and the "
-        "watched-paths guard, when watched_paths_guard.enabled is on.")
+        "Runs the leftover sweep at a session's start, unless sweep.at_start or "
+        "sweep.armed is set to false, and the watched-paths guard, when "
+        "watched_paths_guard.enabled is on.")
     assert "send-only name rounds" in dict(found.optional)["comms"]
     assert "startup tool" in dict(found.optional)["connector"]
     assert dict(found.gated) == {}
