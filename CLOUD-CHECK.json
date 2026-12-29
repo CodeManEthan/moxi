@@ -1,0 +1,17 @@
+{
+  "tip": "da553d9e4339185aa9aa96cd959827360fba24d3",
+  "base": "32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "command": "uv run --locked moxi-dev check --base 32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "exit": 0,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 76
+  },
+  "duration_s": 1527,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Playwright wanted chromium 1248, symlinked to preinstalled 1243, launch ok. Reader suites (turns, usage, launcher, ui, connector, rounds, memory, browsers) all passed; no failures."
+}
