@@ -118,7 +118,7 @@ def page(shell, fake, work_dir, ui_times, ui_contexts):
 
 def item(piece):
     """The From-last-launch item's face on the line above the box."""
-    return piece.locator('.where [data-item="fill"] > button')
+    return piece.locator('[data-item="fill"] > button')
 
 
 def open_list(piece):
@@ -201,7 +201,7 @@ def pick_project(piece, key: str) -> None:
 
 def pick_seat(piece, name: str) -> None:
     """The seat `name` picked in the Seat palette; "" picks none."""
-    face = piece.locator('.where [data-item="seat-preset"] button.pre')
+    face = piece.locator('[data-item="seat-preset"] button.pre')
     face.click()
     piece.locator(f'[data-menu="seats"] .pr[data-preset="{f"seat:{name}" if name else ""}"]').click()
     expect(face).to_have_text(f"{name or 'none'}▾")

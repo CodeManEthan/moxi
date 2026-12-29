@@ -144,16 +144,16 @@ def settled(piece) -> None:
 
 
 def seat_face(piece):
-    return piece.locator('.where [data-item="seat-preset"] button.pre')
+    return piece.locator('[data-item="seat-preset"] button.pre')
 
 
 def preset_face(piece):
-    return piece.locator('.where [data-item="project-preset"] button.pre')
+    return piece.locator('[data-item="project-preset"] button.pre')
 
 
 def fill_face(piece):
     """The item on the line that names what was filled."""
-    return piece.locator('.where [data-item="fill"] > button')
+    return piece.locator('[data-item="fill"] > button')
 
 
 def expect_project(piece, key: str) -> None:
