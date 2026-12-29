@@ -6,12 +6,20 @@
   in words and a command you can copy when it can be run on its own. The Modules page
   shows the launcher's short line, and each of its four timers has a name and says
   what it is for.
+- With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
+  write its handoff before the cache expires. New work makes the session eligible
+  again. The setting ships off.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
   is as before, and so is the hour such a session waits for quiet.
 - Grok's shell commands use their own folder trust when they start another Grok.
   If Moxi can't safely merge your shell exclusions for the launch, it says why.
+- A project on Home's launch line whose filled comms name is a seat's starts that agent
+  from its seat: picked, opened on as the project used last, or reached by `Start a
+  session` on its page. The seat shows on `Seat preset`, `No seat preset` takes it off,
+  and a seat you picked yourself stays. The lead settings offer no longer tells you to
+  start the lead by its name under Agents.
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
 - When you add a project with a lead or change its lead, Projects offers to save the

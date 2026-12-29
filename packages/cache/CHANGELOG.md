@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Watcher's doctor sentence now matches how many sessions or accounts it names:
+  two long-running sessions are two, not several, and one uncovered session is one.
+- The doctor now says what is wrong with the Watcher in one plain sentence, and gives
+  the remedy in words with a command to copy where one command runs on its own. Cache
+  has its short line on the Modules page, and the Watcher has a name, a purpose and what
+  stops without it.
 - A Watcher that is stopped or not reading, with no session to list, stands alone on the
   Cache page: no `Sessions` heading over an empty box.
 - The Cache page takes the kit's look: a title over a line of counts, the sessions as one

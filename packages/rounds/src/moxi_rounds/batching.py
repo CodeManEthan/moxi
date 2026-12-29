@@ -281,7 +281,10 @@ pass is not short.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (for `local`, its local check started again at once, beside the
-pass); green then lands. Still red once its local check is known and green, while every
+pass); green then lands. Before the rerun is asked, what the red attempt showed is
+written into the batch's own file (`keep_first_red`, `first_red_file`): each failed
+job with its link, the tests its log names as failed and their error lines, and the
+`rerun` record names the file as `first_red`. Still red once its local check is known and green, while every
 red gating job ended cancelled in its attempt before (it gave no verdict there), each is
 rerun alone by job, one at a time, at most `UNTRIED_RERUNS_MAX` times, and the run read
 again (`rerun_untried_jobs`); the target's full run does the same. Still red,
@@ -455,6 +458,10 @@ round's log with the batch and why it ended. Every batch stacked on one that end
 without landing ends too, oldest first, with the lower batch's id and reason. The next
 pass completes that cascade after a killed lander.
 
+With `ci.cancel_landed_runs` on, a landing records cancellation of its unfinished
+candidate runs as owed. The lander tries it while another batch runs or a build waits.
+In a quiet queue the cancel stays owed.
+
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
 project's), except a landing while a queue owner is set, which the owner and the
@@ -500,6 +507,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
+from moxi import files
 from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
@@ -574,6 +582,9 @@ MOVE, MOVE_RERUN, MOVE_ROUTE, MOVE_UNROUTE, MOVE_WAIT = (
     "move", "move rerun", "move route", "move unroute", "move wait")
 #: How many refused reruns a move may record before its ordinary CI read continues.
 MOVE_RERUN_REFUSALS_MAX = 2
+#: The folder, in the repo's queue folder, of the files that keep what a batch's red
+#: attempt showed before its failed jobs were rerun, one a batch.
+FIRST_RED_DIR = "first-red"
 #: A check of whether a failed-jobs rerun left a cancelled job carried from its old
 #: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
@@ -932,6 +943,12 @@ def release_local(repo: str, *, settings=None, env=None,
     except Exception as exc:  # noqa: BLE001 -- the lander stops whatever this raises
         say(f"lander of {repo}: the local check could not be ended for the install "
             f"update: {exc}")
+
+
+def first_red_file(repo: str, batch: str, env=None) -> Path:
+    """The file that keeps what the batch `batch` of the repo's queue showed in its red
+    attempt, written before its failed jobs are rerun (`_Pass.keep_first_red`)."""
+    return queue_file.queue_dir(repo, env) / FIRST_RED_DIR / f"{batch}.json"
 
 
 def take(queue: queue_file.Queue) -> list[queue_file.Member]:
@@ -1350,6 +1367,7 @@ class _Pass:
                 say=lambda line: say(f"lander of {repo}: {line}"),
                 new_alert=self.new_alert)
         self.declared = found
+        self.cancel_landed_runs = found is not None and found.cancel_landed_runs
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
         self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
@@ -2984,7 +3002,7 @@ class _Pass:
         return True
 
     def retry_owed_cancels(self) -> None:
-        """Retry cancellation owed by ended, non-landed batches."""
+        """Retry cancellations owed by ended batches."""
         queue = queue_file.read(self.repo, self.env)
         newest: dict[str, dict] = {}
         for event in queue.events:
@@ -2993,15 +3011,17 @@ class _Pass:
                 newest[str(event["batch"])] = event
         for batch_id, record in newest.items():
             batch = queue.batch(batch_id)
-            if (record.get("state") == "owed" and batch is not None and batch.ended
-                    and batch.why != LANDED_WHY):
+            if record.get("state") == "owed" and batch is not None and batch.ended:
                 self.cancel_ended_batch(batch)
 
     def cancel_ended_batch(self, batch: queue_file.Batch) -> None:
-        """Cancel unfinished candidate runs of one ended, non-landed batch."""
-        if self.ci is None or batch.candidate is None or batch.why == LANDED_WHY:
+        """Cancel unfinished candidate runs, only with work in the queue after a landing."""
+        if self.ci is None or batch.candidate is None:
             return
         queue = queue_file.read(self.repo, self.env)
+        if batch.why == LANDED_WHY and (
+                not self.cancel_landed_runs or not (queue.running() or queue.waiting())):
+            return
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
@@ -4118,9 +4138,35 @@ class _Pass:
 
     # -- red -----------------------------------------------------------------------------
 
+    def keep_first_red(self, batch: queue_file.Batch, read: queue_ci.Read) -> str | None:
+        """Write what the red attempt of `batch`'s candidate showed into the batch's own
+        file (`first_red_file`), before its failed jobs are rerun: the candidate, the
+        runs, and each failed job with its link, the tests its log names as failed and
+        their error lines (`queue_ci.QueueCi.red_jobs`). The file's name, or None when
+        no job read as failed or the jobs could not be read, which is said and holds the
+        rerun back from nothing."""
+        try:
+            jobs = self.ci.red_jobs(self.place, str(batch.candidate), read,
+                                    timeout_s=self.remote_bound())
+        except ci.KeyringLocked:
+            raise
+        except ci.ReadFailed as exc:
+            self.say(f"lander of {self.repo}: batch {batch.id}: its red attempt could "
+                     f"not be kept before the rerun: {exc}")
+            return None
+        if not jobs:
+            return None
+        path = first_red_file(self.repo, batch.id, self.env)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        files.atomic_write(path, json.dumps(
+            {"batch": batch.id, "candidate": str(batch.candidate),
+             "runs": [str(run) for run in read.runs], "jobs": jobs}, indent=2) + "\n")
+        return path.name
+
     def red(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
             local_red: bool) -> None:
-        """The next step for a red candidate: rerun it once, list its failures, and
+        """The next step for a red candidate: keep what its red attempt showed
+        (`keep_first_red`), rerun it once, list its failures, and
         then use a declared focused retest before it ranks or asks for a full run. A
         complete retest becomes the existing comparison results; a fallback takes the
         old path in the same pass. That path either ranks the members (`diagnose`), or
@@ -4148,10 +4194,12 @@ class _Pass:
                     self.say(f"lander of {self.repo}: batch {batch.id}: its jobs could "
                              f"not be read before the rerun: {exc}")
                     return
+            kept = self.keep_first_red(batch, read) if ci_red else None
             said = (self.ci.rerun(self.place, read.runs, failed=True,
                                   timeout_s=self.remote_bound()) if ci_red else None)
             self.run_event(batch, RERUN, why=RED_WHY, runs=list(read.runs) if ci_red else [],
                            before_jobs=before_jobs or [],
+                           **({} if kept is None else {"first_red": kept}),
                            local=local_red, at_s=self.clock(),
                            code=None if said is None else said.code,
                            said=None if said is None else said.said)
@@ -6732,12 +6780,18 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         back = [one for one in queue.members.values()
                 if one.state == queue_file.IN_BATCH and one.batch == batch.id]
+        cancel_landed = (why == LANDED_WHY and self.cancel_landed_runs
+                         and batch.candidate is not None)
         if why != LANDED_WHY:
             for member in back:
                 self.mirror(member.name, member.stage, queue_log.REQUEUED,
                             {"tip": member.tip, "batch": batch.id, "why": why})
             if self.ci is not None:
                 self.cancel_ended_batch(batch)
+        elif cancel_landed:
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
+                "candidate": batch.candidate}, self.env)
         ref = (batch.branch if self.ref_template is None
                else ci.ref_for(self.ref_template, batch.branch))
         self.drop_branch(batch.branch, ref if any(
@@ -6747,6 +6801,8 @@ class _Pass:
             "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
             "why": why, **({"regroups": regroups} if regroups else {}),
             **({"groups": groups} if groups else {}), **(extra or {})}, self.env)
+        if cancel_landed:
+            self.cancel_ended_batch(dataclasses.replace(batch, ended=True, why=why))
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,
@@ -7331,6 +7387,7 @@ __all__ = ["CARRY_MERGE_FAILED",
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
            "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",
            "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "FIRST_RED_DIR", "first_red_file",
            "take_batched",
            "pass_telling",
            "step", "owed_heads", "main_owed", "QueueGit"]

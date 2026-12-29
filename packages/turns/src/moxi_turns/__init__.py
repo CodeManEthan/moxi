@@ -109,6 +109,9 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it
+    turns.Line(text)          # a start row's answer for its package's one line in the
+                              # block of package lines; plain text an unlisted package
+                              # gives beside it stands under the line as its facts
     turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host
@@ -242,8 +245,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # nothing under a folder of untouched is opened or stated
     turns.START_TEXT_OFF_ENV  # the variable a launcher stamps with the start-list entries
                               # whose text the session goes without, a JSON list
-    turns.start_text_off(env)    # those names as a frozenset; empty with no stamp or an
-                              # unreadable one
+    turns.start_text_off(env)    # the names whose start text the session goes without,
+                              # as a frozenset: the stamp's (none with no stamp or an
+                              # unreadable one) and those of turns' setting
+                              # start.left_out, together
     turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
                               # the session's main agent once its process holds old code
 
@@ -280,6 +285,7 @@ _RESULT_EXPORTS = (
     "InteractionOpened",
     "KeptText",
     "LeftShell",
+    "Line",
     "Lost",
     "OUTCOMES",
     "OpenTurn",

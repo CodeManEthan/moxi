@@ -30,9 +30,15 @@
 // a project preset is applied, names them in order (`kestrel-lead running · kestrel-helper
 // next · then kestrel-worker-1`). Without comms, or when the read fails, neither is drawn.
 //
-// A preset applies only when it is picked from its palette. A place picked on the line
-// moves the line and applies none: a project picked takes a project preset off, a seat
-// stays, and a folder or Scratch leaves the preset as it was. A preset picked moves the
+// A preset applies when it is picked from its palette, and a seat also when a project on
+// the line fills the comms name with a name that is a seat's (`lineSeat`): the box then
+// starts that agent, so it starts from the agent's seat, and the line stays on the project.
+// A place picked on the line moves the line: a project picked takes a project preset off,
+// and takes off a seat another project's name applied; a seat picked in its palette stays,
+// and a folder or Scratch leaves the preset as it was. `No seat preset` takes a seat off,
+// and the project on the line then applies none again until another place is picked. A
+// project whose last launch bound another agent's name fills that name, and applies no seat
+// unless that name is one's. A preset picked moves the
 // line to the place it names, when it names one the line can show, a scratch folder among
 // them. Without projects a project preset names no place.
 //
@@ -165,11 +171,14 @@ function folded(a: string, b: string): number {
 }
 
 /** The preset applied once `pick` is picked on the line above the box, `applied` being the
- * one applied before. A seat stays. A project takes a project preset off: no preset is
- * applied by picking a place, and an agent home applies no seat. A folder, Scratch or a
- * new inbox folder leaves the preset as it was. */
-export function afterPick(applied: Choice, pick: Pick): Choice {
-  return applied.kind === "project" && pick.kind === "project" ? NO_PRESET : applied;
+ * one applied before. A seat picked in its palette stays; one a project's name applied
+ * (`lineKey` is that project's key, null for none) goes when another project is picked. A
+ * project takes a project preset off. A folder, Scratch or a new inbox folder leaves the
+ * preset as it was. */
+export function afterPick(applied: Choice, pick: Pick, lineKey: string | null = null): Choice {
+  if (pick.kind !== "project") return applied;
+  if (applied.kind === "project") return NO_PRESET;
+  return applied.kind === "seat" && lineKey !== null && pick.key !== lineKey ? NO_PRESET : applied;
 }
 
 /** A trigger's face: the applied preset's name when it is of the trigger's kind, else
@@ -230,6 +239,19 @@ export function seatOfName(presets: readonly Preset[], name: string): Preset | n
     return identity !== null && bareName(identity) === name;
   });
   return named.length === 1 ? named[0] : null;
+}
+
+/**
+ * The seat a project on the line applies once it has filled the comms name: the seat whose
+ * comms name the filled `identity` is (`seatOfName`), as that name's own address opens it.
+ * None while a preset is applied, off a project, on the project `off` names (the one a seat
+ * was taken off on by hand), with no name filled, and for a name that is no one seat's.
+ */
+export function lineSeat(presets: readonly Preset[], applied: Choice, pick: Pick | null,
+                         filled: Readonly<Record<string, FormValue>>, off: string | null = null): Preset | null {
+  if (applied.kind !== "" || pick === null || pick.kind !== "project" || pick.key === off) return null;
+  const name = filled.identity;
+  return typeof name === "string" && name !== "" ? seatOfName(presets, name) : null;
 }
 
 /**

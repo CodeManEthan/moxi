@@ -280,6 +280,16 @@ label = "What the nudges say, agents still at work"
 line = "For a director with no open hold whose agents are still working; the last one repeats."
 group = "Keep warm"
 
+[handoff_before_expiry.minutes]
+type = "int"
+default = 5
+doc = "Minutes before the cache expires at which the prompt goes, from 3 to 6; a number outside is read as the nearest."
+read = "use"
+label = "Handoff prompt, minutes before expiry"
+line = "For a launch with handoff_before_expiry on: how long before its prompt cache expires an idle session is asked to write its handoff."
+group = "Keep warm"
+unit = "minutes"
+
 [asks.quiet_lines]
 type = "bool"
 default = false

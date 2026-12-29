@@ -62,6 +62,12 @@ time is recorded, and nothing is pulled for it. A hand-over without a name leave
 name as it is, and one at or before the entry's own hand-over (recorded late) changes
 nothing, its name included.
 
+**The account.** An entry a pull copied where the core's `accounts` setting has several
+rows for Claude Code also holds `account` (`ACCOUNT`), the id of the account that held the
+session, which later pulls ask alone (`moxi_sessions.cloudpull.pull_locked`). It is no key
+of `new_entry`: an entry without it reads as no account, and its pull asks each account in
+turn. Such a pull has one answer, and `after_pull` counts it once.
+
 **Gaps.** A gap is turns no pull brought: `since` and `until`, the times of the lines on
 either side of it (`since` None for a session whose start was never pulled), and
 `found_at`. `lacks(entry)` says in words what a stored copy doesn't hold.
@@ -146,6 +152,8 @@ NEXT_HANDOVER_AT = "next_handover_at"
 HANDOVER_KEYS = (HANDOVER_AT, NEXT_HANDOVER_AT)
 #: The key of the identifier the newest hand-over gave (the agent's name), when one did.
 IDENTITY = "identity"
+#: The key of the id of the account a pull found the session under, when it had several.
+ACCOUNT = "account"
 
 INTERVAL_MIN_S = 5 * 60
 INTERVAL_MAX_S = 2 * 60 * 60
@@ -650,7 +658,7 @@ def lacks_of(sid: str, env: Mapping[str, str] | None = None) -> list[str]:
     return [] if entry is None else lacks(entry)
 
 
-__all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HANDOVER_AT", "HANDOVER_KEYS",
+__all__ = ["ACCOUNT", "CloudRefused", "FAILED", "FAILING", "FORM_RE", "HANDOVER_AT", "HANDOVER_KEYS",
            "HARNESS", "IDENTITY", "INTERVAL_MAX_S", "INTERVAL_MIN_S",
            "IN_A_ROW", "NO_CHECKOUT", "NO_SUBAGENTS", "REFUSED_IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW",
            "NEXT_HANDOVER_AT", "NOT_FOUND",

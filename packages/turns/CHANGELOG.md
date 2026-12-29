@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **A package you left off `start.order` speaks again.** A start now asks every
+  installed package's `start` row, on the list or not: the list sets the order, a
+  listed package keeps its place and the others follow by name. If you set your own
+  list and left a package out, by accident or on purpose, its start text comes back
+  until you name it in the new setting `start.left_out`
+  (`moxi config set turns start.left_out --add machines`). No setting of yours is
+  rewritten, and the shipped list is unchanged. A file or a `run:` program is still on
+  only while the list names it, and so are fleet's text and turns' own line with the
+  session's id, whose rows carry the new option `listed_only`. Update fleet together
+  with turns: an older fleet has no `listed_only`, so beside this turns its text comes
+  by itself for a session launched as the fleet lead on a computer whose list leaves
+  fleet out.
+- `start.left_out` lists the names whose start text no session on the computer gets.
+  `start_text_off(env)` returns these names together with the ones a launch stamped, so
+  comms' instructions file, memory's reminder at each prompt and every other caller
+  follow the setting with no change of their own.
+- A package can give one line at a start in place of a text. A constant line is announced
+  as `START_LINE` and read from the announcement; a line that depends on the session is
+  a `start` row's answer `Line(text)`, which turns exports beside `KeptText` at
+  interface 20. turns writes the lines as one block under the header
+  `Moxi packages here (moxi help NAME lists a package's commands):`, with the plain
+  text an unlisted package gives beside its line indented under it.
+- The start's room goes to the list first. Kept text is whole as before, the listed
+  entries share the room exactly as before, and what comes by itself takes what they
+  left: unlisted packages' texts, then the lines, then the facts under them. A last line,
+  `[turns: no room for <names>; moxi help NAME shows each]`, names each package that
+  got no room or lost its line.
 - Guard judges can use `read_only_command` to recognize commands that only read the
   paths they name and `connected_tool` to read the server and tool name of an MCP call.
 - A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it

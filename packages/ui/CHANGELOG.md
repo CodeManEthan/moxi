@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Record the take count in the screenshot index when a shot needs more than two.
+- Collect Settings timing marks in the browser from the start of navigation.
+- Give step labels room below the selected marker's ring.
+- Seed install-choice answers in one step when setting up Settings browser tests.
+- Read all Settings sections in a single helper process on requests for the full list.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if

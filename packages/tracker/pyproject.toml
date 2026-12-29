@@ -21,6 +21,9 @@ classifiers = [
 ]
 dependencies = ["moxi>=0.1.16,<0.2"]
 
+[project.optional-dependencies]
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"

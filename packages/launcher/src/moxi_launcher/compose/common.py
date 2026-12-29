@@ -1061,12 +1061,14 @@ class CacheWords:
 
 def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
     """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
-    than off."""
+    than off, `handoff_before_expiry` on."""
     rows = []
     if values.get("keep_warm") == "on":
         rows.append("keep_warm")
     if values.get("recycle_on_expiry") not in (None, "", "off"):
         rows.append("recycle_on_expiry")
+    if values.get("handoff_before_expiry") == "on":
+        rows.append("handoff_before_expiry")
     return tuple(rows)
 
 
