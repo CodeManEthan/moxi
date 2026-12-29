@@ -212,6 +212,57 @@ def test_a_malformed_begin_or_finish_is_a_400_and_spends_nothing(phone):
                          {"pairing": "p", "credential": "text"}).status == 400
 
 
+def test_a_check_says_whether_a_code_is_live_and_leaves_it_redeemable(phone):
+    code = phone.mint()
+    for _ in range(3):
+        answer = phone.request("POST", "/api/pair/check", {"code": code})
+        assert answer.status == 200 and answer.json() == {"live": True}
+        assert answer.header("cache-control") == ["no-store"]
+    assert phone.access.pairings.live() == 0 and phone.audit.rows == []
+    assert phone.request("POST", "/api/pair/begin",
+                         {"code": code, "name": "Pixel"}).status == 200
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": False}
+
+
+def test_a_check_of_an_expired_unknown_or_misshapen_code_says_not_live(phone):
+    code = phone.mint()
+    kept = phone.mint()
+    phone.clock.now += 119
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": True}
+    phone.clock.now += 2
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": False}
+    # An expired code's file stays until a redemption sweeps it: a check unlinks nothing.
+    assert len(os.listdir(phone.access.tickets.tickets_dir)) == 2
+    never_minted = "A" * len(kept)
+    for bad in (never_minted, "", "../" + kept, kept + "x" * 200, 7, None, [kept]):
+        answer = phone.request("POST", "/api/pair/check", {"code": bad})
+        assert answer.status == 200 and answer.json() == {"live": False}, bad
+    assert phone.audit.rows == []
+
+
+def test_a_malformed_check_is_a_400_and_no_address_a_503(phone):
+    code = phone.mint()
+    assert phone.request("POST", "/api/pair/check", {}).status == 400
+    assert phone.request("POST", "/api/pair/check", {"code": code, "name": "Pixel"}).status == 400
+    assert phone.request("POST", "/api/pair/check", [code]).status == 400
+    assert phone.request("POST", "/api/pair/check", {"code": "x" * 5000}).status == 413
+    phone.kept = None
+    assert phone.request("POST", "/api/pair/check", {"code": code}).status == 503
+    assert phone.request("POST", "/api/pair/begin", {"code": code, "name": "Pixel"}).status == 503
+    phone.kept = KEPT
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": True}
+
+
+def test_a_checked_code_never_reaches_a_log_line_or_an_audit_row(phone, caplog):
+    caplog.set_level(logging.DEBUG)
+    code = phone.mint()
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": True}
+    phone.clock.now += 121
+    assert phone.request("POST", "/api/pair/check", {"code": code}).json() == {"live": False}
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert code not in logged and code not in repr(phone.audit.rows)
+
+
 def test_past_twenty_devices_a_pairing_is_refused(phone):
     for number in range(DEVICE_LIMIT):
         assert phone.pair(None, name=f"phone {number}", keep=False).status == 200
@@ -358,6 +409,7 @@ def test_a_shell_restart_honours_no_earlier_challenge(tmp_path):
 def test_the_credential_classes(phone):
     # The open routes and the pages need nothing.
     assert phone.request("POST", "/api/signin/begin", {}).status == 200
+    assert phone.request("POST", "/api/pair/check", {"code": "c"}).status == 200
     pair_page = phone.request("GET", "/pair?n=0123456789abcdef")
     assert pair_page.status == 200
     assert pair_page.header("clear-site-data") == ['"cache", "storage"']

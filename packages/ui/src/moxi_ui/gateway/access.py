@@ -7,6 +7,8 @@ The open routes, which every caller reaches once the provider check has passed:
                                  "storage"` at a URL never used before, so nothing left in
                                  the browser before them runs after
     GET  /pair.js, /signin.js    their scripts, static files sent `no-store`
+    POST /api/pair/check         {"code"}: answer `{"live"}`, whether the pairing code is
+                                 unspent and unexpired; spends nothing, stores nothing
     POST /api/pair/begin         {"code", "name"}: spend a pairing code, make a pairing
                                  state, answer the creation options
     POST /api/pair/finish        {"pairing", "credential"}: take the state, check the new
@@ -91,6 +93,7 @@ PAIR_PAGE = "/pair"
 SIGNIN_PAGE = "/signin"
 PAIR_SCRIPT = "/pair.js"
 SIGNIN_SCRIPT = "/signin.js"
+PAIR_CHECK = "/api/pair/check"
 PAIR_BEGIN = "/api/pair/begin"
 PAIR_FINISH = "/api/pair/finish"
 SIGNIN_BEGIN = "/api/signin/begin"
@@ -100,7 +103,7 @@ SIGNOUT = "/api/signout"
 #: The paths that need no credential: the pages, their scripts and the sign-in APIs, and
 #: the PWA's own files, which the phone loads before it can sign in.
 OPEN_PATHS = frozenset({
-    PAIR_PAGE, SIGNIN_PAGE, PAIR_SCRIPT, SIGNIN_SCRIPT, PAIR_BEGIN, PAIR_FINISH,
+    PAIR_PAGE, SIGNIN_PAGE, PAIR_SCRIPT, SIGNIN_SCRIPT, PAIR_CHECK, PAIR_BEGIN, PAIR_FINISH,
     SIGNIN_BEGIN, SIGNIN_FINISH, "/manifest.webmanifest", "/sw.js", "/offline", "/offline.js",
 })
 
@@ -293,6 +296,7 @@ class Access:
         self._revoked: set[str] = set()
         self._known: dict[str, Device] = {}
         self._routes: dict[tuple[str, str], Callable[..., Awaitable[Static]]] = {
+            ("POST", PAIR_CHECK): self._pair_check,
             ("POST", PAIR_BEGIN): self._pair_begin,
             ("POST", PAIR_FINISH): self._pair_finish,
             ("POST", SIGNIN_BEGIN): self._signin_begin,
@@ -467,6 +471,12 @@ class Access:
         id_hash = hashlib.sha256(session_id.encode("ascii")).hexdigest()
         self.audit("signin", {"device": device.id, "session": session_hash(id_hash)})
         return signed_in_answer(session_id, key, device.id)
+
+    async def _pair_check(self, scope: dict[str, Any], receive: Callable[..., Any]) -> Static:
+        data = _object(await _body(receive, _BEGIN_CAP), {"code"})
+        self._where()
+        live = await asyncio.to_thread(self.tickets.is_live, data["code"])
+        return _json(200, {"live": live})
 
     async def _pair_begin(self, scope: dict[str, Any], receive: Callable[..., Any]) -> Static:
         data = _object(await _body(receive, _BEGIN_CAP), {"code", "name"})

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The gateway answers `POST /api/pair/check` with `{"code"}` in the body: `{"live"}`
+  says whether a pairing code is unspent and unexpired. The check spends nothing, so
+  the code still pairs afterwards. `Tickets.is_live` is the read behind it.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
