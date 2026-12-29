@@ -134,7 +134,7 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
-  would go. The scan starts when the logs have been read. If it is still running at
+  would go, after the key to set where `sweep.armed` was set to false. The scan starts when the logs have been read. If it is still running at
   the lanes' deadline, its row warns that it did not finish. A log that the log
   rows found readable is folded only when it names a folder still on this machine. Like
   every row it
@@ -1198,9 +1198,9 @@ def _leftovers(readable: Mapping[Path, bool] | None = None, *,
                                  for one in swept.trash)
     fix = None
     if goes:
-        fix = (sweeping.REMOVE if swept.armed else "read the dry run with "
-               f"{sweeping.DRY_RUN}, set armed = true under [sweep] in rounds' config, "
-               f"then: {sweeping.REMOVE}")
+        fix = (sweeping.REMOVE if swept.armed else "the sweep is switched off "
+               f"(sweep.armed is false): read the dry run with {sweeping.DRY_RUN}, set "
+               f"armed = true under [sweep] in rounds' config, then: {sweeping.REMOVE}")
     return Row(MODULE, "leftovers", "warn", detail, fix)
 
 

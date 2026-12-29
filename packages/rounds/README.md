@@ -170,7 +170,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work; each ended build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed, and the build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
-| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, once `sweep.armed` is true. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network |
+| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, unless `sweep.armed` was set to false. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network; with `--remove` it deletes them only once `sweep.refs_armed` is true, and until then removes nothing |
 
 No command closes a round: a round closes itself (see Closing).
 
@@ -4129,7 +4129,21 @@ folder either half keeps is left, named with the check that kept it, for a later
 Finish's worktree gate reads the worktree with the same git read, so an untracked file
 stays a change whatever the user's git config says.
 
-**The sweep of leftover folders.** `moxi rounds drop --leftovers` finds the folders that
+**The sweep of leftover folders.** The sweep is on from install: it removes the folders
+ended builds left on this machine, once each may go, with no command typed where turns
+is installed. To switch it off:
+
+```sh
+moxi config set rounds sweep.armed false
+```
+
+After that no sweep removes anything, whether it starts by itself or you type it, and
+`moxi rounds drop --leftovers` still lists what it would take. `sweep.at_start = false`
+keeps it on and runs it only when you type it. The switch is for the sweep alone: a
+`finish` and a `drop` still remove the folders of the build they end, and have no
+switch.
+
+`moxi rounds drop --leftovers` finds the folders that
 ended builds left on this machine: each worktree and scratch folder that the record of
 a finished or dropped build names and that is still there, and each round's own step's
 scratch folder of a round that has ended, with a marked temporary folder beside it that
@@ -4148,8 +4162,9 @@ and its marker was written, and nothing in it changed, more than `sweep.grace_ho
 the target. It prints each folder with whether it would go or the check that keeps it,
 and for a worktree kept for its work, the paths that are work.
 
-Every sweep is a dry run until `sweep.armed` is true in rounds' config. `--remove`
-while unarmed prints the dry run and is refused; once you have read it, arm it, and
+Without `--remove` a sweep is a dry run, and while `sweep.armed` is false in rounds'
+config every sweep is: `--remove` then prints the dry run and is refused, naming the
+key. Armed, as it ships,
 `--remove` takes each folder every rule lets go, reading the rules again just before
 each removal. A worktree goes by `git worktree remove` and its branch stays; a scratch
 folder is moved into the trash and deleted there. A run starts no removal after 60
@@ -4159,10 +4174,51 @@ trash entry the sweep, a finish or a drop moved and did not delete, because a ru
 stopped, is deleted by the next run; anything else in the trash is reported and left.
 The doctor's `leftovers` row is the same dry run.
 
-With turns installed, `sweep.at_start = true` and the sweep armed, each session's start
+With turns installed, each session's start
 (and resume, clear or compaction) starts the sweep in a detached process of its own,
-unless the last removing run began less than ten minutes ago; the session waits on
+unless `sweep.at_start` or `sweep.armed` is false, or the last removing run began less
+than ten minutes ago; the session waits on
 nothing. Without turns the sweep runs only by hand and in the doctor.
+
+**Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
+refs on each project's remote, and with `--remove` deletes them. No default lets a
+sweep delete a ref on a remote: that needs `sweep.refs_armed = true`, a key that ships
+false, beside `sweep.armed`. While either is false, `--refs --remove` removes nothing,
+no folder either, prints both lists and is refused, naming the key to set; while
+`sweep.armed` is true it adds that the same command without `--refs` removes the
+folders. No sweep that starts by itself passes `--refs`. A `finish` and a `drop` go on
+removing the refs of the build they end, whatever the key says.
+
+**What the removal promises, and its limits.** rounds removes only folders it made,
+only for work that ended.
+
+- *rounds made it.* A folder goes only from the place rounds makes such folders, and
+  only with a marker rounds wrote that names that build or step; a worktree's marker
+  sits in git's own folder for it. The marker proves who made the folder, not what was
+  put in it: anything you save in a scratch folder goes with the folder, and nothing
+  looks for it.
+- *The work ended.* rounds' own record says so. If a session leaves a program running
+  after its record ended, only two checks keep the folder from the sweep: that no
+  process uses it, and that nothing in it changed for a while, two hours
+  (`sweep.grace_hours`), or one hour for a step's temporary folder. The process check
+  sees only your own processes, and a detail the system won't show counts as nothing.
+  What a `finish` or a `drop` removes at a build's own end waits for no quiet time, and
+  they look for processes in the scratch folder only, not in the worktree.
+- *Uncommitted work in a worktree is kept,* whatever the settings: a changed file, a
+  new file, a commit on no branch. Two kinds of ignored file are lost with the
+  worktree. One is a file that a pattern in the project's `disposable` list names (its
+  own list, or `defaults.disposable` where it has none), such as anything under `.venv`
+  or `node_modules`, even if someone put it there by hand. The other is a private file
+  that the commission copied in and nobody changed since.
+- *A scratch folder goes with whatever is in it,* saved or not: uncommitted work is
+  kept in a worktree only.
+- *A `drop` removes the folders of work that was not merged.* Its commits stay on the
+  branch, which is not deleted.
+- *While a round's log can't be read, the sweep takes nothing,* and a folder no record
+  names stays.
+- *The switch* is `sweep.armed`, for the sweep. What a `finish` and a `drop` do at a
+  build's own end has none: a finished build's work is merged, and its folder going is
+  what finishing means.
 
 A build is `unclear` when its target was fast-forwarded onto its work and nothing on
 record says the branch held that work first. The operator either drops it or credits
@@ -4891,8 +4947,10 @@ project's table `finish`, the list of finish actions, `keep_branch`, which keeps
 finished build's branch, and `lock_ref`, the ref of the repo's finish lock.
 `defaults.dormant_days` and `defaults.sitting_at` are checked when the file is read,
 and nothing in this version reads them. The `[sweep]` table is this machine's and set in no project's table: `armed`
-(false: every sweep of leftover folders is a dry run), `at_start` (false) and
-`grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
+(true; false switches the sweep of leftover folders off, so every sweep is a dry run),
+`at_start` (true; false runs the sweep only by hand), `grace_hours` (2, at least 1)
+and `refs_armed` (false; true lets `drop --leftovers --refs --remove` delete CI's own
+stale refs on the remotes). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
 A carry reads the same globs, and also the path of every workflow the project's `ci`
 names, which counts as shared for the carry without being listed in `shared_paths`.
@@ -7190,7 +7248,8 @@ fixes. With the `notes` extra (`moxi-notes`), a project that names no notes fold
 the one notes gives it by default.
 
 rounds works without the turns module too. With turns, rounds' listener on a session's
-`ready` event runs the sweep of leftover folders when `sweep.at_start` is on; rounds
+`ready` event runs the sweep of leftover folders unless `sweep.at_start` or `sweep.armed`
+is off; rounds
 imports nothing of turns, and turns finds the listener by its entry point.
 
 **The start lines.** With turns, rounds also answers a session's `start` (its start,
