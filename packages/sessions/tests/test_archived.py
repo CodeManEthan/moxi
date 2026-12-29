@@ -11,7 +11,7 @@ from conftest import write_config
 from moxi import store
 from moxi.modules import load
 
-from moxi_sessions import archived
+from moxi_sessions import archived, lists
 
 FIRST = archived.ArchiveKey("claude", "/first")
 SECOND = archived.ArchiveKey("claude", "/second")
@@ -97,6 +97,46 @@ def test_reads_go_ahead_while_a_batch_is_uncommitted():
             conn.execute("UPDATE files SET name = 'a new name'")
             assert archived.read_snapshot((FIRST,)).rows[0].file.name is None
         assert archived.read_snapshot((FIRST,)).rows[0].file.name == "a new name"
+
+
+def test_older_rows_find_filter_and_page_from_the_store(monkeypatch):
+    archived.sync_archives((FIRST, CODEX))
+    with closing(archived.connect()) as conn:
+        keep(conn, FIRST, *(
+            archived.FileRecord(f"{index}.jsonl", f"session-{index:02}", 100, index,
+                                last_at=100 + index, work_dir="/work/chart",
+                                work_dir_exists=True)
+            for index in range(32)
+        ), archived.FileRecord("program.jsonl", "worker", 100, 100, last_at=500,
+                               by_program=True))
+        keep(conn, CODEX, archived.FileRecord("one.jsonl", "other", 100, 100, last_at=50,
+                                               work_dir="/other/old-dir",
+                                               not_downloaded=True, name="Custom name"))
+    snapshot = archived.read_snapshot((FIRST, CODEX))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a stored row must use its saved folder and name")
+
+    monkeypatch.setattr(lists, "_local_work_dir", forbidden)
+    first = lists.archived_rows(snapshot, harness="claude", find="CHART")
+    assert (first["count"], first["oldest"], first["program"]) == (32, 100, {"count": 0})
+    assert [row["session"] for row in first["rows"]] == [
+        f"session-{index:02}" for index in range(31, 1, -1)]
+    last = lists.archived_rows(snapshot, before=first["before"], find="session-")
+    assert [row["session"] for row in last["rows"]] == ["session-01", "session-00"]
+    assert last["before"] is None
+    assert lists.archived_rows(snapshot, since=100, until=101)["count"] == 1
+    assert lists.archived_rows(snapshot, work_dir="/work/chart/")["count"] == 32
+    assert lists.archived_rows(snapshot, work_dir="/other/old-dir")["count"] == 0
+    assert lists.archived_rows(snapshot, project="chart",
+                               for_paths=lambda dirs: dict.fromkeys(dirs, "chart"))["count"] == 32
+    assert lists.archived_rows(snapshot, kind="program")["rows"][0]["session"] == "worker"
+    assert lists.archived_rows(snapshot, find="old-dir")["count"] == 1
+    assert lists.archived_rows(snapshot, find="CUSTOM")["count"] == 1
+    prompt = lists.archived_rows(snapshot, find="match", typed={("codex", "other"): (10, "match")})
+    (row,) = prompt["rows"]
+    assert row["typed"] == {"at": 10, "text": "match"}
+    assert row["not_downloaded"] is True and row["held_in"] == "archive"
 
 
 def test_walk_schedule_from_stored_times():

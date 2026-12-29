@@ -324,6 +324,13 @@ class Gathered:
     listed: tuple[str, ...] = ()
     unreadable: int | None = None
     at: float = 0.0
+    compressed_ids: frozenset[str] = frozenset()
+
+    def live_ids(self) -> set[tuple[str, str]]:
+        """The visible entries and compressed Codex rollouts that shadow older copies."""
+        return {(entry.harness, entry.session) for entry in self.entries} | {
+            (CODEX, session_id) for session_id in self.compressed_ids
+        }
 
 
 @dataclass(frozen=True)
@@ -1506,6 +1513,11 @@ class Catalog:
 
     # -- the entries ----------------------------------------------------------------------
 
+    def kept_gather(self) -> Gathered | None:
+        """The last completed listing, even while a new one is being read."""
+        with self._lock:
+            return self._gathered
+
     def gather(self) -> Gathered:
         """Every main session of the harness roots, in the list's order. One gather runs at
         a time and its result is reused for the catalog's reuse time."""
@@ -1522,6 +1534,7 @@ class Catalog:
         unread: list[Unread] = []
         listed: list[str] = []
         unreadable = None
+        compressed_ids: set[str] = set()
         live: set[str] = set()           # the files whose heads a catalog keeps
         unsure: list[str | None] = []    # roots not listed whole: their heads stay
         for harness in HARNESSES:
@@ -1564,8 +1577,9 @@ class Catalog:
                 elif harness == OPENCODE:
                     root_entries = _opencode_entries(listing)
                 elif harness == CODEX:
-                    compressed = sum(1 for e in listing if e.compressed)
-                    unreadable = compressed if unreadable is None else unreadable + compressed
+                    compressed = [e.source.session_id for e in listing if e.compressed]
+                    compressed_ids.update(session_id for session_id in compressed if session_id)
+                    unreadable = (unreadable or 0) + len(compressed)
                     root_entries, unopened = self._codex_entries(listing)
                     parts += unopened
                 elif harness == ANTIGRAVITY:
@@ -1596,7 +1610,7 @@ class Catalog:
                                 if e.kind != "subagent" and not e.compressed)
         entries.sort(key=lambda e: e.order)
         result = Gathered(tuple(entries), tuple(unread), tuple(listed), unreadable,
-                          self._clock())
+                          self._clock(), frozenset(compressed_ids))
         with self._lock:
             self._gathered = result
             if None not in unsure:
