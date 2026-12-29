@@ -13,8 +13,10 @@ The open routes, which every caller reaches once the provider check has passed:
                                  state, answer the creation options
     POST /api/pair/finish        {"pairing", "credential"}: take the state, check the new
                                  passkey (or none), write the device, sign in
-    POST /api/signin/begin       answer request options with a signed challenge; stores
-                                 nothing
+    POST /api/signin/begin       answer request options with a signed challenge, and
+                                 `ended`: `"removed"` when the request's cookie names a
+                                 session that ended because its device was revoked, else
+                                 null; stores nothing
     POST /api/signin/finish      {"credential"}: check the challenge, the device and the
                                  assertion, spend the challenge, sign in. A credential
                                  of no device that the device file's removed list holds
@@ -35,6 +37,11 @@ but storage is per origin. Sessions live in this shell's memory only and end wit
 end after 12 hours unused or 7 days old, at sign-out, when their device is revoked or goes
 stale, and when the gateway turns off or its profile is rebuilt for a new port, host or
 provider. At most 4 per device and 16 in all, the least recently used evicted first.
+
+The shell remembers, in memory, the id hashes of the sessions a revoke ended: at most
+`ENDED_LIMIT`, each for `MAX_AGE`. Only those make a sign-in begin say `removed`. A
+session that ended any other way (its age, idleness, a sign-out, a stale device, a device
+a new pairing replaced, a device file that can't be read) is not among them.
 
 The credential each request needs, after the provider check, by its one entry:
 
@@ -60,6 +67,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
@@ -76,7 +84,8 @@ from .address import Kept
 from .devices import Device, Devices, Full
 from .listener import Parts
 
-__all__ = ["COOKIE", "DURABLE", "EVENTS", "IDLE", "LIMIT", "MAX_AGE", "NAVIGATION_HEADER",
+__all__ = ["COOKIE", "DURABLE", "ENDED_LIMIT", "EVENTS", "IDLE", "LIMIT", "MAX_AGE",
+           "NAVIGATION_HEADER",
            "OPEN_PATHS", "PAGES", "PER_DEVICE", "REFUSALS", "Access", "is_navigation", "origin",
            "session_hash", "signin_redirect"]
 
@@ -91,6 +100,8 @@ IDLE = 12 * 3600
 #: At most this many sessions per device, and in all.
 PER_DEVICE = 4
 LIMIT = 16
+#: At most this many sessions a revoke ended are remembered.
+ENDED_LIMIT = 64
 
 PAIR_PAGE = "/pair"
 SIGNIN_PAGE = "/signin"
@@ -295,6 +306,10 @@ class Access:
         self.audit = audit
         self.pages = pages
         self.open_paths = OPEN_PATHS
+        self.clock = clock
+        #: The sessions a revoke ended, id hash to when the note of it ends, oldest first.
+        self._removed: dict[str, float] = {}
+        self._removed_lock = threading.Lock()
         self._routes: dict[tuple[str, str], Callable[..., Awaitable[Static]]] = {
             ("POST", PAIR_CHECK): self._pair_check,
             ("POST", PAIR_BEGIN): self._pair_begin,
@@ -417,16 +432,50 @@ class Access:
                     self.audit("mark-stale", {"devices": marked})
         except (OSError, ValueError):
             _log.exception("the gateway's devices can't be marked stale")
-        live = {d.id for d in self.devices.all() if not d.stale}
-        self.store.end_owners(lambda owner: owner is None or owner not in live)
+        devices, removed = self.devices.read()
+        live = {d.id for d in devices if not d.stale}
+        revoked = {entry.device for entry in removed}
+        self.store.end_owners(
+            lambda owner: owner is None or owner not in live,
+            on_dropped=lambda dropped: self._note_removed(
+                id_hash for id_hash, owner in dropped if owner in revoked))
 
     def revoke(self, device_id: str) -> bool:
         """Delete a device and end its sessions at once (the desktop's revoke)."""
         if not self.devices.revoke(device_id):
             return False
-        self.store.end_owners(lambda owner: owner == device_id)
+        self.store.end_owners(
+            lambda owner: owner == device_id,
+            on_dropped=lambda dropped: self._note_removed(id_hash for id_hash, _ in dropped))
         self.audit("revoke", {"device": device_id})
         return True
+
+    def _note_removed(self, id_hashes: Iterable[str]) -> None:
+        """Remember that a revoke ended these sessions. Called under the store's lock, so
+        it never calls the store."""
+        now = self.clock()
+        with self._removed_lock:
+            for id_hash in id_hashes:
+                self._removed.pop(id_hash, None)
+                self._removed[id_hash] = now + MAX_AGE
+            for old in [h for h, until in self._removed.items() if until <= now]:
+                del self._removed[old]
+            while len(self._removed) > ENDED_LIMIT:
+                del self._removed[next(iter(self._removed))]
+
+    def ended(self, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
+        """`"removed"` when the request's cookie names a session a revoke ended, else
+        None."""
+        ids = cookie_ids(list(headers), COOKIE)
+        if not ids:
+            return None
+        now = self.clock()
+        with self._removed_lock:
+            for session_id in ids:
+                until = self._removed.get(hashlib.sha256(session_id.encode("ascii")).hexdigest())
+                if until is not None and now < until:
+                    return "removed"
+        return None
 
     # --- the pages --------------------------------------------------------------------
 
@@ -526,7 +575,7 @@ class Access:
         kept = self._where()
         options = await asyncio.to_thread(passkeys.request_options, rp_id=kept.host,
                                           challenge=self.challenges.mint())
-        return _json(200, {"options": options})
+        return _json(200, {"options": options, "ended": self.ended(scope.get("headers") or ())})
 
     async def _signin_finish(self, scope: dict[str, Any],
                              receive: Callable[..., Any]) -> Static:
