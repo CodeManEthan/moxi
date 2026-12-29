@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi launcher show` and the page's session state line show when handoff before
+  expiry is on and when its prompt went. The `session.clock` doctor row counts live
+  launches with the setting on whose sessions the cache watcher doesn't cover.
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
   write its handoff before the cache expires. New work makes the session eligible
   again. The setting ships off.

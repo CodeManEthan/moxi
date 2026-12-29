@@ -3044,16 +3044,51 @@ turns can't list that subagent for the rest of the thread: recycle on expiry the
 longer clears or compacts the session, and keep-warm no longer nudges it for its own
 subagent. Open holds and directed agents still keep it warm.
 
-**A session cache's watcher doesn't cover.** Keep-warm and a clear or compact at expiry act
-only on a session cache keeps a clock for, and cache's watcher keeps none for a Claude
-session in a folder outside the core's accounts list. `moxi doctor`'s row `session.clock`
-fails for a live launch with either setting whose session cache names as uncovered: it
-names the launch, the setting and the folder, and no nudge, clear or compact happens by
-itself until the folder is added to the list (`moxi config moxi`, `accounts`). A hand-run
+**Handoff before cache expiry.** With `handoff_before_expiry = "on"`, the timer asks
+an idle session once to write its handoff shortly before its prompt cache expires. The
+setting ships off and needs turns and cache. `handoff_before_expiry.minutes` sets how
+many minutes before expiry the prompt window opens. It defaults to 5 and clamps values
+to 3 through 6. A five-minute cache has no prompt window.
+
+The prompt starts a turn that keeps a one-hour cache warm for another hour. If the
+session stays idle, the next expiry goes ahead and `recycle_on_expiry` acts as set.
+New work from you or another agent makes the session eligible for another prompt on
+its next idle stretch.
+
+Only a Claude Code session in a terminal or slot takes the setting. It needs a handoff
+folder and a comms name or seat of its own. `auto` and `bypassPermissions` can write
+the handoff while you are away. `acceptEdits` can write it when the handoff folder is
+inside the working folder or one of the `add_dir` folders. `default`, `manual` and
+`plan` leave the setting out, as do `dontAsk` and a launch with a tool limit.
+
+`run`, `preview` and Home's preview show the first reason the launch leaves it out.
+
+```text
+handoff_before_expiry on is left out: a headless session ends by its own exit rule, and a headless start shows no handoff
+handoff_before_expiry on is left out: this launch has no handoff folder
+handoff_before_expiry on is left out: this launch has no name of its own
+handoff_before_expiry on is left out: this launch asks before it writes a file
+handoff_before_expiry on is left out: this launch refuses a file write no rule allows
+```
+
+The first line applies to a headless launch of any harness. A scratch launch has no
+handoff folder. Codex and OpenCode launches with a window, and ACP launches, leave
+the value out of `[defaults]` with a warning and refuse a value set by flag or preset,
+as with keep-warm. On a harness outside cache's timer, the launcher leaves the default
+out and refuses the setting when chosen. Queue runs and child sessions silently leave
+it out of `[defaults]`. A setting from their own presets follows the launch rules above.
+
+**A session cache's watcher doesn't cover.** Keep-warm, a clear or compact at expiry,
+and handoff before expiry need a session cache keeps a clock for. Cache's watcher keeps
+none for a Claude session in a folder outside the core's accounts list. `moxi doctor`'s
+`session.clock` row fails for a live launch with any of these settings when cache names
+the session as uncovered. The row counts the launch and names its settings and folder.
+Adding the folder to `accounts` in `moxi config moxi` lets the watcher cover it so timer
+asks can send a nudge or handoff prompt, clear or compact. A hand-run
 `moxi launcher clear-expired` still works. The row warns when the launch log can't be
-read, when cache's watcher isn't reading, and when the installed moxi-cache is too old to
-say which sessions it doesn't cover; it is `ok` otherwise, and absent without cache, or
-with no live launch with either setting and no answer from cache.
+read, when cache's watcher isn't reading, and when the installed moxi-cache is too old
+to say which sessions it doesn't cover. It is `ok` otherwise, and absent without cache
+or when no live launch has any of these settings and cache gives no answer.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
@@ -3061,7 +3096,7 @@ of its launches and whether that launch wants the act. Each ask writes its verdi
 `session <id>: <line>`, into its own output file, whose tail cache copies into its
 watcher's log, only when there is something to read:
 
-- an act (`nudged`, `cleared`, `compacted`, `failed`, `unconfirmed`, `error`), at every
+- an act (`nudged`, `cleared`, `compacted`, `prompted`, `failed`, `unconfirmed`, `error`), at every
   ask;
 - a block (`blocked`, with its word), once when it starts: a block that lasts folds into
   the launch's one blocked run, whose repeats `moxi launcher show` counts, and writes
@@ -3097,8 +3132,13 @@ stretch on an hour lifetime, each ending at its read of the launch log, quietly,
 launch holds the session or its launch is off.
 
 **State.** `moxi launcher show [SESSION_ID|REQUEST_ID]` shows a launched session's
-relaunch, recycle and keep-warm state (this session's when none is named). Once a
-launch's process has ended, a `process:` line says how. It reads keep-warm off wherever
+relaunch, recycle, keep-warm and handoff-before-expiry state (this session's when none
+is named). When a launch takes `handoff_before_expiry = "on"`, `show` and the page's
+session state line say `handoff before expiry on`. After a prompt, that line reads
+`handoff before expiry on; prompted at <time>` until new work makes the session
+eligible again. The line appears only when the setting is on for that launch.
+
+Once a launch's process has ended, a `process:` line says how. It reads keep-warm off wherever
 keep-warm can't act on this install (turns or cache missing), as the launch's stamp and
 start text do. It reads
 red, with `failed` or `blocked` and why, when the latest run on the launch failed or was
@@ -6054,7 +6094,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
-| cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
+| cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
