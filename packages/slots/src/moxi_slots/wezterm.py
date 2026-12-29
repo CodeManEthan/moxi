@@ -120,10 +120,12 @@ class CliResult:
 
 @dataclass(frozen=True)
 class Version:
-    """What `wezterm --version` reported and whether it meets the floor."""
+    """What `wezterm --version` reported and whether it meets the floor. `ran` is False
+    when WezTerm did not run or gave no answer, so no version was read at all."""
 
     text: str
     ok: bool
+    ran: bool = True
 
 
 @dataclass(frozen=True)
@@ -516,12 +518,13 @@ def version(path: str, *, timeout_s: float = CLI_TIMEOUT_S) -> Version:
     try:
         done = _run([path, "--version"], timeout_s, strip_windows_term_names(os.environ))
     except subprocess.TimeoutExpired:
-        return Version(f"{path} --version gave no answer within {timeout_s:g} s", ok=False)
+        return Version(f"{path} --version gave no answer within {timeout_s:g} s", ok=False,
+                       ran=False)
     except OSError as exc:
-        return Version(f"{path} could not be run: {exc}", ok=False)
+        return Version(f"{path} could not be run: {exc}", ok=False, ran=False)
     if done.returncode != 0:
         return Version(f"{path} --version exited {done.returncode}: "
-                       f"{_text(done.stderr).strip() or 'no message'}", ok=False)
+                       f"{_text(done.stderr).strip() or 'no message'}", ok=False, ran=False)
     return judge_version(_text(done.stdout))
 
 
@@ -1100,51 +1103,77 @@ def windows_system_row() -> Row:
         return Row(places.MODULE, "system", "fail",
                    f"native Windows build {build} is below {CONPTY_MIN_BUILD} (ConPTY "
                    "required)",
-                   f"upgrade to Windows 10 build {CONPTY_MIN_BUILD} or newer")
+                   problem=(f"This Windows is too old for slots, which needs Windows 10 "
+                            f"build {CONPTY_MIN_BUILD} or newer"),
+                   fix_words=f"Upgrade to Windows 10 build {CONPTY_MIN_BUILD} or newer")
     return Row(places.MODULE, "system", "ok",
                f"native Windows (build {build}, ConPTY-capable)")
 
 
 def check_wezterm() -> Row:
     """`HEALTH` check on native Windows."""
+    from .doctor import INSTALL_AGAIN
     from .health import NAME, expected_pid
 
     try:
         socket_path = reserved_socket()
     except SocketTooLong as exc:
-        return Row(places.MODULE, NAME, "fail", str(exc))
-    try:
-        settings.wezterm_path()
-        settings.mux_server_path()
-    except settings.NotSetUp as exc:
-        return Row(places.MODULE, NAME, "fail", str(exc), settings.REINSTALL)
+        return Row(places.MODULE, NAME, "fail", str(exc),
+                   problem=SOCKET_TOO_LONG, fix_words=SOCKET_TOO_LONG_WORDS)
+    for read, missing in ((settings.wezterm_path, "Slots has no record of where WezTerm is"),
+                          (settings.mux_server_path,
+                           "Slots has no record of where WezTerm's mux server is")):
+        try:
+            read()
+        except settings.NotSetUp as exc:
+            return Row(places.MODULE, NAME, "fail", str(exc), problem=missing,
+                       fix_words=SETUP_WORDS, fix_command=list(INSTALL_AGAIN))
     info = watcher_ping(PING_TIMEOUT_S)
     if info is None:
         return Row(places.MODULE, NAME, "fail",
                    f"no slots WezTerm server answered on {socket_path} within "
-                   f"{PING_TIMEOUT_S:g} s")
+                   f"{PING_TIMEOUT_S:g} s",
+                   problem="The slots server does not answer")
     if not info.get("mux_alive", True):
         return Row(places.MODULE, NAME, "fail",
                    f"the slots server wrapper is running, but its WezTerm mux server on "
-                   f"{socket_path} is not alive")
+                   f"{socket_path} is not alive",
+                   problem="The slots server runs, but the WezTerm mux server it holds has "
+                           "stopped")
     wrapper_pid = info.get("wrapper_pid")
     mux_pid = info.get("pid")
     want, whose = expected_pid()
     if want is None:
         return Row(places.MODULE, NAME, "warn",
                    f"WezTerm mux (pid {mux_pid}) answers on {socket_path}, but no "
-                   f"supervisor pid to compare it with: {whose}")
+                   f"supervisor pid to compare it with: {whose}",
+                   problem=("A slots server answers, but slots cannot tell whether it is the "
+                            "one it expects"))
     if wrapper_pid is not None and wrapper_pid != want and mux_pid != want:
         return Row(places.MODULE, NAME, "fail",
                    f"the slots server answering on {socket_path} is pid {wrapper_pid} "
-                   f"(mux pid {mux_pid}), not {whose}, {want}")
+                   f"(mux pid {mux_pid}), not {whose}, {want}",
+                   problem="The slots server that answers is not the one slots expects")
     return Row(places.MODULE, NAME, "ok",
                f"WezTerm mux (pid {mux_pid}, server {info.get('server_id')}) answers on "
                f"{socket_path}")
 
 
-def _row(name: str, state: str, detail: str, fix: str | None = None) -> Row:
-    return Row(places.MODULE, name, state, detail, fix)
+#: The sentence and the words of a socket path too long for the system.
+SOCKET_TOO_LONG = "The path of the slots server's socket is too long for this system"
+SOCKET_TOO_LONG_WORDS = "Set a shorter MOXI_HOME or MOXI_SLOTS_RUNTIME_DIR"
+#: The words of a remedy that installs slots again to record WezTerm, `INSTALL_AGAIN`.
+SETUP_WORDS = ("Install slots again, which runs its setup and records where WezTerm is. If "
+               "WezTerm is missing, install it first, for example with winget install "  # noqa: MX6 -- Windows
+               "wez.wezterm")
+#: The words and the command that set the home shell right.
+SHELL_WORDS = ("Unset windows_shell, so slots uses COMSPEC, then cmd.exe, or set it to the "
+               "full path of a program with moxi config set slots windows_shell PATH")
+SHELL_COMMAND = ("moxi", "config", "unset", places.MODULE, "windows_shell")
+#: The words of a remedy that installs a newer WezTerm, then slots again.
+NEWER_WORDS = (f"Install WezTerm {FLOOR_TEXT} or newer, for example with winget install "  # noqa: MX6 -- Windows
+               "wez.wezterm, then install slots again with moxi install slots, so its setup "
+               "records it")
 
 
 def doctor_rows_wezterm() -> Iterator[Row]:
@@ -1159,23 +1188,33 @@ def doctor_rows_wezterm() -> Iterator[Row]:
     try:
         value = settings.current()["wezterm"]
     except ConfigError as exc:
-        yield _row("wezterm", "fail", f"slots' config cannot be read: {exc}")
+        yield Row(places.MODULE, "wezterm", "fail", f"slots' config cannot be read: {exc}",
+                  exc.fix, problem="Slots' settings cannot be read")
         value = ""
     else:
         if not settings._is_abs_path(value):
-            yield _row("wezterm", "fail",
-                       f"wezterm's path is not recorded (the setting reads {value!r})",
-                       settings.REINSTALL)
+            yield Row(places.MODULE, "wezterm", "fail",
+                      f"wezterm's path is not recorded (the setting reads {value!r})",
+                      problem="Slots has no record of where WezTerm is",
+                      fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
         elif not settings._is_runnable(value):
-            yield _row("wezterm", "fail",
-                       f"the recorded wezterm, {value}, is not an executable file",
-                       settings.REINSTALL)
+            yield Row(places.MODULE, "wezterm", "fail",
+                      f"the recorded wezterm, {value}, is not an executable file",
+                      problem="The WezTerm that slots recorded can no longer be run",
+                      fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
         else:
             found = version(value)
-            if not found.ok:
-                yield _row("wezterm", "fail",
-                           f"{value} is {found.text}; slots needs WezTerm {FLOOR_TEXT} "
-                           "or newer", settings.REINSTALL)
+            detail = f"{value} is {found.text}; slots needs WezTerm {FLOOR_TEXT} or newer"
+            if not found.ran:
+                yield Row(places.MODULE, "wezterm", "fail", detail,
+                          problem=("The WezTerm that slots recorded did not answer when asked "
+                                   "its version"),
+                          fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
+            elif not found.ok:
+                yield Row(places.MODULE, "wezterm", "fail", detail,
+                          problem=(f"Slots needs WezTerm {FLOOR_TEXT} or newer, and the "
+                                   "WezTerm it recorded is not"),
+                          fix_words=NEWER_WORDS)
             else:
                 exe = value
                 try:
@@ -1186,42 +1225,53 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                                           server_conf=str(places.wezterm_server_conf()),
                                           socket_path=sock)
                 if features.retry:
-                    yield _row("wezterm", "warn",
-                               f"{exe} ({found.text}); its CLI features were not "
-                               f"checked: {features.unread}; try again")
+                    yield Row(places.MODULE, "wezterm", "warn",
+                              f"{exe} ({found.text}); its CLI features were not "
+                              f"checked: {features.unread}; try again",
+                              problem=("WezTerm did not answer in time, so slots could not "
+                                       "check what it can do"),
+                              fix_words="Check slots again",
+                              fix_command=["moxi", "doctor", places.MODULE])
                 elif features.unread is not None:
-                    yield _row("wezterm", "fail", f"{exe} ({found.text}): {features.unread}",
-                               settings.REINSTALL)
+                    yield Row(places.MODULE, "wezterm", "fail",
+                              f"{exe} ({found.text}): {features.unread}",
+                              problem="Slots could not ask the recorded WezTerm what it can do",
+                              fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
                 elif features.missing:
-                    yield _row("wezterm", "fail",
-                               f"{exe} ({found.text}) is missing CLI subcommand(s) or "
-                               f"flag(s): {', '.join(features.missing)}", settings.REINSTALL)
+                    yield Row(places.MODULE, "wezterm", "fail",
+                              f"{exe} ({found.text}) is missing CLI subcommand(s) or "
+                              f"flag(s): {', '.join(features.missing)}",
+                              problem="The recorded WezTerm lacks commands or options slots needs",
+                              fix_words=NEWER_WORDS)
                 else:
-                    yield _row("wezterm", "ok",
-                               f"{exe} ({found.text}, required CLI features present)")
+                    yield Row(places.MODULE, "wezterm", "ok",
+                              f"{exe} ({found.text}, required CLI features present)")
 
     # 2. recorded mux server path
     if exe is None:
-        yield _row("mux server", "off", "not checked: wezterm is not set up")
+        yield Row(places.MODULE, "mux server", "off", "not checked: wezterm is not set up")
     else:
         try:
             mux = settings.mux_server_path()
         except settings.NotSetUp as exc:
-            yield _row("mux server", "fail", str(exc), settings.REINSTALL)
+            yield Row(places.MODULE, "mux server", "fail", str(exc),
+                      problem="Slots has no record of where WezTerm's mux server is",
+                      fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
         else:
-            yield _row("mux server", "ok", mux)
+            yield Row(places.MODULE, "mux server", "ok", mux)
 
     # 3. max_slots
     yield from doctor.max_slots_rows()
 
     # 4. server mode, supervisor unit state & process identity
     mode_row = doctor.server_mode_row()
-    mode_state, mode_fix = mode_row.state, mode_row.fix
     parts = [mode_row.detail]
+    unit_problem: str | None = None
+    unit_missing = False
     if server.supervised():
         unit = server.unit_state()
         if unit is None:
-            mode_state = "warn"
+            unit_problem = "Slots could not read the state of its server's unit"
             parts.append("its unit's state could not be read")
         elif unit.state == "active":
             parts.append("its unit is active")
@@ -1231,38 +1281,49 @@ def doctor_rows_wezterm() -> Iterator[Row]:
             if unit.state == "missing" and server.editable():
                 parts.append(f"an editable install writes no unit, so start "
                              f"`{server.SCRIPT}` by hand")
+            elif unit.state == "missing":
+                unit_missing = True
+                unit_problem = "The slots server has no unit, so its supervisor does not run it"
             else:
-                mode_state = "warn"
-                if unit.state == "missing":
-                    mode_fix = settings.REINSTALL
+                unit_problem = "The slots server is not running under its supervisor"
     info = watcher_ping(PING_TIMEOUT_S)
     if info is not None:
         parts.append(f"mux pid {info.get('pid')}, server {info.get('server_id')}")
-    yield _row("server mode", mode_state, "; ".join(parts), mode_fix)
+    if unit_problem is None:
+        yield mode_row._replace(detail="; ".join(parts))
+    else:
+        yield Row(places.MODULE, "server mode", "warn", "; ".join(parts),
+                  problem=unit_problem,
+                  fix_words=("Install slots again, which writes the server's unit"
+                             if unit_missing else None),
+                  fix_command=list(doctor.INSTALL_AGAIN) if unit_missing else None)
 
     # 5. reserved socket & length + private runtime dir
     raw_sock = str(places.wezterm_socket())
     byte_len = len(raw_sock.encode("utf-8"))
     if byte_len >= paths.SOCKET_MAX:
-        yield _row("socket", "fail",
-                   f"{raw_sock} is {byte_len} UTF-8 bytes (limit < {paths.SOCKET_MAX})",
-                   "set a shorter MOXI_HOME or MOXI_SLOTS_RUNTIME_DIR")
+        yield Row(places.MODULE, "socket", "fail",
+                  f"{raw_sock} is {byte_len} UTF-8 bytes (limit < {paths.SOCKET_MAX})",
+                  problem=SOCKET_TOO_LONG, fix_words=SOCKET_TOO_LONG_WORDS)
     else:
         runtime = places.runtime_dir()
         if not runtime.is_dir():
-            yield _row("socket", "ok",
-                       f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes; runtime "
-                       "directory is made private when the server starts)")
+            yield Row(places.MODULE, "socket", "ok",
+                      f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes; runtime "
+                      "directory is made private when the server starts)")
         elif not files.is_private(runtime):
-            yield _row("socket", "fail",
-                       f"the runtime directory {runtime} is not private to you, so "
-                       f"another account may reach {raw_sock}",
-                       f"stop the slots server, remove {runtime}, and start the server "
-                       "again: it makes the directory private")
+            yield Row(places.MODULE, "socket", "fail",
+                      f"the runtime directory {runtime} is not private to you, so "
+                      f"another account may reach {raw_sock}",
+                      problem=("The folder that holds the slots server's socket is not "
+                               "private to you"),
+                      fix_words=(f"Stop the slots server, which ends every session in every "
+                                 f"slot, remove {runtime}, and start the server again: it "
+                                 "makes the folder private"))
         else:
-            yield _row("socket", "ok",
-                       f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes, private "
-                       f"runtime directory {runtime})")
+            yield Row(places.MODULE, "socket", "ok",
+                      f"{raw_sock} ({byte_len}/{paths.SOCKET_MAX} bytes, private "
+                      f"runtime directory {runtime})")
 
     # 6. core IPC endpoints (watcher + workers, each worker pinged)
     watcher_addr = ipc.address(places.MODULE, WATCHER_ENDPOINT)
@@ -1280,22 +1341,27 @@ def doctor_rows_wezterm() -> Iterator[Row]:
     if info is None:
         workers_note = (f"; {len(worker_eps)} worker endpoint(s)"
                         if worker_eps else "; no registered worker endpoints")
-        yield _row("ipc", "off", f"watcher not answering at {watcher_addr}{workers_note}")
+        yield Row(places.MODULE, "ipc", "off",
+                  f"watcher not answering at {watcher_addr}{workers_note}")
     elif not worker_eps:
-        yield _row("ipc", "ok",
-                   f"watcher answering at {watcher_addr}; no registered worker endpoints")
+        yield Row(places.MODULE, "ipc", "ok",
+                  f"watcher answering at {watcher_addr}; no registered worker endpoints")
     else:
         silent = _silent_workers(worker_eps)
         if silent:
-            yield _row("ipc", "warn",
-                       f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
-                       f"endpoint(s), not answering: {', '.join(silent)}",
-                       "the next launch or respawn in that slot makes a fresh run worker "
-                       "tab")
+            one = len(silent) == 1
+            yield Row(places.MODULE, "ipc", "warn",
+                      f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
+                      f"endpoint(s), not answering: {', '.join(silent)}",
+                      problem=("A slot's run worker does not answer" if one else
+                               "The run workers of some slots do not answer"),
+                      fix_words=("Nothing needs doing now: the next launch or respawn in "
+                                 + ("that slot" if one else "each of those slots")
+                                 + " makes a fresh run worker tab"))
         else:
-            yield _row("ipc", "ok",
-                       f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
-                       "endpoint(s), each answering")
+            yield Row(places.MODULE, "ipc", "ok",
+                      f"watcher answering at {watcher_addr}; {len(worker_eps)} worker "
+                      "endpoint(s), each answering")
 
     # 7. generated configs & user config lookup
     s_conf = places.wezterm_server_conf()
@@ -1305,36 +1371,60 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                                 gui_conf=str(g_conf))
     user_note = f"user config {user_cfg}" if user_cfg else "no user WezTerm config (defaults)"
     if missing_confs:
-        yield _row("configs", "fail",
-                   f"missing generated config(s): {', '.join(missing_confs)}; {user_note}",
-                   settings.REINSTALL)
+        one = len(missing_confs) == 1
+        yield Row(places.MODULE, "configs", "fail",
+                  f"missing generated config(s): {', '.join(missing_confs)}; {user_note}",
+                  problem=("A WezTerm config that slots writes is missing" if one else
+                           "The WezTerm configs that slots writes are missing"),
+                  fix_words="Install slots again, which runs its setup and writes "
+                            + ("it" if one else "them"),
+                  fix_command=list(doctor.INSTALL_AGAIN))
     else:
-        yield _row("configs", "ok", f"{s_conf}, {g_conf}; {user_note}")
+        yield Row(places.MODULE, "configs", "ok", f"{s_conf}, {g_conf}; {user_note}")
 
     # 8. resolved home shell
-    shell_problem = settings.windows_shell_problem()
     resolved_shell: str | None = None
-    if shell_problem is not None:
-        yield _row("shell", "fail",
-                   f"{shell_problem}, so every slot's home tab fails to start",
-                   settings.WINDOWS_SHELL_FIX)
+    try:
+        settings.windows_shell()
+    except ConfigError as exc:
+        yield Row(places.MODULE, "shell", "fail",
+                  f"slots' config cannot be read: {exc}, so every slot's home tab fails to "
+                  "start", exc.fix,
+                  problem="Slots' settings cannot be read, so no slot's home tab can start")
+        shell_problem = None
+        unread = True
     else:
+        shell_problem = settings.windows_shell_problem()
+        unread = False
+    if shell_problem is not None:
+        yield Row(places.MODULE, "shell", "fail",
+                  f"{shell_problem}, so every slot's home tab fails to start",
+                  problem=("The shell set for slots' home tabs cannot be started, so no "
+                           "home tab starts"),
+                  fix_words=SHELL_WORDS, fix_command=list(SHELL_COMMAND))
+    elif not unread:
         resolved_shell, source = settings.resolved_windows_shell()
         if _shell_basename(resolved_shell) not in _CHILD_READ_SHELLS:
-            yield _row(
-                "shell",
-                "warn",
-                f"{resolved_shell} (from {source}) starts programs slots can't see; "
-                "every home tab reads busy, so `moxi slots remove` needs `--force`",
-            )
+            yield Row(places.MODULE, "shell", "warn",
+                      f"{resolved_shell} (from {source}) starts programs slots can't see; "
+                      "every home tab reads busy, so `moxi slots remove` needs `--force`",
+                      problem=("Slots cannot see what the home shell runs, so every home "
+                               "tab reads busy"),
+                      fix_words=("Set windows_shell to the full path of cmd.exe, PowerShell "
+                                 "or another shell slots can read, with moxi config set slots "
+                                 "windows_shell PATH. Until then a slot is only removed with "
+                                 "--force, which ends whatever runs in it"))
         else:
-            yield _row("shell", "ok", f"{resolved_shell} (from {source})")
+            yield Row(places.MODULE, "shell", "ok", f"{resolved_shell} (from {source})")
 
     # 9. run worker script + stale workers
     try:
         script_path = paths.script(RUN_SCRIPT)
     except FileNotFoundError as exc:
-        yield _row("run worker", "fail", str(exc), f"reinstall: {settings.REINSTALL}")
+        yield Row(places.MODULE, "run worker", "fail", str(exc),
+                  problem="The program that runs each launch in a slot is not installed",
+                  fix_words="Install slots again, which puts its programs back",
+                  fix_command=list(doctor.INSTALL_AGAIN))
     else:
         stale_workers: list[str] = []
         reg_for_checks: Registry | None = None
@@ -1350,26 +1440,37 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                         and be.worker_proc is not None and not _proc_alive(be.worker_proc)):
                     stale_workers.append(f"slot {num} (pid {be.worker_proc.pid})")
         if stale_workers:
-            yield _row("run worker", "warn",
-                       f"{script_path}; stale worker(s): {', '.join(stale_workers)}",
-                       "the next respawn makes a fresh run worker tab")
+            one = len(stale_workers) == 1
+            yield Row(places.MODULE, "run worker", "warn",
+                      f"{script_path}; stale worker(s): {', '.join(stale_workers)}",
+                      problem=("A slot's run worker has stopped" if one else
+                               "The run workers of some slots have stopped"),
+                      fix_words=("Nothing needs doing now: the next respawn in "
+                                 + ("that slot" if one else "each of those slots")
+                                 + " makes a fresh run worker tab"))
         else:
-            yield _row("run worker", "ok", str(script_path))
+            yield Row(places.MODULE, "run worker", "ok", str(script_path))
 
     # 10. held job records
     try:
         reg_jobs = registry.read().jobs
     except RegistryError:
-        yield _row("jobs", "off", "not checked: the registry can't be read")
+        yield Row(places.MODULE, "jobs", "off", "not checked: the registry can't be read")
     else:
         held_jobs = [name for name, rec in sorted(reg_jobs.items())
                      if rec.worker_proc is not None and not _proc_alive(rec.worker_proc)]
         if held_jobs:
-            yield _row("jobs", "warn",
-                       f"held job record(s) with dead worker: {', '.join(held_jobs)}",
-                       "running `moxi slots jobs` cleans up held job records and tabs")
+            one = len(held_jobs) == 1
+            yield Row(places.MODULE, "jobs", "warn",
+                      f"held job record(s) with dead worker: {', '.join(held_jobs)}",
+                      problem=("A job's worker has stopped, but its record and tab are kept"
+                               if one else
+                               "Some jobs' workers have stopped, but their records and tabs "
+                               "are kept"),
+                      fix_words="List the jobs, which clears the kept records and their tabs",
+                      fix_command=["moxi", "slots", "jobs"])
         else:
-            yield _row("jobs", "ok", f"{len(reg_jobs)} job record(s), none held")
+            yield Row(places.MODULE, "jobs", "ok", f"{len(reg_jobs)} job record(s), none held")
 
     # 11. home tabs
     if exe is not None and info is not None:
@@ -1378,9 +1479,9 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                                         timeout_s=PING_TIMEOUT_S).out)
             reg_now = registry.read()
         except (TmuxError, TryAgain, RegistryError):
-            yield _row("home tabs", "off", "not checked: mux list could not be read")
+            yield Row(places.MODULE, "home tabs", "off", "not checked: mux list could not be read")
         else:
-            missing_homes: list[str] = []
+            missing_homes: list[int] = []
             home_panes: dict[int, WezPane] = {}
             sid = info.get("server_id")
             for num, row in sorted(reg_now.rows.items()):
@@ -1390,12 +1491,13 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                 ws_panes = [p for p in panes_now if p.workspace == ws]
                 homes = [p for p in ws_panes if p.tab_title == HOME_TITLE]
                 if ws_panes and not homes:
-                    missing_homes.append(f"slot {num}")
+                    missing_homes.append(num)
                 elif len(homes) == 1:
                     home_panes[num] = homes[0]
 
             read_problems: list[str] = []
             unmatched_homes: list[tuple[int, str]] = []
+            unread_homes = busy_homes = 0
             if resolved_shell is not None and home_panes:
                 raw_pid = info.get("pid")
                 raw_started = info.get("started")
@@ -1421,7 +1523,10 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                         read_problems.append(f"slot {num}: {home_read.why}")
                         if home_read.unmatched:
                             unmatched_homes.append((num, pane.pane_id))
+                        else:
+                            unread_homes += 1
                     elif home_read.children:
+                        busy_homes += 1
                         noun = "process" if len(home_read.children) == 1 else "processes"
                         read_problems.append(
                             f"slot {num}'s home shell has child {noun} "
@@ -1431,35 +1536,62 @@ def doctor_rows_wezterm() -> Iterator[Row]:
             if missing_homes or read_problems:
                 details: list[str] = []
                 if missing_homes:
-                    details.append(
-                        f"home tab '{HOME_TITLE}' is gone in {', '.join(missing_homes)}"
-                    )
+                    gone = ", ".join(f"slot {num}" for num in missing_homes)
+                    details.append(f"home tab '{HOME_TITLE}' is gone in {gone}")
                 details.extend(read_problems)
-                fixes: list[str] = []
-                if missing_homes:
-                    fixes.append(
-                        "recreate each slot whose home tab is gone with "
-                        "`moxi slots remove N --force` then `moxi slots create N`"
-                    )
-                for num, pane_id in unmatched_homes:
-                    fixes.append(
-                        f"if slot {num}'s home shell has exited, run "
-                        f"`moxi slots remove {num} --force` then `moxi slots create {num}`; "
-                        f"if `WEZTERM_PANE` was changed in it, set it back to {pane_id}"
-                    )
-                yield _row("home tabs", "warn",
-                           "; ".join(details),
-                           "; ".join(fixes) or None)
+                yield Row(places.MODULE, "home tabs", "warn", "; ".join(details),
+                          problem=_home_tabs_problem(len(missing_homes), len(unmatched_homes),
+                                                     unread_homes, busy_homes),
+                          fix_words=_home_tabs_words(missing_homes, unmatched_homes))
             else:
-                yield _row("home tabs", "ok", "all live slots have their home tab")
+                yield Row(places.MODULE, "home tabs", "ok", "all live slots have their home tab")
     else:
-        yield _row("home tabs", "off", "not checked: no server answers")
+        yield Row(places.MODULE, "home tabs", "off", "not checked: no server answers")
 
     # 12. mismatches, registry drift, holds, run-end & move failures
     yield doctor.mismatches_row()
     yield from doctor.registry_rows()
     yield from doctor.holds_rows()
     yield from run_end_doctor_rows()
+
+
+def _home_tabs_problem(gone: int, unmatched: int, unread: int, busy: int) -> str:
+    """The sentence of the home tabs row: each count is of the slots with that fault, a
+    home tab gone, a home shell not found, one not read, one with programs of its own."""
+    kinds = [count for count in (gone, unmatched, unread, busy) if count]
+    if len(kinds) > 1:
+        return "The home tabs of some slots are gone or cannot be read as idle"
+    one = kinds[0] == 1
+    if gone:
+        return "A slot's home tab is gone" if one else "The home tabs of some slots are gone"
+    if unmatched:
+        return ("Slots cannot find a slot's home shell" if one else
+                "Slots cannot find the home shells of some slots")
+    if unread:
+        return ("Slots could not read what a slot's home shell runs" if one else
+                "Slots could not read what the home shells of some slots run")
+    return ("A slot's home shell runs programs of its own, so the slot reads busy" if one else
+            "The home shells of some slots run programs of their own, so they read busy")
+
+
+def _home_tabs_words(gone: Sequence[int], unmatched: Sequence[tuple[int, str]]) -> str | None:
+    """The words of the home tabs row: for slots whose home tab is gone, and for each home
+    shell not found; None when neither is among its faults. Each way out removes the slot
+    with --force, which ends whatever runs in it, so none is a command of its own."""
+    words = []
+    if gone:
+        n = gone[0]
+        again = f"moxi slots remove {n} --force, then moxi slots create {n}"
+        words.append(f"Make slot {n} again with {again}" if len(gone) == 1 else
+                     f"Make each slot whose home tab is gone again, as for slot {n} with "
+                     f"{again}")
+        words.append("Removing a slot ends whatever runs in it")
+    for num, pane_id in unmatched:
+        words.append(f"If slot {num}'s home shell has exited, make the slot again with moxi "
+                     f"slots remove {num} --force, then moxi slots create {num}, which ends "
+                     f"whatever runs in it. If WEZTERM_PANE was changed in that shell, set it "
+                     f"back to {pane_id}")
+    return ". ".join(words) or None
 
 
 def _silent_workers(endpoints: Sequence[tuple[int, str]]) -> list[str]:
@@ -1494,12 +1626,13 @@ def run_end_doctor_rows() -> list[Row]:
     except FileNotFoundError:
         records = []
     except (OSError, ValueError) as exc:
-        return [_row("run ends", "warn", f"{path} cannot be read: {exc}")]
+        return [Row(places.MODULE, "run ends", "warn", f"{path} cannot be read: {exc}",
+                    problem="Slots cannot read its log of failed run ends and home moves")]
     since = time.time() - doctor.HOOK_FAILURES_DAYS * 86400
     recent = [r for r in records
               if isinstance(r.get("at"), (int, float)) and r["at"] >= since]
     if not recent:
-        return [_row("run ends", "ok",
+        return [Row(places.MODULE, "run ends", "ok",
                      f"no failed run-end writes or home moves in "
                      f"{doctor.HOOK_FAILURES_DAYS} days")]
     moves = [r for r in recent if r.get("kind") == "move"]
@@ -1510,10 +1643,20 @@ def run_end_doctor_rows() -> list[Row]:
     if moves:
         parts.append(f"{len(moves)} failed home move(s)")
     last = recent[-1]
-    return [_row("run ends", "warn",
-                 f"{', '.join(parts)} in {doctor.HOOK_FAILURES_DAYS} days, the last for "
-                 f"slot {last.get('slot')}: {last.get('error')}",
-                 f"inspect {path} for every failure")]
+    if writes and moves:
+        problem = ("Slots could not record how some runs ended, nor bring windows back to "
+                   "their home tabs")
+    elif writes:
+        problem = ("Slots could not record how a run ended" if len(writes) == 1 else
+                   "Slots could not record how some runs ended")
+    else:
+        problem = ("Slots could not bring a window back to its slot's home tab after a run"
+                   if len(moves) == 1 else
+                   "Slots could not bring windows back to their slots' home tabs after runs")
+    return [Row(places.MODULE, "run ends", "warn",
+                f"{', '.join(parts)} in {doctor.HOOK_FAILURES_DAYS} days, the last for "
+                f"slot {last.get('slot')}: {last.get('error')}",
+                problem=problem, fix_words=f"See each failure, and why, in {path}")]
 
 
 # -- backend adapter ---------------------------------------------------------------------
