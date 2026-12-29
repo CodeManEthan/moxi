@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The page server serves the connector's own page files, built from `web/`, starting with
+  the Door's words: its state line, the proof line under it and each fault. No page is
+  announced, so the shell shows nothing new.
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its

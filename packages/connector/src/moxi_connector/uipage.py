@@ -18,6 +18,7 @@ Every route is a read, none is the gateway's and none is confirmed. Every answer
 the shown zone (`moxi.times`), `YYYY-MM-DD`. No answer holds a hash, secret, token, code or
 client id, and no route sets the switch on, adds a tunnel entry or makes a code or a key.
 
+The page's own files, built from `web/` beside the package, are served from `web/` in it.
 The module is not announced: the connector's announcement names no `PAGE` and no
 `COMPONENTS`, so the shell shows nothing of it. Only a page server and loopback's export
 command import it, each in a process of its own. The connector's distribution doesn't
@@ -137,6 +138,7 @@ SIGNINS = {
 }
 
 PAGE = lb.Page(
+    assets="web",
     routes=(
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
         lb.Route("/api/signins", "read", "moxi_connector.uipagehandlers:signins",
