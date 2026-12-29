@@ -894,7 +894,7 @@ def read_project_skill(plan: Plan, row: Row) -> Row:
     """During a move back to native folders, the shared copy still gets read; and Muse
     reads a project's own copy while another harness's copy it would read first is
     missing."""
-    if (row.kind, row.harness, row.state) == ("skill", "muse", "missing"):
+    if row.kind == "skill" and row.harness == "muse" and row.state == "missing":
         return _muse_reads_held(plan, row)
     if row.kind != "skill" or row.harness not in takes.PROJECT_SHARED_SKILL_ALIASES \
             or row.target is None \
