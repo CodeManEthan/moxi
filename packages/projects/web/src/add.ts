@@ -1,32 +1,38 @@
-// <moxi-projects-add kind="...">: the add form, as `moxi projects add` takes it: the
-// folder (an existing folder or a new one to create, hidden for a kind whose mint is
-// `refuse`, with a hint when a contributed kind's module may supply the root), the name
-// (filled from `/api/folder`'s checked `key` until someone types in it, then never again,
-// and saying when `/api/folder` reports the key is taken), and `More settings` holding the
-// kind (starting at `kind` when it is listed), the lead and, while notes is installed, the
-// notes folder. While a contribution won't load, it says which: an add of a kind that
-// module may declare is refused, and any other add goes ahead without it.
+// <moxi-projects-add kind="...">: the add form, as `moxi projects add` takes it. It opens on
+// "A new folder" for a kind whose folder may be made (else only "One I already have" is
+// drawn): "Where it goes", the parent folder, filled from `projects_dir` in `~` form and
+// changed for this project alone, with "Make this my default" while it holds a whole path
+// that isn't the saved one; then "Name", the folder's name and the project's at once. Under
+// "One I already have" the path is typed and the project takes its folder's name. More
+// settings holds the kind (starting at `kind` when it is listed), a different name in Moxi,
+// the lead and, while notes is installed, the notes folder. `/api/folder` is read for the
+// parent and for the folder the add makes or takes: a parent that isn't there will be made
+// too; a new folder that is there with files in it holds the add, with `Use that folder`;
+// a name Moxi can't use, or one a project has, is said under the box that gave it. While a
+// contribution won't load, it says which: an add of a kind that module may declare is
+// refused, and any other add goes ahead without it.
 //
-// It previews the links' questions for the current fields below More settings. A press
-// while questions are still unseen shows and focuses them. The next press sends their
-// answers with `/api/add`. The form shows the project, notes, warnings and unasked
-// questions, or the refusal with its fix.
+// It previews the links' questions for the current fields below More settings, one asked
+// yes or no with a suggested answer drawn as a tick box. A press while questions are still
+// unseen shows and focuses them. The next press sends their answers with `/api/add`. The
+// form shows the project, notes, warnings and unasked questions, or the refusal with its fix.
 // When no answer comes back it can't know whether the add was made, so it says so, and
 // that the directory may exist after a create. After every add that was made or may have
 // been, it sends `CHANGED` on the document, so every projects component on the page reads
 // its route again. On a done add it also sends `ADDED_EVENT`; when `cancelable` is set, a
 // Cancel button sends `CANCEL_EVENT`.
 //
-// It reads `/api/kinds` when it connects and when its tab is shown again.
+// It reads `/api/kinds`, `/api/new-folder` and `/api/projects` when it connects, and the
+// kinds again when its tab is shown again.
 //
-// `Browse`, beside the folder field, opens a panel inside the form (so inside the dialog
-// that holds the form, never a second one) listing the folders under the roots the page
-// server allows (`/api/browse`): the roots when there is more than one or one can't be
-// listed, the path from the root down, and the folders of the folder shown, each opening
-// it, with how many more there are past 200 and any line on what can't be read. `Use this
-// folder` puts the folder shown in the folder field, as one that exists, and the name
-// fills from it by the rule above. Escape or `Close` shuts the panel alone, and the focus
-// goes back to `Browse`; every part of it is reached with the keyboard.
+// `Browse`, beside the parent box (or the path of one that exists), opens a panel inside
+// the form (so inside the dialog that holds the form, never a second one) listing the
+// folders under the roots the page server allows (`/api/browse`): the roots when there is
+// more than one or one can't be listed, the path from the root down, and the folders of
+// the folder shown, each opening it, with how many more there are past 200 and any line on
+// what can't be read. `Use this folder` puts the folder shown in the box Browse is beside.
+// Escape or `Close` shuts the panel alone, and the focus goes back to `Browse`; every part
+// of it is reached with the keyboard.
 
 import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
@@ -35,18 +41,19 @@ import { api, installed, readLater } from "/m/ui/client.js";
 import { browseRoute, browseView, parseBrowse } from "./browse-model.ts";
 import type { Browse } from "./browse-model.ts";
 
-import { CHANGED, Feed, parseAdded, parseKinds, saidOf } from "./feed.ts";
+import { CHANGED, Feed, parseAdded, parseKinds, parseProjects, saidOf } from "./feed.ts";
 import type { Kinds, Question } from "./feed.ts";
-import {
-  answerNow, FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, questionsRoute,
-} from "./panel-model.ts";
-import type { Asked } from "./panel-model.ts";
+import { FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, questionsRoute } from "./panel-model.ts";
+import type { AtPath } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
-  actedOf, addBody, addNameLine, addSaid, brokenLines, createLine, createShown, emptyForm, failureLine, folderFilled,
-  folderHint, keyTyped, kindLabel, rootTyped, startKind,
+  actedOf, addBody, addSaid, brokenLines, createLine, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
+  emptyForm, failureLine, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
+  NAME_RULE, NAME_SAYS, newNameLine, OTHER_NAME_SAYS, otherNameLine, parentLine, parseNewDir, rootOf, shownForm,
+  startKind,
 } from "./views.ts";
-import type { AddForm, AddSaid } from "./views.ts";
+import type { AddForm, AddSaid, NewDir } from "./views.ts";
+import { homeForm } from "./words.ts";
 
 const TAG = "moxi-projects-add";
 
@@ -109,7 +116,93 @@ const STYLES = [BASE, css`
                       overflow-wrap: anywhere; }
   .browse li button:hover:not(:disabled) { border-color: var(--moxi-border); }
   .browse p { margin: 0; }
+  .tick { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; min-width: 0; }
+  .tick input { margin: 3px 0 0; accent-color: var(--moxi-accent); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+  .row p { margin: 0; overflow-wrap: anywhere; }
+  button.link { padding: 0; border: 0; background: none; color: var(--moxi-accent); font-size: var(--moxi-font-size-sm); }
+  button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+  p.dim, p.problem { overflow-wrap: anywhere; }
 `];
+
+/** One folder's read of `/api/folder`, for the value a box holds: a read for another
+ * value is dropped, and `settled` waits for the one out. */
+class FolderLook {
+  #typed = "";
+  #answer: AtPath | null = null;
+  #version = 0;
+  #pending: Promise<void> | null = null;
+  #cancel = (): void => {};
+  #update: () => void;
+
+  constructor(update: () => void) {
+    this.#update = update;
+  }
+
+  /** Reads what is at `typed` after the debounce wait, unless it is the value read already. */
+  look(typed: string): void {
+    if (typed === this.#typed) return;
+    this.stop();
+    this.#typed = typed;
+    this.#answer = null;
+    if (typed.trim() === "") return;
+    const version = this.#version;
+    let start = (): void => {};
+    this.#pending = new Promise<void>((resolve) => { start = resolve; })
+      .then(() => this.#ask(typed, version));
+    this.#cancel = readLater(async () => start(), FOLDER_WAIT_MS);
+    this.#start = start;
+  }
+
+  #start = (): void => {};
+
+  async #ask(typed: string, version: number): Promise<void> {
+    let answer;
+    try {
+      answer = await api("projects", folderRoute(typed));
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    if (version !== this.#version) return;
+    this.#pending = null;
+    this.#answer = answer.status === 200 ? parseAtPath(answer.data) : null;
+    this.#update();
+  }
+
+  /** The answer for `typed`, or null while it is out, or for another value. */
+  answer(typed: string): AtPath | null {
+    return typed === this.#typed ? this.#answer : null;
+  }
+
+  /** Whether the read for `typed` is still out. */
+  waiting(typed: string): boolean {
+    return typed === this.#typed && this.#pending !== null;
+  }
+
+  /** Waits for the read for `typed`, set off at once when it is still waiting to start. */
+  async settled(typed: string): Promise<void> {
+    if (typed !== this.#typed || this.#pending === null) return;
+    this.#cancel();
+    this.#start();
+    await this.#pending;
+  }
+
+  stop(): void {
+    this.#cancel();
+    this.#cancel = (): void => {};
+    this.#version += 1;
+    this.#pending = null;
+    this.#typed = "";
+    this.#answer = null;
+  }
+}
+
+/** What "Make this my default" said, for the parent it saved or was refused. */
+interface DefaultSaid {
+  parent: string;
+  tone: "ok" | "error" | "warn";
+  line: string;
+}
 
 export class ProjectsAdd extends LitElement {
   static styles = STYLES;
@@ -120,6 +213,7 @@ export class ProjectsAdd extends LitElement {
     moreOpen: { state: true },
     sending: { state: true },
     said: { state: true },
+    defaultSaid: { state: true },
     browseOpen: { state: true },
     browse: { state: true },
     browseSaid: { state: true },
@@ -130,6 +224,7 @@ export class ProjectsAdd extends LitElement {
   moreOpen = false;
   sending = false;
   said: AddSaid | null = null;
+  defaultSaid: DefaultSaid | null = null;
   /** Whether the Browse panel is open, the answer it shows, and the line for a read of it
    * that was refused or failed. */
   browseOpen = false;
@@ -138,9 +233,13 @@ export class ProjectsAdd extends LitElement {
   #browsing = 0;
   #wanted: string | null = null;
   #feed: Feed<Kinds> | null = null;
-  #asked: Asked | null = null;
-  #waiting: string | null = null;
-  #cancelFolder = (): void => {};
+  /** `/api/new-folder`'s answer, null until it is read; and the projects' keys. */
+  #newDir: NewDir | null = null;
+  #keys: string[] = [];
+  #rootLook = new FolderLook(() => this.requestUpdate());
+  #parentLook = new FolderLook(() => this.requestUpdate());
+  #savingDefault = false;
+  #openedFor = "";
   #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
   #reviewing = false;
   #connected = 0;
@@ -160,6 +259,7 @@ export class ProjectsAdd extends LitElement {
     });
     this.#feed = feed;
     void feed.refresh();
+    void this.#readStart(this.#connected);
     document.addEventListener("visibilitychange", this.#shown);
   }
 
@@ -167,14 +267,58 @@ export class ProjectsAdd extends LitElement {
     super.disconnectedCallback();
     this.#connected += 1;
     this.#browsing += 1;
-    this.#cancelFolder();
+    this.#rootLook.stop();
+    this.#parentLook.stop();
     this.#preview.change(null);
     this.#feed?.close();
     this.#feed = null;
     document.removeEventListener("visibilitychange", this.#shown);
   }
 
+  /** Reads where a new folder goes and the projects' keys; fills the parent box from the
+   * setting while nothing is typed there. */
+  async #readStart(mine: number): Promise<void> {
+    const [dirs, listed] = await Promise.all([
+      api("projects", "api/new-folder").catch(() => ({ status: 0, data: null })),
+      api("projects", "api/projects").catch(() => ({ status: 0, data: null })),
+    ]);
+    if (mine !== this.#connected) return;
+    const newDir = dirs.status === 200 ? parseNewDir(dirs.data) : null;
+    this.#newDir = newDir ?? { parent: null, home: null, separator: "/" };
+    this.#keys = (listed.status === 200 ? parseProjects(listed.data)?.projects ?? [] : []).map((one) => one.key);
+    if (this.form.parent === "" && this.#newDir.parent !== null) {
+      this.form = { ...this.form, parent: this.#tilde(this.#newDir.parent) };
+    }
+    this.requestUpdate();
+  }
+
+  #tilde(path: string): string {
+    return homeForm(path, this.#newDir?.home ?? null);
+  }
+
+  /** The form as it counts now, for the kinds read. */
+  #now(): AddForm {
+    return shownForm(this.form, this.#feed?.value ?? null);
+  }
+
+  /** The folder the add makes or takes; empty while there is none yet. */
+  #root(form: AddForm = this.#now()): string {
+    const separator = this.#newDir?.separator ?? null;
+    if (form.create && separator === null) return "";
+    return rootOf(form, separator ?? "/");
+  }
+
   protected willUpdate(): void {
+    const form = this.#now();
+    const root = this.#root(form);
+    this.#rootLook.look(root);
+    this.#parentLook.look(form.create ? form.parent.trim() : "");
+    if (!form.create && form.folder !== this.#openedFor) {
+      if (folderNameRefused(form, this.#rootLook.answer(root)) && form.otherName.trim() === "") {
+        this.#openedFor = form.folder;
+        this.moreOpen = true;
+      }
+    }
     this.#preview.change(this.#questionsRoute());
   }
 
@@ -183,107 +327,67 @@ export class ProjectsAdd extends LitElement {
   }
 
   #questionsRoute(): string | null {
-    const { root, key, kind, lead, create } = this.form;
-    const canCreate = createShown(this.#feed?.value ?? null, kind);
-    return questionsRoute({ folder: root, name: key, kind, lead, create }, { canCreate });
+    const form = this.#now();
+    const canCreate = createShown(this.#feed?.value ?? null, form.kind);
+    return questionsRoute({ folder: this.#root(form), name: keyOf(form), kind: form.kind, lead: form.lead,
+                            create: form.create }, { canCreate });
   }
 
   #ready(): boolean {
-    return (this.#feed?.value ?? null) !== null && (this.form.named === true || this.#waiting === null);
+    const kinds = this.#feed?.value ?? null;
+    if (kinds === null) return false;
+    const form = this.#now();
+    if (!form.create) return true;
+    const root = this.#root(form);
+    if (root === "" || this.#rootLook.waiting(root)) return false;
+    const answer = this.#rootLook.answer(root);
+    return newNameLine(form, answer, this.#keys) !== NAME_RULE && filledLine(form, answer, root) === null;
   }
 
-  /** Focuses the folder input. */
+  /** Focuses the form's first box: the parent of a new folder, else the path. */
   override focus(): void {
-    this.renderRoot.querySelector<HTMLInputElement>('input[name="root"]')?.focus();
-  }
-
-  /** Reads `/api/folder` after the debounce wait so the server checks the key and says
-   * whether it is taken. Stale answers for another value, or after the user typed a name,
-   * never overwrite the name. */
-  #readFolder(typed: string, waitMs = FOLDER_WAIT_MS): void {
-    this.#cancelFolder();
-    if (typed.trim() === "") {
-      this.#waiting = null;
-      this.#asked = null;
-      return;
-    }
-    this.#waiting = typed;
-    this.#cancelFolder = readLater(() => this.#askFolder(typed), waitMs);
-  }
-
-  async #askFolder(typed: string): Promise<void> {
-    const mine = this.#connected;
-    let answer;
-    try {
-      answer = await api("projects", folderRoute(typed));
-    } catch {
-      answer = { status: 0, data: null };
-    }
-    if (mine !== this.#connected || this.form.root !== typed) return;
-    this.#waiting = null;
-    const read = answer.status === 200 ? parseAtPath(answer.data) : null;
-    if (read !== null) {
-      this.#asked = { typed, answer: read };
-      this.form = folderFilled(this.form, read);
-    }
-    this.requestUpdate();
+    this.renderRoot.querySelector<HTMLInputElement>('input[name="parent"], input[name="root"]')?.focus();
   }
 
   render() {
     const feed = this.#feed;
     if (feed === null || feed.gone) return nothing;
     const kinds = feed.value;
-    const form = this.form;
-    const create = createShown(kinds, form.kind);
+    const form = this.#now();
+    const offered = createShown(kinds, form.kind);
     const notes = installed("notes");
     const broken = brokenLines(kinds);
     const state = feed.loading ? "loading" : kinds === null ? "failed" : "up";
-    const answer = answerNow(this.#asked, form.root);
-    const nameLine = addNameLine(form, answer);
-    const hint = folderHint(kinds, form.kind);
+    const root = this.#root(form);
+    const answer = this.#rootLook.answer(root);
+    const otherLine = otherNameLine(form, answer, this.#keys);
     return html`<form data-state=${state} @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
       ${feed.failure !== null ? html`<p class="problem" data-line="failed">${failureLine(feed.failure)}</p>` : nothing}
       ${broken.map((line) => html`<p class="broken" data-line="broken">${line}</p>`)}
-      <div class="fd">
-        <label class="lb" for="add-root">Its folder</label>
-        ${create ? html`<div class="two" role="radiogroup" aria-label="Folder choice" data-part="create">
-          <label class=${form.create ? "rad" : "rad on"}>
-            <input type="radio" name="mode" value="existing" .checked=${live(!form.create)}
-              @change=${() => this.#setCreate(false)}>
-            <b>One I already have</b>
-            <span class="sub">Type its path.</span>
-          </label>
-          <label class=${form.create ? "rad on" : "rad"}>
-            <input type="radio" name="mode" value="new" .checked=${live(form.create)}
-              @change=${() => this.#setCreate(true)}>
-            <b>A new folder</b>
-            <span class="sub">${createLine(kinds, form.kind)}</span>
-          </label>
-        </div>` : nothing}
-        <div class="pick">
-          <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
-            .value=${live(form.root)} @input=${this.#root}>
-          <button type="button" data-action="browse" aria-expanded=${this.browseOpen ? "true" : "false"}
-            aria-controls="add-browse" @click=${this.#toggleBrowse}>Browse</button>
-        </div>
-        ${this.browseOpen ? this.#browsePanel() : nothing}
-        ${hint !== null ? html`<p class="dim" data-line="folder-hint">${hint}</p>` : nothing}
-      </div>
-      <div class="fd">
-        <label class="lb" for="add-key">Name</label>
-        <input id="add-key" type="text" name="key" required autocomplete="off" spellcheck="false"
-          .value=${live(form.key)} @input=${this.#key}>
-        ${nameLine !== "" ? html`<p class="dim" data-line="name">${nameLine}</p>` : nothing}
-      </div>
+      ${offered ? html`<div class="two" role="radiogroup" aria-label="Folder choice" data-part="create">
+        <label class=${form.create ? "rad" : "rad on"}>
+          <input type="radio" name="mode" value="existing" .checked=${live(!form.create)}
+            @change=${() => this.#setCreate(false)}>
+          <b>One I already have</b>
+          <span class="sub">Type its path.</span>
+        </label>
+        <label class=${form.create ? "rad on" : "rad"}>
+          <input type="radio" name="mode" value="new" .checked=${live(form.create)}
+            @change=${() => this.#setCreate(true)}>
+          <b>A new folder</b>
+          <span class="sub">${createLine(kinds, form.kind)}</span>
+        </label>
+      </div>` : nothing}
+      ${form.create ? this.#newFields(form, kinds, root, answer) : this.#existingFields(form, kinds, answer)}
       <button type="button" class="fold" data-action="more" aria-expanded=${this.moreOpen ? "true" : "false"}
         @click=${() => { this.moreOpen = !this.moreOpen; }}>
         <moxi-ui-icon name="chevron" class=${this.moreOpen ? "chev open" : "chev"}></moxi-ui-icon>
         <span class="ft">
           <b>More settings</b>
-          <span class="dim">${notes ? "All optional: kind of project, lead agent, notes folder"
-            : "All optional: kind of project, lead agent"}</span>
+          <span class="dim">${notes ? "Kind, a different name, lead agent, notes folder"
+            : "Kind, a different name, lead agent"}</span>
         </span>
       </button>
       ${this.moreOpen ? html`<div class="more" data-part="more">
@@ -292,9 +396,16 @@ export class ProjectsAdd extends LitElement {
             ${(kinds?.found ?? []).map((kind) => html`<option value=${kind.name} title=${kind.doc}
               ?selected=${kind.name === form.kind}>${kindLabel(kind)}</option>`)}
           </select></label>
+        <div class="fd">
+          <label class="fld" for="add-other"><span>A different name in Moxi (optional)</span></label>
+          <input id="add-other" type="text" name="other_name" autocomplete="off" spellcheck="false"
+            .value=${live(form.otherName)} @input=${this.#field("otherName")}>
+          <p class="dim">${OTHER_NAME_SAYS}</p>
+          ${otherLine !== null ? html`<p class="problem" data-line="other-name">${otherLine}</p>` : nothing}
+        </div>
         <label class="fld"><span>Lead agent (optional)</span>
           <input type="text" name="lead" autocomplete="off" spellcheck="false"
-            .value=${live(form.lead)} @input=${this.#field("lead")}></label>
+            .value=${live(form.lead)} @input=${this.#lead}></label>
         ${notes ? html`<label class="fld"><span>Notes folder (optional)</span>
           <input type="text" name="notes_root" autocomplete="off" spellcheck="false"
             .value=${live(form.notesRoot)} @input=${this.#field("notesRoot")}></label>` : nothing}
@@ -312,6 +423,62 @@ export class ProjectsAdd extends LitElement {
     </form>`;
   }
 
+  /** "Where it goes" and "Name", for a new folder. */
+  #newFields(form: AddForm, kinds: Kinds | null, root: string, answer: AtPath | null) {
+    const parent = form.parent.trim();
+    const saved = this.#newDir?.parent ?? null;
+    const said = this.defaultSaid !== null && this.defaultSaid.parent === parent ? this.defaultSaid : null;
+    const parentSays = this.#newDir === null ? null : parentLine(form, this.#parentLook.answer(parent));
+    const makes = makesLine(form, kinds, this.#newDir?.separator ?? "/");
+    const nameLine = newNameLine(form, answer, this.#keys);
+    const filled = filledLine(form, answer, root);
+    return html`<div class="fd" data-part="where">
+        <label class="lb" for="add-parent">Where it goes</label>
+        <div class="pick">
+          <input id="add-parent" type="text" name="parent" autocomplete="off" spellcheck="false"
+            .value=${live(form.parent)} @input=${this.#field("parent")}>
+          <button type="button" data-action="browse" aria-expanded=${this.browseOpen ? "true" : "false"}
+            aria-controls="add-browse" @click=${this.#toggleBrowse}>Browse</button>
+        </div>
+        ${this.browseOpen ? this.#browsePanel() : nothing}
+        ${said !== null ? html`<p class=${said.tone === "ok" ? "dim" : "problem"} data-line="default"
+            data-tone=${said.tone} role="status">${said.line}</p>`
+          : defaultShown(form, saved, this.#newDir?.home ?? null) ? html`<div class="row">
+            <button type="button" class="link" data-action="default" ?disabled=${this.#savingDefault}
+              @click=${this.#saveDefault}>Make this my default</button></div>` : nothing}
+        ${parentSays !== null ? html`<p class="dim" data-line="parent">${parentSays}</p>` : nothing}
+      </div>
+      <div class="fd">
+        <label class="lb" for="add-name">Name</label>
+        <input id="add-name" type="text" name="name" autocomplete="off" spellcheck="false"
+          .value=${live(form.name)} @input=${this.#field("name")}>
+        <p class="dim">${NAME_SAYS}</p>
+        ${makes !== null ? html`<p class="dim" data-line="makes">${makes}</p>` : nothing}
+        ${nameLine !== null ? html`<p class="problem" data-line="name">${nameLine}</p>` : nothing}
+        ${filled !== null ? html`<div class="row" data-line="filled"><p class="problem">${filled}</p>
+          <button type="button" data-action="use-folder" @click=${() => this.#useFolder(root)}>Use that folder</button>
+        </div>` : nothing}
+      </div>`;
+  }
+
+  /** The path of a folder that exists, and the name Moxi will call it. */
+  #existingFields(form: AddForm, kinds: Kinds | null, answer: AtPath | null) {
+    const nameLine = folderNameLine(form, answer, this.#keys);
+    const hint = folderHint(kinds, form.kind);
+    return html`<div class="fd">
+      <label class="lb" for="add-root">Its folder</label>
+      <div class="pick">
+        <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
+          .value=${live(form.folder)} @input=${this.#field("folder")}>
+        <button type="button" data-action="browse" aria-expanded=${this.browseOpen ? "true" : "false"}
+          aria-controls="add-browse" @click=${this.#toggleBrowse}>Browse</button>
+      </div>
+      ${this.browseOpen ? this.#browsePanel() : nothing}
+      ${nameLine !== null ? html`<p class="dim" data-line="name">${nameLine}</p>` : nothing}
+      ${hint !== null ? html`<p class="dim" data-line="folder-hint">${hint}</p>` : nothing}
+    </div>`;
+  }
+
   #questionField(question: Question) {
     const id = questionId(question);
     const value = this.#preview.answer(question);
@@ -319,6 +486,14 @@ export class ProjectsAdd extends LitElement {
       this.#preview.pick(id, (event.target as HTMLInputElement | HTMLSelectElement).value);
       this.requestUpdate();
     };
+    if (drawnAsTick(question)) {
+      const tick = (event: Event): void => {
+        this.#preview.pick(id, (event.target as HTMLInputElement).checked ? "yes" : "no");
+        this.requestUpdate();
+      };
+      return html`<label class="tick"><input type="checkbox" data-question=${id} name=${id} ?disabled=${this.sending}
+        .checked=${live(value === "yes")} @change=${tick}><span>${question.text}</span></label>`;
+    }
     return html`<label class="fld"><span>${question.text}</span>${question.choices.length
       ? html`<select data-question=${id} name=${id} ?disabled=${this.sending} .value=${live(value)} @change=${pick}>
           ${value === "" ? html`<option value="" selected></option>` : nothing}
@@ -413,8 +588,9 @@ export class ProjectsAdd extends LitElement {
 
   #use(event: Event, path: string): void {
     event.preventDefault();
-    this.form = { ...rootTyped(this.form, path), create: false };
-    this.#readFolder(path, 0);
+    const kinds = this.#feed?.value ?? null;
+    const shown = shownForm(this.form, kinds);
+    this.form = shown.create ? { ...this.form, parent: this.#tilde(path) } : { ...shown, folder: path };
     this.#closeBrowse();
   }
 
@@ -425,26 +601,47 @@ export class ProjectsAdd extends LitElement {
     this.#closeBrowse();
   };
 
-  #root = (event: Event): void => {
-    const typed = (event.target as HTMLInputElement).value;
-    this.form = rootTyped(this.form, typed);
-    this.#readFolder(typed, FOLDER_WAIT_MS);
-  };
-
-  #key = (event: Event): void => {
-    this.form = keyTyped(this.form, (event.target as HTMLInputElement).value);
-  };
-
-  #field(name: "kind" | "lead" | "notesRoot") {
+  #field(name: "folder" | "kind" | "name" | "notesRoot" | "otherName" | "parent") {
     return (event: Event): void => {
       const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
       this.form = { ...this.form, [name]: value };
     };
   }
 
+  #lead = (event: Event): void => {
+    this.form = { ...this.form, lead: (event.target as HTMLInputElement).value, leadTyped: true };
+  };
+
   #setCreate(create: boolean): void {
     this.form = { ...this.form, create };
   }
+
+  /** Goes over to "One I already have" with `root`, the new folder found with files in it. */
+  #useFolder(root: string): void {
+    this.form = { ...this.form, create: false, folder: root };
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>('input[name="root"]')?.focus());
+  }
+
+  #saveDefault = async (): Promise<void> => {
+    const parent = this.form.parent.trim();
+    this.#savingDefault = true;
+    this.defaultSaid = null;
+    let answer;
+    try {
+      answer = await api("projects", "api/projects-dir", { path: parent });
+    } catch {
+      answer = { status: 0, data: null };
+    } finally {
+      this.#savingDefault = false;
+    }
+    const acted = actedOf(answer.status, answer.data, parseNewDir);
+    if (acted.outcome === "done") {
+      this.#newDir = acted.value;
+      this.defaultSaid = { parent, tone: "ok", line: DEFAULT_SAVED };
+    } else {
+      this.defaultSaid = { parent, tone: acted.outcome === "refused" ? "error" : "warn", line: acted.text };
+    }
+  };
 
   #cancel = (): void => {
     this.dispatchEvent(new Event(CANCEL_EVENT, { bubbles: true, composed: true }));
@@ -469,7 +666,7 @@ export class ProjectsAdd extends LitElement {
     }
     if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     const kinds = this.#feed?.value ?? null;
-    const body = addBody(this.form, { kinds, notes: installed("notes") });
+    const body = addBody(this.form, { kinds, notes: installed("notes"), separator: this.#newDir?.separator ?? "/" });
     const created = body.create === true;
     this.sending = true;
     this.said = null;
@@ -479,11 +676,12 @@ export class ProjectsAdd extends LitElement {
       const acted = actedOf(answer.status, answer.data, parseAdded);
       this.said = addSaid(acted, created);
       if (acted.outcome === "done") {
-        this.#cancelFolder();
-        this.#waiting = null;
-        this.#asked = null;
+        this.#rootLook.stop();
+        this.#parentLook.stop();
         this.#preview.change(null);
-        this.form = emptyForm(this.form.kind);
+        this.#keys = [...this.#keys, acted.value.project.key];
+        this.form = emptyForm(this.form.kind, this.form.parent);
+        this.defaultSaid = null;
         this.moreOpen = false;
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {
           bubbles: true,

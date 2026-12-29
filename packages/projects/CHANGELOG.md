@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Home's Add project form opens on `A new folder`: the parent, filled from
+  `projects_dir` and changed for one project or saved with `Make this my default`, and
+  one `Name` that is the folder's and the project's. It says when the parent will be made
+  too, when the new folder is there with files in it (`Use that folder` goes over to it),
+  and when a name can't be used or is taken. A folder you already have takes its folder's
+  name, or the one under `A different name in Moxi`. A question asked yes or no with a
+  suggested answer is a tick box.
 - A repository `moxi projects add --create`, the page's create or `moxi projects promote
   --create` makes gets one empty first commit, `First commit`, so a build can start in
   it at once. It is made under your own Git name and email, never a guessed one, and

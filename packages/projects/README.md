@@ -103,6 +103,18 @@ The page server gives the setting back at `/api/new-folder`, with the home folde
 separator the system's paths use, and saves a folder sent to `/api/projects-dir` as the
 command above does.
 
+Home's Add project form starts there. It opens on `A new folder` for a kind whose folder
+Moxi may make: `Where it goes` holds the projects folder in `~` form, and what is typed
+there counts for that project alone; `Make this my default` beside it saves what it holds
+as the setting, and shows while it holds a whole path that isn't the saved one. With no
+setting the box is empty and the add waits for a folder. `Name` is the folder's name and
+the project's at once: `robotics` makes `~/projects/robotics`, with a Git repo in it. A
+parent that isn't there is made too. A new folder that is there already with files in it
+holds the add, with `Use that folder`, which goes over to `One I already have` with that
+path; an empty one is taken, and its Git repo made in it. Under `One I already have` the
+project takes its folder's name; `A different name in Moxi`, under More settings, gives
+another, and opens by itself when the folder's name can't be one.
+
 ## Kinds
 
 A kind says what a project is. projects has two built in, `project` (a code project: a
@@ -293,17 +305,18 @@ would run in a terminal, and refuses where that command refuses, before it makes
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
 - **Home's Add project form.** Questions from installed links appear below `More settings`
-  for the folder, name, kind and lead you've entered. If you press Enter or `Add project`
+  for the folder, name, kind and lead you've entered; one asked yes or no with a suggested
+  answer is a tick box. If you press Enter or `Add project`
   before the questions appear, the form shows them and focuses the first. Press again to
   send your answers. If the preview fails or the kind supplies the folder during the add,
   the form can add the project and lists any unasked questions afterward.
-- **Browse.** Home's add form has `Browse` beside its folder field. It opens a panel
+- **Browse.** Home's add form has `Browse` beside its parent folder, or the folder of
+  one you already have. It opens a panel
   inside the same dialog, listing the folders in your home folder: folders alone, never a
   file, with hidden ones left out (a name starting with `.`, and on Windows one marked
   hidden or system, on macOS one flagged hidden), by name, at most 200 with how many more
   there are. A folder opens on a press, the path above it goes back up, and `Use this
-  folder` puts the folder shown in the field, as one that exists, so the name fills from
-  it. Every part of it works by keyboard; Escape or `Close` shuts the panel alone. Paths
+  folder` puts the folder shown in the box Browse is beside. Every part of it works by keyboard; Escape or `Close` shuts the panel alone. Paths
   show as your system writes them (`C:\Users\you\code`, `\\server\share\work`,
   `/home/you/code`). Browse lists only under its roots: your home folder, then each folder
   of `browse.roots`, in its order:
@@ -392,7 +405,7 @@ Other modules' pages can place three of projects' parts with the shell's `place(
 | `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new, with Browse), name filled from the folder's last segment until typed in, and More settings |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: a new folder by its parent and name, or one that exists by its path (each with Browse), and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";

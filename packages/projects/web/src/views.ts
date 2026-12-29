@@ -2,8 +2,8 @@
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
 import { saidOf } from "./feed.ts";
-import { kindName } from "./words.ts";
-import type { Added, Failure, Kind, Kinds, One, Project, Projects } from "./feed.ts";
+import { homeForm, kindName } from "./words.ts";
+import type { Added, Failure, Kind, Kinds, One, Project, Projects, Question } from "./feed.ts";
 
 /** A component's data as its `Feed` holds it. */
 export interface FeedState<V> {
@@ -119,51 +119,174 @@ export function cardPath(key: string): string {
 
 // -- the add form ---------------------------------------------------------------------------
 
-/** What the add form holds, as typed. `named` becomes true once someone types in the name
- * field, and stays true until the form resets so the folder never overwrites it again. */
+/** What the add form holds, as typed. `create` picks "A new folder", which goes in
+ * `parent` under `name`, over "One I already have", the path in `folder`. `otherName` is
+ * the different name in Moxi, empty while the folder's name counts. `leadTyped` becomes
+ * true once someone types in the lead box. */
 export interface AddForm {
-  key: string;
-  root: string;
-  named?: boolean;
-  kind: string;
-  lead: string;
-  notesRoot: string;
   create: boolean;
+  parent: string;
+  name: string;
+  folder: string;
+  otherName: string;
+  lead: string;
+  leadTyped: boolean;
+  kind: string;
+  notesRoot: string;
 }
 
-/** `form` after the folder field changed to `root`: clears an auto-filled name when the
- * folder is emptied; otherwise `/api/folder` fills the name once it answers. A name
- * someone has typed is never overwritten. */
-export function rootTyped(form: AddForm, root: string): AddForm {
-  if (form.named === true) return { ...form, root };
-  return root.trim() === "" ? { ...form, root, key: "" } : { ...form, root };
+/** `form` as it counts for its kind's offer: "A new folder" only while the kind's folder
+ * may be made, and as picked while the kinds are unknown. */
+export function shownForm(form: AddForm, kinds: Kinds | null): AddForm {
+  return kinds !== null && form.create && !createShown(kinds, form.kind) ? { ...form, create: false } : form;
 }
 
-/** `form` after `/api/folder` answered for the folder currently in the field: fills `key`
- * from `answer.key` (or `""` when the last segment isn't a valid key) unless someone has
- * typed a name, in which case `key` is never overwritten. */
-export function folderFilled(form: AddForm, answer: { key: string | null }): AddForm {
-  return form.named === true ? form : { ...form, key: answer.key ?? "" };
+/** Whether `path` ends in a separator of either system. */
+function endsInSeparator(path: string): boolean {
+  return /[\\/]$/.test(path);
 }
 
-/** `form` after someone typed `key` in the name field: marks `named` so the folder never
- * overwrites the name again for this form. */
-export function keyTyped(form: AddForm, key: string): AddForm {
-  return { ...form, key, named: true };
+/** The folder `form` adds: for a new one, `name` in `parent`, joined by `separator`, none
+ * added after a parent that ends in one (`D:\`, `/`), and empty while either is; else
+ * the path typed. */
+export function rootOf(form: AddForm, separator: string): string {
+  if (!form.create) return form.folder;
+  const parent = form.parent.trim();
+  const name = form.name.trim();
+  if (parent === "" || name === "") return "";
+  return endsInSeparator(parent) ? `${parent}${name}` : `${parent}${separator}${name}`;
 }
 
-/** The dim line under `Name` on `<moxi-projects-add>`: says when `/api/folder` reported
- * the name is already taken, else that it was taken from the folder while untouched. */
-export function addNameLine(form: AddForm,
-                            answer: { key: string | null; taken: boolean | null } | null): string {
-  if (answer !== null && answer.taken === true && answer.key !== null
-      && form.key.trim().toLowerCase() === answer.key.toLowerCase()) {
-    return "That name is taken.";
+/** The last part of `path`, with any separator at its end left off. */
+export function lastPart(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+}
+
+/** The project's name `form` adds: the different name when one is typed, else the new
+ * folder's name, else the last part of the folder typed. */
+export function keyOf(form: AddForm): string {
+  const other = form.otherName.trim();
+  if (other !== "") return other;
+  return form.create ? form.name.trim() : lastPart(form.folder);
+}
+
+/** The line for a name Moxi can't use. */
+export const NAME_RULE = "Use letters, digits, '.', '_' and '-', and start with a letter or digit.";
+
+/** Whether `name` breaks the part of the name rule the page can tell: its letters, its
+ * first one, and a `.` at its end. The page server's `key` tells the rest. */
+export function nameRefused(name: string): boolean {
+  return name !== "" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.endsWith("."));
+}
+
+/** The line under a name a project already has. */
+const NAME_TAKEN = "That name is taken.";
+
+/** What `/api/folder` said of the folder an add makes or takes, as the form reads it. */
+export interface FolderSaid {
+  path: string | null;
+  exists: boolean | null;
+  is_empty: boolean | null;
+  key: string | null;
+  taken: boolean | null;
+}
+
+/** Whether `name` is a project's already: by `/api/folder`'s `taken`, for the name its
+ * `key` gave, else by `projects`, the keys the form read; both ignoring case. */
+export function nameIsTaken(name: string, answer: FolderSaid | null, projects: readonly string[]): boolean {
+  const wanted = name.trim().toLowerCase();
+  if (wanted === "") return false;
+  if (answer !== null && answer.key !== null && answer.key.toLowerCase() === wanted && answer.taken !== null) {
+    return answer.taken;
   }
-  if (form.named !== true && form.key !== "") {
-    return "Taken from the folder. Change it if you like.";
+  return projects.some((key) => key.toLowerCase() === wanted);
+}
+
+/** Whether `path` is a whole one: from the root, a drive or a share, or from `~`. */
+export function wholePath(path: string): boolean {
+  return /^(\/|~([\\/]|$)|[A-Za-z]:[\\/]|\\\\)/.test(path.trim());
+}
+
+/** Whether "Make this my default" shows: while the parent box holds a whole path that
+ * isn't the saved one, in either form; so also while nothing is saved. */
+export function defaultShown(form: AddForm, saved: string | null, home: string | null): boolean {
+  const parent = form.parent.trim();
+  if (!form.create || !wholePath(parent)) return false;
+  if (saved === null) return true;
+  return parent !== saved && parent !== homeForm(saved, home);
+}
+
+/** What "Make this my default" says once the setting is saved. */
+export const DEFAULT_SAVED = "Saved. New projects start in this folder.";
+/** The line under an empty parent box. */
+export const PICK_PARENT = "Pick the folder your projects live in.";
+/** The line under a parent that isn't there. */
+export const PARENT_MISSING = "That folder doesn't exist yet. It will be made too.";
+/** The first line under the new folder's name. */
+export const NAME_SAYS = "The folder's name, and what Moxi calls the project.";
+/** The line under a different name in Moxi. */
+export const OTHER_NAME_SAYS = "Only if it shouldn't have its folder's name.";
+
+/** The line under the parent box, for what `/api/folder` said of it (null while unread). */
+export function parentLine(form: AddForm, answer: FolderSaid | null): string | null {
+  if (form.parent.trim() === "") return PICK_PARENT;
+  return answer !== null && answer.exists === false ? PARENT_MISSING : null;
+}
+
+/** The second line under the new folder's name: what the add makes, for the kind's mint;
+ * null while there is no folder yet or the kind makes none. */
+export function makesLine(form: AddForm, kinds: Kinds | null, separator: string): string | null {
+  const root = rootOf(form, separator);
+  const mint = kindOf(kinds, form.kind)?.mint;
+  if (!form.create || root === "") return null;
+  if (mint === "git") return `Makes ${root}, with a Git repo in it.`;
+  if (mint === "dir") return `Makes ${root}.`;
+  return null;
+}
+
+/** The line for `root`, the new folder, while it is there already with something in it;
+ * else null. */
+export function filledLine(form: AddForm, answer: FolderSaid | null, root: string): string | null {
+  if (!form.create || answer === null || answer.exists !== true || answer.is_empty !== false) return null;
+  return `${root} is there already, with files in it.`;
+}
+
+/** The line under the new folder's name about the name itself: one Moxi can't use, or
+ * one that is taken; null when neither, or while a different name stands in for it. */
+export function newNameLine(form: AddForm, answer: FolderSaid | null, projects: readonly string[]): string | null {
+  const name = form.name.trim();
+  if (!form.create || name === "") return null;
+  if (nameRefused(name) || (answer !== null && answer.path !== null && answer.key === null)) return NAME_RULE;
+  if (form.otherName.trim() !== "") return null;
+  return nameIsTaken(name, answer, projects) ? NAME_TAKEN : null;
+}
+
+/** The line under the folder of one that exists: the name Moxi will call it, or that the
+ * name is taken; null while nothing is typed, or the folder's name can't be used. */
+export function folderNameLine(form: AddForm, answer: FolderSaid | null, projects: readonly string[]): string | null {
+  if (form.create || form.folder.trim() === "" || form.otherName.trim() !== "") return null;
+  const name = lastPart(form.folder);
+  if (folderNameRefused(form, answer)) return null;
+  if (nameIsTaken(name, answer, projects)) return NAME_TAKEN;
+  return `Moxi will call it ${name}.`;
+}
+
+/** Whether the name of the folder that exists can't be a project's name. */
+export function folderNameRefused(form: AddForm, answer: FolderSaid | null): boolean {
+  if (form.create || form.folder.trim() === "") return false;
+  return nameRefused(lastPart(form.folder)) || (answer !== null && answer.path !== null && answer.key === null);
+}
+
+/** The line under the different name in Moxi: that the folder's name can't be used, or
+ * that the name typed is taken or can't be used; else null. */
+export function otherNameLine(form: AddForm, answer: FolderSaid | null, projects: readonly string[]): string | null {
+  const other = form.otherName.trim();
+  if (other === "") {
+    return folderNameRefused(form, answer) ? `Moxi can't use ${lastPart(form.folder)} as a name. Type one here.` : null;
   }
-  return "";
+  if (nameRefused(other)) return NAME_RULE;
+  return nameIsTaken(other, null, projects) ? NAME_TAKEN : null;
 }
 
 /** Hint under the folder field for kinds whose contributing module may supply a default
@@ -216,18 +339,20 @@ export function brokenLines(kinds: Kinds | null): string[] {
   return (kinds?.broken ?? []).map(({ module, reason }) => `${module}: ${reason}`);
 }
 
-/** The body of `/api/add` for `form`. An empty field is left out, so the verb's default
- * holds (a module may default the root); the notes root goes only while notes is
- * installed, and create only while the kind offers it. Every value is sent as typed but
- * for the key's and names' surrounding spaces. */
-export function addBody(form: AddForm, { kinds, notes }: { kinds: Kinds | null; notes: boolean }):
-    Record<string, string | boolean> {
-  const body: Record<string, string | boolean> = { key: form.key.trim() };
-  if (form.root !== "") body.root = form.root;
+/** The body of `/api/add` for `form`, its folder joined by `separator`. An empty field is
+ * left out, so the verb's default holds (a module may default the root); the notes root
+ * goes only while notes is installed, and create only for a new folder of a kind that
+ * offers it. Every value is sent as typed but for the names' surrounding spaces. */
+export function addBody(form: AddForm, { kinds, notes, separator }:
+    { kinds: Kinds | null; notes: boolean; separator: string }): Record<string, string | boolean> {
+  const shown = shownForm(form, kinds);
+  const body: Record<string, string | boolean> = { key: keyOf(shown) };
+  const root = rootOf(shown, separator);
+  if (root !== "") body.root = root;
   if (form.kind !== "") body.kind = form.kind;
   if (form.lead.trim() !== "") body.lead = form.lead.trim();
   if (notes && form.notesRoot !== "") body.notes_root = form.notesRoot;
-  if (form.create && createShown(kinds, form.kind)) body.create = true;
+  if (shown.create) body.create = true;
   return body;
 }
 
@@ -308,9 +433,33 @@ export function addSaid(acted: Acted<Added>, created: boolean): AddSaid {
   return { tone: "warn", lines: created ? [acted.text, MAY_EXIST] : [acted.text] };
 }
 
-/** An empty form, with `kind`. */
-export function emptyForm(kind: string): AddForm {
-  return { key: "", root: "", named: false, kind, lead: "", notesRoot: "", create: false };
+/** `/api/new-folder`: what a new project's folder starts from. */
+export interface NewDir {
+  parent: string | null;
+  home: string | null;
+  separator: string;
+}
+
+/** `/api/new-folder`'s value, as `/api/projects-dir` gives it too, or null when it isn't one. */
+export function parseNewDir(data: unknown): NewDir | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { parent, home, separator } = data as Record<string, unknown>;
+  const maybe = (value: unknown): value is string | null => value === null || typeof value === "string";
+  if (!maybe(parent) || !maybe(home) || typeof separator !== "string" || separator === "") return null;
+  return { parent, home, separator };
+}
+
+/** Whether Home's form draws `question` as a tick box: one answered yes or no, with a
+ * suggested answer. */
+export function drawnAsTick(question: Question): boolean {
+  const choices = [...question.choices].sort();
+  return question.suggested !== null && choices.length === 2 && choices[0] === "no" && choices[1] === "yes";
+}
+
+/** An empty form, with `kind`, on "A new folder" in `parent`. */
+export function emptyForm(kind: string, parent = ""): AddForm {
+  return { create: true, parent, name: "", folder: "", otherName: "", lead: "", leadTyped: false, kind,
+           notesRoot: "" };
 }
 
 // -- the page -------------------------------------------------------------------------------
