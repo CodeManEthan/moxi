@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import types
 
 import pytest
 
 import moxi_turns as turns
 import start_targets
-from moxi_turns import listeners
+from moxi import modules
+from moxi_turns import listeners, module, start_sizes, startcost
 from moxi_turns.results import KeptText, Line, PartedText
 
 HEADER = listeners.BLOCK_HEADER
@@ -90,6 +92,18 @@ def _taken(start, rows, instead, placed):
         out[1] = instead
     taken = "".join(out) + rest
     return taken if len(taken) <= len(start) else start
+
+
+def test_parted_text_is_offered_beside_kept_text_and_line_at_interface_21():
+    assert turns.PartedText is PartedText and "PartedText" in turns.__all__
+    assert 21 in module.INTERFACES
+    modules.reset()
+    found = modules.load("turns", interface=21)
+    assert found.state == modules.PRESENT, found.reason
+    value = found.api.PartedText("a text", {"beta": "text"}, "instead")
+    assert (value.text, dict(value.parts), value.instead) == ("a text", {"beta": "text"},
+                                                             "instead")
+    assert PartedText("only text").parts == {} and PartedText("only text").instead == ""
 
 
 def test_the_piece_of_a_placed_constant_line_and_rows_line_go_and_the_sentence_stands_once():
@@ -278,3 +292,23 @@ def test_a_parted_text_at_a_prompt_is_no_answer():
     event = turns.SessionEvent(event="prompt", harness="claude", session_id="s-1",
                                env={"HOME": "/h"})
     assert listeners.ask(registry, event, 5.0) is None
+
+
+def test_the_record_and_the_count_take_the_whole_text(tmp_path, monkeypatch, turns_env):
+    from conftest import write_config
+
+    write_config(turns_env, '[start]\norder = ["alpha"]\n')
+    _answers(alpha=PARTED, beta=Line("beta's line."))
+    monkeypatch.setattr(modules, "extensions", lambda group, **_: (
+        [Package("alpha"), Package("beta")] if group == listeners.GROUP else []))
+    monkeypatch.setattr(modules, "present", lambda name: name in ("alpha", "beta"))
+    event = turns.SessionEvent(event="start", harness="claude", session_id="s-1",
+                               env=dict(os.environ), source="startup",
+                               cwd=str(tmp_path / "one"))
+    started = listeners.ask(listeners.load(order=["alpha"], limit=0, lines={}), event, 5.0)
+    assert INSTEAD in started and ROWS["beta"] not in started
+    assert start_sizes.wait_written(5.0)
+    assert start_sizes.read("claude")["alpha"].chars == len(TEXT)
+    request = startcost.PreviewRequest("claude", str(tmp_path / "two"), env=dict(os.environ))
+    rows = {row.name: row for row in startcost.start_cost(startcost.start_parts(request)).rows}
+    assert rows["alpha"].chars == len(TEXT)
