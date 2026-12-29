@@ -7,6 +7,9 @@
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in
   `Pin`, shown while the line is hovered or holds the focus, and `Pinned` once the round
   is pinned; pressing it pins or unpins the round and does not open or close the row.
+- Rounds doctor explains warnings and failures in plain language and gives
+  commands to copy where they can run on their own. Rounds has a short module
+  description, and its notice timer has a display name and purpose.
 - Open a round to see its builds in dependency columns, connected to the builds
   they wait for. On the phone, the columns are a list. A build's caret opens its
   record, and the round card links to the round's own step records.
