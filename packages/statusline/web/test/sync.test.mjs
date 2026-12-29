@@ -62,6 +62,39 @@ test("a 409 on Save keeps the draft over the new base and writes nothing more", 
   assert.equal(calls.filter((c) => c.path === "api/save").length, 1);
 });
 
+test("a preview's 409 that the page's own Save caused leaves Saved standing", async () => {
+  // Each call waits until the test answers it, so the test sets the order of the answers.
+  const waiting = { "api/state": [], "api/preview": [], "api/save": [] };
+  const api = (path) => new Promise((resolve) => { waiting[path].push(resolve); });
+  const answer = async (path, value) => {
+    waiting[path].shift()(value);
+    await new Promise((resolve) => { setImmediate(resolve); });
+  };
+  const sync = new Sync(api, () => {});
+  const first = sync.read();
+  await answer("api/state", { status: 200, data: wire("b1") });
+  await first;
+  sync.draft.set("show", ["model", "dir"]);
+  // The preview is asked before the Save and read by the server after its write: a 409,
+  // which comes back first and has the page read the state.
+  const before = sync.previewNow();
+  const save = sync.save();
+  await answer("api/preview", { status: 409, data: { conflict: "moved" } });
+  await answer("api/save", { status: 200, data: wire("b2", { show: ["model", "dir"] }) });
+  assert.equal(sync.message.kind, "ok");
+  await answer("api/state", { status: 200, data: wire("b2", { show: ["model", "dir"] }) });
+  assert.equal(sync.message.kind, "ok");
+  assert.match(sync.message.text, /^Saved/);
+  // The Save's own preview is the one more asked for, and the one drawn.
+  assert.equal(waiting["api/preview"].length, 1);
+  await answer("api/preview", { status: 200, data: LINE });
+  await Promise.all([before, save]);
+  assert.deepEqual(sync.preview, LINE);
+  assert.equal(sync.draft.dirty, false);
+  assert.equal(sync.draft.base, "b2");
+  assert.equal(sync.message.kind, "ok");
+});
+
 test("a Save that is taken makes the saved config the draft's base", async () => {
   const { api } = server({
     "api/state": [{ status: 200, data: wire("b1") }],
