@@ -324,6 +324,12 @@ class Git:
                            "--untracked-files=all")
         return bool(out.strip())
 
+    def has_commit(self) -> bool:
+        """Whether the repo holds a commit that any of its refs reaches: False for a
+        repo just made, before its first commit."""
+        _, out = self._run("rev-list", "--max-count=1", "--all")
+        return bool(out.strip())
+
     def is_branch_name(self, name: str) -> bool:
         """Whether git takes `name` as the name of a branch."""
         if not name or name.startswith("-"):

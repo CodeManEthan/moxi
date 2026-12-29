@@ -87,7 +87,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
 
 def test_an_empty_config_passes_the_check_and_ranks_the_three_built_in_flows():
     assert settings.check_text("") is None
-    assert settings.load()["tiers"] == ["fix", "small", "full"]
+    assert settings.load()["tiers"] == ["track", "fix", "small", "full"]
 
 
 # -- a setting for a round or for a build ------------------------------------------------

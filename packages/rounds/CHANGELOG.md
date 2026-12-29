@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A new built-in flow, `track`, keeps a record of work nobody checks: `build`, then
+  `finish`. A round opened with `--flow track` closes by itself once its build is
+  finished. No page judge looks at the build and its decisions are not put to the
+  operator; the project's check still runs where it has one. `track` is the first of
+  `tiers`, so a round on it can be moved up to `fix`, `small` or `full`.
+- A flow's `build` entry takes `without = ["render", "ratify"]`, either name or both, to
+  leave out a step that otherwise comes with `build`. `moxi config rounds check` refuses
+  another name, and a step the same flow lists.
+- `moxi rounds next` for a round at no step prints each thing its close waits for on a
+  line of its own, with the command that ends it under it; `--json` has the commands as
+  `ends` in `close`.
+- `moxi rounds commission` in a repo with no commit says so and gives the command that
+  makes the first one, in place of the advice to set `into`.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in
