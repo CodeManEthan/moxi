@@ -37,6 +37,7 @@ launched.
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
+    moxi launcher previous [--json]
     moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
@@ -126,6 +127,10 @@ relaunches another as one of its directors with a handoff for its new session, s
 run (`--status`), stops one
 (`--stop`), or launches again the session of a run that exited it and did not bring it
 back (`--from-record`).
+`previous` prints the session id this session replaced and writes nothing: the id its
+launch had just before the current one (a `/clear`), else the last session of the launch
+it was relaunched from, else that there is none, which is exit 0 too
+(`moxi_launcher.previous`).
 `exit-session` exits a launched session, and `exits` lists every exit tried. `sessions`
 lists past launches and whether each can be resumed; `resume` launches one again, resumed,
 with `--brief` or `--brief-file` sent as its first turn (a `go` launch's resume needs
@@ -1262,6 +1267,12 @@ def _relaunch(args: argparse.Namespace, prog: str) -> int:
                                         dry_run=args.dry_run), args)
 
 
+def _previous(args: argparse.Namespace, prog: str) -> int:
+    from . import previous
+
+    return _said(previous.of_caller(), args)
+
+
 def _exit_session(args: argparse.Namespace, prog: str) -> int:
     from . import exits
 
@@ -1668,6 +1679,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "park": _park,
     "presets": _presets,
     "preview": _preview,
+    "previous": _previous,
     "queue": _queue,
     "relaunch": _relaunch,
     "restore": _restore,
@@ -2050,6 +2062,14 @@ def _act_parsers(verbs) -> None:
                        help="print each session's verdict and what a run would do; writes "
                             "nothing")
     clear.add_argument("--json", action="store_true", help="print one JSON object")
+
+    previous = verbs.add_parser(
+        "previous", help="print the session this session replaced", allow_abbrev=False,
+        description="Print the session id this session replaced: the id its launch had "
+                    "just before the current one, else the last session of the launch it "
+                    "was relaunched from. Exit 0 with a line that says so when there is "
+                    "none. Run it from the session's own tool shell; it writes nothing.")
+    previous.add_argument("--json", action="store_true", help="print one JSON object")
 
     park = verbs.add_parser(
         "park", help="exit the sessions in slots and reserve their slots",
