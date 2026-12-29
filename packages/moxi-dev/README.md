@@ -597,7 +597,8 @@ writes their `index.json` (the rounds README, "The render index"). It reads the 
 commits from `--since` to HEAD change and finds the pages:
 
 - a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
-  `pagehandlers.py`, names the package; its tests marked `render` are run, and each
+  `pagehandlers.py`, or a changed Python file under its `tests/` that holds a `render`
+  mark, names the package; its tests marked `render` are run, and each
   shoots its page through ui's `ui_render`. A changed module none of whose render tests
   shot a page is shot on an empty shell, marked `data = "empty"`;
 - a changed path under `packages/ui/web/` or `packages/ui/src/moxi_ui/web/` adds a sample
