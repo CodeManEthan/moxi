@@ -717,6 +717,20 @@ def test_muse_skips_agents_with_no_usable_tool_left(loadout, tools):
     ("disallowedTools: [mcp__two_b__ping]\n", "ping", True),
     ("disallowedTools: [mcp__two_b]\n", "ping", True),
     ("disallowedTools: [mcp__two_b__pong]\n", "ping", False),
+    ("tools: [Read, mcp__two-b__ping]\n", "ping", False),
+    ("tools: [Read, mcp__two-b]\n", "ping", False),
+    ("tools: [Read, mcp__two-b__*]\n", "ping", False),
+    ("tools: [Read, mcp__two-b]\n", "get__all", False),
+    ("tools: [Read, mcp__two-b__get__all]\n", "get__all", False),
+    ("tools: [Read, mcp__two_b__get__all-more]\n", "get__all_more", True),
+    ("tools: [Read, mcp__two-b__get-all]\n", "get-all", False),
+    ("tools: [Read, mcp__two-b__get-all]\n", "get_all", True),
+    ("disallowedTools: [mcp__two-b__ping]\n", "ping", True),
+    ("disallowedTools: [mcp__two-b]\n", "ping", True),
+    ("disallowedTools: [mcp__two-b__*]\n", "ping", True),
+    ("disallowedTools: [mcp__two_b__*]\n", "ping", True),
+    ("disallowedTools: [mcp__two_b__get-all]\n", "get_all", True),
+    ("disallowedTools: [mcp__two-b__get-all]\n", "get-all", True),
 ])
 def test_muse_mcp_tool_override_is_partly_and_lists_are_unique(loadout, source, tool, exceeds_source):
     from moxi_loadout import convert

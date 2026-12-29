@@ -94,17 +94,26 @@ def keep(name: str, fields: Mapping, extra: Mapping, *,
 def _mcp_refused(source: limits.Limits, name: str) -> bool:
     """Whether the Claude source denies this MCP name or leaves it out of its allowlist."""
     for entry in filter(limits.is_mcp, source.denied):
-        pattern = limits.tool_of(entry)[0].removesuffix("__")
-        if fnmatchcase(name, pattern) or ("*" not in pattern and name.startswith(f"{pattern}__")):
-            return True
+        pattern = _mcp_pattern(limits.tool_of(entry)[0].removesuffix("__"))
+        # A deny also covers a possible underscore spelling anywhere in the tool name.
+        for spelling in (pattern, pattern.replace("-", "_")):
+            if fnmatchcase(name, spelling) or (
+                    "*" not in spelling and name.startswith(f"{spelling}__")):
+                return True
     if source.allowed is None:
         return False
     for entry in filter(limits.is_mcp, source.allowed):
         pattern, whole = limits.tool_of(entry)
-        if whole and fnmatchcase(name, pattern):
+        if whole and fnmatchcase(name, _mcp_pattern(pattern)):
             return False
-    return not any(name.startswith(f"mcp__{server}__")
+    return not any(name.startswith(_mcp_pattern(f"mcp__{server}__"))
                    for server in limits.servers_allowed(source))
+
+
+def _mcp_pattern(name: str) -> str:
+    """Spell the shortest possible server as Muse does, preserving the tool name."""
+    server, sep, tool = name.removeprefix("mcp__").partition("__")
+    return f"mcp__{server.replace('-', '_')}{sep}{tool}"
 
 
 def _names(tool: takes.Tool, shell: tuple[str, ...]) -> tuple[str, ...]:

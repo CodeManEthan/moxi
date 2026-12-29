@@ -2,14 +2,10 @@
 
 ## Unreleased
 
-- Muse recognizes allowed MCP tools with double underscores in their names.
-- On Windows, Loadout can recover its project skill junctions in `.agents/skills`
-  if its record of the junction is lost.
-- Muse keeps reading a project-owned skill in `.claude/skills` on later installs,
-  including after you switch the skill from Claude to Muse.
 - If you use Muse, the next `moxi loadout install` places your skills, agents,
   global instructions and MCP servers for it. The Loadout page and `status`
-  show what Muse reads and which agent limits only hold in part. Use
+  show what Muse reads and which agent limits only hold in part, including
+  MCP tools a Muse override gives the agent beyond its source limits. Use
   `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
   placement, or list the harnesses you want in the item's `harnesses` setting.
   If Muse still reads a skill from another folder, status gives you the Muse
