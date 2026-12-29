@@ -3422,8 +3422,6 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
         warnings.append(COLD_GAP)
 
 
-#: The row that asks an idle session for its handoff before its cache expires.
-HANDOFF_BEFORE_EXPIRY = "handoff_before_expiry"
 #: The line of a `handoff_before_expiry` left out of a launch that can't use it:
 #: `{why}` is one of the `HANDOFF_PROMPT_NO_*` reasons.
 HANDOFF_PROMPT_LEFT_OUT = "handoff_before_expiry on is left out: {why}"
@@ -3454,15 +3452,17 @@ def _settle_handoff_prompt(harness: str, target: str, values: dict, sources: dic
     that can't write the handoff with nobody there. A launch of another harness in a
     window, and an ACP launch, is left for `_settle_cache_rows` and its composer, which
     leave the row out of `[defaults]` and refuse it chosen, as they do `keep_warm`."""
-    if values.get(HANDOFF_BEFORE_EXPIRY) != "on":
+    from .handoff_prompt import ROW
+
+    if values.get(ROW) != "on":
         return []
-    if sources.get(HANDOFF_BEFORE_EXPIRY) == DEFAULTS and quiet:
-        values[HANDOFF_BEFORE_EXPIRY], sources[HANDOFF_BEFORE_EXPIRY] = "off", LEFT_OUT
+    if sources.get(ROW) == DEFAULTS and quiet:
+        values[ROW], sources[ROW] = "off", LEFT_OUT
         return []
     why = handoff_prompt_problem(harness, target, values, cwd=cwd, own_name=own_name)
     if why is None:
         return []
-    values[HANDOFF_BEFORE_EXPIRY], sources[HANDOFF_BEFORE_EXPIRY] = "off", LEFT_OUT
+    values[ROW], sources[ROW] = "off", LEFT_OUT
     return [HANDOFF_PROMPT_LEFT_OUT.format(why=why)]
 
 

@@ -2157,6 +2157,13 @@ def made_by(conn: sqlite3.Connection, request_id: str) -> Run | None:
                              (request_id,)).fetchone())
 
 
+def run_handoff_paths(conn: sqlite3.Connection, *, kind: str, mode: str) -> list[str]:
+    """Handoff paths recorded for runs of this kind and mode."""
+    return [path for (path,) in conn.execute(
+        "SELECT handoff_path FROM runs WHERE kind = ? AND mode = ? "
+        "AND handoff_path IS NOT NULL", (kind, mode))]
+
+
 def run_stale(run: Run, gone: Callable[[str], bool], now: datetime | None = None) -> bool:
     """Whether an open run is stale: past `RUN_GRACE_S` from its insert, with no job
     recorded or with `gone(job)` true. `gone` is given the run's `job` text (`slots:<name>`
@@ -3164,5 +3171,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
            "picked", "places", "prune", "release_hold", "resolve", "children_of",
-           "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
+           "run_events",
+           "run_handoff_paths",
+           "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_state", "stale_after_s", "stamp", "table", "table_lines"]

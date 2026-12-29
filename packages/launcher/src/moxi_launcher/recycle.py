@@ -3,7 +3,7 @@ compacted shortly before, once per idle stretch, while it is idle and its cache 
 warm, each on the launcher's own reads; and told at its context mark that it may relaunch
 itself.
 
-    ask_expiry(session_id)       # moxi-launcher-job expiry SESSION, asked by cache's timer
+    ask_expiry(session_id, from_timer=True)   # moxi-launcher-job expiry SESSION
     clear_expired(dry_run=...)   # moxi launcher clear-expired: the ask of each opted-in session
     on_crossing(crossing)        # usage's crossing of the launch's warn_at mark
 
@@ -15,6 +15,9 @@ launch row's own `recycle_on_expiry`, never on which subscription asked**, so a 
 a compact never both fire on one session. Each branch acts only on its own reads. First, for both: the
 launch, launched, with `recycle_on_expiry` set to `clear` or `compact`, and no open run on
 it (a stale one, whose job is gone, is ended at the insert).
+
+On a timer ask, the handoff prompt has first use of the warm cache while its launch
+owes one (`handoff_prompt.ask`).
 
 A clear, in this order:
 
@@ -317,19 +320,19 @@ def ask_expiry(session_id: str, *, conn: sqlite3.Connection | None = None,
                turns: Any | None = None, slots_api: Any = LOOK, cache: Any = LOOK,
                comms: Any = LOOK, settings: Mapping[str, Any] | None = None,
                caller_env: Mapping[str, str] | None = None,
-               dry_run: bool = False) -> Verdict:
+               dry_run: bool = False, from_timer: bool = False) -> Verdict:
     """One expiry ask of the session `session_id`, to its end. Never raises for what it
     reads; a fault after its run was written ends the run `exc`. `comms` stands in for
     comms' API (None for comms not installed), loaded only when a compact's ask makes the
     directed join. With `dry_run` the ask writes nothing and ends, where it would act, as
-    `would-clear` or `would-compact`."""
+    `would-clear` or `would-compact`. A live ask with `from_timer` can send a handoff prompt."""
     env = dict(os.environ if caller_env is None else caller_env)
     opened = open_log(conn)
     if isinstance(opened, Verdict):
         return opened
     try:
         return _expiry(opened, session_id, turns, slots_api, cache, comms, settings, env,
-                       dry_run=dry_run)
+                       dry_run=dry_run, from_timer=from_timer)
     except CacheUnloadable as unloadable_exc:
         return Verdict(None, "cache-unloadable", str(unloadable_exc))
     finally:
@@ -369,8 +372,8 @@ def resolved(conn: sqlite3.Connection, session_id: str,
 
 def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any,
             cache: Any, comms: Any, settings: Mapping[str, Any] | None,
-            env: Mapping[str, str], *, dry_run: bool) -> Verdict:
-    from . import exits, job
+            env: Mapping[str, str], *, dry_run: bool, from_timer: bool) -> Verdict:
+    from . import exits, handoff_prompt, job
 
     row = resolved(conn, session_id, turns)
     if isinstance(row, Verdict):
@@ -379,10 +382,19 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         unreached = catalog.not_reached(row.harness, "recycle")
         return Verdict(None, unreached.code, unreached.problem)
     command = row.values.get("recycle_on_expiry")
-    if command not in EXPIRY:
+    may_prompt = from_timer and not dry_run and row.values.get(handoff_prompt.ROW) == "on"
+    if command not in EXPIRY and not may_prompt:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
     api = slots.api() if slots_api is LOOK else slots_api
     gone = lambda j: job.gone(j, slots_api=api)  # noqa: E731
+    if may_prompt:
+        verdict = handoff_prompt.ask(conn, row, session_id, turns=turns, slots_api=api,
+                                     cache=cache, comms=comms, settings=settings,
+                                     env=env, gone=gone)
+        if verdict is not None:
+            return verdict
+        if command not in EXPIRY:
+            return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
     current = store.open_run(conn, row.request_id)
     if current is not None and not store.run_stale(current, gone):
         return Verdict(None, "run-open", f"run {current.run_id} is open on the launch")

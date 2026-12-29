@@ -10,13 +10,17 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
+from moxi_launcher import (
+    cachetimers, catalog, handoff_prompt, handoffs, job, keepwarm, outside, recycle, state,
+    store, stuck, waits,
+)
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -225,13 +229,15 @@ def conn(tmp_path):
 
 
 def launched(conn, *, request_id="r1", values=None, session_id=SID, claimed=True,
-             harness="claude", target="slot", relaunch_of=None, env=None, base_env=None):
+             harness="claude", target="slot", relaunch_of=None, resume_of=None, brief=None,
+             identity=None, env=None, base_env=None):
     store.insert(conn, request_id=request_id, by="ann", harness=harness, target=target,
                  base_env=base_env,
                  cwd="/work", values={"model": "opus", "recycle_on_expiry": "clear",
                                       **(values or {})},
                  argv=[harness], env=env or {}, posture="operator", session_id=session_id,
-                 slot="3" if target == "slot" else None, relaunch_of=relaunch_of)
+                 slot="3" if target == "slot" else None, relaunch_of=relaunch_of,
+                 resume_of=resume_of, brief=brief, identity=identity)
     store.set_facts(conn, request_id, pane_id="%9")
     if claimed:
         conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
@@ -243,7 +249,8 @@ def ask(conn, *, session=None, cache=None, slots_api=None, which=SID, **kw):
     kw.setdefault("comms", None)
     verdict = recycle.ask_expiry(which, conn=conn, turns=FakeTurns(session),
                                  slots_api=slots_api or FakeSlots(),
-                                 cache=cache or FakeCache(), settings=SETTINGS, **kw)
+                                 cache=cache or FakeCache(), settings=kw.pop("settings", SETTINGS),
+                                 **kw)
     return SimpleNamespace(verdict=verdict, session=session,
                            runs=store.runs(conn, request_id="r1"))
 
@@ -743,9 +750,9 @@ def test_a_dry_run_ends_quietly_where_a_run_would(conn):
     assert (got.verdict.outcome, got.verdict.word) == (None, "warm")
 
 
-def sweep(conn, session, *, which=None, **kw):
+def sweep(conn, session, *, which=None, cache=None, **kw):
     return recycle.clear_expired(which, conn=conn, turns=FakeTurns(session),
-                                 slots_api=FakeSlots(), cache=FakeCache(),
+                                 slots_api=FakeSlots(), cache=cache or FakeCache(),
                                  settings=SETTINGS, **kw)
 
 
@@ -1030,6 +1037,22 @@ def test_a_compact_row_after_expiry_ends_quietly_cold(conn):
     assert got.runs == []
 
 
+@pytest.mark.parametrize("command,clock,outcome,word", [
+    ("off", "warm", None, "off"),
+    ("clear", "warm", None, "warm"),
+    ("clear", "cold", "cleared", None),
+    ("compact", "warm", "compacted", None),
+    ("compact", "cold", None, "cold"),
+])
+def test_expiry_answers_with_handoff_off(conn, command, clock, outcome, word):
+    store.add_values(conn, "r1", recycle_on_expiry=command, handoff_before_expiry="off")
+    session = FakeSession([ran()])
+    reading = WarmCache() if clock == "warm" else FakeCache()
+    verdict = ask(conn, session=session, cache=reading, from_timer=True).verdict
+    assert (verdict.outcome, verdict.word) == (outcome, word)
+    assert [command] * bool(outcome) == [call[0] for call in session.commands]
+
+
 def test_clear_expired_asks_a_compact_launch_its_own_ask(conn):
     compacting(conn)
     session = FakeSession([ran()])
@@ -1042,6 +1065,311 @@ def test_clear_expired_asks_a_compact_launch_its_own_ask(conn):
                                    settings=SETTINGS, dry_run=True)
     assert [s["word"] for s in inside.data["sessions"]] == ["would-compact"]
     assert store.runs(conn) == [] and session.commands == []
+
+
+# -- handoff before expiry --------------------------------------------------------------
+
+
+class HandoffSession(FakeSession):
+    def __init__(self, *, on_deliver=None, session_id=SID, **kw):
+        super().__init__(**kw)
+        self.session_id = session_id
+        self.prompts = []
+        self.on_deliver = on_deliver
+
+    def deliver(self, text, **options):
+        self.prompts.append((text, options))
+        result = self.on_deliver() if self.on_deliver else Result("started")
+        return SimpleNamespace(wait_started=lambda timeout_s: result)
+
+
+class HandoffClock:
+    def __init__(self):
+        self.now = self.last_request = 0
+
+    def read(self, *args, **options):
+        age = self.now - self.last_request
+        return SimpleNamespace(kind="warm" if age < 3600 else "cold", age_s=age,
+                               ttl_s=3600, response_s=0)
+
+
+@pytest.fixture
+def handoff_db(tmp_path, monkeypatch):
+    db = tmp_path / "launcher.db"
+    with closing(store.connect(db)) as opened:
+        launched(opened, identity="lead@one", values={handoff_prompt.ROW: "on"})
+    monkeypatch.setattr(handoffs, "handoff_dir_of_row", lambda row, **kw: tmp_path)
+    return db
+
+
+def from_timer(db, session, clock, **kw):
+    with closing(store.connect(db)) as opened:
+        return ask(opened, session=session, cache=clock, which=session.session_id,
+                   from_timer=True, **kw).verdict
+
+
+@pytest.mark.parametrize("recycling,held", [
+    ("clear", False), ("clear", True), ("compact", False), ("off", False),
+])
+def test_two_expiries_after_reopening_the_log_send_one_prompt(handoff_db, recycling, held):
+    clock = HandoffClock()
+    session = HandoffSession(results=[ran()])
+    with closing(store.connect(handoff_db)) as opened:
+        store.add_values(opened, "r1", recycle_on_expiry=recycling)
+        if held:
+            store.open_hold(opened, "r1", "review")
+
+    clock.now = 3240
+    assert from_timer(handoff_db, session, clock).word == "outside"
+    clock.now = 3300
+    assert from_timer(handoff_db, session, clock).outcome == "prompted"
+    assert session.commands == []
+    clock.last_request = 3420
+    session.facts_seq = [facts(number=5)]
+    for age in range(3240, 3540, 60):
+        clock.now = clock.last_request + age
+        from_timer(handoff_db, session, clock)
+    clock.now = clock.last_request + 3600
+    final = from_timer(handoff_db, session, clock)
+    assert len(session.prompts) == 1
+    if held:
+        assert final.word == "held-work"
+        assert session.commands == []
+    elif recycling == "off":
+        assert final.word == "off"
+        assert session.commands == []
+    else:
+        if recycling == "clear":
+            assert final.outcome == "cleared"
+        assert [name for name, _, _ in session.commands] == [recycling]
+
+
+@pytest.mark.parametrize("hold", [None, "review"])
+def test_a_capped_director_stays_capped_after_the_handoff_turn(handoff_db, monkeypatch, hold):
+    clock = HandoffClock()
+    session = HandoffSession(facts_seq=[facts(number=14)])
+    monkeypatch.setattr(waits, "directed", lambda reads, sid: waits.Directed(("worker",)))
+    current = {**SETTINGS, "keep_warm.subagent_cap": 3, "keep_warm.director_cap": 10}
+    with closing(store.connect(handoff_db)) as opened:
+        store.add_values(opened, "r1", keep_warm="on")
+        if hold:
+            store.open_hold(opened, "r1", hold)
+        for number in range(5, 15):
+            run = store.insert_run(opened, kind="keep-warm", mode="ask", request_id="r1",
+                                   session_id=SID, by="launcher", turn_number=number)
+            store.end_run(opened, run.run_id, "nudged", word="director")
+
+    def warm_ask(age):
+        clock.now = clock.last_request + age
+        with closing(store.connect(handoff_db)) as opened:
+            return keepwarm.ask(SID, conn=opened, turns=FakeTurns(session),
+                                slots_api=FakeSlots(), cache=clock, comms=None,
+                                settings=current)
+
+    assert warm_ask(3000).word == "capped"
+    clock.now = 3300
+    assert from_timer(handoff_db, session, clock).outcome == "prompted"
+    ending = ("while this work is open: review." if hold else
+              "cleared when the cache next expires.")
+    assert ending in session.prompts[0][0]
+    clock.last_request = 3420
+    session.facts_seq = [facts(number=15)]
+    assert warm_ask(3000).word == "capped"
+    clock.now = clock.last_request + 3300
+    assert from_timer(handoff_db, session, clock).word == "warm"
+    clock.now = clock.last_request + 3600
+    assert from_timer(handoff_db, session, clock).outcome == ("blocked" if hold else "cleared")
+    assert len(session.prompts) == 1
+
+
+@pytest.mark.parametrize("command,directed,hold,ending", [
+    ("clear", (), None, "cleared when the cache next expires."),
+    ("clear", ("worker",), "review", "left as it is while this work is open: review."),
+    ("compact", (), None, "compacted shortly before the cache next expires."),
+    ("compact", ("worker",), None, "left as it is while this work is open: worker."),
+    ("compact", ("worker",), "review", "left as it is while this work is open: review, worker."),
+    ("off", (), None, "left as it is when the cache next expires."),
+])
+def test_handoff_text_says_what_happens_at_the_next_expiry(
+        handoff_db, monkeypatch, command, directed, hold, ending):
+    monkeypatch.setattr(waits, "directed", lambda reads, sid: waits.Directed(directed))
+    with closing(store.connect(handoff_db)) as opened:
+        store.add_values(opened, "r1", recycle_on_expiry=command)
+        if hold:
+            store.open_hold(opened, "r1", hold)
+    session = HandoffSession()
+    assert from_timer(handoff_db, session, WarmCache()).outcome == "prompted"
+    [(body, options)] = session.prompts
+    with closing(store.connect(handoff_db)) as opened:
+        mark = handoff_prompt.standing_mark(opened, SID)
+    assert (mark.kind, mark.mode, mark.outcome) == ("keep-warm", "handoff", "prompted")
+    assert body.splitlines() == [
+        "Handoff prompt from launcher",
+        "This session is idle and its prompt cache expires in about 5 minutes. "
+        f"This prompt comes once. If no new work comes, the session is {ending}",
+        "Write a handoff for whoever continues this work: what was asked, what is done, "
+        "what is left, what was decided, what is still open, and the files that matter.",
+        f"Write it as a new file: {mark.handoff_path}",
+        "Its first line is: About this session: <one line on what this session was about>",
+        "If you already wrote one and nothing has changed since, leave it. "
+        "If nothing is left to hand over, write none.",
+        "Start no new work. End your turn with one line saying which you did.",
+    ]
+    assert options == {"only_if_idle": True, "if_turn_number": 4, "refuse_draft": True,
+                       "ref": f"launcher-handoff-prompt:{mark.run_id}"}
+    path = Path(mark.handoff_path)
+    assert path.parent == handoff_db.parent.resolve() and not path.exists()
+    path.write_text("About this session: Reviewed the work.\n\n# Handoff\n", encoding="utf-8")
+    assert handoffs.about_session(path) == " Reviewed the work."
+
+
+def test_same_key_in_two_scopes_has_two_paths_before_either_file_exists(handoff_db):
+    with closing(store.connect(handoff_db)) as opened:
+        launched(opened, request_id="r2", session_id=OTHER, identity="lead@two",
+                 values={handoff_prompt.ROW: "on"})
+    targets = []
+    for sid in (SID, OTHER):
+        result = from_timer(handoff_db, HandoffSession(session_id=sid), WarmCache())
+        assert result.outcome == "prompted"
+        with closing(store.connect(handoff_db)) as opened:
+            targets.append(Path(handoff_prompt.standing_mark(opened, sid).handoff_path))
+    first, second = targets
+    assert first.stem.endswith("-lead") and second.stem == f"{first.stem}-2"
+    assert not first.exists() and not second.exists()
+
+
+def test_a_job_lost_during_send_leaves_its_mark_on_disk(handoff_db, monkeypatch):
+    def die():
+        with closing(store.connect(handoff_db)) as opened:
+            mark = handoff_prompt.standing_mark(opened, SID)
+            assert mark.open and mark.handoff_path
+        raise SystemExit(2)
+
+    def job_died(conn, run, exc):
+        # A killed process never reaches its error handler.
+        raise exc
+
+    monkeypatch.setattr(recycle, "_faulted", job_died)
+    monkeypatch.setattr(job, "gone", lambda name, **kw: True)
+    session = HandoffSession(on_deliver=die)
+    with pytest.raises(SystemExit):
+        from_timer(handoff_db, session, WarmCache())
+    with closing(store.connect(handoff_db)) as opened:
+        mark = handoff_prompt.standing_mark(opened, SID)
+        opened.execute("UPDATE runs SET created_at = ? WHERE run_id = ?",
+                       ("2020-01-01T00:00:00.000000Z", mark.run_id))
+    assert from_timer(handoff_db, session, WarmCache()).word == "warm"
+    assert from_timer(handoff_db, session, FakeCache()).outcome == "cleared"
+    with closing(store.connect(handoff_db)) as opened:
+        mark = handoff_prompt.standing_mark(opened, SID)
+        assert (mark.outcome, mark.word) == ("error", "job-gone")
+    assert len(session.prompts) == 1
+
+
+@pytest.mark.parametrize("result,retry", [(Result("refused", "stale-turn"), True),
+                                          (Result("lost", "gone"), False)])
+def test_only_a_plain_refusal_leaves_no_mark(handoff_db, result, retry):
+    session = HandoffSession(on_deliver=lambda: result)
+    first = from_timer(handoff_db, session, WarmCache())
+    assert (first.outcome, first.word) == ((None, "stale-turn") if retry else
+                                           ("unconfirmed", "lost"))
+    with closing(store.connect(handoff_db)) as opened:
+        assert (handoff_prompt.standing_mark(opened, SID) is None) == retry
+    session.on_deliver = None
+    second = from_timer(handoff_db, session, WarmCache())
+    assert (second.outcome == "prompted") == retry
+
+
+@pytest.mark.parametrize("free_at", [None, 3420])
+def test_a_busy_session_can_be_prompted_only_on_a_later_warm_ask(handoff_db, free_at):
+    session = HandoffSession()
+    clock = HandoffClock()
+    for clock.now in range(3300, 3540, 60):
+        session.facts_seq = [facts(turn_open=free_at is None or clock.now < free_at)]
+        outcome = from_timer(handoff_db, session, clock)
+        if clock.now == free_at:
+            assert outcome.outcome == "prompted"
+    session.facts_seq = [facts()]
+    clock.now = 3600
+    assert from_timer(handoff_db, session, clock).outcome == "cleared"
+    assert len(session.prompts) == int(free_at is not None)
+
+
+@pytest.mark.parametrize("clock,word", [
+    (WarmCache(0, ttl=300), "warm"),
+    (WarmCache(kind="unknown"), "unknown"),
+    (WarmCache(3300, 3540), "outside"),
+    (WarmCache(3300, response=240), "outside"),
+])
+def test_no_handoff_without_a_warm_window_at_both_reads(handoff_db, clock, word):
+    session = HandoffSession()
+    assert from_timer(handoff_db, session, clock).word == word
+    assert session.prompts == session.commands == []
+
+
+def test_a_turn_starting_between_reads_holds_the_handoff(handoff_db):
+    session = HandoffSession(facts_seq=[facts(), facts(number=5)])
+    assert from_timer(handoff_db, session, WarmCache()).word == "busy"
+    assert session.prompts == []
+
+
+@pytest.mark.parametrize("hold,word", [
+    ("agent", "busy"), ("draft", "draft"), ("person", "person"), ("run", "run-open"),
+    ("stuck", "stuck"), ("incomplete", "busy"),
+])
+def test_a_hold_during_the_handoff_window_never_falls_through_to_compact(
+        handoff_db, monkeypatch, hold, word):
+    session = HandoffSession(facts_seq=[facts(draft=hold == "draft")],
+                             complete=hold != "incomplete")
+    pane = None
+    if hold == "agent":
+        session.entries = [SimpleNamespace(id="a1", kind="subagent", state="running",
+                                           final=False, description="work")]
+    if hold == "person":
+        pane = SimpleNamespace(pane_id="%9", pane_in_mode=True,
+                               client_activity=None, pane_activity=None)
+    if hold == "stuck":
+        monkeypatch.setattr(stuck, "read", lambda *a, **kw: SimpleNamespace(stuck=True))
+    with closing(store.connect(handoff_db)) as opened:
+        store.add_values(opened, "r1", recycle_on_expiry="compact")
+        if hold == "run":
+            store.insert_run(opened, kind="clear", mode="expiry", request_id="r1",
+                             session_id=SID, by="launcher")
+    assert from_timer(handoff_db, session, WarmCache(), slots_api=FakeSlots(pane)).word == word
+    assert session.prompts == session.commands == []
+
+
+@pytest.mark.parametrize("configured,read", [(1, 3), (3, 3), (5, 5), (6, 6), (30, 6)])
+def test_handoff_opens_at_the_configured_minutes_after_clamping(handoff_db, configured, read):
+    session = HandoffSession()
+    current = {**SETTINGS, handoff_prompt.MINUTES_KEY: configured}
+    opened = 3600 - read * 60
+    assert from_timer(handoff_db, session, WarmCache(opened - 1),
+                      settings=current).word == "outside"
+    assert from_timer(handoff_db, session, WarmCache(opened),
+                      settings=current).outcome == "prompted"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_manual_clear_expired_keeps_its_verdict_inside_the_handoff_window(handoff_db, dry_run):
+    session = HandoffSession()
+    with closing(store.connect(handoff_db)) as opened:
+        result = sweep(opened, session, cache=WarmCache(), dry_run=dry_run)
+        assert store.runs(opened) == []
+    assert result.lines == (
+        f"session {SID} (launch r1): nothing done (warm): the session's cache is warm",)
+    assert session.prompts == []
+
+
+def test_show_does_not_call_the_handoff_a_keep_warm_nudge(handoff_db, monkeypatch):
+    monkeypatch.setattr(keepwarm, "can_act", lambda row: True)
+    session = HandoffSession()
+    assert from_timer(handoff_db, session, WarmCache()).outcome == "prompted"
+    with closing(store.connect(handoff_db)) as opened:
+        store.add_values(opened, "r1", keep_warm="on")
+        shown = state.show(SID, conn=opened, slots_api=FakeSlots(), cache=WarmCache())
+    assert shown.data["keep_warm"]["last"] is None
+    assert shown.data["keep_warm"]["nudges"] == 0
 
 
 # -- once per idle stretch ----------------------------------------------------------------
@@ -2012,11 +2340,12 @@ def test_a_waiting_compact_job_whose_run_prune_ended_stops_at_its_guard(conn):
 def test_an_expiry_ask_exits_zero_unless_it_ended_blocked_or_failed(monkeypatch, capsys,
                                                                    verdict, code):
     asked = []
-    monkeypatch.setattr(recycle, "ask_expiry", lambda sid: asked.append(sid) or verdict)
+    monkeypatch.setattr(recycle, "ask_expiry",
+                        lambda sid, *, from_timer: asked.append((sid, from_timer)) or verdict)
     monkeypatch.setattr(job, "quiet_lines_on", lambda: False)
     assert job.main(["expiry", SID]) == code
     out = capsys.readouterr().out
-    assert asked == [SID]
+    assert asked == [(SID, True)]
     assert out.startswith(f"session {SID}: ") if verdict.outcome else out == ""
 
 
@@ -2061,6 +2390,7 @@ def test_each_quiet_word_writes_nothing_and_exits_0_unless_the_switch_is_on(word
 
 
 @pytest.mark.parametrize("outcome,code", [("nudged", 0), ("cleared", 0), ("compacted", 0),
+                                          ("prompted", 0),
                                           ("failed", 1), ("unconfirmed", 1), ("error", 1)])
 def test_each_act_writes_its_line_and_never_reads_the_switch(outcome, code):
     verdict = recycle.Verdict(outcome, None, "acted")
@@ -2090,7 +2420,7 @@ def main_with(monkeypatch, verdict, *, quiet_lines=False, kind="expiry"):
     from moxi_launcher import keepwarm
 
     monkeypatch.setattr(recycle if kind == "expiry" else keepwarm,
-                        "ask_expiry" if kind == "expiry" else "ask", lambda sid: verdict)
+                        "ask_expiry" if kind == "expiry" else "ask", lambda sid, **kw: verdict)
     monkeypatch.setattr(job, "quiet_lines_on", lambda: quiet_lines)
     return job.main([kind, SID])
 
