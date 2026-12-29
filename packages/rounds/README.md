@@ -4181,13 +4181,12 @@ than ten minutes ago; the session waits on
 nothing. Without turns the sweep runs only by hand and in the doctor.
 
 **Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
-refs on each project's remote, and with `--remove` deletes them. No default lets a
-sweep delete a ref on a remote: that needs `sweep.refs_armed = true`, a key that ships
-false, beside `sweep.armed`. While either is false, `--refs --remove` removes nothing,
-no folder either, prints both lists and is refused, naming the key to set; while
-`sweep.armed` is true it adds that the same command without `--refs` removes the
-folders. No sweep that starts by itself passes `--refs`. A `finish` and a `drop` go on
-removing the refs of the build they end, whatever the key says.
+refs on each project's remote. To remove them with `--remove`, set `sweep.refs_armed`
+to `true` and keep `sweep.armed` true. `sweep.refs_armed` ships false. While either
+key is false, `--refs --remove` prints both lists, names the key to set and refuses
+to remove any folders or refs. If `sweep.armed` is true, the same command without
+`--refs` can remove folders. No sweep that starts by itself passes `--refs`. A `finish`
+and a `drop` go on removing the refs of the build they end, whatever the key says.
 
 **What the removal promises, and its limits.** rounds removes only folders it made,
 only for work that ended.
@@ -4836,10 +4835,11 @@ queue project the ref of a candidate the queue shows running is kept too, since 
 it would cancel its run, and every candidate's ref is kept while the queue file can't be
 read; the lander removes a candidate's ref when its batch ends, and the sweep removes one
 a stopped lander left. The lander's own worktree, `<repo>/.queue`, is never swept. A
-removal that fails leaves the finish or drop standing and names the ref; `moxi rounds
+removal that fails leaves the finish or drop standing and names the ref. `moxi rounds
 drop --leftovers --refs` lists the branches under `ref`'s prefix on each project's
-remote that the same rule does not keep, and with `--remove`, once the sweep is armed,
-removes them. The session-start sweep never runs it. Every push and removal goes through
+remote that the same rule does not keep. With `--remove`, it removes them only when
+`sweep.armed` and `sweep.refs_armed` are both true. `sweep.refs_armed` ships false.
+The session-start sweep never runs it. Every push and removal goes through
 the repo's hooks, so a push guard's refusal is printed with its words and nothing is
 recorded; fix a hit in your own commits and check again, and give any other to your
 lead. Where `ref` was never set, nothing is removed; once it was, the refs a build's
