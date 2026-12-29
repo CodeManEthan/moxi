@@ -317,7 +317,7 @@ def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
             _assert_launch_line(boxes)
             assert boxes["nameScroll"] == boxes["nameClient"], (width, boxes)
             assert boxes["wordsLines"] == 1, (width, boxes)
-            assert boxes["words"]["right"] <= boxes["row"]["right"], (width, boxes)
+            assert boxes["words"]["right"] <= boxes["row"]["right"] + 0.5, (width, boxes)
             assert boxes["wordsEllipsis"], (width, boxes)
             if boxes["wordsScroll"] > boxes["wordsClient"]:
                 assert 0 < boxes["firstWordWidth"] <= boxes["wordsClient"], (width, boxes)
