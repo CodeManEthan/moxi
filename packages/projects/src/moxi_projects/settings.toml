@@ -10,6 +10,14 @@ read = "use"
 label = "Agents folder"
 line = "Where a new agent's own folder goes, under its name. Not set: Moxi makes none."
 
+[projects_dir]
+type = "path"
+default = ""
+doc = "Where a new project's folder goes, under its name: the parent folder Home's new-project form starts in. Not set: the form asks. ~ is the home folder on every system. Moxi makes this folder with the first project made in it."
+read = "use"
+label = "Projects folder"
+line = "Where a new project's folder goes, under its name. Not set: the form asks."
+
 [chat.read]
 type = "list"
 items = "str"
