@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+- A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
+  where it waited 10. The same 3 minutes holds it after a client's use of the session,
+  at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
+  is as before, and so is the hour such a session waits for quiet.
+- Grok's shell commands use their own folder trust when they start another Grok.
+  If Moxi can't safely merge your shell exclusions for the launch, it says why.
+- A project on Home's launch line whose filled comms name is a seat's starts that agent
+  from its seat: picked, opened on as the project used last, or reached by `Start a
+  session` on its page. The seat shows on `Seat preset`, `No seat preset` takes it off,
+  and a seat you picked yourself stays. The lead settings offer no longer tells you to
+  start the lead by its name under Agents.
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
@@ -28,6 +42,8 @@
   the queue when the memory gate is on.
 - Show which launches and queue jobs ended at a memory limit, and list up to three
   recent processes killed at a launch's own limit.
+- The `moxi-handoff` skill tells agents to register background programs with Moxi
+  services if they should keep running after a relaunch.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
@@ -38,6 +54,9 @@
   Moxi leaves saved untrusted folders and unreadable trust records to Grok.
 - The launcher can warn a comms receiver when memory runs short or a session keeps growing.
   The timer ships off. `moxi launcher memory` shows its last saved reading and shortage update.
+- Home's right side shows Ended today and live updates for launches, queued jobs
+  and ended sessions.
+
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

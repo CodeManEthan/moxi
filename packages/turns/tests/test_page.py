@@ -642,7 +642,11 @@ def test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged(make_end
         return await get(app, f"/api/{name}", b"session=s-1")
 
     assert run(check()) == (422, {"refused": f"this session does not offer {name}"})
-    assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
+    # The page's own records are the ones that count: the app logs a failed request there.
+    # A warning of another logger, as `moxi.aio`'s of a loop held on a slow machine, says
+    # nothing of the refusal.
+    assert [one for one in caplog.records
+            if one.name == pagehandlers.log.name and one.levelno >= logging.WARNING] == []
 
 
 @pytest.mark.parametrize("name", ["chat", "options"])

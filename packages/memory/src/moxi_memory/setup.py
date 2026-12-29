@@ -13,18 +13,25 @@
    says what an archive folder does, and names `moxi doctor sessions` for how long each
    harness keeps its files; sessions' own setup prints each harness's lines. Setup
    changes no retention setting.
-3. **Claude Code's auto memory.** The one question setup asks, since a yes changes a file
-   that was the person's before Moxi. Setup looks first: it asks nothing where Claude
-   Code's user settings set `autoMemoryEnabled` to false, where
-   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, where the file can't be parsed or written, on a machine
-   with no Claude Code (neither its settings file nor the folder that holds it exists),
-   or where config `harnesses` leaves out claude. Else it asks `QUESTION` through
+3. **Claude Code's auto memory.** The one question setup asks, since a yes changes
+   something of the person's. With auto memory on, setup asks when Claude Code's folder
+   holds anything that is not Moxi's own, and it stops at the first such entry. Moxi's
+   own is a target some placement holds (`moxi.place.placed_targets`, compared by
+   `target_key`), a folder that holds nothing else, and a settings file with nothing but
+   the status line that runs Moxi's render. Anything else, such as `projects/`, means
+   Claude Code is in use, with or without a settings file. An entry that can't be read
+   counts as the person's. An empty folder, or none, does not. Setup also asks nothing
+   where `autoMemoryEnabled` is false, where `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set,
+   where the file can't be parsed or written, or where config `harnesses` leaves out
+   claude.
+   Else it asks `QUESTION` through
    `moxi.choices.ask_own`, which asks only a person who typed the install, and only until
-   memory's setup has finished here once: an update asks nothing. It changes the file
-   only on a yes, and only that one key: it keeps the file's mode, keeps a symbolic link
-   a link by writing its target, and keeps any UTF-8 byte-order mark and every other
-   key's value. If the path leads to a different file after the answer, setup writes
-   neither file.
+   memory's setup has finished here once: an update asks nothing. A yes where there is
+   no settings file makes the file with that one key, as `moxi memory auto-memory
+   disable` does. On a file that is there, a yes changes only that one key: it keeps the
+   file's mode, keeps a symbolic link a link by writing its target, and keeps any UTF-8
+   byte-order mark and every other key's value, the status line included. If the path
+   leads to a different file after the answer, setup writes neither file.
    The file is written back from its parsed form, so key order and indentation may
    change. After a no, no answer, or with nobody there it writes nothing and prints
    nothing: the list the install ends with names auto memory and the command that changes
@@ -311,6 +318,76 @@ def _write_auto_memory(target: str, *, on: bool) -> None:
     files.atomic_write(target, text.encode(encoding), mode=mode)
 
 
+def _only_placed_line(data: dict) -> bool:
+    """Whether `data` is nothing but a status line that runs Moxi's render.
+
+    Statusline writes that, and no other key, when Claude Code's folder is there and its
+    settings file is not. That file is Moxi's. Setup still asks when something else in
+    the folder is the person's, and a yes keeps this line."""
+    if set(data) != {"statusLine"}:
+        return False
+    value = data["statusLine"]
+    if not isinstance(value, dict):
+        return False
+    command = value.get("command")
+    if not isinstance(command, str):
+        return False
+    normalized = command.replace("\\", "/").lower()
+    render = "/moxi-statusline-render"
+    return render in normalized or render + ".exe" in normalized
+
+
+def _placed_keys() -> frozenset[str]:
+    """Every target a placement holds, as the ledger keys it."""
+    from moxi.place import placed_targets
+
+    return placed_targets()
+
+
+def _entry_is_moxis(entry: os.DirEntry, placed: frozenset[str]) -> bool:
+    """Whether this one entry is Moxi's. A placed target is not entered."""
+    from moxi.place import target_key
+
+    try:
+        key = target_key(entry.path)
+    except OSError:
+        return False
+    if key in placed:
+        return True
+    if entry.name == "settings.json":
+        try:
+            data, _ = _load(entry.path)
+        except Unreadable:
+            return False
+        return data is not None and _only_placed_line(data)
+    try:
+        is_dir = entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+    if is_dir:
+        return _only_moxis(entry.path, placed)
+    return False
+
+
+def _only_moxis(path: str, placed: frozenset[str]) -> bool:
+    """Whether `path` holds nothing that is the person's.
+
+    Stops at the first entry that is. An entry that can't be read is the person's, and
+    so is a file that is not a placed target or the status-line settings file. An empty
+    directory holds nothing else."""
+    try:
+        with os.scandir(path) as scan:
+            entries = list(scan)
+    except OSError:
+        return False
+    return all(_entry_is_moxis(entry, placed) for entry in entries)
+
+
+def _person_uses_claude(claude_dir: str) -> bool:
+    """Whether `claude_dir` holds something of the person's, looked at until the first."""
+    return not _only_moxis(claude_dir, _placed_keys())
+
+
 def _no_claude_code(path: str) -> bool:
     """Whether this machine shows no sign of Claude Code: neither its settings file nor
     the folder that holds it exists."""
@@ -361,16 +438,22 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
     except Unreadable as exc:
         _say(out, str(exc))
         return True
-    if _no_claude_code(path):
+    claude_dir = os.path.dirname(path)
+    exists = os.path.lexists(path)
+    if not exists and not os.path.isdir(claude_dir):
         return True
     target = os.path.realpath(path)
-    try:
-        data, _ = _load(target)
-    except Unreadable:
-        return True
+    data = None
+    if exists:
+        try:
+            data, _ = _load(target)
+        except Unreadable:
+            return True
     if not auto_memory_on(env, data):
         return True
     if _write_obstacle(target, exists=data is not None):
+        return True
+    if not _person_uses_claude(claude_dir):
         return True
     if not choices.ask_own(MODULE, QUESTION, suggest=False):
         return True

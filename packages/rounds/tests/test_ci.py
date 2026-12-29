@@ -817,6 +817,11 @@ CHECK = 'check = { command = "make check" }\n'
     (CHECK + 'ci = { local = "none" }\n', "ci.workflows", "is missing"),
     (CHECK + 'ci = { workflows = [], local = "none" }\n', "ci.workflows",
      "names no workflow"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = true }\n', "ci.cancel_landed_runs",
+     "needs a workflow marked reads_candidates"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = "true" }\n', "ci.cancel_landed_runs", "not a boolean"),
     (CHECK + 'ci = { workflows = ["/abs/ci.yml"], local = "none" }\n', "ci.workflows",
      "not a path inside the repo"),
     (CHECK + 'ci = { workflows = ["../ci.yml"], local = "none" }\n', "ci.workflows",
@@ -1974,7 +1979,10 @@ def test_the_doctor_warns_when_gh_is_not_on_path(repo, write_config, monkeypatch
     [row] = ci_rows()
 
     assert (row.name, row.state) == ("ci proj-a", "warn")
-    assert "gh is not on PATH" in row.detail and "--full" in row.fix
+    assert "gh is not on PATH" in row.detail
+    assert row.problem == "Moxi cannot read CI because it cannot find a command it needs"
+    assert "moxi rounds check ROUND B<n> --full" in row.fix_words
+    assert row.fix_command is None
 
 
 def test_the_doctor_requires_gh_for_the_builtin_jobs_read_with_other_commands(
@@ -1988,6 +1996,8 @@ def test_the_doctor_requires_gh_for_the_builtin_jobs_read_with_other_commands(
     [row] = ci_rows()
 
     assert row.state == "warn" and "gh is not on PATH" in row.detail
+    assert row.problem == "Moxi cannot read CI because it cannot find a command it needs"
+    assert row.fix_command is None
 
 
 def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypatch,
@@ -1998,6 +2008,9 @@ def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypat
     [row] = ci_rows()
 
     assert row.state == "warn" and "gh auth status does not exit 0" in row.detail
+    assert row.problem == "Moxi could not verify your GitHub CLI login to read CI"
+    assert "moxi rounds check ROUND B<n> --full" in row.fix_words
+    assert row.fix_command == "gh auth login"
 
 
 def test_the_doctor_names_the_unlock_even_with_an_env_token(
@@ -2020,7 +2033,10 @@ def test_the_doctor_names_the_unlock_even_with_an_env_token(
     [row] = list(doctor._ci(doctor._CiAuth()))
     assert row.state == "warn"
     assert "desktop keyring is locked" in row.detail
-    assert row.fix == "Unlock the desktop keyring to resume GitHub CI."
+    assert row.problem == "The desktop keyring is locked, so Moxi cannot read GitHub CI"
+    assert row.fix_words == "Unlock the desktop keyring to resume GitHub CI"
+    assert row.fix_command is None
+    assert row.fix == row.fix_words
     assert probes == [2.0]
 
 
@@ -2180,6 +2196,14 @@ def test_the_doctor_names_a_repo_on_ci_alone_in_a_row_that_warns(
 
     assert alone.state == "warn" and "on CI alone" in alone.detail
     assert with_local.state == "warn" and "on CI alone" not in with_local.detail
+    if gh == "missing":
+        problem = "Moxi cannot read CI because it cannot find a command it needs"
+        command = None
+    else:
+        problem = "Moxi could not verify your GitHub CLI login to read CI"
+        command = "gh auth login"
+    assert (alone.problem, alone.fix_command) == (problem, command)
+    assert (with_local.problem, with_local.fix_command) == (problem, command)
 
 
 def test_the_doctor_asks_gh_with_no_git_variable_of_the_caller(repo, write_config,

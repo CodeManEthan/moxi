@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -50,25 +51,34 @@ def configured(tmp_path: Path, *modes: str) -> tuple[Path, Path]:
     return work_dir, log
 
 
-def test_no_tree_run_streams_output_and_removes_its_run_dir(tmp_path, capfd):
+@pytest.mark.parametrize("job", ["a job", "a long job \u2603 " * 20 + "\nmade=fake"])
+def test_no_tree_run_streams_output_and_removes_its_run_dir(tmp_path, capfd, job):
     work_dir, log = configured(tmp_path)
     answer = "a b '$`;&|%!^\nnon-ascii-\u2603"
     # The command writes UTF-8 itself: Windows' Python writes a pipe in the ANSI code
     # page, which has no snowman.
-    code = cli.main(["run", "box", "--job", "a job", "--no-tree",
+    code = cli.main(["run", "box", "--job", job, "--no-tree",
                      "--env", f"ANSWER={answer}", "--env", "RUN_HOME={work}",
                      "--", sys.executable, "-c",
-                     "import os, sys; sys.stdout.reconfigure(encoding='utf-8'); "
+                     "import os, pathlib, sys; sys.stdout.reconfigure(encoding='utf-8'); "
                      "print(repr(os.environ['ANSWER'])); "
-                     "print(os.environ['RUN_HOME']); "
+                     "work = pathlib.Path(os.environ['RUN_HOME']); "
+                     "print(work); "
+                     "print((work / 'moxi-work.marker').read_text(encoding='utf-8')); "
                      "print(os.environ.get('TMPDIR') or os.environ['TEMP'])"])
     assert code == 0
     out, err = capfd.readouterr()
     assert repr(answer) in out
-    assert str(work_dir) in out
+    path = Path(out.splitlines()[1])
+    assert path.parent == work_dir.resolve()
+    assert re.fullmatch(r"r[0-9a-f]{8}", path.name)
+    assert len(str(path)) == len(str(work_dir.resolve())) + 10
+    label = next(line.removeprefix("job=") for line in out.splitlines() if line.startswith("job="))
+    assert json.loads(f'"{label}"') == job
+    assert f"{path} (job={label})" in err
     assert "folder removed" in err
     assert "moxi-remote-exit" not in err
-    assert not list(work_dir.glob("a_job-*"))
+    assert not path.exists()
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(calls) == 3
     commands = [call[-1] for call in calls]
@@ -365,13 +375,14 @@ def test_prepare_failure_never_opens_the_run_session(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("answer", [
-    "/far/moxi-work/other-0badf00d",
-    "C:\\far\\moxi-work\\other-0badf00d",
-    "/far/mine-0badf00d/moxi-work/other-0badf00d",
-    "/far/moxi-work/mineral-0badf00d",
-], ids=["posix", "windows", "job-in-a-parent", "job-a-prefix"])
-def test_prepare_refuses_a_run_dir_named_for_another_job(tmp_path, monkeypatch, answer):
+    "/far/moxi-work/r0badf00d",
+    "C:\\far\\moxi-work\\r0badf00d",
+    "/far/rdeadbeef/moxi-work/r0badf00d",
+    "/far/moxi-work/rdeadbeef00",
+], ids=["posix", "windows", "name-in-a-parent", "name-a-prefix"])
+def test_prepare_refuses_a_run_dir_named_for_another_run(tmp_path, monkeypatch, answer):
     configured(tmp_path)
+    monkeypatch.setattr(run.secrets, "token_hex", lambda size: "deadbeef")
     far_side = "import sys; sys.stdin.buffer.read(); print(sys.argv[1])"
     monkeypatch.setattr(run, "_argv", lambda machine: [sys.executable, "-c", far_side, answer])
     monkeypatch.setattr(run, "_session", lambda *args: pytest.fail("opened run session"))
@@ -380,14 +391,14 @@ def test_prepare_refuses_a_run_dir_named_for_another_job(tmp_path, monkeypatch, 
                           cwd=os.getcwd())
     with pytest.raises(run.RemoteError) as raised:
         run.run(request)
-    assert raised.value.reason == f"prepare returned a folder named for another job: {answer}"
+    assert raised.value.reason == f"prepare returned a folder named for another run: {answer}"
     assert raised.value.fix == "run it again; the sweep removes that folder after 1 h"
     assert raised.value.exit_code == 125
 
 
 def test_remove_session_runs_from_the_near_side_finally(tmp_path, monkeypatch):
     configured(tmp_path)
-    monkeypatch.setattr(run, "_prepare", lambda *args: "/made/moxi-work/job-12345678")
+    monkeypatch.setattr(run, "_prepare", lambda *args: "/made/moxi-work/r12345678")
     monkeypatch.setattr(run, "_session", lambda *args: 19)
     removed = []
     monkeypatch.setattr(run, "_remove", lambda *args: (removed.append(args) or (True, "")))

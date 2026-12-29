@@ -249,6 +249,9 @@ COMPONENTS = {
                  "place": "block", "home": True, "home_as": "log", "order": 999,
                  "doc": "The launch log: the newest launches that ended, each with its state, "
                         "why one failed and its folder, and every launch read in place"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Ended today", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200, "icon": "time",
+                   "doc": "Today's ended sessions and the launcher activity in Home's feed"},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
               "doc": "The run queue: rotation entries, queued agent and command jobs, "

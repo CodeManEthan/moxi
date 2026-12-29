@@ -388,6 +388,36 @@ def job_log(*lines: str) -> str:
                    for index, line in enumerate(lines))
 
 
+def test_the_red_jobs_of_a_run_carry_their_link_their_tests_and_their_error_lines(
+        tmp_path, monkeypatch):
+    linux = {**a_failed("linux", 11), "html_url": "https://ci.example/job/11"}
+    gh = GhLogs(tmp_path, monkeypatch,
+                [linux, a_failed("lint", 13, "success"), a_failed("web", 12, "timed_out"),
+                 a_failed("docs", None), a_failed("mac", 14)],
+                {11: job_log("[gw1] FAILED tests/test_a.py::test_one",
+                             "\x1b[31mFAILED\x1b[0m tests/test_a.py::test_one - "
+                             "AssertionError: boom",
+                             "FAILED tests/test_a.py::test_one - a later line",
+                             "FAILED tests/test_a.py::test_two[x]"),
+                 12: job_log("no test named"),
+                 14: {"err": "gh: Server Error (HTTP 502)", "code": 1}})
+    read = queue_ci.Read(ci.RED, ("7",), ({"path": "ci.yml", "reading": ci.RED},))
+
+    got = a_queue(tmp_path).red_jobs(tmp_path, "a" * 40, read)
+
+    assert got == [
+        {"job": "linux", "run": "7", "url": "https://ci.example/job/11",
+         "conclusion": "failure",
+         "tests": [{"test": "tests/test_a.py::test_one", "error": "AssertionError: boom"},
+                   {"test": "tests/test_a.py::test_two[x]", "error": ""}]},
+        {"job": "web", "run": "7", "url": None, "conclusion": "timed_out", "tests": []},
+        {"job": "docs", "run": "7", "url": None, "conclusion": "failure", "tests": [],
+         "unread": "the job has no id to read its log by"},
+        {"job": "mac", "run": "7", "url": None, "conclusion": "failure", "tests": [],
+         "unread": "the read of its log exited 1: gh: Server Error (HTTP 502)"}]
+    assert [call[-1].rsplit("/", 2)[-2] for call in gh.log_calls()] == ["11", "12", "14"]
+
+
 def test_two_failed_jobs_and_a_green_one_read_exactly_the_two_logs_by_id(
         tmp_path, monkeypatch):
     gh = GhLogs(tmp_path, monkeypatch,

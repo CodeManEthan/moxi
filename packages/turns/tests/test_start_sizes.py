@@ -42,9 +42,9 @@ def clear_targets(monkeypatch):
     monkeypatch.setattr(start_sizes, "_said_failed", False)
 
 
-def _registry(order, *, limit=0):
+def _registry(order, *, limit=0, names=("alpha", "beta", "gamma", "raises", "slow")):
     entries = [Listed(name, [("start", f"start_targets:answer_{name}")])
-               for name in ("alpha", "beta", "gamma", "raises", "slow")]
+               for name in names]
     return listeners.load(entries, order=order, limit=limit)
 
 
@@ -190,7 +190,8 @@ def held_lock(tmp_path):
 
 def test_a_held_lock_leaves_the_starts_text_and_time_as_they_are(held_lock, caplog):
     start_targets.ANSWERS.update({"alpha": "a" * 50, "beta": "b" * 20})
-    registry = _registry(("alpha", "beta"))
+    # Only the two: a row off the list is asked too, and the slow one would be waited for.
+    registry = _registry(("alpha", "beta"), names=("alpha", "beta"))
     began = time.monotonic()
     text = _start(registry)
     took = time.monotonic() - began

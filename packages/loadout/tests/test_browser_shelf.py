@@ -839,3 +839,45 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
     ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")
     ui_render(world.page, module="loadout", route=release_reader_route)
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_muse_agent_reasons_and_project_skill_paths(world, ui_render):
+    muse_dir = Path(world.shell.env["XDG_CONFIG_HOME"]) / "muse"
+    muse_dir.mkdir(parents=True)
+    (muse_dir / "settings.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    with_a_limited_agent(world)
+    kit.skill(world.dir, "shared-checklist")
+    manifest = world.dir / "loadout.toml"
+    contents = manifest.read_text(encoding="utf-8").replace(
+        'skills = ["release-checklist"]',
+        'skills = ["release-checklist", "shared-checklist"]')
+    manifest.write_text(contents + '\n[skill.shared-checklist]\nharnesses = ["muse"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", check=False)
+    project_dir = world.home / "code" / "atlas-api"
+    agents_dir = project_dir / ".agents" / "agents"
+    (agents_dir / "personal-agent-notes-link").symlink_to(world.dir / "global.md")
+
+    desktop = {"width": 1280, "height": 900}
+    world.page.set_viewport_size(desktop)
+    panel = kit.open_page(world.page, "show/muse")
+    expect(kit.shelf_row(panel, "site-reader")).to_contain_text("Holds only partly for")
+    problem = panel.locator('[data-group="placed"] .prob').filter(has_text="api-lead")
+    expect(problem.locator('[data-line="fix"]')).to_contain_text("Move the link aside")
+    expect(problem.get_by_role("button", name="Replace")).to_have_count(0)
+    for route, word, detail in (
+        ("item/user/agent/site-reader", "holds partly", "permissionMode: plan"),
+        ("item/atlas-api/agent/api-lead", "in the way", "personal-agent-notes-link is a link"),
+        ("item/atlas-api/skill/release-checklist", "placed", ".codex/skills/release-checklist"),
+        ("item/atlas-api/skill/shared-checklist", "placed", ".agents/skills/shared-checklist"),
+    ):
+        route = f"show/muse/{route}"
+        world.page.set_viewport_size(desktop)
+        panel = kit.open_page(world.page, route)
+        muse = panel.locator('[slot="pane"] [data-part="opened"] .r[data-harness="muse"]')
+        expect(muse.locator('[data-line="word"]')).to_have_text(word)
+        expect(muse).to_contain_text(detail)
+        ui_render(world.page, module="loadout", route=route)
+    ui_render(world.page, module="loadout", route="show/muse")

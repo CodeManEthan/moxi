@@ -2,10 +2,11 @@
 or the login.
 
 turns calls `judge(call)` before a covered tool call, in the session's endpoint, when the
-guard `notes.home-paths` is on: by notes' switch `guard.home_paths`, which setup asks about
-with yes as the default, or by naming the guard on turns' `guards.run`. It answers None
-(the call runs, nothing is said) or turns' `Allow(LINE)`: the call runs and the agent reads
-`LINE` after it. It never refuses.
+guard `notes.home-paths` is on, either by notes' switch `guard.home_paths` or by naming the
+guard on turns' `guards.run`. `moxi notes setup` asks about the switch, with the saved value
+or yes as the default. A new install settles it on by default without asking. The judge
+answers None (the call runs, nothing is said) or turns' `Allow(LINE)`
+(the call runs and the agent reads `LINE` after it). It never refuses.
 
 **What it reads.** Claude Code's `Write` (`content`) and `Edit` (`new_string`), OpenCode's
 `write` (`content`) and `edit` (`newString`), each by its file path, Pi's `write` and

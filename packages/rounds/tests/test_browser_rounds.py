@@ -237,11 +237,27 @@ def test_the_keyboard_opens_a_row_and_escape_leaves_it_open(shell, ui_page):
     ui_page.keyboard.press("Enter")
     expect(billing).to_have_attribute("aria-expanded", "true")
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/$"))
+    # The row's pin follows its button in the header line, then the open part.
+    ui_page.keyboard.press("Tab")
+    expect(panel.get_by_role("button", name="Pin billing-export", exact=True)).to_be_focused()
     ui_page.keyboard.press("Tab")
     expect(panel.locator(f'[data-card-for="{BUSY}"]')).to_be_focused()
     ui_page.keyboard.press("Escape")
     expect(billing).to_have_attribute("aria-expanded", "true")
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/$"))
+
+    ui_page.keyboard.press("Tab")
+    expect(panel.get_by_role("region", name="Build path for billing-export")).to_be_focused()
+    ui_page.keyboard.press("Tab")
+    design = panel.get_by_role("button", name="Design", exact=True)
+    expect(design).to_be_focused()
+    ui_page.keyboard.press("Enter")
+    expect(panel.locator(".pop .title")).to_have_text("design")
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/step/kestrel/billing-export/design$"))
+    ui_page.keyboard.press("Escape")
+    expect(design).to_be_focused()
+    expect(billing).to_have_attribute("aria-expanded", "true")
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
 
 
 def test_the_project_picker_narrows_the_rows_and_leaves_the_strip_and_the_foot(

@@ -398,11 +398,33 @@ Trust a folder from the Sessions page for an ACP launch. Moxi replaces your expo
 to Grok, including over ACP. Grok can therefore ask in a Moxi launch even if your
 export would suppress the question when you type `grok` yourself.
 
-The session's shell inherits the trust variable when Moxi sets it. If you start
-another Grok from that shell in a different folder, it inherits the variable too and
-can load that folder's project hooks and MCP servers. To see the trust question in a
-new folder, type `grok` from your own shell. Where an administrator locks folder
+When Moxi sets the trust variable, it adds the name to Grok's shell exclusions for
+that run. A Grok started by the session's shell commands then uses its own folder
+trust record and can ask about a new folder. An inner headless Grok in an untrusted
+folder runs without that folder's instructions, skills, MCP servers and hooks.
+The launched Grok's environment holds the names and patterns from your exclude
+list. Moxi keeps your inline `GROK_CONFIG` settings and passes the merged value
+only to the launched process. If Moxi can't safely merge the exclusions, it
+prints the reason and an inner Grok still inherits folder trust. This includes
+using `GROK_CONFIG_PATH` without a nonempty `GROK_CONFIG`.
+
+Your own `!` commands and Grok's hooks still receive the trust variable. MCP
+servers, language servers, the status line, the editor and the pager start with
+Grok's whole environment. Grok's daemon route has its own `Shell` tool, where
+the exclusion is unverified. Device management and a settings patch from Grok's
+server can override the exclusions. Moxi reads Grok's record of experiments from
+its server. If an experiment names `shell_environment_policy` or `[env]`, Moxi
+leaves your settings as they are and prints the reason. When Moxi adds its list,
+it replaces any exclusions from a server campaign if neither your `GROK_CONFIG`
+nor `config.toml` sets an `exclude` list. Where an administrator locks folder
 trust on, Grok still asks.
+
+A command can set the variable itself. A trusted project's `.grok/config.toml`
+`[env]` or its `.envrc` when enabled can set it too, as can Claude `env` settings
+when Grok applies them. A login shell startup file can export it after filtering
+in Grok's persistent shell. These settings can also change after launch. If your
+inline `GROK_CONFIG` travels to an inner Grok under a different Grok home, its
+merged list takes precedence over that home's exclusions.
 
 Grok windows Moxi starts without a comms name run outside Grok's shared leader so
 turns' hooks can run. Background runs end with the window, and it keeps its sessions
@@ -1991,6 +2013,20 @@ its name, whatever the name; nor is anyone's launch through `--seat`, a name a p
 `[defaults]` gives or a project preset draws, a launch asked on Home, or a launch the
 launcher makes (a relaunch, restore, resume or fork, a child, a queue run).
 
+**Launch settings for a project lead.** When you add a project in a terminal or change
+its lead, Projects can offer to set up the lead's context warning and self-restart.
+Your answers go in the lead's seat. The offer skips settings the seat already holds.
+Turning on self-restart runs the lead in a slot, so the question appears only where
+that launch can use a slot and restart. Without a terminal, the add prints a command
+you can run later.
+
+To use the settings on the lead's next start, pick its project on Home or press
+`Start a session` on the project's page: the box then starts the lead from its seat,
+named on `Seat preset`. Its name under Agents and `moxi launcher run --seat NAME` start
+it from the seat too. If you type the lead with `--identity`, the launcher
+starts it as typed and points you to `--seat`. A running session and its relaunch
+keep the settings it started with.
+
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
 the project's sequence: first the project's own key when its kind is `agent`, else its
@@ -2470,7 +2506,7 @@ person first. `relaunch.after_update` (on) is read when a session is launched; o
 launch carries no line, and a running session goes on as it was launched.
 
 A self relaunch whose session reads old (turns' `session` answer carries `code`) records
-`old-code` and waits longer: a person's turn or a client's use of the session holds it 10
+`old-code` and waits longer: a person's turn or a client's use of the session holds it 3
 minutes, and it waits up to an hour for quiet, unless `relaunch.person_s` or
 `relaunch.wait_s` is longer. Such a run that ends before the exit tells the session
 nothing, since a message would wake it with its cache perhaps cold: the session is left as
@@ -5201,8 +5237,16 @@ is applied and as launches start and end. A preset with a problem at level `erro
 a palette fills the screen, with `Close`. While a seat is applied a line under the box
 names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
 session the launcher did not start holds its name (with `Open` to that session where the
-roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
-a project preset picked before (a seat stays), and Home opens with none. A preset that
+roster names it), or `not running`. A project preset applies only when it is picked, and
+picking a project on the line takes off one picked before. A project on the line fills the
+comms name from its last launch, or with its lead's name when no launch there bound one.
+When that name is a seat's, the box applies that seat, as the name's own address does,
+whether the project was just picked or Home opened on the one used last: the seat shows on
+`Seat preset` and on the line under the box, and the line stays on the project. `No seat
+preset` takes it off, and that project applies none again until you pick another place.
+Another project picked takes it off too and applies its own. A seat you picked in the
+palette stays through any place picked. A project whose last launch was another agent's
+fills that agent's name, and applies no seat unless that name is one's. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort; it, and each harness in its menu, is led by ui's
 harness mark. The button names where the launch runs, and its caret
@@ -5252,7 +5296,8 @@ where it started, or why it failed or was refused. A terminal launch is not run:
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
 An address opens the same box on one thing and applies no preset, unless it names a
-seat's comms name or a preset. It sends nothing: only a press of the button does.
+seat's comms name, a preset, or a project that fills a seat's comms name, as a project
+picked on the line does. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5715,6 +5760,18 @@ read says so, and the report to Home says `unread: true`; else the report has no
 no needs. The phone's gateway reaches none of those routes: there the component reads
 nothing and reports nothing, so the phone's Home shows no Launches list.
 
+**Home's right side.** Ended today counts sessions that ended since midnight in the
+shell's time zone. It opens Sessions, or Home's Launches list when Sessions is absent.
+`GET /api/ended?since=<ISO>` answers `{count, items}` from the launch log's `ended` and
+`gone` events. Each launch counts under its own session id. A session counts once, at
+its newest end, and drops out of the count while it runs again. The items hold the
+newest 100 ends. The tile says when the count is unavailable.
+
+The feed shows launches with their harness and where they ran, queue jobs with their
+state, and ends from the last 24 hours. Its items open their sessions when available.
+The launcher follows its `launches`, `queue` and `sessions` topics while Home is open,
+and refreshes the count at midnight.
+
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
 anyone started by name. Pinned agents come first, in the order they were pinned; then
 running agents, newest start first, then the rest by their last start, as many as fit the
@@ -5851,8 +5908,8 @@ shows:
   in All agents`.
 - `Launch`: the project presets that name the project, by name, in the order Home's
   Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
-  for one), or `no preset`. None of them is what a launch there applies: a preset applies
-  only when it is picked on Home. Then when a launch there was last made (`last launched
+  for one), or `no preset`. None of them is what a launch there applies: a project preset
+  applies only when it is picked on Home. Then when a launch there was last made (`last launched
   today 18:45`), and how a launch there names its session, from the project's own
   template (`names sessions like atlas-api-own, its own template`) or the one for every
   project. The row only shows them: presets are set in the presets file and the template

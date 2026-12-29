@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import paths
+from moxi import harnesses as harness_table
 
 from moxi_loadout import convert, limits, takes
 from moxi_loadout import harness as hz
@@ -48,7 +49,10 @@ def enabled(harness: str, kind: str,
     if row is None or kind not in ("global", "hook") or not (rules := row.borrows.get(kind)):
         return None
     rule = rules[0]
-    config = read_config(harness, env) if harness == "grok" else {}
+    config = _borrowing_config(harness, env)
+    # Grok's primary-file comparison uses the defaults for an unreadable config.
+    if config is None and harness != "grok":
+        return None
     return rule if _switched_on(harness, rule, env, config or {}) else None
 
 
@@ -62,7 +66,7 @@ def sources(harness: str, kind: str, *, project: bool = False,
             env: Mapping[str, str] | None = None) -> tuple[takes.Borrows, ...]:
     """Rules for this scope whose source switches allow discovery."""
     env = os.environ if env is None else env
-    config = read_config(harness, env) if harness == "grok" else {}
+    config = _borrowing_config(harness, env)
     return _sources(harness, kind, project=project, env=env, config=config)
 
 
@@ -84,7 +88,8 @@ def _switched_on(harness: str, borrows: takes.Borrows, env: Mapping[str, str],
     if borrows.imported_stops and is_imported(config):
         return False
     if not borrows.compat_key:
-        return True
+        return (not borrows.context_key
+                or _table(config, "context").get(borrows.context_key) is not False)
     word = env.get(borrows.env_switches[0], "").strip().lower()
     if word in _ON | _OFF:
         return word in _ON
@@ -96,16 +101,28 @@ def is_imported(config: Mapping) -> bool:
 
 
 def read_config(harness: str, env: Mapping[str, str] | None = None) -> Mapping | None:
-    """Read the harness's TOML. A missing file uses defaults, an unreadable file is unknown."""
-    return _read_toml(hz.home(harness, env) / "config.toml")
+    """Read the harness's switch file. Missing uses defaults, unreadable is unknown."""
+    home_dir = hz.home(harness, env)
+    if harness == "muse":
+        return _read_config(home_dir / takes.ROWS[harness].settings_name, json.loads)
+    return _read_toml(home_dir / "config.toml")
+
+
+def _borrowing_config(harness: str, env: Mapping[str, str]) -> Mapping | None:
+    return read_config(harness, env) if harness in ("grok", "muse") else {}
 
 
 def _read_toml(file: Path) -> Mapping | None:
+    return _read_config(file, tomllib.loads)
+
+
+def _read_config(file: Path, loads) -> Mapping | None:
     try:
-        return tomllib.loads(file.read_text(encoding="utf-8"))
+        data = loads(file.read_text(encoding="utf-8"))
+        return data if isinstance(data, Mapping) else None
     except FileNotFoundError:
         return {}
-    except (LookupError, OSError, ValueError):
+    except (LookupError, OSError, ValueError, RecursionError):
         return None
 
 
@@ -121,13 +138,15 @@ def switch(rule: takes.Borrows) -> str:
                 f"config.toml or set {rule.env_switches[0]}=false")
     if rule.env_switches:
         return " or ".join(f"set {name}=1" for name in rule.env_switches)
+    if rule.context_key:
+        return f"set context.{rule.context_key} to false in Muse's settings.json"
     return rule.hint
 
 
 def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
                  fields_by_file: dict[Path, dict] | None = None) -> list[str]:
     """Files in the vendor's discovery locations for an off skill or agent row."""
-    config = read_config(harness) if harness in ("grok", "codex") else {}
+    config = read_config(harness) if harness in ("codex", "grok", "muse") else {}
     if config is None:
         return []
     fields_by_file = {} if fields_by_file is None else fields_by_file
@@ -135,6 +154,8 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
         return _grok_file_reasons(kind, name, config, fields_by_file, root=root)
     if kind != "skill":
         return []
+    if harness == "muse":
+        return _muse_file_reasons(name, config, fields_by_file, root=root)
     # A project row asks the user's locations too: the harness reads them in every project.
     bases = (None,) if root is None else (root, None)
     home = paths.home()
@@ -168,6 +189,72 @@ def _frontmatter(file: Path, fields_by_file: dict[Path, dict]) -> dict:
             fields = {}
         fields_by_file[file] = fields
     return fields_by_file[file]
+
+
+def skill_has_description(fields: Mapping) -> bool:
+    description = fields.get("description")
+    return isinstance(description, str) and bool(description.strip())
+
+
+def _muse_locations(config: Mapping, *, root: Path | None
+                    ) -> Iterator[tuple[Path, str, Path | None]]:
+    env = os.environ
+    home = paths.home()
+    if root is not None:
+        for rule in _sources("muse", "skill", project=True, env=env, config=config):
+            yield root / rule.path, rule.path, root
+    yield hz.home("muse") / "skills", "$CONFIG_DIR/skills", None
+    for rule in _sources("muse", "skill", project=False, env=env, config=config):
+        if rule.owner == "codex" and env.get(harness_table.built_in()["codex"].own_dir_env):
+            yield hz.codex_home() / "skills", "$CODEX_HOME/skills", None
+        else:
+            relative = rule.path.removeprefix("~/")
+            yield home / relative, f"$HOME/{relative}", None
+
+
+def _muse_activation(config: Mapping, root: Path | None) -> tuple[Mapping, str]:
+    activation = _table(_table(config, "skills"), "activation")
+    if root is None:
+        return _table(activation, "user"), "skills.activation.user"
+    project = str(root)
+    if os.name == "nt" and not project.startswith("\\\\?\\"):
+        project = ("\\\\?\\UNC\\" + project[2:] if project.startswith("\\\\")
+                   else "\\\\?\\" + project)
+    return _table(_table(activation, "projects"), project), (
+        f"skills.activation.projects under {json.dumps(project)}")
+
+
+def _muse_file_reasons(name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
+                       root: Path | None) -> list[str]:
+    for item_dir, prefix, scope_root in _muse_locations(config, root=root):
+        for file in sorted(item_dir.glob("*/SKILL.md")):
+            fields = _frontmatter(file, fields_by_file)
+            if fields.get("name", file.parent.name) != name or not skill_has_description(fields):
+                continue
+            values, location = _muse_activation(config, scope_root)
+            key = f"{prefix}/{file.parent.name}/SKILL.md"
+            if values.get(key) == "off":
+                return []
+            when = " when started in this trusted project" if scope_root is not None else ""
+            return [f"Muse still reads a skill of this name at {file}{when}. To hide the "
+                    f"name, set {json.dumps(key)} to \"off\" in {location} in Muse's "
+                    "settings.json. Muse skips the other copies too."]
+    return []
+
+
+def muse_skill_off(file: Path, *, root: Path | None = None) -> str:
+    """The switch hiding a native Muse skill, when set for this path."""
+    config = read_config("muse")
+    if not config:
+        return ""
+    for item_dir, prefix, scope_root in _muse_locations(config, root=root):
+        if file.parent.parent != item_dir:
+            continue
+        values, location = _muse_activation(config, scope_root)
+        key = f"{prefix}/{file.parent.name}/SKILL.md"
+        if values.get(key) == "off":
+            return f"Muse hides this skill through {json.dumps(key)} in {location}."
+    return ""
 
 
 def _grok_agent_enabled(name: str, config: Mapping) -> bool:

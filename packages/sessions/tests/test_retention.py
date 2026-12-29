@@ -96,6 +96,27 @@ def test_claude_reads_the_env_handed_in(home, tmp_path):
     assert by_harness()["claude"].value is None
 
 
+def test_claude_reads_a_settings_file_that_starts_with_a_byte_order_mark(home):
+    path = home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"cleanupPeriodDays": 45}).encode("utf-8"))
+    item = by_harness()["claude"]
+    assert item.value == 45 and item.reason is None and not item.warn
+    assert item.brief == "Claude Code: cleanupPeriodDays 45 days"
+
+
+def test_muse_reads_a_settings_file_that_starts_with_a_byte_order_mark(home, tmp_path):
+    config = tmp_path / "config"
+    path = config / "muse" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xef\xbb\xbf"
+                     + json.dumps({"session_retention_days": 14}).encode("utf-8"))
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(config)}
+    item = kept._muse(env, system="linux")
+    assert item.value == 14 and item.reason is None and not item.warn
+    assert item.brief == "Muse Code: retention 14 days"
+
+
 @pytest.mark.parametrize("text", ["{not json", "[1, 2]"])
 def test_a_claude_file_that_does_not_parse_warns(home, text):
     claude_settings(home, text)

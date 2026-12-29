@@ -2,10 +2,30 @@
 
 ## Unreleased
 
+- Record the take count in the screenshot index when a shot needs more than two.
+- Collect Settings timing marks in the browser from the start of navigation.
+- Give step labels room below the selected marker's ring.
+- Seed install-choice answers in one step when setting up Settings browser tests.
+- Read all Settings sections in a single helper process on requests for the full list.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
   four takes produce no matching pair.
+- Start each Chromium screenshot context with one shell load, after fixing its clock.
+- For module authors: when a press of the Pages button misses during a layout check,
+  the test kit lets the page settle and presses again if the band is still in the
+  wrong state.
+- The browser test kit checks an ellipsized or line-clamped element's own box against
+  enclosing boxes when the element hides an allowed share of its text.
+
+- The collapsed right side shows the first letter of each entry without an icon.
+  Launch rows in the right feed shorten the description before the name and keep
+  the harness mark at full size.
+
+- On the right side, three or more count tiles keep their figures on one line and their
+  captions on one line, and each label stays whole. A feed line's harness mark stays
+  beside its title.
+
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 

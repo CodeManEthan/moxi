@@ -1,7 +1,7 @@
-"""Agent files for Codex, OpenCode and Grok, made from the Markdown agent file Claude reads.
+"""Agent files for Codex, Grok, Muse and OpenCode, made from the Markdown Claude reads.
 
-Claude Code reads the agent file as it is. Codex reads a TOML file, and OpenCode and Grok
-each a Markdown file of its own form, so loadout writes each into `STATE/loadout/generated/<harness>/` and
+Claude Code reads the agent file as it is. Codex reads a TOML file. Grok, Muse and OpenCode
+each read Markdown in their own format. Loadout writes into `STATE/loadout/generated/<harness>/` and
 the placer places that file. Each conversion returns what it lost or derived ("dropped
 model", say), shown as notes, and which of the source's limits don't hold (`Made`).
 
@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from moxi_loadout import grok_agents, limits, opencode_agents, takes
+from moxi_loadout import grok_agents, limits, muse_agents, opencode_agents, takes
 
 #: The suffix of the agent file Claude reads, and loadout's source form.
 SOURCE_SUFFIX = ".md"
@@ -212,9 +212,25 @@ def grok(name: str, fields: Mapping, body: str, extra: Mapping | None,
     return Made(f"---\n{head}---\n\n{body}", notes, kept.partly, kept.mendable)
 
 
+def muse(name: str, fields: Mapping, body: str, extra: Mapping | None) -> Made:
+    """A Muse agent's Markdown, with the Claude limits Muse can express."""
+    try:
+        out, notes, partly, runnable = muse_agents.keep(name, fields, extra or {})
+    except muse_agents.Invalid as exc:
+        return Made("", [], blocked=str(exc))
+    source = limits.read(fields)
+    notes += _dropped({key: value for key, value in fields.items()
+                       if key not in ("description", "name", "mcpServers", "permissionMode")},
+                      source)
+    if not runnable:
+        return Made("", notes, off="Muse has no usable tools left in the agent's allowlist")
+    head = "".join(f"{key}: {_yaml(value)}\n" for key, value in out.items())
+    return Made(f"---\n{head}---\n\n{body}", notes, partly)
+
+
 #: The converter that makes each form of agent file but the source's own, by the form's
 #: name in the table (`moxi_loadout.takes`).
-CONVERTERS = {"codex-toml": codex, "grok-markdown": grok,
+CONVERTERS = {"codex-toml": codex, "grok-markdown": grok, "muse-markdown": muse,
               "opencode-markdown": opencode}
 
 
@@ -313,4 +329,4 @@ def _first_line(exc) -> str:
 
 __all__ = ["SOURCE_SUFFIX", "TOML_SUFFIX", "SOURCE_FORMS", "CONVERTERS", "converter",
            "suffix", "Made", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
-           "codex", "grok", "opencode", "with_header", "state", "state_of"]
+           "codex", "grok", "muse", "opencode", "with_header", "state", "state_of"]

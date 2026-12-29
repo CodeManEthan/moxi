@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -98,8 +99,8 @@ from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, configured_cut, root,
-                     root_origin, roots as harness_roots)
+from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, _default_root, configured_cut,
+                     root, root_origin, roots as harness_roots)
 
 #: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
 #: `gmtime`, which stops at year 3000 on Windows.
@@ -258,9 +259,15 @@ def _cowork_from() -> str:
 
 def _root_entries(harness: str, origin) -> list[dict]:
     entries: list[dict] = []
+    default_root = _default_root(harness, os.environ)
     for position, hr in enumerate(harness_roots(harness)):
         if hr.held_in == LIVE:
-            source = origin.detail if position == 0 else "the core accounts list"
+            if position == 0:
+                source = origin.detail
+            elif hr.path == default_root:
+                source = "the harness's default folder"
+            else:
+                source = "the core accounts list"
             entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
         elif hr.held_in == COWORK:
             summary = cowork.summarize_root(hr.path)

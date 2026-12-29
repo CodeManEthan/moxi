@@ -42,7 +42,9 @@ It starts from one root per harness:
 
 For every harness it reads an ordered list of roots (`roots()`), each with its kind
 (`held_in`). The reading process's root comes first, then the roots of every configured
-account of that harness in the core `accounts` list (`moxi config moxi`). Claude
+account of that harness in the core `accounts` list (`moxi config moxi`), then, for
+Claude Code and Codex, the harness's default folder, when it exists, while its variable
+names another. Claude
 Desktop's local Cowork folders follow when `cowork.enabled` is on (see
 [Cowork](#cowork)), then, for Claude Code, Codex and OpenCode, the upload store once an
 upload made it (see [Uploads](#uploads)), then archive folders, older transcripts kept
@@ -666,8 +668,9 @@ harness's own cleanup. `retention()`
 
 Claude Code and Codex can have several accounts in the core `accounts` list, and
 sessions reads each one's transcripts, so each config folder gets its own answer: your
-environment's first, then each configured account's, each naming its folder, and a folder
-listed twice once. An account folder that doesn't exist or can't be read says so, which
+environment's first, then each configured account's, then the harness's default folder
+when it exists and `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another, each naming its folder, and a
+folder listed twice once. An account folder that doesn't exist or can't be read says so, which
 is not the same as a folder with no settings file (the default days). With one account
 the answer reads as it always has.
 
@@ -690,7 +693,15 @@ Root settings such as `claude.projects`, `codex.sessions`, `opencode.database` a
 `grok.sessions` name the first root when it is not the usual one. Further roots come from
 the harness's rows in the core `accounts` list (`moxi config moxi path`). The reading
 process's own root always comes first, so it wins when two accounts hold the same session.
-With no configured account rows, sessions keeps the one-root default.
+
+For Claude Code and Codex the harness's default folder (`~/.claude`, `~/.codex`), when
+its root exists, stays a live root while `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another
+folder, after the accounts' roots, so its sessions are live whether or not the shell that
+starts the reading process sets the variable; a root setting (`claude.projects`,
+`codex.sessions`) that names the root leaves it out. A folder only the variable names is live only in a
+shell that sets it: to have its sessions read from every shell, list it as an account in
+the core `accounts` list. With no configured account rows and the variable unset, sessions
+keeps the one-root default.
 
 `pi.root` names Pi's sessions root (see Pi under "The records").
 
@@ -994,6 +1005,10 @@ and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made by `moxi modules`
 your own terminal), with every `MOXI_*` name and a Claude Code session's own `CLAUDE*` names
 removed, so a pull from the timer finds what your terminal finds. Where the core's
 `accounts` setting has a row for Claude Code, the default account's folder is used instead.
+Where it has several, a session the default account doesn't hold is asked for under each
+of the others in turn, each try a pull like any other, and "no such session" is the pull's
+answer only when every account gave it: one of the three, however many accounts there are.
+The account that held a session is kept with it, and later pulls ask that one alone.
 
 **Never in a checkout of yours.** Claude Code copies a session that has a repository only
 into a checkout of it, and would fetch and check out its branch there. A pull runs in a

@@ -1,7 +1,7 @@
 """The announcement of Moxi's loadout module, which moxi.modules reads.
 
 loadout places the user's own skills, agent files, hooks, permission rules, MCP servers
-and global instruction file for each harness (Claude Code, Codex, Grok, OpenCode and Pi), from one
+and global instruction file for each harness (Claude Code, Codex, Grok, Muse, OpenCode and Pi), from one
 folder the user keeps and its manifest, `loadout.toml`. Skills and agent files go through
 the core's one placer, `moxi.place`. With repo and secrets, `moxi loadout push` commits
 and pushes the folder after a secrets scan of what repo's shared reader (repo's interface
@@ -17,7 +17,7 @@ CHOICES = "moxi_loadout.module:choices"
 #: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
 SUMMARY = ('Your own skills, agents and settings, placed for each harness: Claude Code, '
-           'Codex, Grok, OpenCode and Pi.')
+           'Codex, Grok, Muse, OpenCode and Pi.')
 SHORT_SUMMARY = "your skills, agents and settings, per harness"
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",

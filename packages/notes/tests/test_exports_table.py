@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from moxi.config import ConfigError
 
 from moxi_notes import exports, settings
 
@@ -113,6 +114,10 @@ def test_two_rows_never_share_a_clone(clone):
     ('{ folder = "a" }', "clone is required"),
     ('{ folder = "a", clone = "C", url = "http://x/y.git" }', "not an https:// URL"),
     ('{ folder = "a", clone = "C", include_binaries = "yes" }', "true or false"),
+    ('{ folder = "a", clone = "C", max_file_mib = "1" }', "whole number of MiB"),
+    ('{ folder = "a", clone = "C", max_file_mib = -1 }', "whole number of MiB"),
+    ('{ folder = "a", clone = "C", max_file_mib = true }', "whole number of MiB"),
+    ('{ folder = "a", clone = "C", max_file_mib = 1.5 }', "whole number of MiB"),
     ('{ folder = "a", clone = "C", exclude = "x/**" }', "list of globs"),
     ('{ folder = "a", clone = "C", colour = "red" }', "not a row key"),
     ('"just text"', "a row is a table"),
@@ -161,7 +166,30 @@ def test_the_binaries_default_is_the_module_key(clone):
     assert exports.takes_binaries(exports.find("api")) is False
 
 
+def test_the_size_limit_default_is_the_module_key_and_zero_sets_none(clone):
+    mib = 1024 * 1024
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)} }}')[0] == 0
+    row = exports.find("api")
+    assert row.max_file_mib is None and exports.max_file_bytes(row) is None
+    configure(export__max_file_mib=2)
+    assert exports.max_file_bytes(row) == 2 * mib
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)}, max_file_mib = 1 }}'
+                   )[0] == 0
+    assert exports.max_file_bytes(exports.find("api")) == mib
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)}, max_file_mib = 0 }}'
+                   )[0] == 0
+    row = exports.find("api")
+    assert row.max_file_mib == 0 and exports.max_file_bytes(row) is None
+
+
+def test_a_size_limit_below_zero_is_refused_as_a_module_key():
+    settings.check_text("[export]\nmax_file_mib = 3\n")
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text("[export]\nmax_file_mib = -1\n")
+    assert caught.value.key == "export.max_file_mib"
+
+
 def test_the_module_keys_have_their_defaults():
     s = settings.read().settings
     assert (s["export.include_binaries"], s["export.after_snapshot"],
-            s["export.inline_files"]) == (False, True, 500)
+            s["export.inline_files"], s["export.max_file_mib"]) == (False, True, 500, 0)

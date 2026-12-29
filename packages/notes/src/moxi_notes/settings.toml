@@ -128,6 +128,15 @@ read = "use"
 label = "Exports take binary files"
 line = "When an export's row doesn't say. Off: images, PDFs and other binary files stay out."
 
+[export.max_file_mib]
+type = "int"
+default = 0
+doc = "Largest file, in MiB, an export takes when its row in the exports table doesn't say; a larger file is left out as notes/over-limit. 0 sets no limit of the export's own: max_mib alone decides."
+read = "use"
+label = "Largest file an export takes"
+line = "When an export's row doesn't say. 0: no limit of the export's own."
+unit = "MiB"
+
 [export.after_snapshot]
 type = "bool"
 default = true

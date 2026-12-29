@@ -62,7 +62,7 @@ def _fence_end(lines: list[str], start: int) -> int | None:
     return None
 
 
-def _has_import(text: str, import_dir: Path) -> bool:
+def has_import(text: str, import_dir: Path) -> bool:
     """Find an existing file import outside same-line code spans and closed fences."""
     lines = text.splitlines()
     position = 0
@@ -136,15 +136,15 @@ class Reading:
             reasons.append(f"it skips {self.grok_part}")
         if claude_text and self.claude is not None and _edited(self.claude):
             reasons.append(f"{self.claude} was edited by hand")
-        has_import = _has_import(self.shared, import_dir)
-        if has_import:
+        imports = has_import(self.shared, import_dir)
+        if imports:
             reasons.append("only Claude follows @ imports in global.md")
         if base.state not in FINE:
             if base.state == "modified" and base.replaceable and "global:global@grok" not in base.reason:
                 detail.append("run moxi loadout install --replace global:global@grok to replace the edit")
             return replace(base, reason=". ".join(filter(None, [base.reason, *detail, *reasons])))
         mendable = (
-            bool(reasons) and self.claude is not None and not missing and not has_import
+            bool(reasons) and self.claude is not None and not missing and not imports
             and self.grok_text is not None and in_grok <= 1
             and (not if_absent or not os.path.lexists(self.grok)
                  or ((in_grok == 1 or not self.shared.strip()) and (own_part or not part.strip())))

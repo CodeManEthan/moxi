@@ -342,7 +342,7 @@ interface Seated {
 interface StripItem {
   id: string;
   label: string;
-  /** A glyph's name, `diamond` for the Waiting item's, or "" for none. */
+  /** A glyph's name, `diamond` for the Waiting item's, or "" for no named glyph. */
   icon: string;
   count: number;
   /** Whether the count is amber. */
@@ -651,9 +651,12 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
                                  filter: "needs" };
     return [waiting, ...mine.map((section) => {
       const tile = seated.get(section.id)?.feed?.tile ?? null;
-      if (tile === null) return plain(section);
-      const opens = isFilter(tile.opens) ? tile.opens : null;
-      return { id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0, waits: false, filter: opens };
+      const item: StripItem = tile === null ? plain(section) : {
+        id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0,
+        waits: false, filter: isFilter(tile.opens) ? tile.opens : null,
+      };
+      if (item.icon === "") item.text = Array.from(item.label.trim())[0] ?? "?";
+      return item;
     })];
   }
 

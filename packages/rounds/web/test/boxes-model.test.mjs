@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  boardForProject, boxesOf, designSettled, doneLine, keepOrder, roundDone, sentenceOf, stallWords,
+  boardForProject, boxesOf, doneLine, keepOrder, PIN_KIND, sentenceOf, stallWords,
   walkClosedWords, walkItems,
 } from "../src/boxes-model.ts";
+import { designSettled, roundDone } from "../src/path-model.ts";
 
 const COLUMNS = [
   { id: "design", label: "design", part: "round" }, { id: "verify-design", label: "verify", part: "round" },
@@ -69,6 +70,22 @@ test("a round with a build left is a row, done boxes first, in path order", () =
   assert.equal(row(view, "moxi/home").left, 2);
   assert.equal(row(view, "moxi/home").label, "home, 2 of 4 builds done, 2 left");
   assert.equal(view.sentence, "2 of 4 builds are done. 2 are left.");
+});
+
+test("the compact boxes follow the same crossing sort inside the done and left groups", () => {
+  const name = "moxi/home";
+  const made = round(name, [
+    line("B1", { ...designDone, ...landed }, { kind: "round" }),
+    line("B2", openBuild),
+    line("B3", openBuild, { after: ["B2"] }),
+    line("B4", openBuild, { after: ["B1"] }),
+  ]);
+  assert.deepEqual(row(boxesOf(board([made]), new Set()), name).boxes.map((box) => box.stage),
+    ["B1", "B2", "B4", "B3"]);
+  made.lines[2].cells = cells(landed);
+  made.lines[3].cells = cells(landed);
+  assert.deepEqual(row(boxesOf(board([made]), new Set()), name).boxes.map((box) => box.stage),
+    ["B1", "B4", "B3", "B2"]);
 });
 
 test("a loop's closing line adds no column, and a dropped build still planned is empty", () => {
@@ -240,6 +257,32 @@ test("the same slug in two projects shows the project, and an unreadable round i
   ]);
   assert.equal(view.unreadable[0].showProject, false);
   assert.equal(view.unreadable[0].reason, "the log broke");
+});
+
+test("every drawn row carries a pin of the round, keyed by its name and labelled as the row names it", () => {
+  const settled = round("moxi/settled", [line("B1", { ...designDone, ...landed, close: cell("todo") }, { kind: "round" })]);
+  const made = board([
+    round("moxi/home", [line("B1", openBuild, { kind: "round" })]),
+    round("moxi/nest", [line("B1", openBuild, { kind: "round" })]),
+    round("osprey/nest", [line("B1", openBuild, { kind: "round" })]),
+    round("moxi/later", []),
+    settled,
+  ], { unreadable: [{ name: "moxi/broken", reason: "the log broke", fix: "fix the log" }] });
+  assert.equal(PIN_KIND, "round");
+  const shut = boxesOf(made, new Set());
+  assert.deepEqual(shut.rows.map((one) => one.pin), [
+    { key: "moxi/home", label: "home" },
+    { key: "moxi/nest", label: "moxi/nest" },
+    { key: "osprey/nest", label: "osprey/nest" },
+  ]);
+  // A name on a shared line is no row, and a round that can't be read has no pin.
+  assert.deepEqual([shut.designingRows, shut.doneRows], [[], []]);
+  assert.equal("pin" in shut.designing[0], false);
+  assert.equal("pin" in shut.unreadable[0], false);
+  // Opened, each is a row of its line, with its pin.
+  const open = boxesOf(made, new Set(["moxi/later", "moxi/settled"]));
+  assert.deepEqual(open.designingRows.map((one) => one.pin), [{ key: "moxi/later", label: "later" }]);
+  assert.deepEqual(open.doneRows.map((one) => one.pin), [{ key: "moxi/settled", label: "settled" }]);
 });
 
 test("an opened designing name leaves the line and becomes a row in its place", () => {

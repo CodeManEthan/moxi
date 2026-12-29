@@ -1923,13 +1923,14 @@ earlier text is the one `moxi rounds switch` gave last, or the first on record w
 none was, and the report is the last that changed it.
 
 The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
-before the build or after it lands. `on` approves turning it on; `off` keeps it off and
-closes it, except for a key that is an install question, or may be one because no read
-of the core has found it declared yet: its step stays open until the core reads it
-answered `off`, and its mark refuses until then, naming the `moxi config answer MODULE
-KEY off` that writes it, so no later install asks it again. An answer given at the keyboard install, which the core reads as answered
-`off` where the ruling said `on`, is the later word, and a mark records it so. A key
-that is an install question counts as answered once the core reads it answered.
+before the build or after it lands. `on` approves turning it on. An `off` answer for an
+install choice, or for a key the core has yet to identify, leaves the step open until
+the core reads the key answered `off`. Until then, the mark names `moxi config answer
+MODULE KEY off`, which records the answer. The core counts a person's recorded answer,
+including one from an older interactive install. When a mark reads the key answered
+`off` where the ruling said `on`, the mark records `off` as the later answer. An `off`
+answer closes the step for a keyless switch or a key the core found is no install
+choice. If a mark found the switch on, the step stays open to turn it off again.
 
 A switch is `open`, `done` (a mark found it on), `off` (the operator's `off` stands),
 `not a switch`, or `left` (its stage left the plan). A switch with a stage is due once
@@ -1980,7 +1981,7 @@ key that switches a timer; the lead's for `needs = "lead"` with an `on` answer, 
 step that turns a switch off again, and for a `needs = "lead"` key the core reads
 answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
 no answer stays off at landing: the operator is asked on or off, and the step is the
-operator's until an answer stands. A key the core reads answered as an install question
+operator's until an answer stands. A key the core reads answered as an install choice
 counts as answered. An install step is the director's third kind of obligation, never
 the operator's. `moxi rounds next` names each due step the lead or director owes, with
 its `how`; an install step names `moxi rounds installed` as what follows.
@@ -2017,7 +2018,7 @@ in the Claude apps the `startup` section and `open_questions`. A step the lead o
 a closed switch and an install step owed by the director are not listed. When the log
 has no answer for a key, these lists read
 the key from the core, one `moxi config <module> show --json` per module in a listing;
-if its install question is answered, they list nothing for it.
+if the core reads an answer for its install choice, they list nothing for it.
 For an unanswered due key, they also read the core's timer fence to decide who owes the
 step. The page's answers route and the connector's `answer` tool
 take `on` and `off` for a switch, as they take `accept` and `reject` for a decision, and
@@ -2640,7 +2641,7 @@ how a check runs costs no second one:
 | Changed after the green | Does it still count? |
 |---|---|
 | a lane's words, `workers`, memory or time, or the lane removed | yes |
-| the check's `workers` or `memory_mib` | yes |
+| the check's `workers`, `memory_mib`, `memory_high_mib` or `memory_max_mib` | yes |
 | `check_by`, from `"cloud"` to `"local"` or back | yes |
 | the project's `check.scoped` or `check.command`, whichever ran | no for a run here; yes for one on a lane or in the cloud |
 | a new commit on the build | no |
@@ -3169,8 +3170,10 @@ cancel is not read as a cancelled gate. A run cancelled by someone else after it
 still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
-queue file and is retried on later passes until no run is going. A landed batch is
-never cancelled, so jobs outside the candidate reading may finish after the landing.
+queue file and is retried on later passes until no run is going.
+Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
+candidate runs after landing while another batch runs or a build waits. The setting
+defaults to false and requires a workflow marked `reads_candidates = true` when on.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. An absent run is pushed again once under the next
 number; a second absent pauses the queue, as do five failed reads in a row. A read whose
@@ -3423,6 +3426,15 @@ workflows = [
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed local check is started again at once, beside the pass; green then lands.
+Before that rerun is asked, the lander writes what the red attempt showed into a file of
+the batch, `first-red/<batch>.json` in the repo's queue folder: the batch, its candidate,
+the runs, and each failed job with its name, its run, its link (`url`), its conclusion
+and the tests its log names as failed, each with its error line (what follows the test on
+its `FAILED` line). The batch's `rerun` record names the file as `first_red`. So a batch
+that reads green after its rerun still says which test failed first and how, and the
+files can be counted by test. A job whose log gave nothing is kept with the reason
+(`unread`) and no test; when the jobs themselves can't be read, the lander says so and
+asks for the rerun all the same. The file is not removed by the lander.
 While its check is owed, a red batch asks for its rerun and waits: the reruns of
 cancelled jobs, its failures, retest and ranking follow once the check has ended, since
 they judge both together. A job that ended cancelled has given no verdict, so while no
@@ -4468,7 +4480,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `projects.<key>.render.workers` | none | how many test workers one run of the render command uses, at least 1; with none it counts as every CPU |
 | `drive.per_tick` | `4` | how many due rounds one call of the driver drives; the rest stay due; at least 1 |
 | `drive.sweep_minutes` | `30` | how often the sweep puts every open round of a project with a driver switch on in the due set; 0, no sweep |
-| `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
+| `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist) |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
 | `check_lock.stall_notice_minutes` | `120` | minutes a run may wait in the check line before its round's lead (a lander's run: the director) is told, once per wait; 10 to 1440 (see The machine's check lock) |
@@ -4610,15 +4622,17 @@ as it is in a flow that has none. Until it does, only the owed parts that a glob
 `precheck_before_verdict` matches run, and the command says how many passed, that the
 rest waits for a publishable verdict at this tip, and exits 0. A project with no
 pre-check may set it too: its check then waits, and nothing runs. `--early`, with
-`--if-due`, runs only those early parts whatever the verdict reads, and never the check;
-where `wait_for_verdict` is off or no glob is named it runs nothing. With
+`--if-due`, runs only those early parts here, including for builds checked by CI or
+in the cloud. It does so whatever the verdict reads and never runs the check.
+Where `wait_for_verdict` is off or no glob is named it runs nothing. With
 `wait_for_verdict` off, every owed part runs and `precheck_before_verdict` is not read.
 
 **The gate.** `precheck` is the command line of the pre-check's gate, with the check's
 placeholders and `{base}`. Where it is named and applies to the build, `moxi rounds
 check` runs it before the run of the repo's check takes any place in the check lock, is
-sent to a lane or pushes to CI: scoped, `--full`, by CI, `--urgent` and `--no-wait`
-alike; not for `--step`. With `--if-due` the owed parts run first (above). It reads the
+sent to a lane or pushes to CI. A queue project's check by CI or in the cloud skips
+this gate, as does `--step`. With `--if-due` the owed parts run first (above).
+The gate reads the
 settings as above, then runs the gate's command in
 the build's worktree, under `precheck_timeout_s`, with no `GIT_` variable and the parts
 recorded for the build at the tip under its merge-base and that fingerprint on stdin, one
@@ -5137,6 +5151,22 @@ run on it (below).
 ```toml
 [projects.alpha]
 check = { command = "make check MOXI_TEST_WORKERS={workers}", workers = 8 }
+```
+
+`memory_high_mib` and `memory_max_mib`, in a project's `check` only, are the memory
+figures of the scope the check's commands run their tests in, each a whole number of MiB
+of at least 1, `memory_max_mib` no lower than `memory_high_mib`. `{memory_high_mib}` and
+`{memory_max_mib}` in the table's `command`, `scoped` and `precheck_run`, and in a lane
+table's `command` and `scoped`, are filled with them; where the table declares none, the
+placeholder stays as written. rounds reads them for nothing else: admission goes by
+`memory_mib`. Written as keys, they are no part of the words a run here is recorded with,
+so raising them leaves every recorded check counting; a figure written as a literal
+inside the command line changes those words, and a check that ran here before the change
+stops counting (What a green counts for, under The merge queue).
+
+```toml
+[projects.alpha]
+check = { command = "make check HIGH={memory_high_mib} MAX={memory_max_mib}", memory_high_mib = 9216, memory_max_mib = 10752 }
 ```
 
 A check that starts small grows as it runs, so free memory read when a second check
@@ -6011,10 +6041,10 @@ the design; the build's repo's, for a build.
 
 **The watched-paths guard.** With turns installed, rounds offers a turns guard,
 `rounds.watched-paths`, that adds one line after a write to a watched path, naming the
-path, the entry's note and the skills to load. It never refuses a call. It is off until
-`watched_paths_guard.enabled` is on (or turns' `guards.run` names it): `moxi install`
-asks about it, and `moxi config set rounds watched_paths_guard.enabled true` turns it
-on. A change reaches a running session only at its start or at a `ready` (a resume, a
+path, the entry's note and the skills to load. It never refuses a call. The install
+lists the switch, which defaults to off. Turn it on with `moxi config set rounds
+watched_paths_guard.enabled true` or name the guard in turns' `guards.run`. A change
+reaches a running session only at its start or at a `ready` (a resume, a
 clear, a compaction). Each path and entry is named once per agent in a session's
 endpoint process. It sees the file-writing tools of Claude Code (`Write`, `Edit`),
 Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`),
@@ -6449,7 +6479,10 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
 - **Rounds.** One sentence (`N of M builds are done. K are left.`), then `Expand all`,
   `Collapse all`, a project picker and `Key`. Each round that still has a build is one
   row: its name, one box per planned build (a done box filled, with a check), and how
-  many are left, or `all done`. A row opens in place. Until the path is drawn, the open
+  many are left, or `all done`. Its line ends in `Pin`, which shows while the line is
+  hovered or holds the focus and pins the round to Home's left side without opening or
+  closing the row; a pinned round's line says `Pinned`, and a press there unpins it. A
+  round that can't be read has no `Pin`. A row opens in place. Until the path is drawn, the open
   part is today's lines of the round, codes included, in one frame with the row. There
   is no labels row. The door starts with `<slug>: all details`, which opens the card.
   `Expand all` opens every row that has a build left. `Collapse all` closes them,

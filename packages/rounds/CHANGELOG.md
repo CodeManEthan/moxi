@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
+  `first-red/<batch>.json` in the repo's queue folder names each failed job with its
+  link, the tests its log names as failed and their error lines, and the batch's `rerun`
+  record names the file as `first_red`.
+- A project's check table takes `memory_high_mib` and `memory_max_mib`, the memory
+  figures of the scope its tests run in, and fills `{memory_high_mib}` and
+  `{memory_max_mib}` in its command lines with them, as `{workers}` is filled. Written as
+  keys, a change of them leaves every recorded check counting.
+- The refusal for a comms message that isn't held says an older message may have been
+  trimmed only where `local.retain_days` was set to a positive number.
+- `check --if-due --early` runs owed early parts locally for builds checked by CI or
+  in the cloud.
+- Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
+  batch runs or a build waits.
+- Installing rounds lists the watched-paths guard as off by default. Turn it on with
+  `moxi config set rounds watched_paths_guard.enabled true`.
+- A round can be pinned from its row on the Rounds page. Each row's header line ends in
+  `Pin`, shown while the line is hovered or holds the focus, and `Pinned` once the round
+  is pinned; pressing it pins or unpins the round and does not open or close the row.
+- Rounds doctor explains warnings and failures in plain language and gives
+  commands to copy where they can run on their own. Rounds has a short module
+  description, and its notice timer has a display name and purpose.
+- Open a round to see its builds in dependency columns, connected to the builds
+  they wait for. On the phone, the columns are a list. A build's caret opens its
+  record, and the round card links to the round's own step records.
+- The CI doctor warnings say why Moxi cannot read CI and how to restore access.
+  The GitHub CLI sign-in command can be copied on its own.
+
 - Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin
   `round` keyed by `<project>/<slug>`, offers the shell's finder the open rounds, then
   the closed ones, and draws a pinned round's row: its step and that step's state as the

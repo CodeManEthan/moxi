@@ -28,11 +28,21 @@ repository, its name goes into the list, and the pull runs once more with that n
 user's own Claude Code configuration and sign-in) and `AI_AGENT` with it, git's
 repository variables removed, and each name of the core's terminal record set (`PATH`,
 `PATHEXT`, the home folders, `CLAUDE_CONFIG_DIR`, ...) to the record's value, one the
-record holds as unset removed. With no record the process's own values stay. Then the
-default Claude Code account of the core's `accounts` setting, where it has a row, gives its
-folder, and `GIT_ALLOW_PROTOCOL=none` stops git from fetching the session's branch. On
-Windows names compare without case. `claude` and `git` are found with `moxi.paths.which`
-over that environment.
+record holds as unset removed. With no record the process's own values stay. Then a
+Claude Code account of the core's `accounts` setting, where it has a row, gives its folder,
+and `GIT_ALLOW_PROTOCOL=none` stops git from fetching the session's branch. On Windows
+names compare without case. `claude` and `git` are found with `moxi.paths.which` over that
+environment.
+
+**The accounts** (`account_envs`). A pull has one environment for each row the `accounts`
+setting has for Claude Code, the default account's first (`pull_env` is that one), and they
+differ in the account's folder alone. A session is asked for under each in turn, every try
+one run of `_teleport` under the stop's rule, until one gives an answer other than
+`not-found` or leaves a stop: the pull's answer is `not-found` only when every account said
+so, and that is one miss of the entry's count, whatever the number of accounts. The account
+whose try copied the session is written into its entry (`cloud.ACCOUNT`), and a later pull
+asks that account alone while the setting still has its row. With one row or none there is
+one environment, and no entry names an account.
 
 **The steps** (`pull`), under the pull lock (`cloud.pull_lock_path()`), which one pull
 holds at a time: the stop file; `claude purge <pull folder> -y`, run like the pull and
@@ -117,7 +127,9 @@ class Pulled:
     """One pull's outcome: the session's `key`, its `answer` and that answer's `line`,
     how many lines it brought (`new_lines`), how many are stored, the gap it found, how
     the store was written (`append`, `rewrite`, `same`), the `repo` Claude Code asked a
-    checkout of, and the `stop` this pull left, None when it was proved free."""
+    checkout of, the `stop` this pull left, None when it was proved free, and `account`,
+    the id of the account whose try copied the session where the pull had several to ask,
+    else None."""
 
     key: str
     answer: str
@@ -131,6 +143,7 @@ class Pulled:
     store_id: str = ""
     repo: str | None = None
     stop: dict | None = None
+    account: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -157,7 +170,19 @@ def pull_env(base: Mapping[str, str] | None = None, *, record=None,
              use_record: bool = True, is_windows: bool = os.name == "nt") -> dict[str, str]:
     """The environment a pull runs with (module docstring). `record` is a terminal record
     (None: the core's, read now); with `use_record` false, or no record, the record's
-    names keep this environment's values."""
+    names keep this environment's values. It is the default account's, the first of
+    `account_envs`."""
+    return account_envs(base, record=record, use_record=use_record,
+                        is_windows=is_windows)[0][1]
+
+
+def account_envs(base: Mapping[str, str] | None = None, *, record=None,
+                 use_record: bool = True, is_windows: bool = os.name == "nt"
+                 ) -> list[tuple[str | None, dict[str, str]]]:
+    """A pull's environment under each Claude Code account the `accounts` setting has a row
+    for, with the account's id, the default account's first, then the others as the setting
+    lists them. With no row, or a setting that can't be read, it is the one environment
+    alone, under no id (None). `base`, `record` and `use_record` are `pull_env`'s."""
     norm = str.upper if is_windows else (lambda name: name)
     source = dict(os.environ if base is None else base)
     places = {name: value for name, value in source.items()
@@ -173,33 +198,40 @@ def pull_env(base: Mapping[str, str] | None = None, *, record=None,
                 del env[name]
         env.update({norm(name): value for name, value in record.env.items()
                     if not norm(name).startswith("MOXI_")})
-    # The account comes from this Moxi's own config, which the MOXI_* names place.
-    for name, value in _account_env({**env, **places}).items():
-        for held in [each for each in env if norm(each) == norm(name)]:
-            del env[held]
-        if value is not None:
-            env[name] = value
     for held in [each for each in env if norm(each) == _FETCH_ENV]:
         del env[held]
     env[_FETCH_ENV] = "none"
-    return env
+    # The accounts come from this Moxi's own config, which the MOXI_* names place.
+    found = []
+    for account_id, changes in _account_changes({**env, **places}):
+        own = dict(env)
+        for name, value in changes.items():
+            for held in [each for each in own if norm(each) == norm(name)]:
+                del own[held]
+            if value is not None:
+                own[name] = value
+        found.append((account_id, own))
+    return found
 
 
 #: git's list of the ways it may reach a remote; it overrides every git setting.
 _FETCH_ENV = "GIT_ALLOW_PROTOCOL"
 
 
-def _account_env(env: Mapping[str, str]) -> dict[str, str | None]:
-    """The variable that names the default Claude Code account's folder, or nothing when
-    the `accounts` setting has no row for Claude Code or can't be read."""
+def _account_changes(env: Mapping[str, str]) -> list[tuple[str | None, dict[str, str | None]]]:
+    """Each configured Claude Code account's id and the variable that names its folder, the
+    default account's first; one row with no id and no variable when the `accounts` setting
+    has no row for Claude Code or can't be read."""
     try:
-        account = accounts.default(cloud.HARNESS, env)
+        rows = [account for account in accounts.listed(cloud.HARNESS, env)
+                if account.configured]
     except (ConfigError, LookupError, OSError, ValueError) as exc:
         _log.warning("cloud pull: the accounts setting can't be read: %s", exc)
-        return {}
-    if account is None or not account.configured:
-        return {}
-    return accounts.env_for(account)
+        rows = []
+    if not rows:
+        return [(None, {})]
+    rows.sort(key=lambda account: not account.default)
+    return [(account.id, accounts.env_for(account)) for account in rows]
 
 
 def command(claude: str, key: str) -> list[str]:
@@ -347,12 +379,17 @@ def _purge(claude: str, env: Mapping[str, str], pull_dir: Path, wait_s: float) -
 
 
 def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str], repo: str | None = None,
-                work_dir: str | None = None, now: Callable[[], float] = time.time) -> Pulled:
+                work_dir: str | None = None, now: Callable[[], float] = time.time,
+                envs: Sequence[tuple[str | None, Mapping[str, str]]] = (),
+                account: str | None = None) -> Pulled:
     """Pull `key` into the store; the caller holds the pull lock. Writes no list entry.
     `repo` is the session's repository where the list knows it; when Claude Code asks for
     another, the pull runs once more with that one. `work_dir` is the copy's folder, which
-    every stored line names as its `cwd` (none when empty or None). Raises
-    `cloudstop.Stopped`, and starts nothing, while pulls are stopped."""
+    every stored line names as its `cwd` (none when empty or None). `envs` are the
+    environments of the accounts to ask (`account_envs`; empty: `env` alone) and `account`
+    the id the session's entry holds: the pull asks that account alone when `envs` has it,
+    else each in turn (the module's "The accounts"). Raises `cloudstop.Stopped`, and starts
+    nothing, while pulls are stopped."""
     stop = cloudstop.read_stop()
     if stop is not None:
         raise cloudstop.Stopped(stop)
@@ -364,16 +401,30 @@ def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str], repo: str | 
     if git is None:
         return Pulled(key, cloud.FAILED, NO_GIT, store_id=sid)
 
-    def teleport(origin: str | None) -> Pulled:
-        return _teleport(key, sid, claude=claude, git=git, env=env, repo=origin,
-                         work_dir=work_dir, wait_s=wait_s, now=now)
+    def under(run_env: Mapping[str, str]) -> Pulled:
+        def teleport(origin: str | None) -> Pulled:
+            return _teleport(key, sid, claude=claude, git=git, env=run_env, repo=origin,
+                             work_dir=work_dir, wait_s=wait_s, now=now)
 
-    pulled = teleport(repo)
-    asked = pulled.repo
-    is_other = asked is not None and asked.casefold() != (repo or "").casefold()
-    if is_other and not pulled.ok and pulled.stop is None:
-        pulled = teleport(asked)
-        pulled.repo = pulled.repo or asked
+        pulled = teleport(repo)
+        asked = pulled.repo
+        is_other = asked is not None and asked.casefold() != (repo or "").casefold()
+        if is_other and not pulled.ok and pulled.stop is None:
+            pulled = teleport(asked)
+            pulled.repo = pulled.repo or asked
+        return pulled
+
+    asked_envs = list(envs) or [(None, env)]
+    held = [each for each in asked_envs if account is not None and each[0] == account]
+    leftover = None
+    for account_id, run_env in held or asked_envs:
+        pulled = under(run_env)
+        pulled.leftover = leftover = pulled.leftover or leftover
+        if pulled.ok and len(asked_envs) > 1:
+            pulled.account = account_id
+        # The next account is asked only after a free "not found": a stop ends the round.
+        if pulled.answer != cloud.NOT_FOUND or pulled.stop is not None:
+            break
     return pulled
 
 
@@ -483,7 +534,8 @@ def _store(key: str, sid: str, pulled_lines: list[dict], work_dir: str | None) -
 # --- the list's side -----------------------------------------------------------------
 
 def record_outcome(pulled: Pulled, *, now: float) -> None:
-    """Write the pull's outcome into its list entry, under the list lock."""
+    """Write the pull's outcome into its list entry, under the list lock: the account that
+    held the session too, when the pull names one."""
     gap = None
     if pulled.gap:
         gap = {**pulled.gap, "found_at": cloud.now_stamp(now)}
@@ -493,6 +545,8 @@ def record_outcome(pulled: Pulled, *, now: float) -> None:
         entry = doc["sessions"][cloud.HARNESS].get(pulled.key)
         if entry is None:
             return
+        if pulled.account is not None:
+            entry[cloud.ACCOUNT] = pulled.account
         cloud.after_pull(entry, pulled.answer, now=now, line=pulled.line,
                          new_lines=pulled.new_lines, newest_line_at=pulled.newest_line_at,
                          lines_stored=pulled.lines_stored, gap=gap, repo=pulled.repo)
@@ -501,18 +555,24 @@ def record_outcome(pulled: Pulled, *, now: float) -> None:
 
 
 def pull(key: str, *, wait_s: float, env: Mapping[str, str] | None = None,
-         now: Callable[[], float] = time.time) -> Pulled:
-    """Take the pull lock, pull `key`, write its entry, and free the lock. A session no
-    longer listed once the lock is taken (removed while the pull waited) is not pulled:
-    its answer is `failed` with `NOT_LISTED`, and nothing is stored. Raises
-    `cloudstop.Stopped`, and starts nothing, while pulls are stopped."""
-    run_env = pull_env() if env is None else dict(env)
+         now: Callable[[], float] = time.time,
+         envs: Sequence[tuple[str | None, Mapping[str, str]]] | None = None) -> Pulled:
+    """Take the pull lock, pull `key`, write its entry, and free the lock. `envs` are the
+    environments of the accounts to ask (`account_envs()` when None; `env` alone when that
+    is given without them). A session no longer listed once the lock is taken (removed
+    while the pull waited) is not pulled: its answer is `failed` with `NOT_LISTED`, and
+    nothing is stored. Raises `cloudstop.Stopped`, and starts nothing, while pulls are
+    stopped."""
+    if envs is None:
+        envs = account_envs() if env is None else [(None, dict(env))]
+    run_env = envs[0][1] if env is None else dict(env)
     with files.lock(cloud.pull_lock_path(), timeout_s=None):
         entry = cloud.entry_for(key)
         if entry is None:
             return Pulled(key, cloud.FAILED, NOT_LISTED, store_id=cloud.store_id(key))
         pulled = pull_locked(key, wait_s=wait_s, env=run_env, repo=entry.get("repo"),
-                             work_dir=entry.get("folder"), now=now)
+                             work_dir=entry.get("folder"), now=now, envs=envs,
+                             account=entry.get(cloud.ACCOUNT))
         record_outcome(pulled, now=now())
     return pulled
 
@@ -714,10 +774,11 @@ def run_due(*, wait_s: float, settle_days: int, keep_days: int,
     out: list[Pulled] = []
     stop = cloudstop.stopped()
     if stop is None:
-        run_env = pull_env()
+        envs = account_envs()
+        run_env = envs[0][1]
         for entry in settle_due(settle_days=settle_days, now=now()):
             try:
-                pulled = pull(entry["key"], wait_s=wait_s, env=run_env, now=now)
+                pulled = pull(entry["key"], wait_s=wait_s, now=now, envs=envs)
             except cloudstop.Stopped as exc:
                 stop = exc.stop
                 break
@@ -772,7 +833,8 @@ def cloud_pull(session: str | None = None, *,
 
 __all__ = ["LOOK_EVERY_S", "MANY_COPIES", "MODEL", "NOT_LISTED", "NO_CLAUDE", "NO_CLOUD_LINE",
            "NO_COPY", "NO_GIT", "NO_STOP_FILE", "OFF_LINE", "Off", "PROMPT", "Pulled",
-           "Transcripts", "changed_ids", "cloud_pull", "command", "miss_of", "place_copies",
+           "Transcripts", "account_envs", "changed_ids", "cloud_pull", "command", "miss_of",
+           "place_copies",
            "projects_root", "pull", "pull_env", "pull_locked", "purge_command", "read_record",
            "record_outcome", "remove", "remove_old", "run_due", "settle_due", "tell_stored",
            "transcripts"]
