@@ -40,8 +40,8 @@ def test_no_declared_route_is_the_gateways_or_confirmed():
         assert route["kind"] in ("read", "act") and not route["gateway"], route["path"]
     for route in uipage.PAGE.routes:
         assert not route.confirmed and not route.gateway, route.path
-    assert {r.path for r in uipage.PAGE.routes if r.kind == "act"} == {"/api/check",
-                                                                        "/api/revoke"}
+    assert {r.path for r in uipage.PAGE.routes if r.kind == "act"} == {
+        "/api/check", "/api/revoke", "/api/shut-off"}
 
 
 JOB = "0123456789abcdef0123456789abcdef"

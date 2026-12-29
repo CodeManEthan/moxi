@@ -2,6 +2,7 @@
 
     POST /api/revoke  {grant, job}   revoke one sign-in or key
     POST /api/check   {job}          the check `moxi connector check` runs
+    POST /api/shut-off {job}         close the door: revoke, switch, address
     GET  /api/status?job=            how a press's job stands
 
 `job` is 32 hex characters the page makes per press. A handler checks the body, then asks
@@ -24,6 +25,15 @@ tunnel's record. It is refused (`refused`) as `off` (the switch is off), `no-ans
 else it runs `probe.check` and ends `done`, `passed` or `failed`, with the first failed
 step, what the call without a sign-in got and each step.
 
+**Shut off** is three steps, each run whatever the one before did, each reported as it
+starts and from what its call returned: `revoke` (every sign-in and key, `revoked_by`
+`page`; `unreadable`, `write`, `raised`); `switch` (`shut.switch_off`, then the control
+socket asked for up to `SWITCH_WAIT` seconds, done only when nobody listens; `locked`,
+`config`, `units`, `still-on`, `unknown`, `raised`); and `address` (tunnel's record read
+as the Door reads it: an entry removed, answering yes, none `skipped`, one that can't be
+read `record`). When tunnel's remove raises, the record is read again before a code is
+chosen, and an entry that is gone is `done` with the code `gone`.
+
 The status answer is `{job, act, phase, outcome, code, refusal, passed, failed,
 unsigned_status, steps}`; `phase` is `running`, `done`, `failed`, `refused`, or `unknown`
 for a job this server doesn't hold. Each of `steps` is `{step, state, code}`. It carries
@@ -42,7 +52,7 @@ from typing import Any
 
 from moxi import modules
 
-from . import calllog, checks, grants, probe
+from . import calllog, checks, grants, probe, shut
 from . import origin as origins
 from . import uipagehandlers as reads
 
@@ -84,6 +94,20 @@ NO_ANSWER = "no-answer"
 NO_ADDRESS = "no-address"
 #: Check again's outcomes.
 PASSED = "passed"
+#: A Shut off step that didn't run, as it has no reason to: tunnel holds no address.
+SKIPPED = "skipped"
+#: The switch step's failure codes.
+LOCKED = "locked"
+CONFIG = "config"
+UNITS = "units"
+STILL_ON = "still-on"
+#: The address step's codes: tunnel's record can't be read; the entry was gone already.
+RECORD = "record"
+GONE = "gone"
+#: How long the switch step asks the control socket before it gives up, in seconds.
+SWITCH_WAIT = 5.0
+#: How often it asks again.
+SWITCH_POLL = 0.1
 
 #: The words of a job id sent again for another act.
 REUSED = "This press was already used for another act; press again."
@@ -223,6 +247,110 @@ def check(call: Any) -> Any:
     return _submit(job, "check", None, lambda report: check_again(), single=True)
 
 
+# -- Shut off ---------------------------------------------------------------------------
+
+def _step(step: str, state: str, code: str | None = None) -> dict[str, Any]:
+    return {"step": step, "state": state, "code": code}
+
+
+def revoke_step() -> dict[str, Any]:
+    """Every sign-in and key revoked by the page (`shut.revoke_every_grant`)."""
+    try:
+        shut.revoke_every_grant(by=BY)
+    except Exception as exc:  # noqa: BLE001 - every failure is a code, its text logged
+        code = _write_failure(exc)
+        if code == RAISED:
+            log.error("shut off's revoke failed (%s)", type(exc).__name__, exc_info=exc)
+        return _step("revoke", FAILED, code)
+    return _step("revoke", DONE)
+
+
+def switch_step(*, ask: Callable[[], Any] | None = None) -> dict[str, Any]:
+    """The switch set false (`shut.switch_off`), then the control socket asked for up to
+    `SWITCH_WAIT` seconds: done only when nobody listens there."""
+    from moxi.config import ConfigError
+
+    try:
+        applied = shut.switch_off(by=CHANGED_BY)
+    except ConfigError as exc:
+        return _step("switch", FAILED, LOCKED if exc.exit_code == 75 else CONFIG)
+    except Exception as exc:  # noqa: BLE001 - every failure is a code, its text logged
+        log.error("shut off's switch failed (%s)", type(exc).__name__, exc_info=exc)
+        return _step("switch", FAILED, RAISED)
+    if any(not getattr(one, "ok", True) for one in applied or ()):
+        return _step("switch", FAILED, UNITS)
+    deadline = time.monotonic() + SWITCH_WAIT
+    while True:
+        server, _ = reads.ask_server(ask)
+        if server == reads.NOBODY:
+            return _step("switch", DONE)
+        if time.monotonic() >= deadline:
+            return _step("switch", FAILED, STILL_ON if server == reads.ANSWERS else UNKNOWN)
+        time.sleep(SWITCH_POLL)
+
+
+def _yes(lines: list[str]) -> bool:
+    log.info("shut off removes the public address: %s", "; ".join(lines))
+    return True
+
+
+def address_failure(exc: BaseException) -> dict[str, Any]:
+    """The address step after tunnel's remove raised `exc`: the record is read again
+    first, and an entry that is gone is done."""
+    if reads.tunnel_read() == reads.NONE:
+        return _step("address", DONE, GONE)
+    log.error("shut off's address removal failed (%s)", type(exc).__name__, exc_info=exc)
+    return _step("address", FAILED, RAISED)
+
+
+def address_step() -> dict[str, Any]:
+    """Tunnel's record read as the Door reads it: an entry is removed, answering yes;
+    none is skipped; a record that can't be read is a failure."""
+    found = reads.tunnel_read()
+    if found == reads.NONE:
+        return _step("address", SKIPPED)
+    if found == reads.UNREADABLE:
+        return _step("address", FAILED, RECORD)
+    tunnel = modules.load("tunnel", interface=1)
+    try:
+        tunnel.api.remove(*origins.TARGET, confirm=_yes)
+    except Exception as exc:  # noqa: BLE001 - every raise is read again, then coded
+        return address_failure(exc)
+    return _step("address", DONE)
+
+
+#: Shut off's steps, in order; each runs whatever the one before did.
+SHUT_STEPS: tuple[tuple[str, Callable[[], dict[str, Any]]], ...] = (
+    ("revoke", lambda: revoke_step()),
+    ("switch", lambda: switch_step()),
+    ("address", lambda: address_step()),
+)
+
+
+def shut_off(report: Callable[[Mapping[str, Any]], None]) -> Any:
+    """Shut off's three steps, each reported as it starts and as it ends: the job's
+    `Ended`, `failed` when any step failed."""
+    steps: list[dict[str, Any]] = []
+    for name, run in SHUT_STEPS:
+        steps.append(_step(name, RUNNING))
+        report(_value(steps=[dict(s) for s in steps]))
+        try:
+            steps[-1] = run()
+        except Exception as exc:  # noqa: BLE001 - a step that raises fails, the next runs
+            log.error("shut off's %s step raised (%s)", name, type(exc).__name__, exc_info=exc)
+            steps[-1] = _step(name, FAILED, RAISED)
+        report(_value(steps=[dict(s) for s in steps]))
+    failed = any(s["state"] == FAILED for s in steps)
+    return _ended(FAILED if failed else DONE, steps=steps)
+
+
+def shut_off_route(call: Any) -> Any:
+    """`POST /api/shut-off {job}`."""
+    job = _job(call.body)
+    refuse_elsewhere()
+    return _submit(job, "shut-off", None, shut_off, single=True)
+
+
 # -- the status route ----------------------------------------------------------------------
 
 def status_of(job: str) -> dict[str, Any]:
@@ -244,7 +372,10 @@ def status(call: Any) -> dict[str, Any]:
     return reads._answer(**status_of(job))
 
 
-__all__ = ["ALREADY", "BY", "CHANGED_BY", "DONE", "FAILED", "JOBS", "JOB_ID", "NO_ADDRESS",
-           "NO_ANSWER", "OFF", "PASSED", "RAISED", "REFUSED", "REUSED", "REVOKED", "RUNNING",
-           "STATUS", "UNKNOWN", "UNREADABLE", "WRITE", "check", "check_again",
-           "refuse_elsewhere", "revoke", "revoke_one", "status", "status_of"]
+__all__ = ["ALREADY", "BY", "CHANGED_BY", "CONFIG", "DONE", "FAILED", "GONE", "JOBS", "JOB_ID",
+           "LOCKED", "NO_ADDRESS", "NO_ANSWER", "OFF", "PASSED", "RAISED", "RECORD", "REFUSED",
+           "REUSED", "REVOKED", "RUNNING", "SHUT_STEPS", "SKIPPED", "STATUS", "STILL_ON",
+           "SWITCH_POLL", "SWITCH_WAIT", "UNITS", "UNKNOWN", "UNREADABLE", "WRITE",
+           "address_failure", "address_step", "check", "check_again", "refuse_elsewhere",
+           "revoke", "revoke_one", "revoke_step", "shut_off", "shut_off_route", "status",
+           "status_of", "switch_step"]
