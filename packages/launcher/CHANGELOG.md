@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi launcher previous [--json]` prints the session id the session it is run in
+  replaced: the id before a `/clear`, else the last session of the launch it was
+  relaunched from, else that there is none (exit 0). It reads the launch log and
+  writes nothing.
 - Grok's shell commands use their own folder trust when they start another Grok.
   If Moxi can't safely merge your shell exclusions for the launch, it says why.
 - Local launches with `writing_skill` ask agents to read the applicable rules before

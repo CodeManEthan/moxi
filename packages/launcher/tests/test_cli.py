@@ -197,6 +197,7 @@ def test_every_verb_has_a_handler():
         "park",
         "presets",
         "preview",
+        "previous",
         "queue",
         "relaunch",
         "restore",
