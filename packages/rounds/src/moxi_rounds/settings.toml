@@ -88,7 +88,7 @@ doc = "backlog and design-only work; it never builds until released"
 [tiers]
 type = "list"
 items = "str"
-default = ["fix", "small", "full"]
+default = ["track", "fix", "small", "full"]
 doc = "The flows from lightest to heaviest."
 read = "use"
 label = "Flows, lightest to heaviest"

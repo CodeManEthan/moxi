@@ -46,10 +46,12 @@ def test_rounds_defines_twelve_steps_each_for_a_round_or_a_stage():
     assert set(flows.STEPS.values()) == {flows.ROUND, flows.STAGE}
 
 
-def test_the_three_built_in_flows_list_their_steps_in_order():
+def test_the_four_built_in_flows_list_their_steps_in_order():
     steps = {name: [entry["step"] for entry in flow]
              for name, flow in flows.BUILT_IN.items()}
+    assert list(steps) == ["track", "fix", "small", "full"]
     assert steps == {
+        "track": ["build", "finish"],
         "fix": ["build", "verify-build", "finish"],
         "small": ["design", "build", "verify-build", "finish", "retro"],
         "full": ["design", "verify-design", "build", "verify-build", "finish", "retro"],
@@ -113,15 +115,15 @@ def test_the_built_in_flows_pass_the_check_written_as_config():
 
 # -- reading the flows -------------------------------------------------------------------
 
-def test_an_empty_config_has_the_three_built_in_flows():
+def test_an_empty_config_has_the_four_built_in_flows():
     assert flows.read(settings.load()) == flows.BUILT_IN
-    assert list(flows.read(settings.load())) == ["fix", "small", "full"]
+    assert list(flows.read(settings.load())) == ["track", "fix", "small", "full"]
 
 
 def test_a_flow_of_the_config_joins_the_built_in_ones(write_config):
     write_config(flow_text('{ step = "design", by = "lead" }', name="design"))
     read = flows.read(settings.load())
-    assert list(read) == ["fix", "small", "full", "design"]
+    assert list(read) == ["track", "fix", "small", "full", "design"]
     assert read["design"] == [{"step": "design", "by": "lead"}]
 
 
@@ -344,3 +346,80 @@ def test_moxi_config_set_refuses_a_bad_flow_and_changes_nothing(write_config):
     with pytest.raises(config.ConfigError):
         config.set_value("rounds", "tiers", ["fix", "nowhere"], by="test")
     assert path.read_text() == before
+
+
+# -- the steps a build entry leaves out --------------------------------------------------
+
+def without(*names: str, more: str = "") -> str:
+    """A flow that builds, its `build` entry leaving out the steps `names`, with the
+    entries `more` before its `finish`."""
+    listed = ", ".join(f'"{name}"' for name in names)
+    return flow_text(f'{{ step = "build", by = "builder", without = [{listed}] }}',
+                     *([more] if more else []), '{ step = "finish", by = "builder" }')
+
+
+@pytest.mark.parametrize("names", [("render",), ("ratify",), ("render", "ratify"), ()])
+def test_a_build_entry_may_leave_out_render_and_ratify(write_config, names):
+    write_config(without(*names))
+
+    mine = flows.read(settings.load())["mine"]
+
+    assert flows.left_out(mine) == names
+    for step in ("render", "ratify"):
+        assert flows.has(mine, step) is (step not in names)
+    # The other steps that come with a build stay, whatever is left out.
+    assert flows.has(mine, "commission") and flows.has(mine, "check")
+    assert (flows.entry_of(mine, "render") is None) is ("render" in names)
+
+
+@pytest.mark.parametrize("name", ["commission", "check", "finish", "fix", "docket",
+                                  "verify-build", "staging", ""])
+def test_without_takes_no_other_step(name):
+    error = refusal(without(name))
+
+    assert error.key == "flows.mine.steps[0].without[0]"
+    assert "no step `build` may leave out" in error.problem
+    assert error.fix == "name only `render`, `ratify`, the steps `build` may leave out"
+
+
+@pytest.mark.parametrize(("value", "key", "words"), [
+    ('"render"', "flows.mine.steps[0].without", "is a string, not a list"),
+    ("true", "flows.mine.steps[0].without", "is a boolean, not a list"),
+    ('["render", 3]', "flows.mine.steps[0].without[1]", "is an int, not a step's name"),
+])
+def test_a_without_that_is_no_list_of_names_is_refused(value, key, words):
+    error = refusal(flow_text(
+        f'{{ step = "build", by = "builder", without = {value} }}',
+        '{ step = "finish", by = "builder" }'))
+
+    assert (error.key, error.problem) == (key, words)
+
+
+def test_a_step_the_flow_lists_and_leaves_out_is_refused():
+    error = refusal(without(
+        "render", more='{ step = "render", by = "judge", model = "second" }'))
+
+    assert error.key == "flows.mine.steps"
+    assert error.problem == ("lists the step 'render', which its `build` entry leaves "
+                             "out with `without`")
+    assert error.fix == "remove the 'render' step, or take 'render' out of `without`"
+
+
+@pytest.mark.parametrize("entry", [
+    '{ step = "finish", by = "builder", without = ["render"] }',
+    '{ step = "design", by = "lead", without = ["ratify"] }',
+])
+def test_only_the_build_entry_takes_without(entry):
+    error = refusal(flow_text('{ step = "design", by = "lead" }'
+                              if "finish" in entry else entry,
+                              '{ step = "build", by = "builder" }',
+                              entry if "finish" in entry
+                              else '{ step = "finish", by = "builder" }'))
+
+    assert error.key.endswith(".without")
+    assert "is not a key of the step" in error.problem
+
+
+def test_a_flow_with_no_build_leaves_nothing_out():
+    assert flows.left_out([{"step": "design", "by": "lead"}]) == ()
+    assert flows.left_out(flows.BUILT_IN["fix"]) == ()
