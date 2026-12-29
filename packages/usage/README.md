@@ -390,6 +390,14 @@ seen since its last read, so a reading filed under the wrong account, which can 
 a reset, is taken off it with its reset and nobody is told. With no such row nobody is
 told.
 
+A fall that stops above 1% is no reset, and no row fires for it. `moxi usage limits` tells
+a Claude window's fall of 20 percent points or more between two consecutive readings of
+its current period, seen before the earlier one's reset time, under the account's line
+(`7d fell to 19% used at 7:01 PM, 68% used before, ahead of its reset at Thu 7:21 PM`),
+and its `--json` gives it as the row's `fall`. A fall is left out when a reading of the
+15 minutes after it is back within 20 points of the earlier percent, as when one session
+lags another's reports.
+
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
 owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the

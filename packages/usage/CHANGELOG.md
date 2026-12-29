@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi usage limits` tells a large fall of a Claude window before its reset that was no
+  reset: `7d fell to 19% used at today 7:01 PM, 68% used before, ahead of its reset at Thu Dec
+  31 7:21 PM`, under the account's line, and as `fall` on the row in `--json`. A fall is 20
+  percent points or more between two consecutive readings of one period; a fall to 1% or
+  less stays an early reset.
 - `moxi usage limits` no longer ages an account's line by a window Claude has stopped
   reporting: the age at the end of the line is the oldest among the windows still
   reported.
