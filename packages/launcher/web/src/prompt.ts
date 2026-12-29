@@ -32,6 +32,16 @@
 // fills the comms name: where that name is a seat's (`lineSeat`), the box applies that seat,
 // as the name's own address does, and the line stays on the place picked.
 //
+// While it is connected the piece listens on `document` for the event projects' add form
+// sends once an add succeeds (`PROJECT_ADDED_EVENT`). It reads `/api/places` again, puts
+// the new project on the line and takes off a project preset, as a pick does, and a seat
+// too. The project's lead fills the comms name as a filled value, before the name
+// `/api/last` gives for a key that was a project before (`leadFirst`), and over a name set
+// by hand or given by the page's address, which was for what the line held; with no lead
+// such a name stays. The box's text, the caret and every other row set by hand stay. A box
+// open on a session to resume or on an earlier launch stays as it is, and so does one
+// where projects is not there; an event whose detail can't be read is passed over.
+//
 // The chip reads `/api/catalog` and `/api/form`: its face is ui's mark of the harness, then
 // the harness, the model and the effort the form is filled with, until one is set in its
 // menu. A read of either that failed is made again when the tab is shown again and when
@@ -481,6 +491,8 @@ import {
   FROM_LAST,
   HARNESS_ROW,
   IDENTITY_ROWS,
+  PROJECT_ADDED_EVENT,
+  addedProject,
   childLeaveOutFlag,
   fillFace,
   fillIn,
@@ -498,6 +510,7 @@ import {
   lastFor,
   lastKey,
   lastWhen,
+  leadFirst,
   leftChildren,
   parseLast,
   pickedHarnessFill,
@@ -510,6 +523,7 @@ import {
 } from "./fill-model.ts";
 import type {
   // keep-sorted start
+  AddedProject,
   Last,
   LastKey,
   // keep-sorted end
@@ -1796,8 +1810,16 @@ export class LauncherPrompt extends LitElement {
   /** Whether a seat or project preset address has been followed, or given up once the user
    * picked a preset or a place, so it is not followed again. */
   #followed = false;
-  /** Whether the user picked a preset or a place since the piece connected. */
+  /** Whether the user picked a preset or a place since the piece connected, or a project
+   * added on the page went on the line. */
   #touched = false;
+  /** The project last added on the page, while it has a lead and the line is where the add
+   * put it; null once a place or a preset is picked by hand. Its lead fills first. */
+  #added: (AddedProject & { lead: string }) | null = null;
+  /** Counts the projects added on the page, so a places read asked before one is read again. */
+  #addedSeen = 0;
+  /** The comms name the page's address gave was let go of for an added project's lead. */
+  #nameLeft = false;
   /** Whether the places have been read once since the piece connected, so a preset's place
    * can be worked out. */
   #placed = false;
@@ -1854,8 +1876,55 @@ export class LauncherPrompt extends LitElement {
     if (this.titleOpen && title !== null && !path.includes(title)) this.#closeTitle(false);
   };
 
+  /** Takes a project added on the page: reads the places again, puts the project on the
+   * line with no preset, and has its lead fill the comms name, over a name set by hand or
+   * given by the address. The box's text and the caret stay. A box open on a session to
+   * resume or on an earlier launch, and one where projects is not there, stay as they are;
+   * a detail that can't be read is passed over. */
+  #onAdded = (event: Event): void => {
+    const added = addedProject((event as CustomEvent<unknown>).detail);
+    if (added === null || this.#onPast || !installed(PROJECTS) || (this.#placed && !this.#withProjects)) return;
+    this.#addedSeen += 1;
+    this.#touched = true;
+    this.#launchOnce = null;
+    this.relabel = null;
+    this.#lineOff = null;
+    this.#added = added.lead === null ? null : { key: added.key, lead: added.lead };
+    if (added.lead !== null) this.#dropName();
+    const pick: Pick = { kind: "project", key: added.key };
+    this.pick = pick;
+    this.#apply(NO_PRESET);
+    // A line that named this key already reads its fill again, for the lead.
+    const query = lastQuery(this.preset, pick);
+    if (query === this.#lastQuery) this.#readLast(query);
+    if (!isSheetAddress(this.#address)) {
+      this.#linePresetsAsked = this.#presetsAsked + 1;
+      void this.#readPresets();
+    }
+    void this.#readPlaces();
+  };
+
+  /** Lets go of a comms name set in the panel, waiting for `Turn on`, or given by the
+   * page's address, so nothing holds the row against a fill. */
+  #dropName(): void {
+    this.#addressName = null;
+    this.#nameLeft = true;
+    if (this.pending?.name === "identity") this.pending = null;
+    if (Object.hasOwn(this.options, "identity")) {
+      this.options = Object.fromEntries(Object.entries(this.options).filter(([name]) => name !== "identity"));
+    }
+  }
+
+  /** The lead that goes first in the fill read for `query`: the added project's, while the
+   * query names that project alone; null for none. */
+  #leadFor(query: string): string | null {
+    const added = this.#added;
+    return added !== null && query === lastQuery(NO_PRESET, { kind: "project", key: added.key }) ? added.lead : null;
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
+    document.addEventListener(PROJECT_ADDED_EVENT, this.#onAdded);
     document.addEventListener("pointerdown", this.#outside);
     document.addEventListener("visibilitychange", this.#shown);
     window.addEventListener("resize", this.#clampMenu);
@@ -1885,6 +1954,7 @@ export class LauncherPrompt extends LitElement {
     super.disconnectedCallback();
     this.#rowWatch?.disconnect();
     this.#rowWatch = null;
+    document.removeEventListener(PROJECT_ADDED_EVENT, this.#onAdded);
     document.removeEventListener("pointerdown", this.#outside);
     document.removeEventListener("visibilitychange", this.#shown);
     window.removeEventListener("resize", this.#clampMenu);
@@ -2050,7 +2120,7 @@ export class LauncherPrompt extends LitElement {
    * identity, opens that seat the same way, and the name still fills the comms name. Any
    * other name stays a bare name. */
   #openNamedSeat(): void {
-    if (this.#address?.state !== "name" || this.#nameChecked) return;
+    if (this.#address?.state !== "name" || this.#nameChecked || this.#nameLeft) return;
     this.#nameChecked = true;
     const named = seatOfName(this.presets, this.#address.id);
     const seat = named ?? unnamedSeatOf(this.presets, this.#address.id);
@@ -2359,11 +2429,14 @@ export class LauncherPrompt extends LitElement {
     this.#lastRead = query === null;
     if (query === null) return;
     const key = lastKey(query) as LastKey;
+    const lead = this.#leadFor(query);
     void api("launcher", `api/last?${query}`).then((answer) => {
       if (asked !== this.#lastAsked) return;
       const read = answer.status === 200 ? parseLast(answer.data) : null;
       this.#lastRead = true;
-      if (read !== null && read.state === "up" && fills(read)) this.#waiting = { ...read, key };
+      if (read !== null && read.state === "up" && fills(read)) {
+        this.#waiting = { ...(lead === null ? read : leadFirst(read, lead)), key };
+      }
       this.#settle();
       this.requestUpdate();
     });
@@ -2419,6 +2492,7 @@ export class LauncherPrompt extends LitElement {
   /** The rows the user set here, which nothing fills over. */
   #held(): Set<string> {
     const held = new Set([...Object.keys(this.options), ...Object.keys(this.chosen), this.pending?.name ?? ""]);
+    if (this.#nameLeft) return held;
     if ((this.#address?.state === "name" && !this.#nameSeat) || this.#addressName !== null) held.add("identity");
     return held;
   }
@@ -2572,6 +2646,7 @@ export class LauncherPrompt extends LitElement {
   /** Reads the places and sets the line, once for each time the piece is connected. */
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
+    const seen = this.#addedSeen;
     this.#linePresetsAsked = this.#presetsAsked + 1;
     const [where] = await Promise.all([openWhere(api, installed(PROJECTS)), this.#readPresets(), this.#readRunning(),
                                        this.#readAgentNames()]);
@@ -2583,6 +2658,8 @@ export class LauncherPrompt extends LitElement {
     this.places = where.places;
     if (where.read !== null) this.#take(where.read);
     this.#placed = true;
+    // A project added while the places were read may not be among them.
+    if (seen !== this.#addedSeen) void this.#readPlaces();
     this.#followAddress();
     // A name that is no seat's, held by an agent's project, starts in that project's folder.
     if (this.#address?.state === "name" && this.preset.kind === "" && this.pick === null) {
@@ -2808,6 +2885,7 @@ export class LauncherPrompt extends LitElement {
    * apply its seat again. */
   #choose(pick: Pick): void {
     this.#touched = true;
+    this.#added = null;
     this.#launchOnce = null;
     this.relabel = null;
     this.pick = pick;
@@ -2848,6 +2926,7 @@ export class LauncherPrompt extends LitElement {
    * then a seat picked by hand. A seat taken off on a project stays off there. */
   #pickPreset(choice: Choice): void {
     this.#touched = true;
+    this.#added = null;
     this.menu = "";
     this.#launchOnce = null;
     if (this.preset.kind === "seat" && choice.kind === "") {

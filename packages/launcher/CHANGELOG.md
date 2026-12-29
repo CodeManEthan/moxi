@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When you add a project on Home, the launch box shows it at once, with its lead filled
+  in as the agent's name: press the button to start the lead. A seat or a project preset
+  applied before comes off, and a name you typed there gives way to the lead; with no
+  lead it stays. What you typed in the box stays.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
