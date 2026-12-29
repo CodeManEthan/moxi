@@ -33,12 +33,12 @@ OFF_INTERFACE = 15
 @dataclass(frozen=True)
 class Tool:
     """One present module: its name, its `SUMMARY`, the names of its skills, and
-    `line`, whether it announces a `START_LINE` (a constant line or `row`)."""
+    `has_line`, whether it announces a `START_LINE` (a constant line or `row`)."""
 
     name: str
     summary: str
     skills: tuple[str, ...] = ()
-    line: bool = False
+    has_line: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ def read(env=None) -> Tools:
             broken.append(name)
             continue
         present.append(Tool(name, " ".join(found.summary.split()), _skills(found),
-                            line=_announces_line(found)))
+                            has_line=_announces_line(found)))
     try:
         listed = catalogue.load(env).names()
     except (OSError, catalogue.CatalogueError):
@@ -87,7 +87,7 @@ def at_start(tools: Tools, env: Mapping[str, str] | None = None) -> Tools:
     one that does not offer it, no block of package lines is known to reach the session,
     so `tools` comes back whole. turns is loaded only when a present module announces a
     line."""
-    lined = {tool.name for tool in tools.present if tool.line}
+    lined = {tool.name for tool in tools.present if tool.has_line}
     if not lined:
         return tools
     from moxi import modules
