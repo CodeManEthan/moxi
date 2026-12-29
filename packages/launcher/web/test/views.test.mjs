@@ -18,10 +18,11 @@ const entry = (extra) => ({
   relaunch: { state: null, run: null, made_by: null, notices_refused: [], note_not_taken: false },
   recycle: { on_expiry: "off", at_limit: "off", last: null, told_at: null, mark: null },
   keep_warm: { on: false, holds: [], nudges: 0, last: null, window: null },
+  handoff_before_expiry: { on: false, prompted_at: null },
   red: false, since: null, why: null, word: null, run_id: null, unreadable: null, ...extra });
 const RED = entry({ red: true, word: "blocked", since: T, why: "person: someone is typing",
                     run_id: "r1" });
-const UNREAD = entry({ relaunch: null, recycle: null, keep_warm: null,
+const UNREAD = entry({ relaunch: null, recycle: null, keep_warm: null, handoff_before_expiry: null,
                        unreadable: "reading this launch's state failed (OSError)" });
 const up = (sessions, refused = null) => ({ loading: false, gone: false, failure: null,
                                              value: { state: "up", detail: null, sessions, refused } });
@@ -69,6 +70,34 @@ test("the lines say what `moxi launcher show` prints", () => {
   assert.deepEqual(stateLines(entry({ keep_warm: { on: true, holds: [], nudges: 0, last: null, window: null } }), TIMES)[2],
                    "keep warm: on; holds: none");
   assert.deepEqual(stateLines(UNREAD, TIMES), []);
+});
+
+test("a launch with the handoff prompt on has its line, with the time once it was prompted", () => {
+  const ON = "handoff before expiry on";
+  const on = entry({ handoff_before_expiry: { on: true, prompted_at: null } });
+  assert.deepEqual(stateLines(on, TIMES), [
+    "relaunch: none", "recycle: on expiry off, at limit off", "keep warm: off", ON]);
+  const asked = entry({
+    keep_warm: { on: true, holds: [], nudges: 0, last: null, window: null },
+    handoff_before_expiry: { on: true, prompted_at: T },
+  });
+  assert.deepEqual(stateLines(asked, TIMES).slice(2), [
+    "keep warm: on; holds: none", `${ON}; prompted at 2026-10-31 10:01`]);
+  // The time is drawn in the shown zone and clock, as every other time of the state is.
+  const twelve = timesFor({ zone: "America/New_York", clock: "12-hour" });
+  assert.equal(stateLines(asked, twelve)[3], `${ON}; prompted at ${when(T, twelve)}`);
+  assert.notEqual(when(T, twelve), when(T, TIMES));
+  // Off, left out (which a launch holds as off), and a state from a launcher that sends
+  // no such part: no line.
+  for (const part of [{ on: false, prompted_at: null }, { on: false, prompted_at: T }, null, undefined]) {
+    const lines = stateLines(entry({ handoff_before_expiry: part }), TIMES);
+    assert.equal(lines.length, 3);
+    assert.ok(!lines.some((line) => line.includes("handoff")));
+  }
+  // The chip's title carries the line; its few words don't change.
+  const view = stateView(up([asked]), "s1", TIMES);
+  assert.equal(view.text, "warm");
+  assert.equal(view.title.split("\n").at(-1), `${ON}; prompted at 2026-10-31 10:01`);
 });
 
 test("the headline is ok, or the server's word, since when and why", () => {

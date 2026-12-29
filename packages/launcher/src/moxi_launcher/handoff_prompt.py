@@ -66,6 +66,16 @@ def standing_mark(conn: sqlite3.Connection, sid: str) -> store.Run | None:
     return None
 
 
+def prompted_at(conn: sqlite3.Connection, sid: str) -> str | None:
+    """When the prompt of the session's standing mark went (its `PROMPT` event's time);
+    None with no standing mark: never prompted, or the mark was lifted since."""
+    mark = standing_mark(conn, sid) if sid else None
+    if mark is None:
+        return None
+    sent = [event.at for event in store.run_events(conn, mark.run_id) if event.kind == PROMPT]
+    return sent[-1] if sent else None
+
+
 def on_prompt(event: Any) -> None:
     """Lift a standing mark when the session receives work from outside the launcher."""
     from . import listeners, notices
@@ -295,6 +305,7 @@ __all__ = [
     "ask",
     "minutes",
     "on_prompt",
+    "prompted_at",
     "standing_mark",
     # keep-sorted end
 ]
