@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add phone reports and named places. Replay reports to work out place, driving and sleep.
 - Tracker checks how the command was started before it shows any status. A direct
   terminal and a hand-opened agent can read it. Moxi launches need tracker access.
 - Declare Tracker's settings and ask the operator to approve fenced changes

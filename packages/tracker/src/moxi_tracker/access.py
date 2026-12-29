@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from enum import Enum
 
 from moxi import modules, terminal
+from moxi.paths import UnfencedTest
 
 TRACKER_ACCESS_ENV = "MOXI_TRACKER_ACCESS"
 
-# Read these stamps even if the launcher that set them is in another installation.
-_QUEUE_RUN_ENV = "MOXI_LAUNCHER_QUEUE_RUN"
-_LAUNCH_REQUEST_ENV = "MOXI_LAUNCHER_REQUEST"
-
+# A launch can use a different Moxi installation than the command it starts.
+_COMMS_NAME_ENV = "MOXI_COMMS_NAME"  # noqa: MX2 -- read the external stamp without comms
+_LAUNCH_REQUEST_ENV = "MOXI_LAUNCHER_REQUEST"  # noqa: MX2 -- recognize launches without launcher
+_QUEUE_RUN_ENV = "MOXI_LAUNCHER_QUEUE_RUN"  # noqa: MX2 -- refuse queued jobs without launcher
 
 class Caller(Enum):
     SWITCHED_ON = 1
@@ -31,13 +32,18 @@ class Access:
 
 def who(env: Mapping[str, str] | None = None) -> Access:
     """Classify the command before it reads the store or handles arguments."""
-    env = os.environ if env is None else env
-    if _QUEUE_RUN_ENV in env:
+    run_env = os.environ if env is None else env
+    # Read launch stamps even if the launcher that set them is in another installation.
+    if _QUEUE_RUN_ENV in run_env:
         return Access(Caller.REFUSED, "a queued job cannot use the tracker")
-    stamp = env.get(TRACKER_ACCESS_ENV)
+    stamp = run_env.get(TRACKER_ACCESS_ENV)
     if stamp in ("on", "true"):
         return Access(Caller.SWITCHED_ON)
-    if stamp is not None or terminal.STARTED_BY_ENV in env or _LAUNCH_REQUEST_ENV in env:
+    # The core marks its own children. Only the stamp this process started with
+    # tells us whether Moxi started the process itself.
+    started_by = (terminal.Run.here({}).started_by if env is None
+                  else env.get(terminal.STARTED_BY_ENV))
+    if stamp is not None or started_by is not None or _LAUNCH_REQUEST_ENV in run_env:
         return Access(Caller.REFUSED, "this run is not switched on for the tracker")
 
     found = terminal.walk_moxi()
@@ -51,3 +57,23 @@ def who(env: Mapping[str, str] | None = None) -> Access:
             return Access(Caller.REFUSED, "the process view is blocked. Update the launcher")
 
     return Access(Caller.PERSON if terminal.person() else Caller.PERSON_SIDE)
+
+
+def sender(caller: Caller) -> str:
+    """Keep the launch's name with a report, or identify its launch if no name is known."""
+    if caller is not Caller.SWITCHED_ON:
+        return "by hand"
+    request = os.environ.get(_LAUNCH_REQUEST_ENV, "")
+    if request:
+        try:
+            launcher = modules.load("launcher", interface=2)
+            if launcher.ok:
+                for launch in launcher.api.running(live_only=False):
+                    if launch.request_id == request and launch.has_recorded_name:
+                        return launch.name
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- an unavailable launch log supplies no name
+            pass
+    return os.environ.get(_COMMS_NAME_ENV, "").strip() or (
+        f"launch {request}" if request else "unnamed agent")

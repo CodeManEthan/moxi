@@ -70,3 +70,11 @@ def test_blocked_view_depends_on_the_launcher_announcement(
     else:
         assert "Reports: 0" in out
         assert not err
+
+
+def test_the_cores_stamp_for_its_own_children_is_not_a_launch_stamp(monkeypatch, capsys):
+    run = terminal.Run.here({})
+    monkeypatch.setattr(terminal.Run, "here", lambda facts=None: run)
+    monkeypatch.setenv(terminal.STARTED_BY_ENV, "moxi")
+    assert cli.main(["status"]) == 0
+    assert "Reports: 0" in capsys.readouterr().out

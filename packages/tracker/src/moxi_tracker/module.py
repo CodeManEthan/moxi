@@ -4,7 +4,14 @@ CLI = "moxi_tracker.cli:main"
 CONFIG_FENCE = "moxi_tracker.settings:person_only"
 DOCTOR = "moxi_tracker.doctor:rows"
 INTERNAL_ENV = {
+    "MOXI_COMMS_NAME": "comms stamp: the agent identity carried by a launch",
+    "MOXI_LAUNCHER_QUEUE_RUN": "launcher stamp: the queue run that started the shell",
+    "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request that names the launch",
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
+}
+OPTIONAL = {
+    "launcher": "Names the launch that added a report. Without launcher, a report uses "
+                "the agent identity stamp or identifies the launch by request.",
 }
 SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
