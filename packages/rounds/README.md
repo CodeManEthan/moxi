@@ -4468,7 +4468,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `projects.<key>.render.workers` | none | how many test workers one run of the render command uses, at least 1; with none it counts as every CPU |
 | `drive.per_tick` | `4` | how many due rounds one call of the driver drives; the rest stay due; at least 1 |
 | `drive.sweep_minutes` | `30` | how often the sweep puts every open round of a project with a driver switch on in the due set; 0, no sweep |
-| `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
+| `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks nothing: it settles the switch, off by default, and lists it |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
 | `check_lock.stall_notice_minutes` | `120` | minutes a run may wait in the check line before its round's lead (a lander's run: the director) is told, once per wait; 10 to 1440 (see The machine's check lock) |
@@ -6013,8 +6013,8 @@ the design; the build's repo's, for a build.
 `rounds.watched-paths`, that adds one line after a write to a watched path, naming the
 path, the entry's note and the skills to load. It never refuses a call. It is off until
 `watched_paths_guard.enabled` is on (or turns' `guards.run` names it): `moxi install`
-asks about it, and `moxi config set rounds watched_paths_guard.enabled true` turns it
-on. A change reaches a running session only at its start or at a `ready` (a resume, a
+asks nothing about it, settles the switch, off by default, and lists it, and
+`moxi config set rounds watched_paths_guard.enabled true` turns it on. A change reaches a running session only at its start or at a `ready` (a resume, a
 clear, a compaction). Each path and entry is named once per agent in a session's
 endpoint process. It sees the file-writing tools of Claude Code (`Write`, `Edit`),
 Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`),
