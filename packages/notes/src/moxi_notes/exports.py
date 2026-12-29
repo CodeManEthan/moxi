@@ -15,6 +15,9 @@ A row's keys:
   clones it from; empty means the clone's `origin` when that is HTTPS.
 - `include_binaries` (bool): take binary files too; when left out, the module key
   `export.include_binaries` decides (`binaries_default`).
+- `max_file_mib` (int): the largest file the export takes, in MiB; 0 sets no limit of
+  the row's own. When left out, the module key `export.max_file_mib` decides
+  (`max_file_bytes`).
 - `exclude` (list of globs, `[]`): paths under the folder to leave out.
 - `listed` (bool, `true`): whether the row is in the catalogue every export carries.
 
@@ -49,7 +52,7 @@ NAME = "exports"
 #: The file under notes' config folder that holds the rows.
 FILE = "exports.toml"
 #: The keys a row may hold.
-KEYS = ("folder", "clone", "url", "include_binaries", "exclude", "listed")
+KEYS = ("folder", "clone", "url", "include_binaries", "max_file_mib", "exclude", "listed")
 #: Names no row may take: they are `moxi notes export`'s own words.
 RESERVED = ("list", "land", "waiting")
 _ROW_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -64,14 +67,15 @@ APPLIES = "Applies at the next export."
 class Row:
     """One row as `rows()` reads it. `folder` is the folder as set (relative, `/`
     separators, `""` for a projects key's folder); `clone` has `~` expanded;
-    `include_binaries` is None when the row leaves it to the module key. `problem` says
-    what is wrong with the row, or None."""
+    `include_binaries` and `max_file_mib` are None when the row leaves them to the module
+    keys. `problem` says what is wrong with the row, or None."""
 
     name: str
     folder: str = ""  # noqa: MX3 -- the row key `folder`, as set
     clone: str = ""
     url: str = ""
     include_binaries: bool | None = None
+    max_file_mib: int | None = None
     exclude: tuple[str, ...] = ()
     listed: bool = True
     problem: str | None = None
@@ -98,6 +102,19 @@ def takes_binaries(row: Row, settings=None) -> bool:
     if row.include_binaries is not None:
         return row.include_binaries
     return binaries_default(settings)
+
+
+def max_file_bytes(row: Row, settings=None) -> int | None:
+    """The size in bytes above which `row`'s export leaves a file out, or None for no
+    limit of the export's own: the row's `max_file_mib`, else the module key
+    `export.max_file_mib`, 0 in either meaning none."""
+    mib = row.max_file_mib
+    if mib is None:
+        if settings is None:
+            settings = _settings.read().settings
+        mib = _settings.export_max_file_mib(settings[_settings.EXPORT_MAX_FILE_MIB],
+                                            getattr(settings, "file", None))
+    return mib * 1024 * 1024 if mib else None
 
 
 # -- reading ----------------------------------------------------------------------------
@@ -154,7 +171,8 @@ def find(name: str, env: Mapping[str, str] | None = None, *, places=None) -> Row
 
 def _as_kwargs(row: Row) -> dict:
     return {"name": row.name, "folder": row.folder, "clone": row.clone, "url": row.url,
-            "include_binaries": row.include_binaries, "exclude": row.exclude,
+            "include_binaries": row.include_binaries,
+            "max_file_mib": row.max_file_mib, "exclude": row.exclude,
             "listed": row.listed, "problem": row.problem, "raw": row.raw}
 
 
@@ -185,6 +203,11 @@ def _fields(name: str, value) -> dict:
         if not isinstance(value["include_binaries"], bool):
             raise ValueError("include_binaries is true or false")
         out["include_binaries"] = value["include_binaries"]
+    if "max_file_mib" in value:
+        limit = value["max_file_mib"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("max_file_mib is a whole number of MiB, or 0 for no limit")
+        out["max_file_mib"] = limit
     exclude = value.get("exclude", [])
     if not isinstance(exclude, list) or not all(isinstance(x, str) and x for x in exclude):
         raise ValueError("exclude is a list of globs, such as [\"designs/*/versions/**\"]")
@@ -425,6 +448,7 @@ TABLE = Table()
 
 
 __all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",
-           "find", "binaries_default", "takes_binaries", "name_problem", "dir_problem",
+           "find", "binaries_default", "takes_binaries", "max_file_bytes", "name_problem",
+           "dir_problem",
            "notes_dir_of", "claimed_dir", "project_notes", "relative", "clone_problem",
            "row_problem"]
