@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Upload Claude's web data export as a zip or `conversations.json`. Each conversation
+  appears under Chat in Sessions. The importer reports messages outside the newest
+  branch. Interface 23 adds the chat harness, app-qualified chat ids and `ChatSession`
+  for import formats.
+
 - A cloud session made under a Claude Code account that is not the default one of the
   core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
   default first, keeps the account that held the session for later pulls, and counts "no

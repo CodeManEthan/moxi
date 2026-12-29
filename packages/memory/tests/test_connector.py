@@ -271,8 +271,6 @@ def test_the_search_tool_reports_the_first_read_and_the_switch(db):
 
 
 def test_search_chat_hit_opens_the_app_qualified_session():
-    from moxi_sessions import connector as sessions_connector
-
     root = sessions_api.root("chat")
     for app, text in (("notes", "Nuthatch census"), ("claude", "Nuthatch calendar")):
         path = root / app / "shared.jsonl"
@@ -290,8 +288,9 @@ def test_search_chat_hit_opens_the_app_qualified_session():
     hits = result.structured["hits"]
     assert {hit["session"] for hit in hits} == {"notes:shared", "claude:shared"}
     assert {hit["held_in"] for hit in hits} == {"uploaded"}
-    sessions, sessions_provider = sessions_connector.build()
-    asyncio.run(sessions.start(dict(os.environ)))
+    entry, = metadata.entry_points(group="moxi.connector.providers", name="sessions")
+    sessions_provider = entry.load()
+    asyncio.run(sessions_provider.start(dict(os.environ)))
     read_session = next(tool for tool in sessions_provider.tools if tool.name == "read_session")
     for hit in hits:
         args = {"harness": hit["harness"], "session": hit["session"], "around": hit["at"]}

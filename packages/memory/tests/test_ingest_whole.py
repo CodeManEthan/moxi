@@ -592,6 +592,7 @@ def test_with_an_older_sessions_none_is_read_or_recorded(monkeypatch):
         made.write()
     with monkeypatch.context() as patch:
         older(patch)
+        assert not ingest.reader_is_right("chat")
         assert run().sources == 0
         run("turn", "grok", T.grok.SESSION)
         run("turn", "antigravity", "brain-1")

@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 22, the module other Moxi modules import
+"""sessions' interfaces 2 to 23, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -68,13 +68,16 @@ harness (`copilot`): its sessions found, listed and read, a helper's lines read 
 helper's source (the session's file and its `agent_id`), its helpers in `subagents()`,
 and `helpers=True` on `records` and `records_since`, which reads every agent's lines of
 a Copilot file, each record naming its agent. Interface 22 is interface 21 plus one kept
-line for a session, `save_description` and `descriptions`.
+line for a session, `save_description` and `descriptions`. Interface 23 is interface
+22 plus the `chat` harness in `HARNESSES`, the `chat` line format and id validator,
+`ChatSession` in the format contract, and `remove_upload`'s `app` argument.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
 The one shape (`moxi_sessions.shape`):
 
 * `SHAPE`, the shape version written at the top of every JSON document sessions writes.
+* `HARNESSES`, the harness names sessions reads, including `chat` (interface 23).
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
@@ -284,6 +287,8 @@ Who wrote a message (interface 7; `moxi_sessions.writer` says each value):
 
 Each harness's mapping, and the line reads under the records:
 
+* `chat` (interface 23): the line format and `valid_key`, which accepts bare and
+  app-qualified chat ids.
 * `claude`: `parse_line`, `iter_entries`, `stream_entries`, `parse_timestamp` and
   `MALFORMED` (the one decoder); `SAFE_ID_RE`, the session ids a search accepts, and
   `MISS`, a probe's outcome when a root holds no such session.
@@ -360,7 +365,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
                      "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION", "Unmapped",
-                     "KINDS", "to_json", "from_json", "document"), "shape"),
+                     "KINDS", "HARNESSES", "to_json", "from_json", "document"), "shape"),
 }
 
 __all__ = [*_HOMES]

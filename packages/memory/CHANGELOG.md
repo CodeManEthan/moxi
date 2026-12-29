@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Memory indexes uploaded chats by default when sessions offers interface 23. Use
+  `moxi memory search WORDS --harness chat` to filter for them. `search_memory`
+  gives app-qualified ids that `read_session` can open.
+
 - `moxi install memory` can ask one question, and only you: whether to turn Claude Code's
   own auto memory off, which changes a file that was yours before Moxi. You are asked
   when you type the install at your own terminal, the first time memory is set up here,

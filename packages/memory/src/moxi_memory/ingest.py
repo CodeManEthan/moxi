@@ -446,6 +446,8 @@ class Tree:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
+#: The sessions interface that reads uploaded chats.
+CHAT_INTERFACE = 23
 #: The sessions interface whose `cloud_sessions()` gives the list of cloud sessions, each
 #: entry with its `store_id` and, once a `startup` named it, its `identity`.
 CLOUD_INTERFACE = 18
@@ -507,11 +509,10 @@ def cloud_names() -> dict[str, str]:
 
 
 def reader_is_right(harness: str) -> bool:
-    """Whether memory may read `harness` through the sessions installed: always, but for
-    a harness in `WHOLE_READ`, which needs the interface named there."""
+    """Whether sessions offers the reader memory needs for `harness`."""
     from moxi import modules
 
-    wanted = WHOLE_READ.get(harness)
+    wanted = CHAT_INTERFACE if harness == "chat" else WHOLE_READ.get(harness)
     return wanted is None or modules.load("sessions", interface=wanted).api is not None
 
 

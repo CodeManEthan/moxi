@@ -1100,6 +1100,8 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
       harness, once an upload made it;
     * every harness: each archive folder.
 
+    Chat has only its upload root, once an upload made it.
+
     While sessions' config names a cut list, the folders its entries for `harness` were
     listed under instead, each of kind `cut`, in the list's order; none for a harness the
     list leaves out.

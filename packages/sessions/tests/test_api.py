@@ -22,9 +22,9 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_22():
+def test_the_announcement_offers_interfaces_2_to_23():
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                                           21, 22})
+                                           21, 22, 23})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -107,7 +107,18 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=20).ok
     assert modules.load("sessions", interface=21).ok
     assert modules.load("sessions", interface=22).ok
-    assert not modules.load("sessions", interface=23).ok
+    assert modules.load("sessions", interface=23).ok
+    assert not modules.load("sessions", interface=24).ok
+
+
+def test_interface_23_adds_chat():
+    from moxi_sessions import chat, formats, shape
+
+    found = modules.load("sessions", interface=23)
+    assert found.api.HARNESSES == shape.HARNESSES and "chat" in found.api.HARNESSES
+    assert found.api.ChatSession is formats.ChatSession
+    assert found.api.chat is chat
+    assert found.api.chat.valid_key("claude:meeting")
 
 
 def test_interface_22_adds_a_sessions_description():

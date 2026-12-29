@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
+from moxi.files import atomic_write
+
 AT = "2026-01-02T03:04:05Z"
 
 
@@ -36,5 +38,5 @@ class ChatExport:
                 for name in ("artifacts.json", "projects.json", "users.json"):
                     archive.writestr(name, "[]")
         else:
-            self.path.write_bytes(content)
+            atomic_write(self.path, content)
         return self.path

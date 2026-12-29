@@ -1551,6 +1551,7 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     * OpenCode has its live database (`sources("opencode")`'s), then the upload store's
       database once an upload made it; a session the live database holds is left out of
       the store's listing and counted in its `shadowed`.
+    * Chat lists its upload root alone, with `absent` set while the folder is missing.
 
     While a cut list is configured, one listing per folder of the list for `harness`, as
     `sources` lists it, with every entry checked at once; a harness the list leaves out
