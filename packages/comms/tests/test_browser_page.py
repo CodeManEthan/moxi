@@ -464,11 +464,18 @@ def test_the_roster_drops_where_under_960_px_and_is_a_card_at_390_px(page_shell,
     # At 390 px the column labels go; each cell that shows something says its own label first.
     page.set_viewport_size({"width": 390, "height": 844})
     expect(labels).to_be_hidden()
+    expect(critic.locator(".c-state")).to_have_css("grid-column-start", "1")
     shown = critic.evaluate(CELL_LABELS)
     assert [label for label, _ in shown] == ["State", "Mail and cache"], shown
     assert all(content == f'"{label}"' for label, content in shown), shown
     # Stacked: the state under the name, its acts under the state.
-    name, state, acts = (critic.locator(cls).bounding_box() for cls in (".c-name", ".c-state", ".c-acts"))
+    name, state, acts = critic.evaluate(
+        """(row) => [".c-name", ".c-state", ".c-acts"].map((selector) => {
+            const cell = row.querySelector(selector);
+            return cell?.getClientRects().length ? cell.getBoundingClientRect().toJSON() : null;
+        })"""
+    )
+    assert name is not None and state is not None and acts is not None
     assert state["y"] >= name["y"] + name["height"] - 1, (name, state)
     assert acts["y"] >= state["y"] + state["height"] - 1, (state, acts)
     expect(critic.get_by_role("button", name="Reply")).to_be_visible()
