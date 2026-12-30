@@ -425,6 +425,55 @@ def test_check_is_refused_while_off_or_with_no_process(config_file, no_tunnel, c
     assert "doesn't answer" in got["error"] and got["fix"] == "moxi connector enable"
 
 
+#: Each silence of the control socket, as `checks.silence` reads what an ask raised.
+SILENT = [("NotServing", "cold"), ("Timeout", "late"), ("NotRpc", "odd"),
+          ("IpcError", "broken")]
+
+
+def _raised(name: str) -> Exception:
+    from moxi import ipc
+
+    if name == "NotRpc":
+        return ipc.NotRpc(b"HTTP/1.1 400", "not JSON-RPC")
+    return getattr(ipc, name)("no answer")
+
+
+@pytest.mark.parametrize(("raised", "kind"), SILENT)
+def test_check_with_a_silent_socket_gives_the_doctors_fix_for_that_silence(
+        config_file, no_tunnel, monkeypatch, capsys, raised, kind):
+    from moxi_connector import checks, doctor
+
+    config_file("enabled = true\n")
+
+    def ask(*_args, **_kw):
+        raise _raised(raised)
+
+    monkeypatch.setattr(checks, "ask", ask)
+    assert cli.main(["check", "--json"]) == 3
+    got = json.loads(capsys.readouterr().out)
+    [row] = [r for r in doctor.build(doctor.take()) if r.name == "process"]
+    assert got["fix"] == row.fix == checks.silence_fix(kind)
+
+
+@pytest.mark.parametrize(("raised", "kind"), SILENT)
+def test_check_whose_socket_falls_silent_midway_gives_the_doctors_fix(
+        config_file, no_tunnel, monkeypatch, capsys, raised, kind):
+    from moxi_connector import checks, probe
+
+    config_file("enabled = true\n")
+    monkeypatch.setattr(checks, "ask",
+                        lambda *_args, **_kw: {"url": "https://door.example.net"})
+
+    def check(*_args, **_kw):
+        raise _raised(raised)
+
+    monkeypatch.setattr(probe, "check", check)
+    assert cli.main(["check", "--json"]) == 3
+    got = json.loads(capsys.readouterr().out)
+    assert "stopped answering" in got["error"]
+    assert got["fix"] == checks.silence_row("process", "-", kind).fix
+
+
 def test_check_notes_the_tailnet_through_tailscale(make_host, config_file, monkeypatch,
                                                    capsys):
     config_file("enabled = true\n")

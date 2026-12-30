@@ -134,6 +134,22 @@ def test_a_key_the_process_cant_answer_is_tempfail(asked, capsys):
     assert "so no key is minted" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("raised", "kind"), [
+    (ipc.NotServing("nobody listens"), "cold"), (ipc.Timeout("no answer"), "late"),
+    (ipc.NotRpc(b"HTTP/1.1 400", "not JSON-RPC"), "odd"),
+    (ipc.IpcError("no socket"), "broken")])
+@pytest.mark.parametrize("verb", [["code"], ["key", "--identity", "muse"]])
+def test_a_mint_the_process_cant_answer_gives_the_doctors_fix(asked, capsys, raised, kind,
+                                                              verb):
+    def down(method, params):
+        raise raised
+
+    asked.answer = down
+    assert cli.main(verb) == 75
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == f"  fix: {checks.silence_row('process', '-', kind).fix}"
+
+
 def test_the_help_names_the_app_not_claude():
     import io
     from contextlib import redirect_stdout
