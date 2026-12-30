@@ -863,7 +863,7 @@ def test_run_again_renders_a_launch_whose_request_left_out_a_row(page, shell, wo
     expect(runs.locator("[data-preset]")).to_have_text("preset plain")
     expect(runs.locator("[data-ran]")).to_have_text("Ran in your terminal")
     expect(piece.get_by_role("button", name="Run again in slot 3")).to_be_enabled()
-    ui_render(page, module="ui", route=route)
+    ui_render(page, module="ui", route=route, fixed_text=True)
 
 
 #: The id the render test's earlier launch is given, so its page has one name in every run.
@@ -913,7 +913,7 @@ def test_the_box_on_an_earlier_launch_and_on_a_gone_preset_renders_whole(
                 "Permission mode bypassPermissions")
             shoot(page, "again", width, scheme)
             if scheme == "light" and width == 1280:
-                ui_render(page, module="ui", route=f"box/again/{request_id}")
+                ui_render(page, module="ui", route=f"box/again/{request_id}", fixed_text=True)
             piece = opened(page, "/m/ui/box/again/no-such-launch")
             expect(piece.locator("[data-again] [data-act]")).to_contain_text("Can't run again: ")
             shoot(page, "refused", width, scheme)

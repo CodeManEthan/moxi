@@ -549,7 +549,7 @@ def test_unit_words_at_the_desk(words_shell, ui_contexts, ui_render, route):
         item = row(panel, "services/sweep")
         expect(item.locator("code").get_by_text(RAW_SCHEDULE, exact=True)).to_be_visible()
         expect(item.locator('[data-line="For"]')).to_have_count(0)
-    ui_render(desk, module="services", route=route)
+    ui_render(desk, module="services", route=route, fixed_text=True)
 
 
 def test_adopt_panel_shows_the_typed_units_schedule(words_shell, ui_contexts, ui_clip_check):

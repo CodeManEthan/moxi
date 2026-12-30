@@ -641,7 +641,7 @@ def test_the_phones_live_chat_cuts_off_no_text(full_shell, ui_contexts, ui_rende
     page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
     panel = open_phone_session(page)
     expect(panel.locator("moxi-sessions-chat").get_by_text(OUTPUT_HIDDEN)).to_have_count(2)
-    ui_render(page, module="sessions", route=f"claude/{SESSION}")
+    ui_render(page, module="sessions", route=f"claude/{SESSION}", fixed_text=True)
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -931,7 +931,7 @@ def test_the_phones_page_with_no_request_open_cuts_off_no_text(full_shell, ui_co
     page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
     panel = open_phone_list(page)
     expect(panel.locator(LINE)).to_have_text(NO_ASKS)
-    ui_render(page, module="sessions", route="")
+    ui_render(page, module="sessions", route="", fixed_text=True)
     expect(page.locator(PANEL).locator(LINE)).to_have_text(NO_ASKS)
 
 

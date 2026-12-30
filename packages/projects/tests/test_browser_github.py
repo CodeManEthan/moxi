@@ -96,4 +96,4 @@ def test_a_very_long_repo_wraps_inside_a_phone(shell, ui_contexts, ui_render):
     check_width(page, width=PHONE_PX, height=844)
     box = link.bounding_box()
     assert box is not None and box["x"] + box["width"] <= PHONE_PX
-    ui_render(page, module="projects", route="open/long")
+    ui_render(page, module="projects", route="open/long", fixed_text=True)

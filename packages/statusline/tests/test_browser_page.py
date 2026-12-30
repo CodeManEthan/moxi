@@ -293,4 +293,4 @@ def test_items_on_both_rows_and_a_changed_draft_cut_off_no_text_at_any_width(bus
     press(panel.get_by_role("button", name="Move Model up"))
     expect(panel.locator('[data-part="header"] [data-count]')).to_have_text("1 setting changed")
     expect(panel.locator('[data-line="summary"]')).to_have_text(re.compile(r"^6 items on the line · \d+ off$"))
-    ui_render(page, module="statusline")
+    ui_render(page, module="statusline", fixed_text=True)

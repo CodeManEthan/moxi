@@ -125,6 +125,30 @@ def test_the_temp_path_reads_one_path_as_given_and_resolved_with_either_slash(
         FixedText(temp_dirs=(given,)).paths(), key=len)
 
 
+def test_the_temp_path_reads_one_path_of_100_characters_so_a_path_that_clips_still_clips(
+        ui_page, tmp_path):
+    assert len(FIXED_TEMP) == 100
+    real = f"in {tmp_path}/made/notes.md"
+    assert len(str(tmp_path)) < len(FIXED_TEMP)
+    # A box a few pixels narrower than the real path's text, so the real path clips in it.
+    clipped = ui_page.evaluate("""(text) => {
+      const box = document.createElement("p");
+      box.id = "narrow";
+      box.style.cssText = "display: inline-block; white-space: nowrap; overflow: hidden";
+      box.textContent = text;
+      document.body.append(box);
+      box.style.width = (box.scrollWidth - 4) + "px";
+      return box.scrollWidth > box.clientWidth;
+    }""", real)
+    assert clipped
+
+    fix_text(ui_page, FixedText(temp_dirs=(str(tmp_path),)))
+
+    narrow = ui_page.locator("#narrow")
+    assert narrow.text_content() == f"in {FIXED_TEMP}/made/notes.md"
+    assert narrow.evaluate("(box) => box.scrollWidth > box.clientWidth")
+
+
 def _shoot(page, shots_dir: Path, stem: str, **options):
     shots_dir.mkdir(parents=True, exist_ok=True)
     shots, clipped = shoot_page(page, stem=stem, theme="light", shots_dir=shots_dir, kept={},

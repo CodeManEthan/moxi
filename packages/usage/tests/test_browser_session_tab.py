@@ -208,7 +208,7 @@ def look(page, ui_render, pytestconfig, route: str) -> None:
     the band of pages shown and hidden, which finds nothing cut but what lies past the shown
     edge of a box that scrolls by design."""
     if pytestconfig.getoption("--ui-shots"):
-        ui_render(page, module="usage", route=route)
+        ui_render(page, module="usage", route=route, fixed_text=True)
         return
     read = _browser.read_clipped(page, module="usage", route=route)
     assert len(read) == 16

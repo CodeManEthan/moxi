@@ -500,7 +500,7 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
     monkeypatch.setattr(browser, "_open_page", open_home_add)
     monkeypatch.setattr(browser, "_flip_band", keep_band_behind_dialog)
     page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
-    ui_render(page, module="ui", route="#projects-add")
+    ui_render(page, module="ui", route="#projects-add", fixed_text=True)
 
 
 def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,
@@ -1214,7 +1214,7 @@ def test_the_projects_page_with_data_cuts_off_no_text(ui_shells, ui_contexts, ui
     expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
     expect(panel.locator("moxi-ui-row")).to_have_count(len(RENDER_ROWS))
     expect(panel.get_by_role("button", name="Unpin kestrel", exact=True)).to_be_attached()
-    ui_render(page, module="projects")
+    ui_render(page, module="projects", fixed_text=True)
 
 
 @pytest.mark.render
@@ -1224,4 +1224,4 @@ def test_home_with_a_pinned_project_cuts_off_no_text(desk_shell, pins_page, ui_r
     page = pins_page
     page.goto("/m/ui/#projects")
     _expect_tiles(page, [long_key, *TODAY[:3]])
-    ui_render(page, module="ui", route="#projects")
+    ui_render(page, module="ui", route="#projects", fixed_text=True)
