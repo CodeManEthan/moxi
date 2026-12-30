@@ -189,6 +189,11 @@ move outside them; while it is open the list keys are quiet, and Tab goes from t
 name to the band's first name and from its last to Settings. The window form has no
 band.
 
+On the phone the band ends with its foot: `This phone is <name>`, the name the phone was
+paired under, read once from `/gw/phone` as the page loads, and `Sign out`. With no name
+from it the foot is `Sign out` alone. Settings is not on the phone, so Tab goes from the
+band's last name to `Sign out`, and from it closes the band.
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
