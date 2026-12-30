@@ -72,6 +72,10 @@ Interface 23 is interface 19 plus the labels of runs and their groups, marked be
 `GROUP_DROPPED`, and `group_usage_points` with `GroupUsagePoints`, `GroupPartPoints`
 and `GroupRun`. A caller that labels a run or reads a group's usage loads usage with
 `interface=23`.
+Interface 24 is interface 23 plus the guess and the result saved for each opening of a
+group, marked below: `save_guess`, `save_result`, `group_records`, `repo_records`,
+`GroupRecord`, `GroupGuess`, `GroupResult` and `UsualRange`. A caller that saves or
+reads them loads usage with `interface=24`.
 
 Model facts (`moxi_usage.models`):
 
@@ -203,6 +207,22 @@ from `moxi_usage.points`):
   the `reasons` it is not. An opening is complete only when it closed as finished, a run
   of it is counted, none is uncounted or expired and `missing_runs` is 0. Expiry leaves
   the remaining figures as lower bounds. None when the group has no such opening.
+
+Guesses and results (under interface 24; `moxi_usage.usual`):
+
+* `save_guess(group, opened_at, *, repo, guess)`: save a `GroupGuess` (the usual ranges
+  as they stood, the whole and one part's, each a `UsualRange` with how many groups it
+  rests on) as the guess of one opening, made in `repo`. Saved once: a guess on record
+  is returned as it is.
+* `save_result(group, *, opened_at=None, repo=None, cloud_checks=0, now=None)`: save
+  what a closed opening used as its runs stand now, as a `GroupResult`: the total and
+  each part's, the runs counted and not counted, the cloud checks the caller sent that
+  left no run record, whether it is complete and the accounts its counted runs ran on.
+  Saved once: a result on record is returned as it is. An open opening raises
+  ValueError.
+* `group_records(group)` and `repo_records(repo)`: each opening with its repo, guess
+  and result (`GroupRecord`), oldest first. The guess and the result are kept in the
+  internal size and never shown: their `as_dict` holds no figure of it.
 
 Usage points (under interface 19; `moxi_usage.points`):
 
@@ -507,6 +527,16 @@ _HOMES: dict[str, str] = {
         "usage_point_jobs",
         "usage_points",
     ), "points"),
+    **dict.fromkeys((
+        "GroupGuess",
+        "GroupRecord",
+        "GroupResult",
+        "UsualRange",
+        "group_records",
+        "repo_records",
+        "save_guess",
+        "save_result",
+    ), "usual"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
     "observed_account": "client",

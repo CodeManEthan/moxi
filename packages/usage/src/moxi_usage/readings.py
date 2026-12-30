@@ -349,6 +349,30 @@ STEPS: Sequence[str] = (
     CREATE UNIQUE INDEX usage_group_openings_open
       ON usage_group_openings(label_group) WHERE closed_at IS NULL;
     """,
+    # an opening's repo, the usual ranges saved as its guess and what it was saved to
+    # have used; an opening from before keeps them NULL
+    """
+    ALTER TABLE usage_group_openings ADD COLUMN repo TEXT;
+    ALTER TABLE usage_group_openings ADD COLUMN guessed_at REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_part TEXT;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_low REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_high REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_builds INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_part_low REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_part_high REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_part_builds INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_landed INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN result_at REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN result_total REAL;
+    ALTER TABLE usage_group_openings ADD COLUMN result_parts TEXT;
+    ALTER TABLE usage_group_openings ADD COLUMN result_counted INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN result_uncounted INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN result_cloud_checks INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN result_complete INTEGER;
+    ALTER TABLE usage_group_openings ADD COLUMN result_accounts TEXT;
+    CREATE INDEX usage_group_openings_repo ON usage_group_openings(repo, closed_at)
+      WHERE repo IS NOT NULL;
+    """,
 )
 
 #: The step that added the sign-in spans: a store at it or later has `signin_spans`.
