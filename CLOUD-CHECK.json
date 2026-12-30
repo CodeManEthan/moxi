@@ -1,0 +1,28 @@
+{
+  "tip": "98d41200928ada605d563a04e8373c5fe9b0cbf2",
+  "base": "5de951b9426803350347e05169db523fd9cf1114",
+  "command": "uv run --locked moxi-dev check --base 5de951b9426803350347e05169db523fd9cf1114",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal",
+    "tests/test_live_runs.py::test_show_prints_how_the_last_run_ended"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 254,
+    "launcher": 10,
+    "slots": 0
+  },
+  "duration_s": 2315,
+  "notes": "Slots package: these 2 flaky tests are in packages/slots. All static steps and suites passed except 2 slots tests (timed out waiting for slot 1's ended record) that passed when rerun alone; the check itself exited 1 for them. git 2.43.0 (git-core PPA blocked by proxy); browser tests ran with preinstalled Chromium 1243 linked as 1248.",
+  "failure_text": {
+    "tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7fa6e97745e0>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError",
+    "tests/test_live_runs.py::test_show_prints_how_the_last_run_ended": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7f0d3fead580>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError"
+  }
+}
