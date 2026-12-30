@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.17 (2026-12-30)
+
 - `moxi install comms` and `moxi install statusline` install both from PyPI by name. The
   shipped catalogue, now version 17, no longer marks them unreleased.
 - On macOS a second install whose unit changed no longer leaves the service stopped:
@@ -23,7 +25,7 @@
 - With services installed, the line `moxi install <module> --units-only` prints for a
   timer with no switch that it leaves unwritten names `moxi services enable
   <module>/<timer>`, which asks the operator's approval and then writes it, beside the
-  operator's own run.
+  operator's own run. services 0.1.4 still refuses such a timer; a later one writes it.
 - `moxi doctor moxi` has a `disk` line: the room left on the disk of your home folder,
   or on the disk with the least room where Moxi's data, state, cache or config folder is
   on another. The new setting `disk.min_free_gib` ships as 0, which sets no limit; once

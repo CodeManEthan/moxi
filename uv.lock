@@ -760,7 +760,7 @@ wheels = [
 
 [[package]]
 name = "moxi"
-version = "0.1.16"
+version = "0.1.17"
 source = { editable = "packages/moxi" }
 dependencies = [
     { name = "psutil" },
@@ -957,7 +957,7 @@ dev = [
 
 [[package]]
 name = "moxi-comms"
-version = "0.3.4"
+version = "0.3.5"
 source = { editable = "packages/comms" }
 dependencies = [
     { name = "keyring" },
@@ -2173,7 +2173,7 @@ dev = [
 
 [[package]]
 name = "moxi-turns"
-version = "0.2.13"
+version = "0.2.14"
 source = { editable = "packages/turns" }
 dependencies = [
     { name = "moxi" },
