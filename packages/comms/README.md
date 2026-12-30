@@ -139,8 +139,15 @@ The notes below cover what works on each system and what still needs work.
   whose README says that host runs there; where turns says its host can't start, `moxi
   comms codex` exits 1 with turns' reason and `moxi comms doctor` gives the same reason
   under its `codex` row. Mail reaches a Codex session on Windows at turn boundaries, as
-  it does on Linux and macOS. Codex's sandbox isn't proved to let the agent's shell reach
-  comms' pipe (it was refused when checked over SSH).
+  it does on Linux and macOS. Comms enables its tools by default. The agent can send
+  mail through them with no Windows sandbox selected or with `unelevated`. With
+  Codex's `unelevated` sandbox, the agent's shell can't write to comms' named pipe.
+  With no Windows sandbox selected, Codex runs workspace-write sessions read-only and
+  refuses the agent's shell commands, even without Moxi. In either case, setting
+  `[mcp] enabled = false` in comms leaves the agent able to receive mail but unable
+  to answer. In Codex's `config.toml`, the legacy settings under `[windows]` are
+  `sandbox = "unelevated"` or `sandbox = "elevated"`.
+  [Codex Windows sandbox docs](https://learn.chatgpt.com/docs/windows/windows-sandbox)
   The OpenCode wrapper opens the real OpenCode's window and ends with its console; mail
   through it has been checked only with a stand-in for OpenCode. Also not checked yet:
   that the daemon comes back after you log off and on.
@@ -353,7 +360,7 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
 | Windows: Claude Code sessions through `moxi comms claude` | supported with a version of Moxi turns whose README says it works in Claude Code sessions on Windows |
-| Windows: the Codex wrapper | experimental, with a turns whose Codex host runs there: mail reaches the session; the agent's shell reaching comms' pipe from Codex's sandbox isn't proved yet |
+| Windows: the Codex wrapper | Experimental with a turns whose Codex host runs there. Mail reaches the session. The default comms tools let the agent send with `unelevated` or no Windows sandbox. The `unelevated` shell can't send. With no Windows sandbox, Codex runs workspace-write sessions read-only and blocks shell commands. In either case, replies need comms' tools. |
 | Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
 | Windows: headless Claude Code (`--headless`) and Pi | unavailable |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |

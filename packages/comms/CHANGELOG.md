@@ -37,8 +37,12 @@
 - On Windows, `moxi comms codex` starts a named Codex session under turns' Codex host,
   with a moxi-turns whose README says that host runs there, and mail reaches the session
   at turn boundaries. Where turns says its host can't start, the wrapper and `moxi comms
-  doctor` give turns' reason, as on every system. The doctor still says that Codex's
-  sandbox isn't proved to let the agent's shell reach comms' named pipe.
+  doctor` give turns' reason, as on every system. The doctor says to keep comms' tools
+  enabled for replies because the agent's shell can't write to comms' named pipe under
+  Codex's `unelevated` sandbox. With no Windows sandbox selected, Codex runs workspace-write
+  sessions read-only and blocks shell commands. The legacy settings are `sandbox = "unelevated"`
+  or `sandbox = "elevated"` under `[windows]` in Codex's `config.toml`. Comms' send tool works
+  with `unelevated` or with no Windows sandbox selected.
 - On Windows, if a reader is holding an adapter's claim file open when the session
   ends, the adapter retries the removal.
 - Comms keeps every message by default. Set `[local] retain_days` to a positive number

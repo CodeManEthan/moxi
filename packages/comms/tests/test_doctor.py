@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import console_script
@@ -441,9 +442,13 @@ def test_the_announcement_gives_the_short_line_and_the_daemons_words():
     assert units.digest(daemon) == units.digest(bare)
 
 
-def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_the_codex_row_prints_both_windows_sandbox_notes_only_on_windows(
+        tmp_path, monkeypatch, platform):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform=platform))
     _, out = doctor(env={"PATH": str(tmp_path)})
-    assert (cli.CODEX_SANDBOX_UNPROVED in out) is (sys.platform == "win32")
+    for note in cli.CODEX_WINDOWS_SANDBOX:
+        assert (note in out) is (platform == "win32")
 
 
 def test_the_codex_row_repeats_turns_host_refusal(tmp_path, monkeypatch):
@@ -468,7 +473,7 @@ def test_the_codex_row_repeats_turns_host_refusal(tmp_path, monkeypatch):
 def test_the_codex_row_says_nothing_of_a_refusal_where_turns_gives_none(
         tmp_path, monkeypatch):
     """Where turns' host can start, on Windows as on Linux and macOS, the doctor has no
-    refused line for the wrapper; the sandbox line is Windows' alone."""
+    refusal line for the wrapper. The sandbox notes appear only on Windows."""
     import moxi_turns
 
     monkeypatch.setattr(moxi_turns, "codex_host_refusal", lambda env=None: None,
@@ -477,8 +482,11 @@ def test_the_codex_row_says_nothing_of_a_refusal_where_turns_gives_none(
     assert "moxi comms codex is refused here" not in out
     lines = out.splitlines()
     codex_row = next(i for i, line in enumerate(lines) if line.startswith("codex"))
-    after = lines[codex_row + 1].strip()
-    assert (after == cli.CODEX_SANDBOX_UNPROVED) is (sys.platform == "win32"), after
+    notes = tuple(line.strip() for line in lines[codex_row + 1:codex_row + 3])
+    if sys.platform == "win32":
+        assert notes == cli.CODEX_WINDOWS_SANDBOX
+    else:
+        assert all(note not in out for note in cli.CODEX_WINDOWS_SANDBOX)
 
 
 def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
