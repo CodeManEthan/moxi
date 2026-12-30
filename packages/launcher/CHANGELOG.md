@@ -8,6 +8,12 @@
   child read the project's list as it is then. `moxi launcher preview` names what comes
   from the project, the page's start count shows such a text with no switch, and
   `launcher` in a project's list is passed over with one line in the preview.
+- `moxi launcher previous [--json]` reads the session this one replaced from the launch
+  log. It gives the id just before a recorded `/clear` or `/resume`, or the last recorded
+  id of the launch that a relaunch replaced. If the order is unknown, it returns no id
+  with reason `order-unknown`. A launch already running at install answers
+  `order-unknown` until its id has changed twice. A missed ready during an endpoint
+  overlap can leave the next event's predecessor one step out of date.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
