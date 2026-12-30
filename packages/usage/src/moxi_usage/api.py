@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 22, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 23, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -66,6 +66,12 @@ that stamps the safety limit or reads a session against it loads usage with
 Interface 22 is interface 15 plus `fetch_unknown_prices` and its `PriceFetch`, marked
 below. A caller that has usage fetch the price table for models it lacks loads usage with
 `interface=22`.
+Interface 23 is interface 19 plus the labels of runs and their groups, marked below:
+`group` and `part` on `begin_job`, `label_run` and `RunLabel`, `open_group`,
+`close_group`, `group_openings` and `GroupOpening` with `GROUP_FINISHED` and
+`GROUP_DROPPED`, and `group_usage_points` with `GroupUsagePoints`, `GroupPartPoints`
+and `GroupRun`. A caller that labels a run or reads a group's usage loads usage with
+`interface=23`.
 
 Model facts (`moxi_usage.models`):
 
@@ -168,6 +174,35 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely. With no `session_id` there is nothing to join, and no index
   pass runs.
+
+Labels and groups (under interface 23; `moxi_usage.groups`, and `group_usage_points`
+from `moxi_usage.points`):
+
+* `begin_job(..., group=None, part=None)`: the run's label, two short texts usage
+  stores and does not interpret, given together or not at all: the group the run was
+  made for and the run's part in it.
+* `label_run(run_id, group, part)`: give a run with no label one, by its id. Returns the
+  `RunLabel` (`group`, `part`) the run holds afterwards, its earlier one kept when it
+  had one, or None when usage has no record of the run.
+* `open_group(group, opened_at)` and `close_group(group, closed_at, *, opened_at=None,
+  outcome=GROUP_FINISHED, missing_runs=0)`: record one opening of a group and end it, as
+  a `GroupOpening`. A group can be opened again after it closed; a labelled run belongs
+  to the opening that was open when it started. `close_group` with an `opened_at` no
+  opening has records the whole opening at once. `outcome` is `GROUP_FINISHED` or
+  `GROUP_DROPPED`; `missing_runs` is the number of runs made for the group that usage
+  has no record of. An exact close replay with no `opened_at` returns the previous
+  close even after the group reopens. An opening that would overlap another, and a
+  close with other facts for the same opening, raise ValueError. An ended run of an
+  open opening is kept past `points.history_days` until the opening closes.
+* `group_openings(group)`: every opening of the group on record, oldest first.
+* `group_usage_points(group, *, opened_at=None, now=None, env=None)`: what one opening
+  used, the newest unless `opened_at` names one, as `GroupUsagePoints`: the whole and
+  each part as a `GroupPartPoints` (runs counted, not counted and that started no turn,
+  the cost on every window of every account, whether that cost is a lower bound, and
+  the part's share of the whole), every run read as a `GroupRun`, and `is_complete` with
+  the `reasons` it is not. An opening is complete only when it closed as finished, a run
+  of it is counted, none is uncounted or expired and `missing_runs` is 0. Expiry leaves
+  the remaining figures as lower bounds. None when the group has no such opening.
 
 Usage points (under interface 19; `moxi_usage.points`):
 
@@ -443,7 +478,20 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("cost_multiple", "is_mark"), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys((
+        "GROUP_DROPPED",
+        "GROUP_FINISHED",
+        "GroupOpening",
+        "RunLabel",
+        "close_group",
+        "group_openings",
+        "label_run",
+        "open_group",
+    ), "groups"),
+    **dict.fromkeys((
         "Calibration",
+        "GroupPartPoints",
+        "GroupRun",
+        "GroupUsagePoints",
         "JobUsagePoints",
         "PointBounds",
         "ProfileCost",
@@ -454,6 +502,7 @@ _HOMES: dict[str, str] = {
         "UsagePoints",
         "UsageWindowPoints",
         "WindowCost",
+        "group_usage_points",
         "job_usage_points",
         "usage_point_jobs",
         "usage_points",
@@ -483,6 +532,8 @@ __all__ = [*_HOMES, "STATE_HOME_ENV", "UNKNOWN"]
 
 #: Names whose attribute in their home module differs from their public API name.
 _ALIASES: dict[str, str] = {
+    "GROUP_DROPPED": "DROPPED",
+    "GROUP_FINISHED": "FINISHED",
     "SigninResult": "Result",
     "signin_state": "state_of",
     "signin_states": "stored_all",

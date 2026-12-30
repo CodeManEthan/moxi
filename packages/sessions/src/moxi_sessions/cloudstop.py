@@ -45,7 +45,8 @@ from . import cloud
 
 STOP_NAME = "cloud-stop.json"
 STOP_FORMAT = 1
-ENABLE_COMMAND = "moxi sessions cloud enable"
+ENABLE_ARGS = ["moxi", "sessions", "cloud", "enable"]
+ENABLE_COMMAND = " ".join(ENABLE_ARGS)
 #: The largest exit code that is Claude Code ending by itself: a shell reports a signal as
 #: 128 and more, `subprocess` as a negative code, and Windows a crash as a huge one.
 REFUSAL_EXIT_MAX = 127

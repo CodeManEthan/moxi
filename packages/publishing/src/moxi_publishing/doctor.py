@@ -56,6 +56,7 @@ import os
 from collections.abc import Iterator
 
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
 MODULE = "publishing"
 #: The trailer a commit-msg hook running after the pieces may check; dropped, it is gone
@@ -74,7 +75,10 @@ def rows() -> Iterator[Row]:
     try:
         repos = api.indexed_repos()
     except api.Failure as exc:
-        yield Row(MODULE, "repos", "fail", f"repo's index can't be read: {exc.text}")
+        yield Row(MODULE, "repos", "fail", f"repo's index can't be read: {exc.text}",
+                  problem="Publishing cannot read repo's list of repos, so it checks none "
+                          "of them",
+                  fix_words="See why in repo's own rows of the doctor")
         return
     seen = False
     for _key, _entry, repo, _why in repos:
@@ -93,8 +97,6 @@ def rows() -> Iterator[Row]:
 
 
 def _repo_rows(root: str) -> Iterator[Row]:
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag
 
     name = f"repo {root}"
@@ -105,17 +107,16 @@ def _repo_rows(root: str) -> Iterator[Row]:
         have = {piece: state for piece, state in flag.registered(root).items()
                 if piece in flag.PIECES}
     except flag.Failure as exc:
-        yield Row(MODULE, name, "fail", exc.text)
+        yield Row(MODULE, name, "fail", exc.text,
+                  problem="Publishing cannot read this repo's git config, so it cannot tell "
+                          "which guards run here",
+                  fix_words="Check that git runs here and can read the repo's config, as "
+                            "the detail says")
         return
     if not clean and not have:
         return
     if not clean:
-        yield Row(MODULE, name, "fail",
-                  f"{', '.join(sorted(have))} registered, but the repo is marked neither "
-                  "clean nor public, so each refuses",
-                  f"moxi publishing clean-history enable {quote_arg(root)}, or moxi "
-                  f"publishing enable {quote_arg(root)} (or: moxi publishing disable "
-                  f"{quote_arg(root)})")
+        yield _unflagged_row(root, name, have)
         return
     if not public:
         yield from _clean_rows(root, name, have)
@@ -127,8 +128,9 @@ def _repo_rows(root: str) -> Iterator[Row]:
             [f"disabled: {', '.join(off)}"] if off else [])
         yield Row(MODULE, name, "fail",
                   f"marked public, but not every guard runs ({'; '.join(parts)})",
-                  f"moxi publishing enable {quote_arg(root)}" if missing else
-                  f"moxi repo git-hooks enable {quote_arg(root)} {off[0]}")
+                  problem=_guards_problem("The repo is marked public", missing, off),
+                  **_guards_fix(root, ["moxi", "publishing", "enable", root],
+                                "Enable publishing again", missing, off))
         return
     problems = list(_leftover_rows(root, name, have)) + list(
         _interpreter_rows(root, name)) + list(
@@ -140,6 +142,62 @@ def _repo_rows(root: str) -> Iterator[Row]:
         yield Row(MODULE, name, "ok", "marked public; the three pieces are enabled" + (
             f"; standing branches: {' '.join(patterns)}" if patterns else ""))
     yield from _scan_owed_rows(root)
+
+
+def _unflagged_row(root: str, name: str, have: dict) -> Row:
+    """The row of pieces registered in a repo marked neither clean nor public. The push
+    piece needs the public flag, the other two either flag."""
+    from moxi_publishing import flag
+
+    refused = " and ".join(what for what, pieces in (
+        ("commit", (flag.MESSAGE, flag.CONTENT)), ("push", (flag.PUSH,)))
+        if any(piece in have for piece in pieces))
+    disable = pasted_line(["moxi", "publishing", "disable", root])
+    if flag.PUSH in have:
+        words = ("Mark the repo public, which the push piece needs, or remove "
+                 f"publishing's pieces and the guards they keep with {disable}")
+        command = ["moxi", "publishing", "enable", root]
+    else:
+        public = pasted_line(["moxi", "publishing", "enable", root])
+        words = ("Keep a clean history here, which the pieces need, or mark the repo "
+                 f"public with {public}, or remove publishing's pieces and the guards they "
+                 f"keep with {disable}")
+        command = ["moxi", "publishing", "clean-history", "enable", root]
+    return Row(MODULE, name, "fail",
+               f"{', '.join(sorted(have))} registered, but the repo is marked neither "
+               "clean nor public, so each refuses",
+               problem="The repo is marked neither clean nor public, so publishing's git "
+                       f"hook pieces here refuse every {refused}",
+               fix_words=words, fix_command=command)
+
+
+def _guards_problem(marked: str, missing: list, off: list) -> str:
+    """The sentence of a flagged repo whose pieces don't all run: `marked` says how the
+    repo is marked, and the rest names the missing pieces, the switched-off ones, or
+    both."""
+    if missing and off:
+        return f"{marked}, but some of its git hook pieces are missing or switched off"
+    if missing:
+        return (f"{marked}, but a git hook piece it needs is missing" if len(missing) == 1
+                else f"{marked}, but some git hook pieces it needs are missing")
+    return (f"{marked}, but a git hook piece it needs is switched off" if len(off) == 1
+            else f"{marked}, but some git hook pieces it needs are switched off")
+
+
+def _guards_fix(root: str, enable: list, again: str, missing: list, off: list) -> dict:
+    """The fix of a flagged repo whose pieces don't all run: `enable`, which registers the
+    missing pieces and which `again` says in words, else repo's `git-hooks enable` of the
+    first piece switched off."""
+    if missing:
+        words = f"{again}, which registers the missing pieces"
+        if off:
+            words += (", then turn each piece still switched off back on with "
+                      + pasted_line(["moxi", "repo", "git-hooks", "enable", root, "PIECE"]))
+        return {"fix_words": words, "fix_command": enable}
+    return {"fix_words": "Turn that piece back on" if len(off) == 1 else
+            "Turn the first piece back on, then each other one the detail names the same "
+            "way",
+            "fix_command": ["moxi", "repo", "git-hooks", "enable", root, off[0]]}
 
 
 def _scan_owed_rows(root: str) -> Iterator[Row]:
@@ -174,16 +232,18 @@ def _left_out_rows(root: str) -> Iterator[Row]:
 
 def _clean_rows(root: str, name: str, have: dict) -> Iterator[Row]:
     """The rows of a repo that keeps clean history and isn't public."""
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import clean, flag
 
     if flag.PUSH in have:
+        public = pasted_line(["moxi", "publishing", "enable", root])
         yield Row(MODULE, name, "fail",
                   f"{flag.PUSH} is registered, but the repo isn't marked public, so it "
                   "refuses every push",
-                  f"moxi repo git-hooks remove {quote_arg(root)} {flag.PUSH} (or: moxi "
-                  f"publishing enable {quote_arg(root)})")
+                  problem="The push piece is registered, but the repo is not marked public, "
+                          "so it refuses every push",
+                  fix_words="Remove the push piece and the guard it keeps, which only a "
+                            f"public repo uses, or mark the repo public with {public}",
+                  fix_command=["moxi", "repo", "git-hooks", "remove", root, flag.PUSH])
     missing = [piece for piece in clean.PIECES if piece not in have]
     off = [piece for piece in clean.PIECES if piece in have and not have[piece]["enabled"]]
     if missing or off:
@@ -191,8 +251,9 @@ def _clean_rows(root: str, name: str, have: dict) -> Iterator[Row]:
             [f"disabled: {', '.join(off)}"] if off else [])
         yield Row(MODULE, name, "fail",
                   f"keeps a clean history, but not every guard runs ({'; '.join(parts)})",
-                  f"moxi publishing clean-history enable {quote_arg(root)}" if missing else
-                  f"moxi repo git-hooks enable {quote_arg(root)} {off[0]}")
+                  problem=_guards_problem("The repo keeps a clean history", missing, off),
+                  **_guards_fix(root, ["moxi", "publishing", "clean-history", "enable",
+                                       root], "Turn clean history on again", missing, off))
         return
     problems = list(_interpreter_rows(root, name, public=False)) + list(
         _later_hook_rows(root, name, have, public=False))
@@ -204,26 +265,32 @@ def _clean_rows(root: str, name: str, have: dict) -> Iterator[Row]:
 
 def _leftover_rows(root: str, name: str, have: dict) -> Iterator[Row]:
     """The row for a push piece that still holds the retired `word-required`."""
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag, push
 
     values = [v.strip() for v in have[flag.PUSH]["settings"].get(push.WORD_REQUIRED, [])
               if v.strip()]
     if not values:
         return
-    fix = (f"moxi publishing approval enable {quote_arg(root)} --branch PATTERN, then "
-           f"moxi publishing enable {quote_arg(root)} --set {push.WORD_REQUIRED}=")
+    remove = ["moxi", "publishing", "enable", root, "--set", f"{push.WORD_REQUIRED}="]
     if push._true(values[-1]):
+        # Removed alone, the setting would stop asking for the word before push approval
+        # asks for it: the two steps go in the words, with no command.
+        approval = pasted_line(["moxi", "publishing", "approval", "enable", root,
+                                "--branch", "PATTERN"])
         yield Row(MODULE, name, "fail",
                   f"the push piece still holds {push.WORD_REQUIRED} = true, which is "
                   "retired, so it refuses every push; the word is push approval's now",
-                  fix)
+                  problem="The push piece still holds a retired setting that makes it "
+                          "refuse every push",
+                  fix_words="Ask for the word through push approval on each branch that "
+                            f"needs it with {approval}, then remove the retired setting "
+                            f"with {pasted_line(remove)}")
         return
     yield Row(MODULE, name, "warn",
               f"the push piece still holds the retired {push.WORD_REQUIRED} "
               f"({values[-1]}), which nothing reads",
-              f"moxi publishing enable {quote_arg(root)} --set {push.WORD_REQUIRED}=")
+              problem="The push piece still holds a retired setting that nothing reads",
+              fix_words="Remove the retired setting", fix_command=remove)
 
 
 def _standing_values(have: dict) -> list[str]:
@@ -235,19 +302,25 @@ def _standing_values(have: dict) -> list[str]:
 
 def _standing_rows(root: str, name: str, have: dict) -> Iterator[Row]:
     """The rows for a push piece that sets `standing-branch`; none when it sets none."""
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag, push
 
     if not _standing_values(have):
         return
     standing = push.Standing(have[flag.PUSH]["settings"])
-    fix = f"moxi publishing enable {quote_arg(root)}"
+    enable = ["moxi", "publishing", "enable", root]
     if standing.problems:
+        example = pasted_line([*enable, "--set", f"{push.STANDING_BRANCH}=ci/*"])
+        remove = pasted_line([*enable, "--set", f"{push.STANDING_BRANCH}="])
         yield Row(MODULE, name, "fail",
                   f"{'; '.join(standing.problems)}, so the push piece refuses every push",
-                  f"{fix} --set {quote_arg(push.STANDING_BRANCH + '=ci/*')} (or "
-                  f"--set {push.STANDING_BRANCH}= to remove it)")
+                  problem=("A standing branch pattern is not valid, so the push piece "
+                           "refuses every push" if len(standing.problems) == 1 else
+                           "Some standing branch patterns are not valid, so the push piece "
+                           "refuses every push"),
+                  fix_words="Set the patterns again, each a fixed prefix the detail allows, "
+                            f"as {example} does for one, which replaces the list; or remove "
+                            "the setting, which stops pushes of main from waiting for CI, "
+                            f"with {remove}")
         return
     github = flag.config_get(root, flag.GITHUB)
     names = " ".join(standing.patterns)
@@ -255,7 +328,9 @@ def _standing_rows(root: str, name: str, have: dict) -> Iterator[Row]:
         yield Row(MODULE, name, "fail",
                   f"{push.STANDING_BRANCH} is {names}, but {flag.GITHUB} is unset, so no "
                   "push of main waits for CI on a standing branch",
-                  f"{fix} --github OWNER/REPO")
+                  problem="Standing branches are set, but not the repo's GitHub name, so no "
+                          "push of main waits for CI",
+                  fix_words=_github_words(root))
         return
     done = flag._git(root, "remote", "get-url", "--push", "--all", "origin")
     urls = [u for u in done.stdout.splitlines() if u] if done.returncode == 0 else []
@@ -263,7 +338,11 @@ def _standing_rows(root: str, name: str, have: dict) -> Iterator[Row]:
         yield Row(MODULE, name, "warn",
                   "the repo has no remote origin with a URL, so no push of main there "
                   f"waits for CI on {names}",
-                  f"git -C {quote_arg(root)} remote add origin git@github.com:{github}.git")
+                  problem="The repo has no origin remote, so no push of main waits for CI "
+                          "on a standing branch",
+                  fix_words="Add the GitHub repo publishing names as the origin remote",
+                  fix_command=["git", "-C", root, "remote", "add", "origin",
+                               f"git@github.com:{github}.git"])
         return
     if not any(push.github_repo(url) == github for url in urls):
         from moxi_repo.api import shown_url
@@ -273,8 +352,11 @@ def _standing_rows(root: str, name: str, have: dict) -> Iterator[Row]:
                   f"no push URL of origin ({shown}) reduces to {github} ({flag.GITHUB}) "
                   "in one of the three forms git sends to GitHub, so a push of main "
                   f"there waits for no CI on {names}",
-                  f"git -C {quote_arg(root)} remote set-url --push origin "
-                  f"git@github.com:{github}.git")
+                  problem="Origin does not push to the repo's GitHub repo, so no push of main "
+                          "waits for CI on a standing branch",
+                  fix_words="Point origin's push URL at the GitHub repo publishing names",
+                  fix_command=["git", "-C", root, "remote", "set-url", "--push", "origin",
+                               f"git@github.com:{github}.git"])
 
 
 def _status(root: str) -> dict:
@@ -295,16 +377,18 @@ def hook_commands(status: dict) -> dict[str, str | None]:
 
 
 def _interpreter_rows(root: str, name: str, *, public: bool = True) -> Iterator[Row]:
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag
 
     recorded = flag.config_get(root, flag.INTERPRETER)
-    fix = (f"moxi publishing enable {quote_arg(root)}" if public
-           else f"moxi publishing clean-history enable {quote_arg(root)}")
+    fix = (["moxi", "publishing", "enable", root] if public
+           else ["moxi", "publishing", "clean-history", "enable", root])
+    again = "Enable publishing again" if public else "Turn clean history on again"
     if not recorded:
         yield Row(MODULE, name, "fail", f"{flag.INTERPRETER} is unset, so the interpreter "
-                                        "the pieces run with can't be checked", fix)
+                                        "the pieces run with can't be checked",
+                  problem="Publishing has no record of the Python its pieces run with, so "
+                          "it cannot check them",
+                  fix_words=f"{again}, which records it", fix_command=fix)
         return
     # repo writes the interpreter into every hook command as one single-quoted sh word
     # with forward slashes.
@@ -313,12 +397,20 @@ def _interpreter_rows(root: str, name: str, *, public: bool = True) -> Iterator[
     wrong = [event for event, text in hook_commands(_status(root)).items()
              if event in events and (text is None or word not in text)]
     if wrong:
+        # The refresh is right only from the recorded Python's environment, which a pasted
+        # line can't carry, so the command is the other way: take this Python.
+        refresh = pasted_line(["moxi", "repo", "git-hooks", "refresh", root])
         yield Row(MODULE, name, "fail",
                   f"the {', '.join(wrong)} hook command{'s' if len(wrong) > 1 else ''} "
                   f"{'do' if len(wrong) > 1 else 'does'} not run {recorded}, the "
                   f"interpreter {flag.INTERPRETER} records",
-                  f"moxi repo git-hooks refresh {quote_arg(root)}, from that interpreter's "
-                  f"environment; or, to take this one: {fix}")
+                  problem=("A git hook command does not run the Python publishing recorded "
+                           "for its pieces" if len(wrong) == 1 else
+                           "Some git hook commands do not run the Python publishing "
+                           "recorded for its pieces"),
+                  fix_words=f"{again} to take the Python Moxi runs with now, or keep the "
+                            f"recorded one by running {refresh} from its environment",
+                  fix_command=fix)
 
 
 def drops_checked_trailer(values) -> bool:
@@ -330,8 +422,6 @@ def drops_checked_trailer(values) -> bool:
 
 def _later_hook_rows(root: str, name: str, have: dict, *,
                      public: bool = True) -> Iterator[Row]:
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag
 
     later = (_status(root).get("events", {}).get("commit-msg") or {}).get("existing")
@@ -343,8 +433,10 @@ def _later_hook_rows(root: str, name: str, have: dict, *,
                   + (f"names {CHECKED_TRAILER}" if values and any(v.strip() for v in values)
                      else f"holds no value, which reads as the seed naming {CHECKED_TRAILER}")
                   + ", so that hook never sees the line if it checks it",
-                  _later_hook_fix(root, values, settings.get(PASS_KEY, []),
-                                  public=public))
+                  problem="A commit-msg hook of the repo's own runs after the pieces, which "
+                          f"drop the {CHECKED_TRAILER} line it may check",
+                  **_later_hook_fix(root, values, settings.get(PASS_KEY, []),
+                                    public=public))
 
 
 def _others(values) -> list[str]:
@@ -353,40 +445,58 @@ def _others(values) -> list[str]:
             and v.strip().casefold() != CHECKED_TRAILER.casefold()]
 
 
-def _later_hook_fix(root: str, drop, passed, *, public: bool = True) -> str:
-    """An `enable` that leaves a drop list the row passes: the repo's other drop keys, or
-    the seed's when it has none, since a list left empty reads as the seed again; and the
-    repo's pass keys with the checked trailer added, since `--set` replaces a whole list.
-    For a repo that isn't public it is repo's `git-hooks add` of the message piece, which
-    sets the same keys without marking the repo public."""
+def _drops_kept(drop) -> list[str]:
+    """The drop keys the later-hook fix keeps: the repo's own but the checked trailer, or
+    the seed's when it has none; none when the seed has none either."""
     from moxi.config import ConfigError
-    from moxi_repo.api import quote_arg
 
     from moxi_publishing import settings as config
 
     keep = _others(drop)
-    if not keep:
-        try:
-            keep = _others(config.load()[config.DROP_TRAILERS])
-        except ConfigError:  # an unreadable config only loses the suggestion
-            keep = []
+    if keep:
+        return keep
+    try:
+        return _others(config.load()[config.DROP_TRAILERS])
+    except ConfigError:  # an unreadable config only loses the suggestion
+        return []
+
+
+def later_hook_command(root: str, drop, passed, *, public: bool = True) -> list[str]:
+    """An `enable` that leaves a drop list the later-hook row passes, as a list of words:
+    the repo's other drop keys, or the seed's when it has none, since a list left empty
+    reads as the seed again; and the repo's pass keys with the checked trailer added,
+    since `--set` replaces a whole list. For a repo that isn't public it is repo's
+    `git-hooks add` of the message piece, which sets the same keys without marking the
+    repo public. With no other drop key anywhere, the list sets none, and the row's words
+    say to name one."""
+    keep = _drops_kept(drop)
     passing = [v.strip() for v in passed if v.strip()]
     if not any(v.casefold() == CHECKED_TRAILER.casefold() for v in passing):
         passing.append(CHECKED_TRAILER)
-    sets = " ".join([f"--set {quote_arg(f'{DROP_KEY}={v}')}" for v in keep]
-                    + [f"--set {quote_arg(f'{PASS_KEY}={v}')}" for v in passing])
-    fix = (f"moxi publishing enable {quote_arg(root)} {sets}" if public else
-           f"moxi repo git-hooks add {quote_arg(root)} publishing/message {sets}")
-    if keep:
-        return fix
-    return (f"name a key other than {CHECKED_TRAILER} on {DROP_KEY}, since a list with "
-            f"none reads as the seed: {fix} --set {DROP_KEY}=KEY")
+    sets = [word for key, kept in ((DROP_KEY, keep), (PASS_KEY, passing)) for v in kept
+            for word in ("--set", f"{key}={v}")]
+    return ([*("moxi", "publishing", "enable", root), *sets] if public else
+            [*("moxi", "repo", "git-hooks", "add", root, "publishing/message"), *sets])
+
+
+def _later_hook_fix(root: str, drop, passed, *, public: bool = True) -> dict:
+    """The later-hook row's fix: `later_hook_command`, or, with no other drop key to keep,
+    that command in the words with the key to name, and no command."""
+    command = later_hook_command(root, drop, passed, public=public)
+    if _drops_kept(drop):
+        return {"fix_words": f"Stop dropping the {CHECKED_TRAILER} line and let it pass, "
+                             "keeping the other trailers dropped",
+                "fix_command": command}
+    # The key to name is the person's, so the line with it is no command.
+    return {"fix_words": f"Name a trailer other than {CHECKED_TRAILER} for the message piece "
+                         "to drop, since a list with none reads as the seed, and let "
+                         f"{CHECKED_TRAILER} pass: "
+                         + pasted_line([*command, "--set", f"{DROP_KEY}=KEY"])}
 
 
 def _identity_rows(root: str, name: str) -> Iterator[Row]:
     """`warn` when the repo commits as someone other than secrets' `author.*`: the push
     piece's leftover-key refusal reads only the repo's own commits, so it reads none."""
-    from moxi_repo.api import quote_arg
     from moxi_secrets import SetUnavailable
 
     from moxi_publishing import flag, push
@@ -406,20 +516,29 @@ def _identity_rows(root: str, name: str) -> Iterator[Row]:
               f"the repo's user.{key} ({have or 'unset'}) isn't secrets' author.{key} "
               f"({want}), so the push piece reads no commit as the repo's own and never "
               "refuses a leftover drop-trailer or pass-trailer key",
-              f"git -C {quote_arg(root)} config user.{key} {quote_arg(want)} (or set "
-              f"secrets' author.{key} to the repo's)")
+              problem="The repo's author differs from secrets', so its pushes aren't checked "
+                      "for leftover trailer settings",
+              fix_words=f"Commit here as secrets' author, or set secrets' author.{key} to "
+                        "the repo's instead",
+              fix_command=["git", "-C", root, "config", f"user.{key}", want])
+
+
+#: The words of the workflow rows' fix: the write replaces each file that differs.
+_WRITE_WORDS = ("Write publishing's workflow files, which replaces any edit of yours in them, "
+                "then commit them")
 
 
 def _warn_rows(root: str, name: str) -> Iterator[Row]:
-    from moxi_repo.api import quote_arg
-
     from moxi_publishing import flag, release
 
     yield from _identity_rows(root, name)
     if not flag.config_get(root, flag.GITHUB):
         yield Row(MODULE, name, "warn",
                   f"{flag.GITHUB} is unset, so the tag gate and github show have no repo",
-                  f"moxi publishing enable {quote_arg(root)} --github OWNER/REPO")
+                  problem="The repo's GitHub name is not set, so publishing cannot check its "
+                          "tags or its state on GitHub",
+                  fix_words=_github_words(root))
+    write = ["moxi", "publishing", "workflows", "write", root]
     for file in release.WORKFLOWS:
         path = os.path.join(root, *release.WORKFLOW_DIR.split("/"), file)
         try:
@@ -432,29 +551,59 @@ def _warn_rows(root: str, name: str) -> Iterator[Row]:
                 yield Row(MODULE, name, "warn",
                           f"{release.WORKFLOW_DIR}/{file} is missing, so GitHub scans no "
                           "push for what the pieces refuse",
-                          f"moxi publishing workflows write {quote_arg(root)}, then "
-                          "commit it")
+                          problem="The repo lacks the workflow that has GitHub scan each "
+                                  "push for what the pieces refuse",
+                          fix_words=_WRITE_WORDS, fix_command=write)
             continue
         except OSError as exc:
             yield Row(MODULE, name, "warn", f"{release.WORKFLOW_DIR}/{file} can't be read: "
-                                            f"{exc}")
+                                            f"{exc}",
+                      problem="A GitHub workflow file publishing writes cannot be read, so "
+                              "publishing cannot check it",
+                      fix_words="Make the workflow file the detail names readable")
             continue
         if not same:
             yield Row(MODULE, name, "warn",
                       f"{release.WORKFLOW_DIR}/{file} differs from publishing's template",
-                      f"moxi publishing workflows write {quote_arg(root)}, then commit it")
+                      problem="A GitHub workflow file differs from the one publishing "
+                              "writes, so its checks may not run as meant",
+                      fix_words=_WRITE_WORDS, fix_command=write)
+
+
+def _github_words(root: str) -> str:
+    """How to name the repo's GitHub repo: a line with `OWNER/REPO` to fill in."""
+    return ("Name the repo's GitHub repo with "
+            + pasted_line(["moxi", "publishing", "enable", root, "--github", "OWNER/REPO"]))
 
 
 def _once_rows() -> Iterator[Row]:
     from moxi import files
+    from moxi_secrets import SetUnavailable, private_names
+
     from moxi_publishing import flag, push
 
     warning = flag._names_empty()
     if warning:
-        yield Row(MODULE, "private names", "warn", warning.removeprefix("warning: "))
+        try:
+            private_names()
+        except SetUnavailable:
+            yield Row(MODULE, "private names", "warn", warning.removeprefix("warning: "),
+                      problem="Secrets' private names list cannot be read, so the pieces "
+                              "refuse every commit",
+                      fix_words="Check the secrets settings to see what is wrong, then "
+                                "correct it",
+                      fix_command=["moxi", "config", "secrets", "check"])
+        else:
+            yield Row(MODULE, "private names", "warn", warning.removeprefix("warning: "),
+                      problem="Secrets' private names list is empty, so no private name is "
+                              "refused",
+                      fix_words="Add your private names to the list with moxi config set "
+                                "secrets private_names.words --add NAME")
     log = push.log_path()
     where = log if log.exists() else next((p for p in log.parents if p.exists()), None)
     if where is None or not files.writable(where):
         yield Row(MODULE, "push log", "warn",
                   f"{log} can't be written, so the push piece refuses every push",
-                  f"make {where or log.parent} writable")
+                  problem="Publishing cannot write its push log, so the push piece refuses "
+                          "every push",
+                  fix_words=f"Make {where or log.parent} writable")

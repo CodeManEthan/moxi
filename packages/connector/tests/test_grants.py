@@ -499,3 +499,15 @@ def _log():
     from moxi_connector.calllog import MemoryLog
 
     return MemoryLog()
+
+
+def test_the_listing_says_when_a_grant_was_revoked_and_by_what(config_file):
+    config_file("")
+    store = grants.Store(clock=lambda: 1000.0)
+    kept, gone = made(store), made(store, label="laptop")
+    assert store.revoke(gone, by="cli")
+    rows = {r["id"]: r for r in grants.listing(store.view(), resource=ORIGIN.resource,
+                                                now=1001.0, days=30)}
+    assert (rows[gone]["state"], rows[gone]["revoked"], rows[gone]["revoked_by"]) == (
+        "revoked", 1000.0, "cli")
+    assert (rows[kept]["revoked"], rows[kept]["revoked_by"]) == (None, None)

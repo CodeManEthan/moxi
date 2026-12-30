@@ -907,6 +907,24 @@ def test_the_mail_row_is_a_link_row_on_home_at_order_200():
     assert '"moxi-comms-mail"' in built.read_text()
 
 
+def test_the_panel_feed_fills_home_s_right_side_with_an_icon_of_its_own():
+    from moxi_comms import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    assert module.COMPONENTS["panel-feed"] == {
+        "script": "panel-feed.js", "title": "Comms", "contract": 1, "place": "block",
+        "panel": "right", "order": 200, "icon": "mail",
+        "doc": "Asks to you, for the feed on Home's right side"}
+    assets = sorted(one.name for one in (ROOT / "src" / "moxi_comms" / "web").iterdir()
+                    if one.name.endswith(".js"))
+    placed, refused = snapshot.check_components("comms", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "panel-feed"]
+    assert (found["element"], found["panel"], found["icon"]) == (
+        "moxi-comms-panel-feed", "right", "mail")
+
+
 def test_the_session_facts_are_facts_about_sessions_on_home():
     from moxi_comms import module
 

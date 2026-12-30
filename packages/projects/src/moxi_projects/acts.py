@@ -44,6 +44,14 @@ names the `moxi projects add` that adds its row.
 store under the `job` the page minted for that press, so a repeat of it gets the same answer
 (`record_status`, `remove_status`). The verb passes none and keeps nothing.
 
+**What is kept under a project's key goes with the project.** Once a remove has deleted
+the row, it takes the project's entry out of projects' setting `packages.left_out_by_project`, then
+tells every contribution that offers `on_removed`, so nothing kept for a removed project
+comes back for a new one of that name. Neither can undo the remove: where the entry can't
+be cleared, or a contribution can't let go, the project is removed all the same and
+`remove` hands its `say` one sentence each, naming what stays and the command that clears
+it.
+
 `promote` turns one of notes' inbox one-offs into a project. It reaches notes only through
 `moxi.modules`, and writes the row through `add`'s own steps, putting its move between
 them: every check `add` makes and the defaults; for a kind other than a topic with
@@ -620,8 +628,14 @@ def set_fields(key: str, *, contributions: Contributions | None = None,
 Record = Callable[[sqlite3.Connection, dict], None]
 
 
+#: Who the core's settings history names for the entry a remove takes out of
+#: `packages.left_out_by_project`.
+REMOVE_BY = "projects remove"
+
+
 def remove(key: str, *, contributions: Contributions | None = None,
-           record: Record | None = None) -> Project:
+           record: Record | None = None,
+           say: Callable[[str], None] | None = None) -> Project:
     """Remove project `key` and return the row as it was.
 
     First a read refuses while the project has associated agents. Then every
@@ -646,7 +660,12 @@ def remove(key: str, *, contributions: Contributions | None = None,
     place. So after a raise, a caller tells a kept refusal from the rest by whether its
     record was written.
 
-    Without `record` nothing is written on a refusal."""
+    Without `record` nothing is written on a refusal.
+
+    Once the row is deleted, what is kept under the project's key goes too
+    (`_let_go`): its entry in `packages.left_out_by_project`, then each contribution's
+    `on_removed`. The remove stands whatever they do; `say` is called with one sentence
+    for each thing that stays, after the delete's write and so after `record` ran."""
     stored, sentences = key, None
     try:
         project = api.get(key)
@@ -667,7 +686,11 @@ def remove(key: str, *, contributions: Contributions | None = None,
                 record(conn, {"state": "removed", "key": gone.key})
             return gone
 
-        return store.write(delete)
+        gone = store.write(delete)
+        for sentence in _let_go(gone, found):
+            if say is not None:
+                say(sentence)
+        return gone
     except (Refused, NotFound, Broken) as exc:
         if record is None or (isinstance(exc, NotFound) and not _store_exists()):
             raise
@@ -677,6 +700,26 @@ def remove(key: str, *, contributions: Contributions | None = None,
                    "sentences": sentences or [exc.reason], "exit_code": exc.exit_code}
         store.write(lambda conn: record(conn, outcome))
         raise
+
+
+def _let_go(project: Project, found: Contributions) -> list[str]:
+    """Let go of what is kept under the removed `project`'s key: its entry in projects'
+    setting `packages.left_out_by_project`, then what each contribution keeps (`on_removed`).
+    Returns a sentence for each that stays, with the command that clears it. Never
+    raises."""
+    from . import settings
+
+    said: list[str] = []
+    try:
+        settings.clear_left_out(project.key, by=REMOVE_BY)
+    except Exception as exc:  # noqa: BLE001 - the row is gone; a list that stays is said
+        why = getattr(exc, "problem", None) or _contributions._describe(exc)
+        said.append(f"project {project.key!r} is removed, but its entry in projects' "
+                    f"setting {settings.LEFT_OUT_KEY} could not be cleared ({why}), so "
+                    "a new project of that name would start with it; fix: run "
+                    f"`{settings.clear_command(project.key)}`")
+    said.extend(found.tell_removed(project))
+    return said
 
 
 def _store_exists() -> bool:
@@ -721,6 +764,6 @@ def remove_agent(key: str, name: str) -> Project:
     return store.write(lambda conn: store.remove_agent(conn, key, name))
 
 
-__all__ = ["FIRST_COMMIT", "GIT_TIMEOUT", "TOPIC", "Record", "Written", "root_note", "add",
+__all__ = ["FIRST_COMMIT", "GIT_TIMEOUT", "REMOVE_BY", "TOPIC", "Record", "Written", "root_note", "add",
            "promote", "set_fields", "remove", "record_status", "remove_status", "add_agent",
            "remove_agent"]

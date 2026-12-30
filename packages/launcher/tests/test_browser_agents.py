@@ -5,9 +5,9 @@ The launcher's tool boxes turn Home's desk on. The shell's launch log, presets a
 seat that a project preset and a second seat also start, a seat whose folder is gone, a
 project preset whose folder is gone and names the log knows from ended launches. The row shows the running agent first, then the last started, as many
 as fit beside `All N agents` and New agent; a name in a seat and a project preset is one row
-in All agents, which says where its settings come from. A row with its folder gone offers
-Edit on a seat and no act otherwise, and Start on a name that is no seat's says it fills
-only the box's comms name. New agent saves a seat preset under the name, and, with an
+in All agents, with a line for each preset that starts it. A row with its folder gone offers
+Edit on its preset and no Start, and Start on a name no preset starts, with no launch to
+run again, says it fills only the box's comms name. New agent saves a seat preset under the name, and, with an
 agents folder set in projects' settings, makes the agent its own folder in one press.
 
 Pins: an agent pinned in All agents, by mouse or keyboard, stands first in the row in the
@@ -16,6 +16,16 @@ its tile; New agent's `Pin it to Home` pins what it saves; Home asks for no pin 
 a change of the pins with Home open asks none of the row's routes; and a second shell whose
 log alone knows more names than one read gives shows a pinned name past them, an older read
 that answers late never hides it, and a wider read asks for no more than the server gives.
+
+What a row does: a third shell holds two seats with one name, two project presets with one
+name, a seat beside a project preset, a name of 120 characters that three presets start, a
+running name two seats start, a name only the log knows whose newest launch is a resume,
+an agent project, and helpers a module ships, the user's own and one two modules ship. Each
+preset's line starts and edits its own: the preview the box sends has that preset, and a
+project preset the row's name; Edit opens its sheet in one press; Run again opens the box
+on the launch that can run again and posts nothing. At 390 px every act can be pressed.
+With no agent, and with `/api/agents` failing, All agents opens and a helper and a project
+preset are made from it.
 """
 
 from __future__ import annotations
@@ -34,6 +44,7 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_dev.testing import toml_string
 from moxi_launcher import presets
+from test_browser_home_child_presets import CHILD, CHILD_PRESET
 from test_browser_start_cost import COUNT, TEXTS, _count, _row, _texts
 
 # ui is the launcher's optional module: its test kit is taken only where it is installed.
@@ -135,19 +146,26 @@ def test_all_agents_lists_a_name_in_a_seat_and_a_project_preset_once(desk, ui_co
     expect(planner).to_have_count(1)
     expect(planner.locator("[data-twin]")).to_have_text(
         ["settings from seat preset planner", "also the seat preset planner-codex",
-         "also a project preset in proj-a"])
-    expect(planner.get_by_role("link", name="Start planner")).not_to_have_attribute("title", re.compile("."))
+         "also the project preset crew in proj-a"])
+    expect(planner.get_by_role("link", name="Start planner", exact=True)).not_to_have_attribute(
+        "title", re.compile("."))
+    # Each preset's line has its own Start and Edit, the project preset's under the row's name.
+    expect(planner.locator("[data-line]").nth(1).get_by_role("link")).to_have_text(["Start", "Edit"])
+    expect(planner.get_by_role("link", name="Start planner from project preset crew")).to_have_attribute(
+        "href", "/m/ui/box/preset/crew:planner")
     walker = view.locator("tr[data-agent=walker]")
     expect(walker).to_contain_text("folder missing")
     expect(walker.get_by_role("link", name="Edit walker")).to_be_visible()
     expect(walker.get_by_role("link", name="Start walker")).to_have_count(0)
-    # A project preset whose folder is gone can't be started or edited from the box, so it
-    # offers neither, and says which preset to mend.
+    # A project preset whose folder is gone can't be started, so it offers Edit alone, which
+    # opens the preset to mend.
     kestrel = view.locator("tr[data-agent=kestrel-lead]")
     expect(kestrel).to_contain_text("folder missing")
-    expect(kestrel.get_by_role("link")).to_have_count(0)
-    expect(kestrel.locator("[data-twin]")).to_have_text(["settings from project preset kestrel"])
-    # Start on a name that is no seat's says the box takes only the name.
+    expect(kestrel.get_by_role("link")).to_have_text(["Edit"])
+    expect(kestrel.get_by_role("link", name="Edit kestrel-lead")).to_have_attribute(
+        "href", "/m/ui/box/edit-preset/kestrel")
+    # Start on a name no preset starts, with no launch to run again, says the box takes only
+    # the name.
     expect(view.get_by_role("link", name="Start drifter")).to_have_attribute(
         "title", re.compile("name only"))
     # The filters and the search narrow the list.
@@ -1170,3 +1188,444 @@ def test_all_agents_with_a_long_name_and_a_pin_cuts_off_no_text(far_desk, ui_con
     expect(view.get_by_role("button", name=f"Pin {LONG}", exact=True)).to_be_attached()
     ui_clip_check(page, widths=(390, 1280, 1920))
     _unpin_all(far_desk)
+
+
+# --- what each row does -------------------------------------------------------------------
+
+PREVIEW = "/m/launcher/api/preview"
+PRESETS = "/m/launcher/api/presets"
+#: A name of 120 characters with no space, which three presets start.
+WIDE = ("one-name-with-no-space-that-three-presets-start-" * 3)[:120]
+#: A single path segment wider than the prompt on a phone.
+LONG_PLACE = "longfoldername" * 8
+#: The launch of `drifter` that can run again, and the resume of it made after.
+AGAIN, RESUMED = "again-drifter", "resumed-drifter"
+
+ROW_PRESETS = """\
+[seat.north]
+harness = "claude"
+identity = "shared-lead"
+cwd = "{north}"
+
+[seat.south]
+harness = "claude"
+model = "sonnet"
+identity = "shared-lead"
+cwd = "{south}"
+
+[seat.planner]
+harness = "claude"
+identity = "planner"
+cwd = "{north}"
+
+[project.plan]
+harness = "claude"
+identity = "planner"
+cwd = "{south}"
+
+[project.crew]
+harness = "claude"
+identity = "night-lead"
+cwd = "{north}"
+
+[project.late]
+harness = "claude"
+identity = "night-lead"
+cwd = "{south}"
+
+[seat.east]
+harness = "claude"
+identity = "busy-lead"
+cwd = "{north}"
+
+[seat.west]
+harness = "claude"
+identity = "busy-lead"
+cwd = "{south}"
+
+[seat.wide]
+harness = "claude"
+identity = "{wide}"
+cwd = "{north}"
+
+[project.wide-a]
+harness = "claude"
+identity = "{wide}"
+cwd = "{north}"
+
+[project.wide-b]
+harness = "claude"
+identity = "{wide}"
+cwd = "{south}"
+
+[seat.walker]
+identity = "walker"
+cwd = "{gone}"
+
+[project.kestrel]
+cwd = "{gone}"
+
+[child.mine]
+from = "{child}"
+hold_s = 30
+"""
+
+
+def _ships(root: Path, package: str, entry: str, text: str) -> str:
+    """A distribution under `root` that ships the child presets of `text`."""
+    site = root / package
+    (site / package).mkdir(parents=True)
+    (site / package / "__init__.py").write_text("")
+    (site / package / "presets.toml").write_text(text)
+    info = site / f"{package}-0.1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {package.replace('_', '-')}\nVersion: 0.1.0\n")
+    (info / "entry_points.txt").write_text(f"[moxi.launcher.presets]\n{entry} = {package}:presets.toml\n")
+    return str(site)
+
+
+@pytest.fixture(scope="module")
+def helper_sites(tmp_path_factory):
+    """Two distributions on a shell's site: one ships the helper `CHILD`, and both ship
+    `clash`."""
+    root = tmp_path_factory.mktemp("helper-sites")
+    clash = CHILD_PRESET.replace(f"child.{CHILD}", "child.clash")
+    return [_ships(root, "launcher_test_presets", "fixture", CHILD_PRESET + "\n" + clash),
+            _ships(root, "launcher_test_presets_two", "second", clash)]
+
+
+@pytest.fixture(scope="module")
+def rows_desk(ui_shells, ui_shell_options, helper_sites):
+    """A shell with every kind of row and helper, as the module's docstring lists them."""
+    options = {**ui_shell_options, "site": [*ui_shell_options.get("site", []), *helper_sites]}
+    shell = ui_shells(**options)
+    home = Path(shell.env["HOME"])
+    roots = {name: home / "work" / name for name in ("north", "south", "scribe")}
+    for root in roots.values():
+        root.mkdir(parents=True, exist_ok=True)
+    done = shell.moxi("projects", "add", "scribe", "--root", str(roots["scribe"]), "--kind", "agent")
+    assert done.returncode == 0, done.stdout + done.stderr
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(ROW_PRESETS.format(north=roots["north"].as_posix(), south=roots["south"].as_posix(),
+                                       gone=(home / "gone").as_posix(), wide=WIDE, child=CHILD))
+    me = kit.actor(shell)
+    kit.seed(shell, AGAIN, identity="drifter", cwd=str(roots["north"]), by=me, target="headless",
+             values={"sources": {}})
+    kit.seed(shell, RESUMED, identity="drifter", cwd=str(roots["north"]), by=me, target="headless",
+             values={"sources": {}}, resume_of=AGAIN)
+    kit.seed(shell, "ended-nobody", identity="nobody", cwd=str(roots["north"]))
+    kit.seed(shell, "live-busy", identity="busy-lead", live=True, cwd=str(roots["north"]))
+    place_dir = home / "work" / LONG_PLACE
+    place_dir.mkdir()
+    kit.place(shell, "long-place", cwd=str(place_dir), at=kit.AHEAD)
+    return shell
+
+
+@pytest.fixture
+def rows(rows_desk):
+    """`rows_desk`, its presets put back as they were once the test ends."""
+    file = presets.path(env=rows_desk.env)
+    kept = file.read_bytes()
+    yield rows_desk
+    file.write_bytes(kept)
+
+
+def _all_agents(shell, ui_contexts, width: int = 1440):
+    """All agents on `shell`, opened by its address, at `width`."""
+    page = ui_contexts(shell).pages[0]
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto("/m/ui/#agents")
+    view = _agents(page).get_by_role("region", name="All agents")
+    expect(view).to_be_visible()
+    return page, view
+
+
+def _agent_row(view, name: str):
+    return view.locator(f'tr[data-agent="{name}"]')
+
+
+def _previewed(page) -> dict:
+    """The body the box's button sends to the preview, which is answered as failed, so the
+    press starts nothing."""
+    sent: list[dict] = []
+
+    def answer(route) -> None:
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(status=500, content_type="application/json", body="{}")
+
+    page.route(f"**{PREVIEW}", answer)
+    go = kit.home_prompt(page).locator(".go:not([disabled])")
+    go.wait_for()
+    go.click()
+    for _ in range(200):
+        if sent:
+            break
+        page.wait_for_timeout(50)
+    page.unroute(f"**{PREVIEW}")
+    assert sent, "the box sent no preview"
+    return sent[0]
+
+
+@pytest.mark.parametrize(("name", "label", "route", "key", "preset"), [
+    ("shared-lead", "Start shared-lead from seat preset north", "box/seat/north", "seat", "north"),
+    ("shared-lead", "Start shared-lead from seat preset south", "box/seat/south", "seat", "south"),
+    ("shared-lead", "Start shared-lead", "box/seat/north", "seat", "north"),
+    ("night-lead", "Start night-lead from project preset crew", "box/preset/crew:night-lead", "project_preset", "crew"),
+    ("night-lead", "Start night-lead from project preset late", "box/preset/late:night-lead", "project_preset", "late"),
+    ("night-lead", "Start night-lead", "box/preset/crew:night-lead", "project_preset", "crew"),
+    ("planner", "Start planner from seat preset planner", "box/seat/planner", "seat", "planner"),
+    ("planner", "Start planner from project preset plan", "box/preset/plan:planner", "project_preset", "plan"),
+])
+def test_each_preset_of_a_name_starts_its_own_and_a_project_preset_under_the_rows_name(
+        rows, ui_contexts, name, label, route, key, preset):
+    page, view = _all_agents(rows, ui_contexts)
+    link = _agent_row(view, name).get_by_role("link", name=label, exact=True)
+    expect(link).to_have_text("Start")
+    expect(link).to_have_attribute("href", f"/m/ui/{route}")
+    link.click()
+    expect(page).to_have_url(re.compile(re.escape(f"/m/ui/{route}") + "$"))
+    body = _previewed(page)
+    other = "project_preset" if key == "seat" else "seat"
+    assert body[key] == preset and other not in body, body
+    if key == "project_preset":
+        assert body["values"]["identity"] == name, body
+
+
+@pytest.mark.parametrize(("name", "label", "route", "title"), [
+    ("shared-lead", "Edit seat preset north", "box/edit-seat/north", "Seat preset north"),
+    ("shared-lead", "Edit seat preset south", "box/edit-seat/south", "Seat preset south"),
+    ("shared-lead", "Edit shared-lead", "box/edit-seat/north", "Seat preset north"),
+    ("night-lead", "Edit project preset crew", "box/edit-preset/crew", "Project preset crew"),
+    ("night-lead", "Edit project preset late", "box/edit-preset/late", "Project preset late"),
+    ("planner", "Edit seat preset planner", "box/edit-seat/planner", "Seat preset planner"),
+    ("planner", "Edit project preset plan", "box/edit-preset/plan", "Project preset plan"),
+    ("kestrel-lead", "Edit kestrel-lead", "box/edit-preset/kestrel", "Project preset kestrel"),
+    ("busy-lead", "Edit seat preset west", "box/edit-seat/west", "Seat preset west"),
+])
+def test_each_edit_opens_its_own_sheet_in_one_press(rows, ui_contexts, name, label, route, title):
+    page, view = _all_agents(rows, ui_contexts)
+    link = _agent_row(view, name).get_by_role("link", name=label, exact=True)
+    expect(link).to_have_text("Edit")
+    expect(link).to_have_attribute("href", f"/m/ui/{route}")
+    link.click()
+    sheet = kit.home_prompt(page).locator('[data-sheet=""]')
+    expect(sheet.locator(".ph b")).to_have_text(title)
+    expect(sheet.locator('[data-row="name"] input')).to_have_value(title.split()[-1])
+    expect(page).to_have_url(re.compile(re.escape(f"/m/ui/{route}") + "$"))
+
+
+def test_the_lines_of_a_running_name_have_edit_alone_and_a_dir_gone_has_no_start(rows, ui_contexts):
+    _, view = _all_agents(rows, ui_contexts)
+    busy = _agent_row(view, "busy-lead")
+    expect(busy.locator("td.do").get_by_role("link")).to_have_text(["Open", "Edit"])
+    expect(busy.locator("[data-twin]")).to_have_text(["settings from seat preset east", "also the seat preset west"])
+    expect(busy.locator("[data-line]").get_by_role("link")).to_have_text(["Edit", "Edit"])
+    walker = _agent_row(view, "walker")
+    expect(walker.get_by_role("link")).to_have_text(["Edit"])
+    # No two acts of a row have one name, and none is cut to an ellipsis.
+    for name in ("shared-lead", "night-lead", "planner", "busy-lead", WIDE):
+        names = _agent_row(view, name).get_by_role("link").evaluate_all(
+            "all => all.map((one) => one.getAttribute('aria-label'))")
+        assert len(names) >= 4 and len(set(names)) == len(names), names
+    # An agent project with no preset and no launch starts on its name, which takes its place.
+    scribe = _agent_row(view, "scribe").get_by_role("link")
+    expect(scribe).to_have_text(["Start"])
+    expect(scribe).to_have_attribute("href", "/m/ui/box/name/scribe")
+    expect(scribe).to_have_attribute("title", re.compile("its own folder"))
+
+
+def test_run_again_opens_the_box_on_the_launch_that_can_run_again_and_posts_nothing(rows, ui_contexts):
+    page = ui_contexts(rows).pages[0]
+    posted: list[str] = []
+    page.on("request", lambda request: posted.append(request.url) if request.method == "POST" else None)
+    with page.expect_response(lambda answer: AGENTS in answer.url) as read:
+        page.goto("/m/ui/#agents")
+    drifter = {row["name"]: row for row in read.value.json()["agents"]}["drifter"]
+    # Its newest launch is a resume, which can't run again; the one before it can.
+    assert (drifter["last_request"], drifter["again"]) == (RESUMED, AGAIN), drifter
+    view = _agents(page).get_by_role("region", name="All agents")
+    link = _agent_row(view, "drifter").get_by_role("link")
+    expect(link).to_have_text(["Run again"])
+    expect(link).to_have_accessible_name("Run again drifter")
+    expect(link).to_have_attribute("href", f"/m/ui/box/again/{AGAIN}")
+    link.click()
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/again/{AGAIN}$"))
+    piece = kit.home_prompt(page)
+    expect(piece.locator("[data-box=again]")).to_be_visible()
+    expect(piece.locator(".go")).to_contain_text("Run again")
+    settled(page)
+    assert posted == [], posted
+    # A name only the log knows with no launch to run again starts on the name alone.
+    page.goto("/m/ui/#agents")
+    nobody = _agent_row(view, "nobody").get_by_role("link")
+    expect(nobody).to_have_text(["Start"])
+    expect(nobody).to_have_attribute("href", "/m/ui/box/name/nobody")
+    expect(nobody).to_have_attribute("title", re.compile("name only"))
+
+
+def _sideways(page) -> int:
+    return page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+
+def test_at_390_px_every_act_can_be_pressed_and_nothing_scrolls_sideways_or_is_cut(rows, ui_contexts, ui_clip_check):
+    page, view = _all_agents(rows, ui_contexts, width=390)
+    page.set_viewport_size({"width": 390, "height": 844})
+    place = kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))
+    expect(place).to_contain_text(LONG_PLACE)
+    layouts = place.evaluate(
+        """(button, name) => {
+            const text = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE &&
+                node.textContent.includes(name));
+            const start = text.textContent.indexOf(name);
+            const range = document.createRange();
+            range.setStart(text, start);
+            range.setEnd(text, start + name.length);
+            const measure = () => [button.scrollWidth, button.clientWidth, range.getClientRects().length];
+            const usual = measure();
+            // The place line's base rule keeps text on one line.
+            const row = button.closest('.where');
+            row.style.whiteSpace = 'nowrap';
+            row.style.overflowWrap = 'normal';
+            const nowrap = measure();
+            row.style.removeProperty('white-space');
+            row.style.removeProperty('overflow-wrap');
+            return {usual, nowrap};
+        }""", LONG_PLACE)
+    for context, (scroll_width, client_width, name_lines) in layouts.items():
+        assert scroll_width <= client_width, (context, scroll_width, client_width)
+        assert name_lines > 1, (context, name_lines)
+    wide = _agent_row(view, WIDE)
+    expect(wide.locator(".name")).to_have_text(WIDE)
+    expect(wide.locator("[data-twin]")).to_have_text(
+        ["settings from seat preset wide", "also the project preset wide-a", "also the project preset wide-b"])
+    expect(view.locator(f'tr[data-helper="{CHILD}"]').get_by_role("link")).to_have_text(["Copy", "Edit"])
+    links = view.get_by_role("link")
+    count = links.count()
+    assert count >= 30, count
+    for at in range(count):
+        link = links.nth(at)
+        link.scroll_into_view_if_needed()
+        box = link.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, (link.get_attribute("aria-label"), box)
+        link.click(trial=True)
+    assert _sideways(page) <= 0
+    ui_clip_check(page, widths=(390,))
+    assert _sideways(page) <= 0
+
+
+#: All agents' three states for the render test, each with the address it is shot at: all
+#: three open All agents whole, and each has a name of its own among the shots.
+STATES = {"rows": "#agents?rows", "none": "#agents?none", "unread": "#agents?unread"}
+
+
+@pytest.fixture(scope="module")
+def bare_desks(ui_shells, ui_shell_options, helper_sites):
+    """Two shells with no agent, each with the shipped helpers: `none` as it is, and `unread`
+    with a launch log whose names can't be read, so `/api/agents` says its read failed, as
+    does every other read of that log on the shell's Home."""
+    options = {**ui_shell_options, "site": [*ui_shell_options.get("site", []), *helper_sites]}
+    desks = {"none": ui_shells(**options), "unread": ui_shells(**options)}
+    with kit.launch_log(desks["unread"]) as conn:
+        conn.execute("ALTER TABLE launches RENAME COLUMN identity TO identity_gone")
+    return desks
+
+
+@pytest.fixture
+def bare(bare_desks, request):
+    """One of `bare_desks`, with no presets file once the test ends."""
+    shell = bare_desks[request.param]
+    yield shell
+    presets.path(env=shell.env).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("bare", ["none", "unread"], indirect=True)
+def test_with_no_agent_or_the_agents_unread_all_agents_opens_and_makes_a_helper_and_a_project_preset(
+        bare, ui_contexts, request):
+    state = request.node.callspec.params["bare"]
+    page = ui_contexts(bare).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto("/m/ui/")
+    agents = _agents(page)
+    words = "No agents yet." if state == "none" else "The agents could not be read."
+    expect(agents.locator(".row, .quiet").get_by_text(words).first).to_be_visible()
+    # The link stands with no number, and opens All agents.
+    opener = agents.get_by_role("button", name="All agents", exact=True)
+    expect(opener).to_have_attribute("aria-expanded", "false")
+    opener.click()
+    view = agents.get_by_role("region", name="All agents")
+    expect(view.locator("[data-no-agents]" if state == "none" else "[data-agents-unread]")).to_have_text(words)
+    expect(view.get_by_role("searchbox")).to_have_count(0)
+    expect(view.locator("table.agents")).to_have_count(0)
+    expect(view.get_by_role("heading", name="Helpers")).to_be_visible()
+    expect(view.locator(f'tr[data-helper="{CHILD}"]').get_by_role("link")).to_have_text(["Copy", "Edit"])
+    # A name two modules ship has no act, and says why.
+    clash = view.locator('tr[data-helper="clash"]')
+    expect(clash).to_contain_text("conflict")
+    expect(clash.get_by_role("link")).to_have_count(0)
+    # A helper is made from there.
+    piece = kit.home_prompt(page)
+    new_helper = view.get_by_role("link", name="New helper", exact=True)
+    expect(new_helper).to_have_attribute("href", "/m/ui/box/new/helper")
+    new_helper.click()
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text("New child preset")
+    sheet.get_by_label("Preset name").fill("fresh")
+    sheet.get_by_label("Start from", exact=True).select_option(CHILD)
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    file = presets.path(env=bare.env)
+    assert tomllib.loads(file.read_text())["child"]["fresh"]["from"] == CHILD
+    # And a project preset.
+    new_preset = view.get_by_role("link", name="New project preset", exact=True)
+    expect(new_preset).to_have_attribute("href", "/m/ui/box/new/project-preset")
+    new_preset.click()
+    sheet = piece.locator('[data-sheet=""]')
+    expect(sheet.locator(".ph b")).to_have_text("New project preset")
+    sheet.locator('[data-row="name"] input').fill("made")
+    sheet.get_by_role("button", name="Create preset").click()
+    expect(sheet).to_have_count(0)
+    assert "made" in tomllib.loads(file.read_text())["project"]
+    # All agents is still open, on the box's address.
+    expect(view).to_be_visible()
+    assert "/m/ui/box/new/project-preset" in page.url
+    # The helper made shows at the foot once the pointer comes back into All agents.
+    page.mouse.move(2, 2)
+    view.get_by_role("heading", name="Helpers").hover()
+    expect(view.locator('tr[data-helper="fresh"]')).to_contain_text(f"from {CHILD}", timeout=15_000)
+
+
+def test_when_the_helpers_cant_be_read_the_foot_says_so_and_both_new_links_stand(rows, ui_contexts):
+    page = ui_contexts(rows).pages[0]
+    page.route(f"**{PRESETS}", lambda route: route.fulfill(status=500, content_type="application/json", body="{}"))
+    page.goto("/m/ui/#agents")
+    view = _agents(page).get_by_role("region", name="All agents")
+    expect(view.locator("[data-helpers-unread]")).to_have_text("The helpers could not be read.")
+    expect(view.locator("tr[data-helper]")).to_have_count(0)
+    expect(view.get_by_role("link", name="New helper", exact=True)).to_be_visible()
+    expect(view.get_by_role("link", name="New project preset", exact=True)).to_be_visible()
+    expect(_agent_row(view, "planner")).to_be_visible()
+    page.unroute(f"**{PRESETS}")
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.parametrize("state", list(STATES))
+def test_all_agents_with_every_kind_of_row_and_helper_with_none_and_unread_cuts_off_no_text(
+        rows_desk, bare_desks, ui_contexts, ui_render, state):
+    shell = rows_desk if state == "rows" else bare_desks[state]
+    page = ui_contexts(shell).pages[0]
+    page.goto(f"/m/ui/{STATES[state]}")
+    view = _agents(page).get_by_role("region", name="All agents")
+    expect(view.locator(f'tr[data-helper="{CHILD}"]')).to_be_visible()
+    if state == "rows":
+        expect(kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))).to_be_visible()
+        for name in ("shared-lead", "night-lead", "planner", "busy-lead", "drifter", "nobody", "scribe", "walker",
+                     "kestrel-lead", WIDE):
+            expect(_agent_row(view, name)).to_have_count(1)
+        # A helper of the user's own, one a module ships and one two modules ship.
+        for name, acts in (("mine", ["Edit"]), (CHILD, ["Copy", "Edit"]), ("clash", [])):
+            expect(view.locator(f'tr[data-helper="{name}"]').get_by_role("link")).to_have_text(acts)
+    else:
+        expect(view.locator("[data-no-agents]" if state == "none" else "[data-agents-unread]")).to_be_visible()
+    ui_render(page, module="ui", route=STATES[state])

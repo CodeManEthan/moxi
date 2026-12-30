@@ -1084,10 +1084,17 @@ def stop_watcher(env=None, timeout_s: float = 30) -> bool:
 
 @dataclass(frozen=True)
 class Said:
-    """One line of the watcher's report; `warns` when a note may not come home for it."""
+    """One line of the watcher's report; `warns` when a note may not come home for it, and
+    `off_reason` on the line that says the watcher is off: why, `NOT_RUNNING` when only
+    no watcher runs."""
 
     text: str
     warns: bool = False
+    off_reason: str | None = None
+
+
+#: The `off_reason` of a watcher that is not running, with nothing else keeping it off.
+NOT_RUNNING = "not running"
 
 
 def _moment(value) -> str:
@@ -1121,12 +1128,12 @@ def report(env=None) -> list[Said]:
     of each clone's notes, and the session-start hook."""
     state = read_state(env)
     _read_rows(state)
-    why = state.get("off_reason") or (None if watcher_running(env) else "not running")
+    why = state.get("off_reason") or (None if watcher_running(env) else NOT_RUNNING)
     if why:
         out = [Said(f"notes watcher: off ({why}); what you write under a notes clone stays "
                     "in this session until a shell command, moxi cloud setup, moxi cloud "
                     "notes or the next session start or resume where the hook fires starts "
-                    "it", warns=True)]
+                    "it", warns=True, off_reason=why)]
     else:
         out = _running(state)
         for info in (state.get("skipped") or {}).values():

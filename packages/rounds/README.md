@@ -170,7 +170,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work; each ended build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed, and the build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
-| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, once `sweep.armed` is true. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network |
+| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, unless `sweep.armed` was set to false. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network; with `--remove` it deletes them only once `sweep.refs_armed` is true, and until then removes nothing |
 
 No command closes a round: a round closes itself (see Closing).
 
@@ -2255,6 +2255,33 @@ then the question carries a mark, and holds what it held:
 A ruling of the question, or a reopen, ends both marks, and an answered mark ends a
 replied one.
 
+**A reply marks only as the operator's answer.** A reply comms hands over marks the
+questions its message put only when comms marks it as sent by the person at their own
+terminal or page, or when it carries the operator's words from a name that may carry
+them (comms' `operator_words`). rounds asks comms the person mark first and the words
+second, and asks nothing when the message put no question still open. A reply with
+neither marks nothing and messages nobody; its sender gets one line, and the send exits
+0:
+
+    Still open: <ids>. This reply marked nothing: <cause>. <cure>.
+
+The ids are the open questions its message put, newest first, at most five, then how
+many more. The cause is said once, with its cure:
+
+| Why it didn't count | The cure |
+|---|---|
+| the operator's own lane, with no person mark and no words | reply again from your own terminal, or more briefly from the comms page |
+| the sender may not carry the operator's words | nothing to send: it stays open until the operator answers, or a name that may carry their words does |
+| the sender may carry them but wasn't a verified standing identity when it sent | have the name provisioned as a standing identity, then reply again with the operator's words |
+| the sender may carry them and sent none that count | reply again with the operator's exact words: in the words field for comms' tools and the chat's, in a message file (`--message-file`) at the terminal |
+
+A comms or a daemon that keeps no person mark gives none, and the words decide; a
+hand-over that doesn't say which door the reply came through names no field. When comms
+can't be asked (not installed or too old, its daemon offline, no such message), nothing
+is marked: the send says `not marked` with the reason, and gives for each question, at
+most five, the `moxi rounds rule ROUND Q<n> --text TEXT --record comms:<id>` that
+copies the words from the reply once comms answers.
+
 **Who is told:** the question's asker, the comms name that sent the asking message or
 recorded the question; when it can't be told (no comms name, a send-only name, or comms
 refuses the send), the round's own lead, then the project's lead. A send comms takes
@@ -3194,8 +3221,10 @@ files). It pushes the candidate to its own ref (the `ci.ref`
 template filled with that branch), starts its local check (`ci.local` at it) in the
 background, in a thread of the lander, in a worktree of its own (`.queue-local` beside
 the lander's), holding a place of the machine's check lock like a check's run, its
-ticket ahead of every check's in line, and reads its CI each minute,
+ticket ahead of every check's in line, and reads CI from that push each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
+Runs on another branch at the same commit, and runs started by other events on the
+batch branch, belong to their own checks.
 While the critical hold is on, nothing but the alone build is taken (see Urgency levels
 and kinds).
 A reading stays pending while a gating job or matrix is pending; the lander's log and
@@ -3214,6 +3243,8 @@ still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
 queue file and is retried on later passes until no run is going.
+The lander lets the target's full run finish before rerunning failed jobs or reading
+their logs.
 Set `cancel_landed_runs = true` in the project's `ci` table to cancel unfinished
 candidate runs after landing while another batch runs or a build waits. The setting
 defaults to false and requires a workflow marked `reads_candidates = true` when on.
@@ -3583,9 +3614,9 @@ pushes nothing, and nothing in rounds gives a full run after every landing: the 
 never pushes the target, so a project that wants one pushes its target after each landing
 itself. A landing that was carried is a landing like any other. While main is red its
 head is pushed for one run, and that run's `covers` names the landing carried. The
-notice that starts a red spell names each carried landing first, with the head it was
-carried onto and the check that passed at the merge, so a red main can be traced to a
-carry. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+notice that starts a red spell lists carried landings first, with the head they were
+carried onto and the check that passed at the merge. Its file holds the complete list.
+A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
 not while a run pushed there earlier is still going (or red and awaiting its rerun),
 since a newer push cancels it; when several landings come while one runs, only the newest
 head is pushed after it. A push that shows no run after ten minutes is made once more
@@ -3612,8 +3643,8 @@ head, with the landings since the run read before (`covers`), which a red candid
 comparison reads too. With runs read only when needed a run can cover several landings.
 A red run after green (or after none) starts a red spell: main's owner is the lead of the
 earliest covered landing whose round has a lead, a likely owner rather than a proven one,
-so every covered lead is told and each message names every covered landing and its lead,
-for the owner to hand the fix on; a spell no landing with a lead covers goes to the
+so every covered lead is told. The notice names the first few landings and their leads
+and links to the file with every covered landing. A spell no landing with a lead covers goes to the
 director. Before each message to the owner the lander reads comms' `identity_state`: a
 name a live session holds gets it; any other state (or a read that raises) still gets
 it, kept by comms, and the director gets a notice of what happened, who owns it, and how
@@ -3645,9 +3676,10 @@ the director, say how its fix is made: `Commission the fix with --kind red-main
 red-main --reason TEXT.`, naming the kinds that declare `needs_target_red` in the
 config's order (with none, the kinds whose level runs alone; with none of those, the
 kinds of the first level in order that a kind gives), and the queue keeps landing builds
-that add no new failure. Each logical message uses
-one shared teller key and every resolved recipient's result is recorded in the queue
-file as `told`. While a queue owner is set, a landing is not sent to the round's lead:
+that add no new failure. Red notices summarize the failures and builds and point to the
+full text under the project's rounds queue state. When comms refuses a preview, the
+lander retries once using just the file pointer. Each resolved recipient's result is
+recorded in the queue file as `told`. While a queue owner is set, a landing is not sent to the round's lead:
 the owner and the Landed line carry it, and the lead still hears of an ejection or a
 leave. With no owner set, the lead is told of a landing as before, so no landing goes
 unseen.
@@ -4183,7 +4215,21 @@ folder either half keeps is left, named with the check that kept it, for a later
 Finish's worktree gate reads the worktree with the same git read, so an untracked file
 stays a change whatever the user's git config says.
 
-**The sweep of leftover folders.** `moxi rounds drop --leftovers` finds the folders that
+**The sweep of leftover folders.** The sweep is on from install: it removes the folders
+ended builds left on this machine, once each may go, with no command typed where turns
+is installed. To switch it off:
+
+```sh
+moxi config set rounds sweep.armed false
+```
+
+After that no sweep removes anything, whether it starts by itself or you type it, and
+`moxi rounds drop --leftovers` still lists what it would take. `sweep.at_start = false`
+keeps it on and runs it only when you type it. The switch is for the sweep alone: a
+`finish` and a `drop` still remove the folders of the build they end, and have no
+switch.
+
+`moxi rounds drop --leftovers` finds the folders that
 ended builds left on this machine: each worktree and scratch folder that the record of
 a finished or dropped build names and that is still there, and each round's own step's
 scratch folder of a round that has ended, with a marked temporary folder beside it that
@@ -4202,8 +4248,9 @@ and its marker was written, and nothing in it changed, more than `sweep.grace_ho
 the target. It prints each folder with whether it would go or the check that keeps it,
 and for a worktree kept for its work, the paths that are work.
 
-Every sweep is a dry run until `sweep.armed` is true in rounds' config. `--remove`
-while unarmed prints the dry run and is refused; once you have read it, arm it, and
+Without `--remove` a sweep is a dry run, and while `sweep.armed` is false in rounds'
+config every sweep is: `--remove` then prints the dry run and is refused, naming the
+key. Armed, as it ships,
 `--remove` takes each folder every rule lets go, reading the rules again just before
 each removal. A worktree goes by `git worktree remove` and its branch stays; a scratch
 folder is moved into the trash and deleted there. A run starts no removal after 60
@@ -4213,10 +4260,50 @@ trash entry the sweep, a finish or a drop moved and did not delete, because a ru
 stopped, is deleted by the next run; anything else in the trash is reported and left.
 The doctor's `leftovers` row is the same dry run.
 
-With turns installed, `sweep.at_start = true` and the sweep armed, each session's start
+With turns installed, each session's start
 (and resume, clear or compaction) starts the sweep in a detached process of its own,
-unless the last removing run began less than ten minutes ago; the session waits on
+unless `sweep.at_start` or `sweep.armed` is false, or the last removing run began less
+than ten minutes ago; the session waits on
 nothing. Without turns the sweep runs only by hand and in the doctor.
+
+**Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
+refs on each project's remote. To remove them with `--remove`, set `sweep.refs_armed`
+to `true` and keep `sweep.armed` true. `sweep.refs_armed` ships false. While either
+key is false, `--refs --remove` prints both lists, names the key to set and refuses
+to remove any folders or refs. If `sweep.armed` is true, the same command without
+`--refs` can remove folders. No sweep that starts by itself passes `--refs`. A `finish`
+and a `drop` go on removing the refs of the build they end, whatever the key says.
+
+**What the removal promises, and its limits.** rounds removes only folders it made,
+only for work that ended.
+
+- *rounds made it.* A folder goes only from the place rounds makes such folders, and
+  only with a marker rounds wrote that names that build or step; a worktree's marker
+  sits in git's own folder for it. The marker proves who made the folder, not what was
+  put in it: anything you save in a scratch folder goes with the folder, and nothing
+  looks for it.
+- *The work ended.* rounds' own record says so. If a session leaves a program running
+  after its record ended, only two checks keep the folder from the sweep: that no
+  process uses it, and that nothing in it changed for a while, two hours
+  (`sweep.grace_hours`), or one hour for a step's temporary folder. The process check
+  sees only your own processes, and a detail the system won't show counts as nothing.
+  What a `finish` or a `drop` removes at a build's own end waits for no quiet time, and
+  they look for processes in the scratch folder only, not in the worktree.
+- *Uncommitted work in a worktree is kept,* whatever the settings: a changed file, a
+  new file, a commit on no branch. Two kinds of ignored file are lost with the
+  worktree. One is a file that a pattern in the project's `disposable` list names (its
+  own list, or `defaults.disposable` where it has none), such as anything under `.venv`
+  or `node_modules`, even if someone put it there by hand. The other is a private file
+  that the commission copied in and nobody changed since.
+- *A scratch folder goes with whatever is in it,* saved or not: uncommitted work is
+  kept in a worktree only.
+- *A `drop` removes the folders of work that was not merged.* Its commits stay on the
+  branch, which is not deleted.
+- *While a round's log can't be read, the sweep takes nothing,* and a folder no record
+  names stays.
+- *The switch* is `sweep.armed`, for the sweep. What a `finish` and a `drop` do at a
+  build's own end has none: a finished build's work is merged, and its folder going is
+  what finishing means.
 
 A build is `unclear` when its target was fast-forwarded onto its work and nothing on
 record says the branch held that work first. The operator either drops it or credits
@@ -4843,10 +4930,11 @@ queue project the ref of a candidate the queue shows running is kept too, since 
 it would cancel its run, and every candidate's ref is kept while the queue file can't be
 read; the lander removes a candidate's ref when its batch ends, and the sweep removes one
 a stopped lander left. The lander's own worktree, `<repo>/.queue`, is never swept. A
-removal that fails leaves the finish or drop standing and names the ref; `moxi rounds
+removal that fails leaves the finish or drop standing and names the ref. `moxi rounds
 drop --leftovers --refs` lists the branches under `ref`'s prefix on each project's
-remote that the same rule does not keep, and with `--remove`, once the sweep is armed,
-removes them. The session-start sweep never runs it. Every push and removal goes through
+remote that the same rule does not keep. With `--remove`, it removes them only when
+`sweep.armed` and `sweep.refs_armed` are both true. `sweep.refs_armed` ships false.
+The session-start sweep never runs it. Every push and removal goes through
 the repo's hooks, so a push guard's refusal is printed with its words and nothing is
 recorded; fix a hit in your own commits and check again, and give any other to your
 lead. Where `ref` was never set, nothing is removed; once it was, the refs a build's
@@ -4900,7 +4988,7 @@ route = ["runner-route", "set", "fallback"]
 unroute = ["runner-route", "remove", "fallback"]
 ```
 
-When a named job has stayed queued without a runner for `after_s`, no job in its run is
+When a named job in a batch's run has stayed queued without a runner for `after_s`, no job in its run is
 in progress or failed, at least `slots` repository jobs run on `label`, and a runner
 with `to` is online and free, the lander cancels that run. Once the run reads completed,
 the lander runs `route`, reruns its failed and cancelled jobs once, waits up to
@@ -4954,8 +5042,10 @@ project's table `finish`, the list of finish actions, `keep_branch`, which keeps
 finished build's branch, and `lock_ref`, the ref of the repo's finish lock.
 `defaults.dormant_days` and `defaults.sitting_at` are checked when the file is read,
 and nothing in this version reads them. The `[sweep]` table is this machine's and set in no project's table: `armed`
-(false: every sweep of leftover folders is a dry run), `at_start` (false) and
-`grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
+(true; false switches the sweep of leftover folders off, so every sweep is a dry run),
+`at_start` (true; false runs the sweep only by hand), `grace_hours` (2, at least 1)
+and `refs_armed` (false; true lets `drop --leftovers --refs --remove` delete CI's own
+stale refs on the remotes). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
 A carry reads the same globs, and also the path of every workflow the project's `ci`
 names, which counts as shared for the carry without being listed in `shared_paths`.
@@ -6545,6 +6635,26 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
   opens that row. `card/` opens the card, and the row stays open, so closing the card
   returns to the round. A closed round's `round/` link opens its card. `switch/` still
   opens the card.
+- **Time.** An open round shows its time under its path: one bar from the round's start
+  until now, or until its last landing once every build is done (`Has taken 5d 4h so
+  far`, `Took 3h, done 17d ago`). The longest single thing in it is marked and named:
+  `Longest: launch-box, 1d 13h`, `Longest: no build was running for 2d`. The things are
+  the design, each build from its first record to its end, a stage that is a round of
+  its own, and each stretch in which none of those was going on, which reads `waiting
+  for your answer` while a question or decision that holds builds up was open. Under
+  the bar stand the lines of the builds still with their builder. `Show each build's
+  time` opens a bar for the design and each started build, the longest first on one
+  scale, each with its longest stretch named (`Longest: waiting for its check, 14h`). A
+  stuck build's time since its last record is a stretch apart, `nothing has happened`,
+  and a build whose longest stretch nobody recorded says `Its steps weren't recorded`.
+  Beside the controls, `How long does a build usually take?` opens a box above the
+  rows: the middle time of the newest 40 landed builds of the projects the picker
+  shows, and of each of a build's five parts, the slowest marked. A part needs 5 builds
+  and says `not known yet` below that. With fewer than 5 landed builds the box says
+  only `Too few builds have finished to say.` The address `usual` opens the box,
+  `usual/<project>` opens it with the picker on that project, and
+  `times/<project>/<slug>` opens a round with each build's time shown. Opening any of
+  these by a click is kept in the page only, until a reload.
 
 No text on the board, the strip or the phone is cut. The lines share one grid, whose
 name, stage and where-it-is columns share the board's width: each is as wide as its
@@ -7250,6 +7360,7 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status` does not exit 0, with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
 | `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`, saying, while `notices.timer` is off, that nobody is told of it; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. Each pass of the lander fails at such a line; the doctor goes on with the other queues and rows. While passes of the lander fail in a row, warns with how many members wait, how many passes failed, at which step, since when and the last words, and names comms' `policy.queue_owner` and the project's `director` when nobody is named to hear of it (see A pass that fails, under The merge queue) |
 | `notice timer` | warns while the notice timer's passes fail in a row, with how many, the step, since when and the last words, naming comms' `policy.queue_owner` and the leads when nobody is named to hear of it; and while the driver keeps a round due with an error, naming each round, how many calls in a row and the words. While `notices.timer` is off, a count left from when it ran is `ok` and said so. No row while there is nothing to say (see The notice timer's own passes) |
+| `queue <repo> notices` | fails if a notice still could not be sent after retrying with just its file pointer. The queue lists the affected recipients and the full notice's file. |
 | `finish locks` | warns for each finish lock older than an hour in a project's repo, with its holder and the one git command that clears it, for you to run after asking the holder |
 | `check lock` | the machine's check lock, read without taking a lock: each of its places (`check lock k of N` when there is more than one, a held place above `check_lock.at_once` included), who holds it, for how long, its output file's size and last write, or the orphaned run that keeps it taken; each run waiting in line, in the line's order, a lander's first; the first in line read as the line's own poll reads it, the first ticket that is live and touched within a minute, a lander's leaving out the places of pre-check parts and held commands as its own poll does; and when the window after a whole check holds it back, that; when it waits beside running checks for memory, the reading and the need, or for test workers, those in use and its own, or for memory pressure, the reading and the figure; when the gate before any start holds it, with or without a place held, the free memory under `check_lock.start_free_mib`, the load at or above the highest of `check_lock.start_spacing_s`, or the seconds between starts; whether places follow memory (`check_lock.by_memory`), with the core memory gate's pressure reading against `memory_gate.psi_some_avg60_max`, that the gate reads none on this system, or that no pressure limit is read while that figure is 0, the test workers the holders use against `check_lock.workers_max`, and the free disk against `check_lock.disk_need_mib`, or that a limit set is not read; a holder whose table says `alone` is named so, and a first in line that waits for disk or on a run that must run alone says so. Warns, for each place, when the holder's output has not been written for 30 minutes (it may be hung: end it, and the next in line takes the place), for a place held with no holder record, and for an orphan, a run whose rounds process is gone while it still runs, naming its pid; and for a waiter's ticket not touched for a minute (a waiter stopped or suspended, passed over until it runs again). A holder or waiter whose run another machine sent here, as a lane, names that machine |
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a tree of the project's newest branch when the lane holds one repository of it, else in an empty folder, where a line that exits other than 0 is said not to be tried, only one that can't start or runs past its limit warning (see The preflight). It never fails: a lane that is down costs only its own checks |
@@ -7269,7 +7380,8 @@ fixes. With the `notes` extra (`moxi-notes`), a project that names no notes fold
 the one notes gives it by default.
 
 rounds works without the turns module too. With turns, rounds' listener on a session's
-`ready` event runs the sweep of leftover folders when `sweep.at_start` is on; rounds
+`ready` event runs the sweep of leftover folders unless `sweep.at_start` or `sweep.armed`
+is off; rounds
 imports nothing of turns, and turns finds the listener by its entry point.
 
 **The start lines.** With turns, rounds also answers a session's `start` (its start,

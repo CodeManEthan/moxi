@@ -29,6 +29,9 @@ The first line, always first, before the runner sends anything:
 A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
 table never holds question mode.
 
+`moxi_command` names the absolute Moxi command if the launcher is installed. With no
+command the runner leaves `/relaunch` unregistered.
+
 `stop_wait_ms` is the session's Stop bound (`Endpoint.stop_bound_s`), decided at the
 endpoint's start: `stop_handler.wait_ms`, plus `report.await_wait_ms` for a reporting
 child that awaits a reply, held within the harness's `stop_ceiling_s` (the Claude runner's
@@ -291,6 +294,12 @@ own count from 1 for this load, and `kind`:
                                                     each time it changes: the endpoint
                                                     opens an interaction for each id that
                                                     is new and closes each one gone
+    relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
+                                                    a typed /relaunch, at epoch seconds,
+                                                    runs only for the composer origin.
+                                                    The report returns {taken, reason}
+                                                    without waiting for the handoff
+                                                    prompt the endpoint may place.
 
 The endpoint caches report responses by `seq`; a resend gets the same decision without
 checking or placing the answer twice. Reports are keyed by their window's delivery: an
@@ -552,6 +561,7 @@ R_COMMAND_DONE = "command.done"
 R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
 R_ASKS = "asks"
+R_RELAUNCH_ASKED = "relaunch.asked"
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
            R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
            R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS)
@@ -789,7 +799,9 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATH_HOLD", "PATH_HOLD_RELEASE", "PATH_SESSION_END",
-           "PATHS", "R_SESSION",
+           "PATHS",
+           "R_RELAUNCH_ASKED",
+           "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "R_ASKS", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",

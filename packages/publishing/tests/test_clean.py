@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from conftest import commit, git, last_message, token, write_config
+from moxi.terminal import pasted_line
 
 from moxi_publishing import clean, cli, doctor, flag
 
@@ -131,7 +132,56 @@ def test_the_doctor_names_a_missing_piece_of_a_clean_repo(repo, names):
     [(state, detail, fix)] = [(row.state, row.detail, row.fix) for row in doctor.rows()
                               if row.name == f"repo {repo}"]
     assert state == "fail" and f"missing: {flag.CONTENT}" in detail
-    assert fix == f"moxi publishing clean-history enable {repo}"
+    [row] = [row for row in doctor.rows() if row.name == f"repo {repo}"]
+    words = "Turn clean history on again, which registers the missing pieces"
+    command = pasted_line(["moxi", "publishing", "clean-history", "enable", str(repo)])
+    assert row.problem == ("The repo keeps a clean history, but a git hook piece it needs is "
+                           "missing")
+    assert (row.fix_words, row.fix_command) == (words, command)
+    assert fix == f"{words}. Run: {command}"
+
+
+def test_the_doctor_names_a_switched_off_piece_of_a_clean_repo(repo, names):
+    from moxi_repo import api
+
+    clean.enable(repo)
+    api.disable(repo, flag.CONTENT)
+    [row] = [row for row in doctor.rows() if row.name == f"repo {repo}"]
+    assert row.state == "fail" and f"disabled: {flag.CONTENT}" in row.detail
+    assert row.problem == ("The repo keeps a clean history, but a git hook piece it needs is "
+                           "switched off")
+    assert (row.fix_words, row.fix_command) == (
+        "Turn that piece back on",
+        pasted_line(["moxi", "repo", "git-hooks", "enable", str(repo), flag.CONTENT]))
+
+
+def test_the_doctor_fixes_a_later_hook_of_a_clean_repo_without_marking_it_public(repo,
+                                                                              names):
+    from moxi_repo import api
+    from test_doctor import LATER, LATER_WORDS, later_hook
+
+    later_hook(repo)
+    clean.enable(repo)
+    [row] = [row for row in doctor.rows() if row.name == f"repo {repo}"]
+    assert row.state == "fail" and row.problem == LATER
+    words = ["moxi", "repo", "git-hooks", "add", str(repo), "publishing/message",
+             "--set", "drop-trailer=Claude-Session", "--set", "pass-trailer=Commit-Check"]
+    assert (row.fix_words, row.fix_command) == (LATER_WORDS, pasted_line(words))
+    api.add(repo, "publishing/message", sets=[words[7], words[9]])
+    assert [r.state for r in doctor.rows() if r.name == f"repo {repo}"] == ["ok"]
+    assert not flag.is_public(str(repo))
+
+
+def test_the_doctor_names_the_interpreter_of_a_clean_repo(repo, names):
+    clean.enable(repo)
+    git(repo, "config", "--unset", "moxi-publishing.interpreter")
+    [row] = [row for row in doctor.rows() if row.name == f"repo {repo}"]
+    assert row.state == "fail"
+    assert row.problem == ("Publishing has no record of the Python its pieces run with, so "
+                           "it cannot check them")
+    assert (row.fix_words, row.fix_command) == (
+        "Turn clean history on again, which records it",
+        pasted_line(["moxi", "publishing", "clean-history", "enable", str(repo)]))
 
 
 def test_enable_public_turns_clean_history_on(repo, names):

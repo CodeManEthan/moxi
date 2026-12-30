@@ -1606,7 +1606,10 @@ A config that still sets a retired key is refused, with what to set instead:
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
-lists off, take `memory` off turns' `start.order`.
+lists off for every session on the computer, name `memory` in turns' `start.left_out`:
+`moxi config set turns start.left_out --add memory`. turns still asks memory at each
+start, so memory still records the session. Taking `memory` off turns' `start.order`
+turns nothing off: the list only sets the place of memory's start text.
 
 memory reads one environment variable of its own, `MOXI_MEMORY_SNAPSHOT`, which a
 launch sets to a seat's run folder and scrubs from every other launch. Its folders move with the core's, like
@@ -1672,7 +1675,7 @@ offers in the extension group `moxi.memory.session_names`.
 | `ingest` | each harness's last walk and the sources changed since, the same count as status's backlog; a harness with no root here has nothing to read; a request waiting behind a running rebuild, or for less than ten minutes | `warn` with no index yet (fix: `moxi memory reindex`), for a harness root that has no walk yet, for compressed Codex sessions not read, for a Grok, Muse or Antigravity store the sessions installed is too old to read right (fix: `moxi install sessions`), or for a request waiting ten minutes or more with no rebuild running (fix: `moxi memory ingest`, whose child starts it when it ends) |
 | `folders` | each folder of each harness as the last run found it, with its root kind (`held_in`), from the index; it tests none itself | `off` with no index; `warn` for a folder that didn't answer the last run (since when and why: offline, failed during the run with its first error's path, or lists nothing, with which of the two facts holds: the sources memory read from it, or when a listing last showed it holding an entry), an archive folder never listed whole, or one the last rebuild didn't read (fix: make it answer, or take it off sessions' config; its sessions then leave at the next `moxi memory reindex`; for an archive folder that lists nothing, take it off sessions' config if you emptied it on purpose), and for a folder walked before that sessions' config no longer names, whose sessions leave at the next rebuild unless another folder holds them (fix: put it back in sessions' config, or let them go) |
 | `sets` | memory's redaction sets load in secrets | `fail` for a set secrets doesn't have (fix: the `moxi config` line that removes it) or can't run, which stops every ingest; `off` when memory's config can't be read |
-| `start` | memory is on turns' start list for each harness it reads that turns has a start for, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
+| `start` | turns' start plan for each harness memory reads that turns has a start for, and memory's listener rows import; `ok` with memory on turns' `start.order` or off it, since the list only sets the place of its start text and `start.left_out` is what turns that text off | `warn` when a plan skips memory for a reason other than being off the list, naming the harness and the plan's reason; `fail` when a row doesn't import |
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
