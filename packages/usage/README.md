@@ -668,13 +668,17 @@ steady rate yet, and `points group` shows no figure on it: `rate not steady yet`
 An opening can also carry the repo its work was made in, a guess and a result, each
 saved once and never changed. The guess (`save_guess`, or `guess_group`, which opens the
 group and saves the repo's ranges as they stand) is the repo's usual ranges when the
-work began: the whole and one part, say the building. The result (`save_result`, once
-the opening has closed) is what it was found to have used: the total and each part, the
-runs counted and not counted, whether it is complete, the accounts it ran on, and how
-many cloud checks its caller sent that left no run record, which are never in the
-total. Both are kept in the cost tracker's weighted price of the runs' requests, the
-same ruler points are worked out from, so comparing them needs no rate; that size is
-never shown. The records stay when the runs they were added from are deleted.
+work began: the whole and one part, say the building, saved with the label names the
+caller says make that part. A part's size is the sum over its names, so a caller whose
+building runs carry two labels names both; usage reads no meaning into a label. A guess
+is made while the work is open: a first guess on an opening that has closed is refused.
+The result (`save_result`, once the opening has closed) is what it was found to have
+used: the total and each part, the runs counted and not counted, whether it is complete,
+the accounts it ran on, and how many cloud checks its caller sent that left no run
+record, which are never in the total. Both are kept in the cost tracker's weighted price
+of the runs' requests, the same ruler points are worked out from, so comparing them
+needs no rate; that size is never shown. The records stay when the runs they were added
+from are deleted.
 
 A repo's usual range (`usual_ranges`) runs from the 10th to the 90th percentile of its
 newest 40 openings that closed as finished with a complete result, and is known only
@@ -2419,9 +2423,10 @@ api.close_group("example/work-1", closed_at)   # outcome=api.GROUP_FINISHED, mis
 api.group_usage_points("example/work-1")       # GroupUsagePoints: whole, parts, runs
 
 # interface 24: modules.load("usage", interface=24)
-api.guess_group("example/work-2", "example", opened_at=opened_at, part="build")
+api.guess_group("example/work-2", "example", opened_at=opened_at,
+                parts=("build", "builder/build"))
 api.save_result("example/work-2", cloud_checks=0)   # GroupRecord, once it has closed
-api.usual_ranges("example", part="build")      # UsualRanges: whole, part_range, landed
+api.usual_ranges("example", parts=("build", "builder/build"))  # UsualRanges
 api.held(api.group_records("example/work-2")[-1])   # Held: inside, above, below, ...
 api.usage_record("example")                    # UsageRecord: entries, judged, share
 ```

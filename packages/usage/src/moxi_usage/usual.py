@@ -5,8 +5,8 @@ An opening of a group (`moxi_usage.groups`) may carry, in its own row of
 
 * its `repo`, the project the group's work was made in, as the caller names it;
 * a **guess**: the usual ranges as they stood when it was saved (`GroupGuess`), the
-  whole and one part's, each with how many groups it came from, saved once and never
-  changed;
+  whole and one part's, each with how many groups it came from, saved once, while the
+  opening is still open, and never changed;
 * a **result**: what the opening was found to have used when it was saved
   (`GroupResult`), in total and by part, the runs counted and not counted, the cloud checks its caller
   named, whether it is complete and the accounts its counted runs ran on, saved once,
@@ -17,14 +17,20 @@ requests, so comparing them needs no rate. The size is never shown: no `as_dict`
 holds one. Rows are kept when the runs they were added from are deleted.
 
 `save_guess` and `save_result` are the writes; saving either again returns what is on
-record and changes nothing. `group_records` and `repo_records` read them. An opening
+record and changes nothing. A guess is made while the build is still open: a first
+guess on an opening that has closed is refused. `group_records` and `repo_records` read them. An opening
 from before these columns reads with no repo, guess or result.
+
+**One part** is a set of label names (`parts`), one or more, as the caller names them:
+blanks around a name are trimmed, a repeat is dropped and the order means nothing. Its
+size in an opening is the sum of the sizes saved under those names, 0 where it had none
+of them; usage reads no meaning into a label. Results stay by raw label.
 
 **The usual ranges** of a repo (`usual_ranges`) are made from its own openings alone:
 those closed as finished whose saved result is complete, the newest `NEWEST` by their
 close. From `NEEDED` on, each range runs from the first to the last cut of
 `statistics.quantiles(sizes, n=CUTS)`: the whole over each opening's total, and the
-part's over each one's total for that part, 0 where it had no run of it. With fewer
+part's over each one's size of that part. With fewer
 both ends are None: there is no rough guess. The ends stay in the size; whoever shows
 them rounds them outward. `landed` counts the finished openings of the repo from the
 oldest one used on (every one while none is used), so the ranges read "from 40 of the
@@ -61,7 +67,7 @@ import math
 import sqlite3
 import statistics
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -82,7 +88,7 @@ HELD_STATES = (INSIDE, ABOVE, BELOW, NOT_KNOWN, NO_GUESS, NO_RANGE, DROPPED, NO_
 
 _COLUMNS = (
     "label_group, opened_at, closed_at, outcome, missing_runs, repo, guessed_at, "
-    "guess_part, guess_low, guess_high, guess_builds, guess_part_low, guess_part_high, "
+    "guess_parts, guess_low, guess_high, guess_builds, guess_part_low, guess_part_high, "
     "guess_part_builds, guess_landed, result_at, result_total, result_parts, "
     "result_counted, result_uncounted, result_cloud_checks, result_complete, "
     "result_accounts")
@@ -109,17 +115,17 @@ class UsualRange:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class GroupGuess:
     """The usual ranges saved for an opening at `at`: the whole (`whole`) and the part
-    named `part` (`part_range`), and how many landed groups of the repo were looked at
-    (`landed`)."""
+    made of the label names `parts`, sorted (`part_range`), and how many landed groups
+    of the repo were looked at (`landed`)."""
 
     at: float
-    part: str
+    parts: tuple[str, ...]
     whole: UsualRange
     part_range: UsualRange
     landed: int
 
     def as_dict(self) -> dict[str, Any]:
-        return {"at": self.at, "part": self.part, "whole": self.whole.as_dict(),
+        return {"at": self.at, "parts": list(self.parts), "whole": self.whole.as_dict(),
                 "part_range": self.part_range.as_dict(), "landed": self.landed}
 
 
@@ -171,13 +177,14 @@ class GroupRecord:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsualRanges:
-    """A repo's usual ranges as they stand: the whole and the part named `part`, what
+    """A repo's usual ranges as they stand: the whole and the part made of the label
+    names `parts`, sorted, what
     they rest on: `landed`, the finished openings looked at, of which `incomplete` were
     left out as incomplete or with no result; how many of those used had a cloud check
     their caller named (`cloud_checked`), and the accounts their counted runs ran on."""
 
     repo: str
-    part: str
+    parts: tuple[str, ...]
     whole: UsualRange
     part_range: UsualRange
     landed: int
@@ -186,11 +193,11 @@ class UsualRanges:
     accounts: tuple[str, ...] = ()
 
     def as_guess(self, at: float) -> GroupGuess:
-        return GroupGuess(at=at, part=self.part, whole=self.whole,
+        return GroupGuess(at=at, parts=self.parts, whole=self.whole,
                           part_range=self.part_range, landed=self.landed)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"repo": self.repo, "part": self.part, "whole": self.whole.as_dict(),
+        return {"repo": self.repo, "parts": list(self.parts), "whole": self.whole.as_dict(),
                 "part_range": self.part_range.as_dict(), "landed": self.landed,
                 "incomplete": self.incomplete, "cloud_checked": self.cloud_checked,
                 "accounts": list(self.accounts)}
@@ -376,22 +383,35 @@ def usage_record(repo: str, *, now: float | None = None,
         no_guess=len(left) - len(incomplete))
 
 
-def usual_ranges(repo: str, *, part: str,
+def part_names(parts: str | Iterable[str]) -> tuple[str, ...]:
+    """The label names `parts` (one text, or several) make one part of, sorted: each
+    trimmed, a repeat dropped. Raises ValueError when there is none or one is not
+    non-empty text."""
+    found = (parts,) if isinstance(parts, str) else tuple(parts)
+    names = tuple(sorted({groups._text(item, "part") for item in found}))
+    if not names:
+        raise ValueError("parts must name at least one part")
+    return names
+
+
+def usual_ranges(repo: str, *, parts: str | Iterable[str],
                  env: Mapping[str, str] | None = None) -> UsualRanges:
-    """The usual ranges of `repo` as they stand, the whole and `part`'s (the module doc
-    gives the rule)."""
+    """The usual ranges of `repo` as they stand, the whole and that of the part made of
+    the label names `parts` (the module doc gives the rule)."""
     where = groups._text(repo, "repo")
-    name = groups._text(part, "part")
+    names = part_names(parts)
     conn = readings.open_store(env)
     try:
-        return ranges_of(records_of(conn, where), repo=where, part=name)
+        return ranges_of(records_of(conn, where), repo=where, parts=names)
     finally:
         conn.close()
 
 
 def ranges_of(records: tuple[GroupRecord, ...] | list[GroupRecord], *, repo: str,
-              part: str) -> UsualRanges:
-    """The usual ranges `records` (one repo's) give, the whole and `part`'s."""
+              parts: str | Iterable[str]) -> UsualRanges:
+    """The usual ranges `records` (one repo's) give, the whole and that of the part made
+    of the label names `parts`."""
+    names = part_names(parts)
     landed = sorted((item for item in records
                      if item.opening.outcome == groups.FINISHED
                      and item.opening.closed_at is not None),
@@ -404,12 +424,12 @@ def ranges_of(records: tuple[GroupRecord, ...] | list[GroupRecord], *, repo: str
         oldest = used[0].opening.closed_at or 0.0
         landed = [item for item in landed if (item.opening.closed_at or 0.0) >= oldest]
     totals = [item.result.total or 0.0 for item in used if item.result is not None]
-    parts = [(item.result.parts.get(part) or 0.0) for item in used
-             if item.result is not None]
+    sizes = [sum(item.result.parts.get(name) or 0.0 for name in names)
+             for item in used if item.result is not None]
     accounts = sorted({account for item in used if item.result is not None
                        for account in item.result.accounts})
     return UsualRanges(
-        repo=repo, part=part, whole=_range(totals), part_range=_range(parts),
+        repo=repo, parts=names, whole=_range(totals), part_range=_range(sizes),
         landed=len(landed), incomplete=len(landed) - len(used),
         cloud_checked=sum(bool(item.result and item.result.cloud_checks) for item in used),
         accounts=tuple(accounts))
@@ -423,16 +443,17 @@ def _range(sizes: list[float]) -> UsualRange:
     return UsualRange(low=low, high=high, builds=len(sizes), needed=NEEDED)
 
 
-def guess_group(group: str, repo: str, *, opened_at: float, part: str,
-                now: float | None = None,
+def guess_group(group: str, repo: str, *, opened_at: float,
+                parts: str | Iterable[str], now: float | None = None,
                 env: Mapping[str, str] | None = None) -> GroupRecord:
     """Open `group` at `opened_at` (`moxi_usage.groups.open_group`) and save the usual
-    ranges of `repo` as they stand, the whole and `part`'s, as its guess, and return the
-    record. A guess already on record is kept as it is. Raises ValueError as
-    `open_group` and `save_guess` do."""
+    ranges of `repo` as they stand, the whole and that of the part made of the label
+    names `parts`, as its guess, and return the record. A guess already on record is
+    kept as it is. Raises ValueError as `open_group`, `usual_ranges` and `save_guess`
+    do, so when the opening at `opened_at` has closed with no guess."""
     at = time.time() if now is None else groups._number(now, "now")
     groups.open_group(group, opened_at, env=env)
-    ranges = usual_ranges(repo, part=part, env=env)
+    ranges = usual_ranges(repo, parts=parts, env=env)
     return save_guess(group, opened_at, repo=repo, guess=ranges.as_guess(at), env=env)
 
 
@@ -440,11 +461,13 @@ def save_guess(group: str, opened_at: float, *, repo: str, guess: GroupGuess,
                env: Mapping[str, str] | None = None) -> GroupRecord:
     """Save `guess` as the guess of the opening of `group` at `opened_at`, made in
     `repo`, and return the record. A guess already on record is kept as it is and
-    returned. Raises ValueError when there is no such opening and when it is on record
-    under another repo."""
+    returned, closed or not. Raises ValueError when there is no such opening, when it
+    is on record under another repo, when it has closed with no guess, and when
+    `guess.parts` names no part."""
     name = groups._text(group, "group")
     opened = groups._number(opened_at, "opened_at")
     where = groups._text(repo, "repo")
+    names = part_names(guess.parts)
     import moxi.store
 
     conn = readings.open_store(env)
@@ -454,12 +477,15 @@ def save_guess(group: str, opened_at: float, *, repo: str, guess: GroupGuess,
             _check_repo(held, name, where)
             if held.guess is not None:
                 return held
+            if not held.opening.is_open:
+                raise ValueError(f"group {name!r} has closed: a guess is made while it "
+                                 "is open")
             conn.execute(
-                "UPDATE usage_group_openings SET repo = ?, guessed_at = ?, guess_part = ?, "
+                "UPDATE usage_group_openings SET repo = ?, guessed_at = ?, guess_parts = ?, "
                 "guess_low = ?, guess_high = ?, guess_builds = ?, guess_part_low = ?, "
                 "guess_part_high = ?, guess_part_builds = ?, guess_landed = ? "
                 "WHERE label_group = ? AND opened_at = ?",
-                (where, float(guess.at), groups._text(guess.part, "part"),
+                (where, float(guess.at), json.dumps(list(names)),
                  guess.whole.low, guess.whole.high, guess.whole.builds,
                  guess.part_range.low, guess.part_range.high, guess.part_range.builds,
                  guess.landed, name, opened))
@@ -572,13 +598,13 @@ def _record(row: Any) -> GroupRecord:
     opening = groups.GroupOpening(group=values[0], opened_at=values[1],
                                   closed_at=values[2], outcome=values[3],
                                   missing_runs=int(values[4]))
-    (repo, guessed_at, part, low, high, builds, part_low, part_high, part_builds,
+    (repo, guessed_at, names, low, high, builds, part_low, part_high, part_builds,
      landed, result_at, total, parts, counted, uncounted, cloud, complete,
      accounts) = values[5:]
     guess = None
     if guessed_at is not None:
         guess = GroupGuess(
-            at=guessed_at, part=part or "", landed=int(landed or 0),
+            at=guessed_at, parts=tuple(_texts(names)), landed=int(landed or 0),
             whole=UsualRange(low=low, high=high, builds=int(builds or 0), needed=NEEDED),
             part_range=UsualRange(low=part_low, high=part_high,
                                   builds=int(part_builds or 0), needed=NEEDED))
@@ -638,6 +664,7 @@ __all__ = [
     "group_records",
     "guess_group",
     "held",
+    "part_names",
     "range_figures",
     "ranges_of",
     "records_of",
