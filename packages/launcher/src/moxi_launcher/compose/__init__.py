@@ -563,8 +563,12 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
 
-    A launch whose `start_text_off` names a text that can't be left out carries a warning
-    for it (`start_text.warnings`), last.
+    The names the launch's project leaves out (`start_text.project_off`), as the
+    resolution carries them or else read now, as a replay has them, go in the values under
+    `start_text.PROJECT_ROW`, in place of any the stored values hold. A launch whose
+    `start_text_off` names a text that can't be left out carries a warning for it
+    (`start_text.warnings`), last, after the line that says the project's list can't be
+    read.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -593,6 +597,10 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["needs_guards"] = True
     if getattr(resolved, "mode_from_defaults", False):
         values[presets.MODE_FROM_DEFAULTS] = True
+    project_off = _project_off(resolved)
+    values.pop(start_text.PROJECT_ROW, None)
+    if project_off.names or project_off.passed:
+        values[start_text.PROJECT_ROW] = [*project_off.names, *project_off.passed]
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
                  by=getattr(request, "actor", None),
@@ -618,10 +626,20 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
             and composition.mode == "host":
         composition = _codex_writing_start(composition, ctx, env)
     told = (*_writing_warnings(composition, ctx),
+            *((project_off.warning,) if project_off.warning else ()),
             *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _project_off(resolved) -> start_text.ProjectOff:
+    """What the launch's project leaves out: as the resolution carries it, else read now
+    for its project key (`start_text.project_off`), as a resume or a relaunch has it."""
+    found = getattr(resolved, "project_off", None)
+    if isinstance(found, start_text.ProjectOff):
+        return found
+    return start_text.project_off(getattr(resolved, "project_key", None))
 
 
 def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:

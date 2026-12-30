@@ -15,6 +15,16 @@ no harm, so what can't be left out is a warning (`warnings`):
   comms' wrappers write it, and goes on with what continues it;
 - a name that is neither on the start list nor an installed module leaves nothing out.
 
+A launch in a project also goes without what the project leaves out: projects' interface
+`PROJECTS_INTERFACE` gives the names (`packages_left_out`), read at each launch, resume and
+relaunch (`project_off`) and carried on the resolution, and the composer keeps them under
+`PROJECT_ROW`. A name the project leaves out is out, and a launch can only add to it:
+`start_text_off = []` empties the launch's own list and brings none of the project's back.
+`names` and `stamp_value` give the two lists together. The launcher's own entry in a
+project's list is passed over (`PASSED`), and the launch goes on. With a projects too old
+for it, or none, the project leaves nothing out; a config it can't read leaves nothing out
+either, with a warning that says why (`UNREAD`).
+
 A preview says what is off (`line`), which leaves out a text that stays, or that this
 launch gets no start text at all (`reached`).
 """
@@ -24,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from moxi import modules
 
@@ -32,6 +43,11 @@ from . import catalog
 _log = logging.getLogger(__name__)
 
 ROW = "start_text_off"
+#: Where the composed values keep the names the launch's project leaves out, as projects
+#: gave them when the launch was resolved.
+PROJECT_ROW = "start_text_off_project"
+#: projects' interface that has `packages_left_out`.
+PROJECTS_INTERFACE = 5
 #: turns' interface that has `START_TEXT_OFF_ENV` and takes `off` in `start_plan`.
 TURNS_INTERFACE = 15
 #: The name in comms' API that says comms leaves its own text out where turns' stamp names
@@ -46,6 +62,12 @@ OLD_COMMS = ("start_text_off needs a newer moxi-comms; comms' start text, or wha
 #: What a preview says is off, and what it says where no start text reaches the session.
 OFF = "start text off: {names}"
 NOTHING = "start text off: nothing to take away here"
+#: What a launch says when its project's list can't be read, and when the list names the
+#: launcher's own text.
+UNREAD = ("the packages project {key} leaves out can't be read, so it leaves none out: "
+          "{reason}")
+PASSED = ("project {key} leaves out {name}, which is passed over: its text tells the agent "
+          "who it is and what it was started for")
 UNKNOWN = ("start_text_off names {name}, which is neither on turns' start list nor an "
            "installed module, so no text is left out for it")
 
@@ -56,17 +78,70 @@ class LauncherText(catalog.Refused):
     code = "launcher-start-text"
 
 
+@dataclass(frozen=True)
+class ProjectOff:
+    """What a launch's project leaves out, read once (`project_off`): `names`, each once in
+    the order written, the launcher's own entry taken out; `passed`, the launcher's entry
+    when the list named it; `warning`, one line when the list can't be read."""
+
+    names: tuple[str, ...] = ()
+    passed: tuple[str, ...] = ()
+    warning: str | None = None
+
+
+def project_off(project_key: str | None) -> ProjectOff:
+    """What project `project_key` leaves out now, from projects' `packages_left_out`.
+    Nothing for no key, and without a projects that offers it (`PROJECTS_INTERFACE`). A
+    config projects can't read leaves nothing out, with a warning that says why. Never
+    raises."""
+    if not project_key:
+        return ProjectOff()
+    found = modules.load("projects", interface=PROJECTS_INTERFACE)
+    if not found.ok or not hasattr(found.api, "packages_left_out"):
+        return ProjectOff()
+    try:
+        given = tuple(found.api.packages_left_out(project_key))
+    except Exception as exc:  # noqa: BLE001 -- the launch goes on with every text
+        reason = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+        fix = getattr(exc, "fix", None)
+        line = UNREAD.format(key=project_key, reason=f"{reason}; {fix}" if fix else reason)
+        _log.warning("%s", line)
+        return ProjectOff(warning=line)
+    from .children import START_ENTRY
+
+    listed = _once(given)
+    return ProjectOff(names=tuple(name for name in listed if name != START_ENTRY),
+                      passed=tuple(name for name in listed if name == START_ENTRY))
+
+
+def _once(given) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(str(name) for name in given or () if str(name).strip()))
+
+
+def own_names(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The names the launch's own `start_text_off` sets, each once, in order."""
+    return _once(values.get(ROW))
+
+
+def project_names(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The names the launch's project leaves out (`PROJECT_ROW`), each once, in order; never
+    the launcher's own entry."""
+    from .children import START_ENTRY
+
+    return tuple(name for name in _once(values.get(PROJECT_ROW)) if name != START_ENTRY)
+
+
 def names(values: Mapping[str, object]) -> tuple[str, ...]:
-    """The names a launch of `values` sets, each once, in order."""
-    given = values.get(ROW) or ()
-    return tuple(dict.fromkeys(str(name) for name in given if str(name).strip()))
+    """The names a launch of `values` goes without, each once, in order: the launch's own,
+    then its project's."""
+    return tuple(dict.fromkeys((*own_names(values), *project_names(values))))
 
 
 def refuse(values: Mapping[str, object]) -> None:
     """Refuse `LauncherText` when `values` name the launcher's own entry."""
     from .children import START_ENTRY
 
-    if START_ENTRY in names(values):
+    if START_ENTRY in own_names(values):
         raise LauncherText(
             ROW, f"start_text_off can't name {START_ENTRY}: its text tells the agent who "
                  "it is and what it was started for, and nothing else does",
@@ -86,8 +161,9 @@ def comms_too_old() -> bool:
 
 
 def stamp_value(values: Mapping[str, object]) -> str | None:
-    """What a launch of `values` stamps under turns' `START_TEXT_OFF_ENV`: its names as a
-    JSON list, or None when it names none."""
+    """What a launch of `values` stamps under turns' `START_TEXT_OFF_ENV`: the names it goes
+    without, its project's and its own (`names`), as a JSON list, or None when there are
+    none."""
     found = names(values)
     return json.dumps(list(found)) if found else None
 
@@ -109,7 +185,7 @@ def warnings(values: Mapping[str, object], *,
         lines.append(OLD_COMMS)
     listed = _start_list(turns.api, env) if turns.ok else None
     if listed is not None:
-        lines += [UNKNOWN.format(name=name) for name in found
+        lines += [UNKNOWN.format(name=name) for name in own_names(values)
                   if name not in listed and not modules.present(name)]
     return tuple(lines)
 
@@ -181,13 +257,21 @@ __all__ = [
     "OFF",
     "OLD_COMMS",
     "OLD_TURNS",
+    "PASSED",
+    "PROJECTS_INTERFACE",
+    "PROJECT_ROW",
     "ROW",
     "TURNS_INTERFACE",
     "UNKNOWN",
+    "UNREAD",
     "LauncherText",
+    "ProjectOff",
     "comms_too_old",
     "line",
     "names",
+    "own_names",
+    "project_names",
+    "project_off",
     "reached",
     "refuse",
     "stamp_value",
