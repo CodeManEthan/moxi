@@ -836,14 +836,28 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
         trows = table.locator("[role=row]")
         expect(trows).to_have_count(4)
         _assert_bottom_dividers(trows, label=f"settings .table row {tag}")
-        table.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
-        h0 = table.locator("[role=columnheader]").nth(0).bounding_box()
-        h1 = table.locator("[role=columnheader]").nth(1).bounding_box()
-        r0 = trows.nth(0).bounding_box()
-        r1 = trows.nth(1).bounding_box()
-        assert h0 is not None and h1 is not None and r0 is not None and r1 is not None
+        # Centre the table at whole-pixel scroll offsets, as the tab strip above, then read
+        # the boxes unrounded, all at one paint: Firefox settles a fractional offset a pixel
+        # away at its next paint, and a box read across it is a pixel off the others.
+        boxes = table.evaluate("""async (el) => {
+          el.scrollIntoView({ block: 'center' });
+          for (let node = el.parentElement; node; node = node.parentElement) {
+            node.scrollTop = Math.round(node.scrollTop);
+          }
+          window.scrollTo(Math.round(window.scrollX), Math.round(window.scrollY));
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const box = (node) => {
+            const rect = node.getBoundingClientRect();
+            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          };
+          const heads = el.querySelectorAll("[role=columnheader]");
+          const rows = el.querySelectorAll("[role=row]");
+          return [box(heads[0]), box(heads[1]), box(rows[0]), box(rows[1])];
+        }""")
+        h0, h1, r0, r1 = boxes
         assert abs(r1["y"] - (r0["y"] + r0["height"])) <= 0.5, (tag, r0, r1)
         gap_x = int(round((h0["x"] + h0["width"] + h1["x"]) / 2))
+        # The row's bottom edge is drawn in the pixel row above its bottom, snapped.
         line_y = math.floor(r0["y"] + r0["height"] + 0.5) - 1
         gap_pixels = _clip_row_pixels(ui_page, gap_x, line_y, 1)
         want_border = _rgb_tuple(_token_in_doc(ui_page, "border"))
