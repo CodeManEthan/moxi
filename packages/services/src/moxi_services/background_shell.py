@@ -12,6 +12,10 @@ from moxi.paths import Layout
 from .listeners import is_background_shell
 
 MARKS = "background-shell-marks"
+# Hex characters of the session id's digest that name its mark: enough to tell one
+# session's mark from another's, and short enough that a deep state folder on Windows
+# keeps the mark's path under its 260-character limit.
+MARK_NAME_CHARS = 16
 
 
 def judge(call):
@@ -52,7 +56,7 @@ def _reminder_turns(env: Mapping[str, str]):
 
 def _mark(session: str, env: Mapping[str, str]) -> Path:
     # The harness's session id is opaque and need not be a portable file name.
-    name = sha256(session.encode()).hexdigest()
+    name = sha256(session.encode()).hexdigest()[:MARK_NAME_CHARS]
     return Layout("services").state_dir(env) / MARKS / name
 
 

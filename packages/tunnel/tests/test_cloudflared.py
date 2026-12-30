@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import moxi.modules
+from moxi.terminal import pasted_line
 from moxi.units import switch_problem
 from moxi_tunnel import cli, cloudflare, cloudflared, module, settings
 
@@ -24,9 +25,10 @@ from moxi_tunnel import cli, cloudflare, cloudflared, module, settings
 def test_the_daemon_is_declared_behind_its_switch():
     found = moxi.modules.load("tunnel")
     assert found.state == "present", found.reason
-    assert found.daemons == {"cloudflared": {"command": "moxi-tunnel-cloudflared",
-                                             "doc": "the Cloudflare named tunnel",
-                                             "switch": "cloudflare.enabled"}}
+    words = ("title", "purpose", "needed_by")
+    assert {k: v for k, v in found.daemons["cloudflared"].items() if k not in words} == {
+        "command": "moxi-tunnel-cloudflared", "doc": "the Cloudflare named tunnel",
+        "switch": "cloudflare.enabled"}
     assert found.health == {"cloudflared": "moxi_tunnel.cloudflare:health"}
     assert switch_problem(settings.schema(), "cloudflare.enabled") is None
     assert module.DAEMONS["cloudflared"]["switch"] == cloudflare.SWITCH
@@ -153,6 +155,9 @@ def test_health_reads_ready(ready):
     ready.status = 503
     row = cloudflare.health()
     assert row.state == "fail" and "503" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The cloudflared daemon's metrics port answers, but cloudflared is not ready to "
+        "serve", "Check the tunnel and its connections in the Cloudflare dashboard", None)
 
 
 def test_health_fails_when_nothing_answers(config_file):
@@ -164,6 +169,14 @@ def test_health_fails_when_nothing_answers(config_file):
     config_file("tunnel", f"[cloudflare]\nmetrics_port = {port}\n")
     row = cloudflare.health()
     assert row.state == "fail" and "doesn't answer" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == NO_ANSWER
+
+
+#: What the health row says when nothing answers on the metrics port.
+NO_ANSWER = ("The cloudflared daemon does not answer on its metrics port, so it may not be "
+             "running",
+             "See what tunnel's doctor finds, then run moxi tunnel repair to start "
+             "cloudflared again", pasted_line(["moxi", "doctor", "tunnel"]))
 
 
 def test_health_fails_with_its_detail_when_the_port_does_not_speak_http(config_file):
@@ -187,6 +200,7 @@ def test_health_fails_with_its_detail_when_the_port_does_not_speak_http(config_f
     finally:
         srv.close()
     assert row.state == "fail" and "doesn't answer" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == NO_ANSWER
 
 
 # -- the CLI -------------------------------------------------------------------------------

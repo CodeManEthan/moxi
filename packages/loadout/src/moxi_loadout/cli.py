@@ -21,9 +21,9 @@ a removal takes away) is kept under the core's `displaced/` folder first, until 
 it, and the run names each copy with the command that puts it back (`BACK`). A skill or
 agent in the way whose contents differ from what would be placed is asked about at a
 terminal, refused without one, and replaced without a question with `--accept-diff`.
-`status` prints one line per item that is not `ok`, then, under `not loadout's:`, each
-entry of a harness folder loadout places into that no placement holds (a stray), then
-notes, then a count. `take` copies a stray into the loadout folder as a source, lists it
+`status` prints one line per item that is not `ok` or is `ok` with a reason (Grok's own
+line hides it, say), then, under `not loadout's:`, each entry of a harness folder loadout
+places into that no placement holds (a stray), then notes, then a count. `take` copies a stray into the loadout folder as a source, lists it
 (in its own section unless one is named) and installs it, its bytes kept under
 `displaced/` first; `move-aside` moves a stray under `displaced/` and prints the command
 that puts it back. `add` and
@@ -229,12 +229,12 @@ def _scope(args, item=None):
     return Scope(user=bool(args.user), projects=tuple(named), item=item)
 
 
-def _emit(outcome, args, said: Sequence[str] = ()) -> int:
+def _emit(outcome, args, said: Sequence[str] = (), *, ok_reasons: bool = False) -> int:
     if args.json:
         print(json.dumps(outcome.as_json(), indent=1))
     else:
         shown = list(said)
-        for line in outcome.text():
+        for line in outcome.text(ok_reasons=ok_reasons):
             if line in shown:
                 shown.remove(line)   # printed on stderr already, as it happened
                 continue
@@ -285,7 +285,7 @@ def _terminal_ask(args):
 def _status(args) -> int:
     from moxi_loadout import install
 
-    return _emit(install.status(_scope(args)), args)
+    return _emit(install.status(_scope(args)), args, ok_reasons=True)
 
 
 def _write_then_install(args, written: list[str], item) -> int:

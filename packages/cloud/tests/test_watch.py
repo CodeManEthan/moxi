@@ -22,6 +22,7 @@ import types
 import pytest
 from moxi import files, modules, paths
 from moxi import git as core_git
+from moxi.terminal import pasted_line
 from test_notesedits import _make_writable
 
 from moxi_cloud import cli, doctor, marker, notesedits, notesgate, notestree, session, watch
@@ -1263,8 +1264,9 @@ def test_the_gate_is_replaced_or_repaired_but_stays_disabled(tmp_path, clock, mo
     clock.at += 61
     watch.one_pass(cwd=str(clone))
     assert not repo.status(clone)[0]["pieces"][0]["enabled"]
-    assert any(str(clone) in line.text and "gate is disabled" in line.text
-               for line in watch.report() if line.warns)
+    found = doctor.notes_watcher_row()
+    assert found.state == "warn" and f"{clone}: the notes push gate is disabled" in found.detail
+    assert_running_warning_remedy(found)
 
 
 @pytest.mark.parametrize("call", ["status", "indexed_at"])
@@ -1493,6 +1495,13 @@ def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
 
 # -- the doctor's row ---------------------------------------------------------------------
 
+def assert_running_warning_remedy(found):
+    assert found.problem == ("The notes watcher runs, but changes to notes may not be saved, "
+                             "or your own pushes may go unchecked")
+    assert found.fix_words == "Read each warning in the detail and mend what it names"
+    assert found.fix_command is None
+
+
 @pytest.fixture
 def said(clock, monkeypatch):
     """What the doctor's row says while a watcher runs: `said()` is its state and lines."""
@@ -1531,7 +1540,12 @@ def test_the_row_is_ok_while_notes_come_home(tmp_path, clock, said):
 def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
     _, clone = export(tmp_path)
     passes(clone)
-    assert doctor.notes_watcher_row().state == "warn"
+    found = doctor.notes_watcher_row()
+    assert found.state == "warn" and "notes watcher: off (not running)" in found.detail
+    assert found.problem == ("The notes watcher is not running, so notes written here stay "
+                             "in this session")
+    assert found.fix_words == "Start the notes watcher"
+    assert found.fix_command == pasted_line(["moxi", "cloud", "watch"])
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     assert doctor.notes_watcher_row().state == "ok"
     available = modules.available
@@ -1541,6 +1555,11 @@ def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
     found = doctor.notes_watcher_row()
     assert found.state == "warn" and "off (secrets is not installed" in found.detail
     assert "pushes from watched clones can't be checked" in found.detail
+    assert found.problem == ("The notes watcher is off, so notes written here stay in this "
+                             "session")
+    assert found.fix_words == ("Install the module the detail names, then start the notes "
+                               "watcher again with moxi cloud watch")
+    assert found.fix_command is None
 
 
 @pytest.mark.parametrize("written", [True, False])
@@ -1560,6 +1579,7 @@ def test_the_row_warns_of_a_last_pass_a_minute_ago(tmp_path, clock, said, monkey
     clock.at += 1
     state, lines = said()
     assert state == "warn" and any("the last pass ended" in line for line in lines)
+    assert_running_warning_remedy(doctor.notes_watcher_row())
     if written:
         passes(clone)
         assert said()[0] == "ok"
@@ -1690,7 +1710,8 @@ def left_lock(tmp_path, bare, clone):
     lock.touch()
     os.utime(lock, (1_700_000_000, 1_700_000_000))
     passes(clone)
-    return f"{clone}: git's index.lock was left there"
+    return (f"{clone}: git's index.lock was left there; until it is removed, a note you delete "
+            "stays in what is saved")
 
 
 def no_tree(tmp_path, bare, clone):
@@ -1740,6 +1761,7 @@ def test_the_row_warns_at_once(tmp_path, clock, said, arrange):
     lines = watch.report()
     assert any(line.warns and line.text.startswith(expected) for line in lines), lines
     assert said()[0] == "warn" and not any("two minutes" in line.text for line in lines)
+    assert_running_warning_remedy(doctor.notes_watcher_row())
 
 
 def test_a_held_file_has_no_line_of_a_wait(tmp_path, clock, said):

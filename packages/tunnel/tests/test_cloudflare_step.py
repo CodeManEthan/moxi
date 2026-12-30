@@ -9,6 +9,7 @@ import json
 import sys
 
 import pytest
+from moxi.terminal import pasted_line
 
 from fake_tailscale import HOST
 from moxi_tunnel import acts, api, cloudflare, confirm as warn, locks, record
@@ -21,6 +22,15 @@ B = "b.example.com"
 
 class Crash(BaseException):
     """A crash: nothing in tunnel catches it."""
+
+
+#: The line of the repair command, as a row holds it.
+REPAIR = pasted_line(["moxi", "tunnel", "repair"])
+
+
+def said(row) -> tuple:
+    """A row's sentence, its whole words and its command."""
+    return row.problem, row.fix_words, row.fix_command
 
 
 def events() -> list[str]:
@@ -207,7 +217,11 @@ def test_a_failed_unit_removal_with_an_empty_set_completes_and_the_row_warns(set
     assert record.read().entries == {} and cloudflare.read_file().text is None
     assert not cloudflare.switch_on() and setup.unit == "active"
     row = cloudflare.in_step_row()
-    assert (row.state, row.fix) == ("warn", "moxi tunnel repair")
+    assert row.state == "warn"
+    assert said(row) == ("The cloudflared unit is still installed with no Cloudflare address "
+                         "recorded", "Remove the unit, which turning the switch off does",
+                         REPAIR)
+    assert row.fix == f"Remove the unit, which turning the switch off does. Run: {REPAIR}"
     assert "still installed" in row.detail
     setup.fail.clear()
     assert acts.repair(ask=yes).code == 0
@@ -401,7 +415,10 @@ def test_the_file_is_kept_as_it_is_while_a_newer_cloudflare_entry_is_recorded(se
     assert caught.value.file
     state, why = cloudflare.agreement()
     assert state == "warn" and "keeps it as it is" in why
-    assert cloudflare.in_step_row().fix == "upgrade moxi-tunnel"
+    row = cloudflare.in_step_row()
+    assert said(row) == ("A newer tunnel recorded a Cloudflare address, so this version "
+                         "leaves cloudflared.yml as it is",
+                         "Upgrade moxi-tunnel to the version that recorded it", None)
     got = acts.repair(ask=yes)
     assert got.code == 3 and any("upgrade moxi-tunnel" in n for n in got.notes)
     assert cloudflare.read_file().text == text
@@ -425,8 +442,111 @@ def test_repair_turns_a_switch_left_on_with_no_target_off(setup, yes):
     from moxi import config
 
     config.set_value("tunnel", "cloudflare.enabled", value=True, by="test")
-    assert cloudflare.in_step_row().state == "warn"
+    row = cloudflare.in_step_row()
+    assert row.state == "warn"
+    assert said(row) == ("Tunnel's Cloudflare switch is still on with no Cloudflare address "
+                         "recorded",
+                         "Turn the switch off, which stops and removes the cloudflared unit",
+                         REPAIR)
     assert acts.repair(ask=yes).code == 0
+    assert_agree(setup)
+
+
+def test_the_in_step_row_says_each_way_the_file_and_the_unit_disagree(setup, yes,
+                                                                      config_file):
+    """Repair is the command where it puts the state right and loses nothing; over a file
+    edited by hand it stands in the words, with what it takes away."""
+    from moxi import config
+
+    path = cloudflare.config_path()
+
+    def row():
+        got = cloudflare.in_step_row()
+        assert got.state in ("warn", "fail")
+        return said(got)
+
+    add("alpha/gateway", A, yes)
+    earlier = path.read_text()
+    add("alpha/connector", B, yes)
+
+    path.unlink()
+    assert row() == ("Tunnel's cloudflared.yml is gone though a Cloudflare address is "
+                     "recorded",
+                     "Write the file again from the record and start cloudflared on it",
+                     REPAIR)
+    path.write_text(earlier)
+    path.chmod(0o600)
+    assert row() == ("Tunnel's cloudflared.yml was written for an earlier record, so it "
+                     "does not hold what is recorded now",
+                     "Write the file again from the record and restart cloudflared on it",
+                     REPAIR)
+    path.write_text(earlier + "# mine\n")
+    assert row() == ("Tunnel's cloudflared.yml was edited by hand, so what cloudflared "
+                     "serves may differ from the record",
+                     "Run moxi tunnel repair to write the file again from the record, which "
+                     "takes the hand edits out of it and keeps its old text only in "
+                     "tunnel's event log", None)
+    assert acts.repair(ask=yes).code == 0
+    assert events()[-1] != "add" and "overwrite" in events()
+    assert_agree(setup)
+
+    raw = json.loads(record.record_path().read_text())
+    raw["cloudflared_started"] = "0" * 64
+    record.record_path().write_text(json.dumps(raw))
+    assert row() == ("The cloudflared daemon may run on an older cloudflared.yml, as it was "
+                     "not started on this one",
+                     "Restart cloudflared on the file as it is now", REPAIR)
+    assert acts.repair(ask=yes).code == 0
+
+    setup.unit = None
+    assert row() == ("The cloudflared unit is not installed though a Cloudflare address is "
+                     "recorded",
+                     "Install the unit and start cloudflared on tunnel's file", REPAIR)
+    supervisor, setup.supervisor = setup.supervisor, None
+    assert row() == ("This system has no unit manager to run cloudflared, which a "
+                     "Cloudflare address needs",
+                     "Use the Tailscale provider for these targets on this system", None)
+    setup.supervisor = supervisor
+    assert acts.repair(ask=yes).code == 0
+
+    config.set_value("tunnel", "cloudflare.enabled", value=False, by="test")
+    assert row() == ("Tunnel's Cloudflare switch is off though a Cloudflare address is "
+                     "recorded",
+                     "Turn the switch on, which installs the cloudflared unit and starts it "
+                     "on tunnel's file", REPAIR)
+    assert acts.repair(ask=yes).code == 0
+    assert_agree(setup)
+
+    # A setting the render refuses: its own fix, beside the sentence.
+    config_file("tunnel", "[cloudflare]\nenabled = true\ntunnel_id = 'not-a-uuid'\n"
+                f"credentials = '{cloudflare.settings.load()['cloudflare.credentials']}'\n")
+    got = cloudflare.in_step_row()
+    assert got.state == "fail" and got.detail.startswith("cloudflared.yml can't be rendered")
+    assert said(got) == ("Tunnel can't write cloudflared.yml from its record and settings "
+                         "as they are", None, None)
+    assert got.fix.startswith("moxi config set tunnel cloudflare.tunnel_id")
+
+
+def test_the_in_step_row_on_a_file_left_with_no_cloudflare_target(setup, yes):
+    path = cloudflare.config_path()
+    add("alpha/gateway", A, yes)
+    text = path.read_text()
+    assert acts.remove("alpha/gateway", ask=yes).code == 0
+    path.write_text(text)
+    path.chmod(0o600)
+    row = cloudflare.in_step_row()
+    assert row.state == "fail"
+    assert said(row) == ("Tunnel's cloudflared.yml is left over with no Cloudflare address "
+                         "recorded", "Delete the file, and turn the switch off if it is on",
+                         REPAIR)
+    path.write_text(text + "# mine\n")
+    row = cloudflare.in_step_row()
+    assert said(row) == ("Tunnel's cloudflared.yml was edited by hand and is still there "
+                         "with no Cloudflare address recorded",
+                         "Run moxi tunnel repair to delete the file, which takes away the "
+                         "hand edits and keeps its old text only in tunnel's event log", None)
+    assert acts.repair(ask=yes).code == 0
+    assert path.exists() is False and "overwrite" in events()
     assert_agree(setup)
 
 

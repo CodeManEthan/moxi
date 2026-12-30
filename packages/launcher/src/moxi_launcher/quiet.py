@@ -42,6 +42,11 @@ A caller may leave out the client's activity (`count_activity=False`): park does
 the person who parks is the one at the panes. Copy mode still holds then, and so does a
 turn no delivery opened.
 
+An act the person asked for (`person_asked=True`, or a read judged again by `asked`: a
+self relaunch while turns gives its session the person's standing ask) leaves out both
+signs of a person: a client's activity and a turn no delivery opened. Copy mode still
+holds, as does every other word.
+
 **A turn no delivery opened holds as a person's, whatever way it came.** turns marks such
 a turn with `opening` and `command` both None, in `facts().turn` and as a `turn.started`
 with no deliveries and no command. That covers a turn typed in the terminal and one sent
@@ -252,10 +257,12 @@ def reread_person(last: Reading, *, slot: str | int | None = None,
 def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
           failures: Mapping[str, str] | None = None, person_turn_at: float | None = None,
           now: float, person_s: float = PERSON_S, count_activity: bool = True,
-          keep_warm: bool | None = None, stale_after_s: Any = LOOK) -> Reading:
+          person_asked: bool = False, keep_warm: bool | None = None,
+          stale_after_s: Any = LOOK) -> Reading:
     """What holds, from what was read: the words in `WORDS` order, each with its words for
     a person. With `count_activity` false a client's activity does not hold; copy mode
-    still does. `keep_warm` and `stale_after_s` (turns' `STALE_AFTER_S`, looked up when
+    still does. With `person_asked` true neither a client's activity nor a turn no
+    delivery opened holds; copy mode still does. `keep_warm` and `stale_after_s` (turns' `STALE_AFTER_S`, looked up when
     not given; None: not known) are for the `subagents` words (`agents_words`)."""
     failures = dict(failures or {})
     holds: list[Hold] = []
@@ -280,13 +287,21 @@ def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
     if is_open:
         person_turn_at = _latest(person_turn_at, facts.turn.started_at)
     if person := _person(pane, person_turn_at, now, person_s, is_open=is_open,
-                         count_activity=count_activity):
+                         count_activity=count_activity, person_asked=person_asked):
         holds.append(Hold("person", person))
     if facts is not None and facts.stale:
         failures.setdefault("facts", "the facts moved while they were read (stale)")
     if failures:
         holds.append(Hold("unreadable", "; ".join(f"{k}: {v}" for k, v in failures.items())))
     return Reading(tuple(holds), facts, agents, pane, failures, person_turn_at, now)
+
+
+def asked(reading: Reading, *, person_s: float = PERSON_S) -> Reading:
+    """`reading` judged again, from what it read and at its time, for an act the person
+    asked for (`judge`'s `person_asked`): no sign of a person holds it but copy mode."""
+    return judge(reading.facts, reading.agents, reading.pane, failures=reading.failures,
+                 person_turn_at=reading.person_turn_at, now=reading.at, person_s=person_s,
+                 person_asked=True)
 
 
 def agents_words(live: Sequence[Any], *, now: float, keep_warm: bool | None = None,
@@ -372,14 +387,17 @@ def _shown(at: float) -> str:
 
 
 def _person(pane: Any | None, turn_at: float | None, now: float, person_s: float, *,
-            is_open: bool = False, count_activity: bool = True) -> str | None:
+            is_open: bool = False, count_activity: bool = True,
+            person_asked: bool = False) -> str | None:
     if pane is not None and getattr(pane, "pane_id", None) is not None:
         if pane.pane_in_mode:
             return "the pane is in copy mode"
+        if person_asked:
+            return None
         if (count_activity and pane.client_activity is not None
                 and now - pane.client_activity < person_s):
             return f"a client was active {_ago(now, pane.client_activity)} ago"
-    if turn_at is not None and now - turn_at < person_s:
+    if not person_asked and turn_at is not None and now - turn_at < person_s:
         return (f"a turn no delivery opened {'started' if is_open else 'ended'} "
                 f"{_ago(now, turn_at)} ago")
     return None
@@ -533,7 +551,7 @@ class Watch:
 
 
 __all__ = ["INCOMPLETE", "LIVE_KINDS", "LIVE_STATES", "LOOK", "PASSED_WHY", "PERSON_S",
-           "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "judge",
+           "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "asked", "judge",
            "judged", "live_agents", "passed_detail", "passed_stale", "person_started",
            "person_turn", "person_turn_ended", "read", "reread_person", "turns_stale_after_s",
            "unjudged_waiting"]
