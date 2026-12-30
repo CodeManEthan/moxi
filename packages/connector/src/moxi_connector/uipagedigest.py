@@ -235,12 +235,18 @@ class Digest:
         return out
 
 
-def bounds(day: str) -> tuple[float, float]:
-    """The start and end of `day` (`YYYY-MM-DD`) in the shown zone (`moxi.times`), in
-    seconds since the epoch; the end is the next day's start."""
+#: `bounds`' zone when none is given: the shown zone, read then.
+SHOWN = object()
+
+
+def bounds(day: str, zone: Any = SHOWN) -> tuple[float, float]:
+    """The start and end of `day` (`YYYY-MM-DD`) in `zone`, a `tzinfo` or None for the
+    machine's own (by default the shown zone, `moxi.times.zone()`), in seconds since the
+    epoch; the end is the next day's start."""
     first = _dt.date.fromisoformat(day)
     after = first + _dt.timedelta(days=1)
-    zone = times.zone()
+    if zone is SHOWN:
+        zone = times.zone()
     if zone is None:
         return (time.mktime((first.year, first.month, first.day, 0, 0, 0, 0, 0, -1)),
                 time.mktime((after.year, after.month, after.day, 0, 0, 0, 0, 0, -1)))
@@ -273,5 +279,5 @@ def shared() -> Digest:
         return _shared
 
 
-__all__ = ["CHUNK", "Day", "Digest", "EVENTS", "REFUSED", "bounds", "epoch", "files_of",
+__all__ = ["CHUNK", "Day", "Digest", "EVENTS", "REFUSED", "SHOWN", "bounds", "epoch", "files_of",
            "row_class", "shared"]

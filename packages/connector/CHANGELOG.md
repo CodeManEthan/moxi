@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The page server answers `GET /api/calls?day=`: the day's tool calls under a sign-in,
+  newest first, each with its sign-in, tool and title, how long it took, how it ended
+  (`ok`, `refused`, `failed`, `cut` or `hung-up`) and, for a send, whether it went out
+  (`yes`, `no` or `maybe`); and the kept days before it that hold a call. A call with a
+  `tool-error` row is one failed call. It reads the call log through a digest that reads
+  each day file once, then only what was appended, and holds no file open.
 - The `code-burned` row of the call log lists the labels of the live codes the burn
   dropped (`dropped`, null for a code without a label, an empty list when none was
   live), and `moxi connector log` shows them.

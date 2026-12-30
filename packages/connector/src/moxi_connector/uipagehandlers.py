@@ -44,7 +44,8 @@ from typing import Any
 
 from moxi import modules, times
 
-from . import checks, doctor, facilitate, grants
+from . import calllog, checks, doctor, facilitate, grants, uipage
+from . import uipagedigest as digests
 from . import origin as origins
 from . import settings as connector_settings
 from .uipage import DOOR_KEYS, ERROR, SIGNIN_KEYS, UP
@@ -201,6 +202,200 @@ def signins(call: Any) -> dict[str, Any]:
         return _answer(FAILED.format(type(exc).__name__), live=[], ended=[])
     return _answer(live=[r for r in out if r["state"] == "live"],
                    ended=[r for r in out if r["state"] != "live"])
+
+
+# -- the call log's days ----------------------------------------------------------------
+
+def asked_day(call: Any) -> str:
+    """The day a read is asked for (`day`, `YYYY-MM-DD`), today when none is given. Raises
+    loopback's `BadRequest` for a day that isn't a date."""
+    day = call.query.get("day") if call is not None else None
+    if day is None:
+        return _today()
+    if not calllog.is_day(day):
+        raise uipage.lb.BadRequest("day", "not a YYYY-MM-DD date")
+    return day
+
+
+def oldest_kept(now: float | None = None) -> str:
+    """The oldest UTC day file the call log keeps at `now`: older ones are pruned."""
+    import datetime as dt
+
+    when = dt.date.fromisoformat(calllog.day(time.time() if now is None else now))
+    return (when - dt.timedelta(days=calllog.RETAIN_DAYS - 1)).isoformat()
+
+
+def earlier(days: dict[str, digests.Day], day: str, zone: Any,
+            holds: Callable[[list[digests.Day], float, float], bool]) -> list[str]:
+    """The kept days before `day`, newest first, for which `holds` is true over the files
+    of that day and its bounds. A day whose first or last hours fall in a pruned UTC file
+    is left out."""
+    import datetime as dt
+
+    oldest = oldest_kept()
+    out = []
+    when = dt.date.fromisoformat(day)
+    while True:
+        when -= dt.timedelta(days=1)
+        start, end = digests.bounds(when.isoformat(), zone)
+        names = digests.files_of(start, end)
+        if names[0] < oldest:
+            break
+        found = [days[name] for name in names if name in days]
+        if found and holds(found, start, end):
+            out.append(when.isoformat())
+    return out
+
+
+# -- /api/calls --------------------------------------------------------------------------
+
+#: The fields of a call's row that the page words, with the type each is sent as.
+CALL_FIELDS = {
+    "recipients": list, "returned": int, "more_waiting": int, "cleared": int,
+    "waited": float, "replied": bool, "other_unread": int, "identity": str,
+    "facilitate": str,
+}
+#: The tools of comms whose call is a send.
+SENDS = frozenset({("comms", "send"), ("comms", "send_and_wait")})
+#: A send's `outcome` that says nothing went out.
+NOT_SENT = frozenset({"refused", "blocked", "offline", "cache-unread"})
+#: The refusals after which a send may have gone out, or that are a failure of their own.
+NOT_REFUSALS = frozenset({"restarting", "hung-up", "tool-error"})
+
+
+def ending(row: dict[str, Any], errors: set[str]) -> str:
+    """How a call ended: `hung-up`, `cut`, `failed`, `refused` or `ok`, the first that
+    holds. `errors` holds the `request` ids of the day's `tool-error` rows."""
+    refusal = row.get("refusal")
+    if row.get("dropped") or refusal == "hung-up":
+        return "hung-up"
+    if refusal == "restarting":
+        return "cut"
+    status = row.get("status")
+    if (refusal == "tool-error" or row.get("request") in errors
+            or (isinstance(status, int) and status >= 400)):
+        return "failed"
+    if refusal is not None or ("outcome" in row and row["outcome"] != "sent"):
+        return "refused"
+    return "ok"
+
+
+def sent(row: dict[str, Any]) -> str | None:
+    """Whether a send went out: `yes`, `no` or `maybe`; None for a call that isn't a
+    send."""
+    if (row.get("provider"), row.get("tool")) not in SENDS:
+        return None
+    outcome = row.get("outcome")
+    if outcome == "sent":
+        return "yes"
+    if outcome in NOT_SENT:
+        return "no"
+    refusal = row.get("refusal")
+    if outcome is None and refusal is not None and refusal not in NOT_REFUSALS:
+        return "no"
+    return "maybe"
+
+
+def _call_fields(row: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for key, kind in CALL_FIELDS.items():
+        value = row.get(key)
+        if kind is list:
+            if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                out[key] = value
+        elif kind is float:
+            if _number(value) is not None:
+                out[key] = float(value)
+        elif kind is int:
+            if isinstance(value, int) and not isinstance(value, bool):
+                out[key] = value
+        elif isinstance(value, kind):
+            out[key] = value
+    return out
+
+
+def _titles(answer: dict[str, Any] | None) -> dict[tuple[str, str], str]:
+    return {(t["provider"], t["name"]): t["title"] for t in _tools(answer) or ()
+            if t["title"] is not None}
+
+
+def _call_row(row: dict[str, Any], t: float, errors: set[str], who: dict[str, dict],
+              titles: dict[tuple[str, str], str]) -> dict[str, Any]:
+    grant = row.get("grant") if isinstance(row.get("grant"), str) else None
+    known = who.get(grant or "") or {}
+    tool = row.get("tool") if isinstance(row.get("tool"), str) else None
+    provider = row.get("provider") if isinstance(row.get("provider"), str) else None
+    refusal = row.get("refusal")
+    return {
+        "at": t, "grant": grant,
+        "label": known.get("label") if isinstance(known.get("label"), str) else None,
+        "app": known.get("app"), "client_name": known.get("client_name"),
+        "kind": known.get("kind"), "made": _number(known.get("made")),
+        "tool": tool, "title": titles.get((provider or "", tool or "")),
+        "provider": provider, "took_ms": _number(row.get("ms")),
+        "ending": ending(row, errors), "sent": sent(row),
+        "refusal": refusal if isinstance(refusal, str) else None,
+        "fields": _call_fields(row),
+    }
+
+
+def _holds_a_call(found: list[digests.Day], start: float, end: float) -> bool:
+    return any(start <= t < end for day in found for t, _ in day.calls)
+
+
+def _day_calls(digest: digests.Digest, days: dict[str, digests.Day], start: float,
+               end: float) -> list[tuple[float, dict[str, Any], set[str]]]:
+    out = []
+    for name in digests.files_of(start, end):
+        day = days.get(name)
+        if day is None:
+            continue
+        picked = [(t, at) for t, at in day.calls if start <= t < end]
+        if not picked:
+            continue
+        rows = digest.lines(day, [at for _, at in picked])
+        if rows is None or len(rows) != len(picked):
+            # Replaced or cut since the digest read it: read it again, once.
+            day = digest.refresh().get(name)
+            if day is None:
+                continue
+            picked = [(t, at) for t, at in day.calls if start <= t < end]
+            rows = digest.lines(day, [at for _, at in picked]) or []
+        for (t, _), row in zip(picked, rows, strict=False):
+            out.append((t, row, day.errors))
+    return out
+
+
+def read_calls(day: str) -> dict[str, Any]:
+    """`/api/calls`' answer for `day` (`calls`)."""
+    values = read_settings()
+    rows = listed(read_grants(), resource=None, days=int(values["refresh_days"]))
+    who = {row["id"]: row for row in rows}
+    _, answer = ask_server()
+    titles = _titles(answer)
+    digest = digests.shared()
+    days = digest.refresh()
+    zone = times.zone()
+    start, end = digests.bounds(day, zone)
+    found = _day_calls(digest, days, start, end)
+    found.sort(key=lambda item: item[0], reverse=True)
+    return _answer(day=day, calls=[_call_row(row, t, errors, who, titles)
+                                   for t, row, errors in found],
+                   earlier=earlier(days, day, zone, _holds_a_call))
+
+
+def calls(call: Any) -> dict[str, Any]:
+    """`GET /api/calls?day=`: the day's granted tool calls, newest first, each with how it
+    ended and, for a send, whether it went out; and the kept days before it that hold a
+    call."""
+    day = asked_day(call)
+    try:
+        return read_calls(day)
+    except Unreadable as exc:
+        return _answer(str(exc), day=day, calls=[], earlier=[])
+    except Exception as exc:  # noqa: BLE001 - the page answers, whatever failed
+        _log_once("/api/calls", exc)
+        return _answer(FAILED.format(type(exc).__name__), day=day, calls=[], earlier=[])
 
 
 # -- /api/door ---------------------------------------------------------------------------
@@ -594,9 +789,11 @@ def door(call: Any) -> dict[str, Any]:
         return _door_answer(FAILED.format(type(exc).__name__))
 
 
-__all__ = ["ANSWERS", "BY_HAND", "DOOR_SETTINGS", "Door", "ENABLE", "ENTRY", "FAILED", "FAULTS",
-           "GRANTS_UNREADABLE", "NOBODY", "NONE", "REINSTALL", "RESTART", "SETTINGS_UNREADABLE",
-           "TUNNEL_ADD", "TUNNEL_DOCTOR", "TUNNEL_REMOVE", "TUNNEL_REPAIR", "UNKNOWN",
-           "UNREADABLE", "Unreadable", "ask_server", "door", "elsewhere", "faults",
-           "installed", "listed", "places", "read_door", "read_grants", "read_settings",
-           "set_origin", "signins", "tunnel_read"]
+__all__ = ["ANSWERS", "BY_HAND", "CALL_FIELDS", "DOOR_SETTINGS", "Door", "ENABLE", "ENTRY",
+           "FAILED", "FAULTS", "GRANTS_UNREADABLE", "NOBODY", "NONE", "NOT_REFUSALS",
+           "NOT_SENT", "REINSTALL", "RESTART", "SENDS", "SETTINGS_UNREADABLE", "TUNNEL_ADD",
+           "TUNNEL_DOCTOR", "TUNNEL_REMOVE", "TUNNEL_REPAIR", "UNKNOWN", "UNREADABLE",
+           "Unreadable", "ask_server", "asked_day", "calls", "door", "earlier", "elsewhere",
+           "ending", "faults", "installed", "listed", "oldest_kept", "places", "read_calls",
+           "read_door", "read_grants", "read_settings", "sent", "set_origin", "signins",
+           "tunnel_read"]

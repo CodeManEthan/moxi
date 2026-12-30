@@ -3,6 +3,10 @@
 `page` is the sign-in's own page, which the door serves to a chat app; this module is the
 page the browser UI shell serves at the desk.
 
+    GET /api/calls    the day's granted tool calls (`day`, today by default), newest
+                      first: when, under which sign-in, the tool and its title, how long
+                      it took, how it ended (`ending`) and, for a send, whether it went
+                      out (`sent`); and the kept days before it that hold a call
     GET /api/door     whether the door is open and working: the switch, what the control
                       socket answered, the address set and the one served, tunnel's
                       record, the last use, the tools, and the faults that need no call
@@ -130,6 +134,53 @@ DOOR_PARTS = {
 DOOR_KEYS = tuple(DOOR_PARTS)
 DOOR = {**COMMON, **DOOR_PARTS}
 
+#: What a call's row says that the page words: comms' counts and names, the identity a
+#: call acted as, and the facilitate switch a call set.
+CALL_FIELDS = lb.Out("table", items={
+    "recipients": lb.Out("list", items=lb.Out("string", mark="redact")),
+    "returned": lb.Out("int"),
+    "more_waiting": lb.Out("int"),
+    "cleared": lb.Out("int"),
+    "waited": lb.Out("float"),
+    "replied": lb.Out("bool"),
+    "other_unread": lb.Out("int"),
+    "identity": lb.Out("string"),
+    "facilitate": lb.Out("string"),
+})
+
+#: One granted tool call. `grant` is the grant's id, a key the page keeps and never draws;
+#: `label`, `app`, `client_name`, `kind` and `made` are the grant's, null for one the file
+#: no longer holds; `title` is the tool's own on the answering server, null when it doesn't
+#: answer. `ending` is `ok`, `refused`, `failed`, `cut` or `hung-up`; `sent`, for comms'
+#: sends only, `yes`, `no` or `maybe`; `refusal` the answer's code.
+CALL = lb.Out("table", items={
+    "at": lb.Out("float"),
+    "grant": _MAYBE,
+    "label": _NAME,
+    "app": _NAME,
+    "client_name": _NAME,
+    "kind": _MAYBE,
+    "made": _MAYBE_TIME,
+    "tool": _MAYBE,
+    "title": lb.Out("string", mark="redact", nullable=True),
+    "provider": _MAYBE,
+    "took_ms": _MAYBE_TIME,
+    "ending": lb.Out("string"),
+    "sent": _MAYBE,
+    "refusal": _MAYBE,
+    "fields": CALL_FIELDS,
+})
+
+#: A day the page reads, `YYYY-MM-DD` in the shown zone; today when it is left out.
+DAY = lb.Field("string", required=False, max=10)
+
+CALLS = {
+    **COMMON,
+    "day": lb.Out("string"),
+    "calls": lb.Out("list", items=CALL),
+    "earlier": lb.Out("list", items=lb.Out("string")),
+}
+
 SIGNINS = {
     **COMMON,
     "live": lb.Out("list", items=SIGNIN),
@@ -138,11 +189,14 @@ SIGNINS = {
 
 PAGE = lb.Page(
     routes=(
+        lb.Route("/api/calls", "read", "moxi_connector.uipagehandlers:calls",
+                 query={"day": DAY}, returns=CALLS),
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
         lb.Route("/api/signins", "read", "moxi_connector.uipagehandlers:signins",
                  returns=SIGNINS),
     ),
 )
 
-__all__ = ["COMMON", "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "LAST_USE", "PAGE",
-           "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL", "UP"]
+__all__ = ["CALL", "CALLS", "CALL_FIELDS", "COMMON", "DAY", "DOOR", "DOOR_KEYS", "DOOR_PARTS",
+           "ERROR", "FAULT", "LAST_USE", "PAGE", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL",
+           "UP"]
