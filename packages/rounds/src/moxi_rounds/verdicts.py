@@ -843,6 +843,18 @@ def _fenced(block: report_block.ReportBlock) -> dict[str, list[str]]:
     return fenced
 
 
+def _passes_a_design(report: Path | str) -> bool:
+    """Whether the report reads as a design's verdict that finds it publishable, the
+    one kind of verdict that takes stages out of the plan. A report that can't be read
+    is left to the verb's own refusal."""
+    try:
+        block = report_block.read(Path(report))
+    except (BadBlock, OSError, ValueError):
+        return False
+    return (block.kind == report_block.DESIGN
+            and block.verdict == report_block.PUBLISHABLE)
+
+
 def record(name: str, report: Path | str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
     """Record a report's verdict under the quiet gate (see `_record_gated`).
@@ -976,6 +988,12 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
             fields["flags"] = noted
         return write.Entry("verdict.recorded", fields)
 
+    if _passes_a_design(report):
+        # A design's verdict may take a stage out of the plan and so leave the round
+        # ready: the project's first use of finished lines is taken first, so the round
+        # is not filed with those that were ready before it.
+        from . import finished
+        finished.first_use_by_act(home, slug, by=by, wait_s=wait_s)
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,

@@ -1575,6 +1575,77 @@ def _installed(args, out) -> int:
     return codes.OK
 
 
+# -- finished ----------------------------------------------------------------------------
+
+def _declare_finished(verbs) -> None:
+    said = ("List the finished rounds ready to use, or with --line record a round's "
+            "finished line, the one sentence that tells the operator what they can use "
+            "once its work has landed and is installed: --line TEXT, at most 320 "
+            "characters, or quiet for a round that changes nothing they use. The line "
+            "works from the round's opening on, before any commission, and also after "
+            "the round closed or was dropped; a later line replaces it. The list reads "
+            "the rounds of every project, or of PROJECT, and consumes nothing; the "
+            "rounds ready when it was first read are not listed until --backfill "
+            "admits one.")
+    parser = verbs.add_parser("finished", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="with --line, the round's name, <project>/<slug>; without, "
+                             "the project to keep the list to")
+    parser.add_argument("--line", metavar="TEXT",
+                        help="the sentence, or quiet")
+    parser.add_argument("--backfill", action="store_true",
+                        help="admit a round that was ready when the list was first "
+                             "read, with --line and --record")
+    parser.add_argument("--record", metavar="PTR",
+                        help="with --backfill, the pointer that says why its line is "
+                             "owed")
+    parser.add_argument("--historical", action="store_true",
+                        help="also list the rounds ready when the list was first read")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the list as JSON")
+    _writes(parser)
+
+
+def _finished(args, out) -> int:
+    """`finished [PROJECT]`: list the ready lines; `finished ROUND --line TEXT`: record
+    the round's finished line; with `--backfill --record PTR`, admit a historical
+    round."""
+    import json
+
+    from . import finished
+
+    if args.line is None:
+        for flag, given in (("--backfill", args.backfill),
+                            ("--record", args.record is not None)):
+            if given:
+                raise BadArgument(f"{flag} goes with --line",
+                                  "moxi rounds finished ROUND --backfill --line TEXT "
+                                  "--record PTR")
+        found = finished.listed(args.round, by=_actor(args))
+        if args.as_json:
+            out.write(json.dumps(found.data(), indent=2, sort_keys=False) + "\n")
+        else:
+            out.write(finished.listed_as_text(found, historical=args.historical))
+        return codes.OK
+    if args.round is None or "/" not in args.round:
+        raise BadArgument("--line records the line of one round",
+                          "moxi rounds finished <project>/<slug> --line TEXT")
+    for flag, given in (("--historical", args.historical), ("--json", args.as_json)):
+        if given:
+            raise BadArgument(f"{flag} is for the list", f"leave {flag} out")
+    if args.backfill:
+        event = finished.backfill(args.round, args.line, record=args.record or "",
+                                  by=_actor(args))
+        print(f"admitted {args.round}: {event['line']}", file=out)
+        return codes.OK
+    if args.record is not None:
+        raise BadArgument("--record goes with --backfill",
+                          f"moxi rounds finished {args.round} --line TEXT")
+    event = finished.write_line(args.round, args.line, by=_actor(args))
+    print(f"finished line of {args.round}: {event['line']}", file=out)
+    return codes.OK
+
+
 # -- mark --------------------------------------------------------------------------------
 
 def _declare_mark(verbs) -> None:
@@ -2473,7 +2544,7 @@ def _declare_fold(verbs) -> None:
 
 
 def _fold(args, out) -> int:
-    from . import freezing, later_words, sizing, tracing, versions
+    from . import finished, freezing, later_words, sizing, tracing, versions
 
     frozen = freezing.freeze(args.round, by=_actor(args),
                              records_only=args.records_only, record=args.record)
@@ -2496,6 +2567,10 @@ def _fold(args, out) -> int:
                 if frozen.version > 1 else None)
     for line in later_words.notes(frozen.file, frozen.name.partition("/")[0], before=previous):
         print(line, file=sys.stderr)
+    if not (frozen.event.get("declared") or {}).get(finished.KEY):
+        print(f"note: the block gives no {finished.KEY}; the round's first commission "
+              f"takes it as {finished.OPTION} TEXT, or record it now: moxi rounds "
+              f"finished {frozen.name} --line TEXT", file=sys.stderr)
     _warn_of(frozen.failed, args.prog, args.verb)
     return codes.OK
 
@@ -2704,6 +2779,13 @@ def _declare_commission(verbs) -> None:
                         help="with --kind, why, in words; required when the kind's level "
                              "differs from the level the round's kind goes in at, and "
                              "recorded whenever it is given")
+    parser.add_argument("--finished-line", metavar="TEXT", dest="finished_line",
+                        help="the round's finished line: one sentence, at most 320 "
+                             "characters, on what the operator can use once its work "
+                             "lands and where, or quiet for a round that changes "
+                             "nothing they use. A round's first commission needs it "
+                             "unless the line is recorded already (moxi rounds finished "
+                             "ROUND --line TEXT) or the design gives finished_line")
     _writes(parser)
 
 
@@ -2712,6 +2794,7 @@ def _commission(args, out) -> int:
 
     if args.kind is None:
         _refuse_commission_without_kind(args)
+    _refuse_commission_without_line(args)
     if len(args.slices) != len(args.minutes):
         raise BadArgument(f"{len(args.slices)} --slice and {len(args.minutes)} "
                           "--minutes are given, and each slice has its minutes",
@@ -2730,7 +2813,8 @@ def _commission(args, out) -> int:
                                     systems=args.systems,
                                     record=args.record, existing=args.existing,
                                     kind=args.kind, rank=args.rank,
-                                    unblocks=args.unblocks, reason=args.reason)
+                                    unblocks=args.unblocks, reason=args.reason,
+                                    finished_line=args.finished_line)
     for line in made.block.lines:
         print(line, file=out)
     for line in made.notes:
@@ -2755,6 +2839,28 @@ def _commission(args, out) -> int:
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)
     return codes.OK
+
+
+def _refuse_commission_without_line(args) -> None:
+    """Refuse a typed first commission when none of the finished line's three sources
+    is there, printing the same command with the option added. A round that can't be
+    read is left to the commission's own refusal."""
+    from . import checking, finished, folders, log, needs
+    from . import settings as own
+
+    try:
+        project, slug = folders.split(args.round)
+        home = needs.home(project, own.load())
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
+    except UnfencedTest:
+        raise
+    except RoundsError:
+        return
+    again = f"{args.prog} " + " ".join(checking._pasted(word)
+                                         for word in args.commission_argv)
+    unmet = finished.typed_unmet(state, args.finished_line, again)
+    if unmet is not None:
+        raise Refused([unmet])
 
 
 def _refuse_commission_without_kind(args) -> None:
@@ -4906,6 +5012,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_fix,
     _declare_later,
     _declare_installed,
+    _declare_finished,
     _declare_mark,
     _declare_drop,
     _declare_drive,
@@ -4933,6 +5040,7 @@ _VERBS: dict[str, Callable] = {
     "drive": _drive,
     "drop": _drop,
     "finish": _finish,
+    "finished": _finished,
     "fix": _fix,
     "fold": _fold,
     "hand-in": _hand_in,

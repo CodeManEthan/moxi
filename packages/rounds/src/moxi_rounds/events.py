@@ -57,6 +57,21 @@ TYPES = _types(
     # own lead before, None when it had none (`was`). A lead is a record the leads
     # keep, not the operator's ruling, so it carries no pointer.
     EventType("lead.changed", ("lead", "was"), required=("lead",)),
+    # The round's finished line, the sentence that tells the operator what they can use
+    # once its work has landed and is installed: the `line` (none with `missing`), who
+    # gave it (`by`) and where from (`source`: commission, finished, design or
+    # backfill), the design `version` it was read from, and a backfill's `record`.
+    # `missing`, with `self_start` where the self-start commissioned, records a first
+    # commission that went ahead with none.
+    EventType("finished.line", ("line", "by", "source", "version", "record", "missing",
+                                "self_start"),
+              required=("by",)),
+    # The one request for the round's missing finished line went out, to the names
+    # `to` (its lead and the queue keeper, each once).
+    EventType("finished.asked", ("to",), required=("to",)),
+    # In a project's own log, its first use of the list of finished lines: the slugs of
+    # the rounds ready then (`historical`), which are not announced.
+    EventType("finished.began", ("historical",), required=("historical",)),
     # The round moved to another flow: the name it had, the new name and its steps, and
     # who moved it. The operator's move is a ruling, and that ruling's own event
     # holds the same three. `marked`, the checklist marks a round was opened with, says
@@ -531,11 +546,18 @@ TYPES = _types(
     # finish), the `stage` it lands with, and `install` when the core read its key as
     # an install question. An install step also carries its `kind` (`install`), the
     # `landing`, the build's `repo`, and the finishing environment's `prefix` and
-    # `host`.
+    # `host`; a `manual` one, for a project deployed outside managed sources, names no
+    # environment.
     EventType("switch.recorded",
               ("id", "key", "what", "how", "needs", "stage", "install", "kind",
-               "landing", "repo", "prefix", "host"),
+               "landing", "repo", "prefix", "host", "manual"),
               required=("id", "how", "needs")),
+    # The install sweep ran the install check a finish runs for a queue landing no
+    # finish can follow (its build or its round dropped first): the `stage`, the
+    # `landing`, the install step it recorded (`switch`, none when none is owed) and
+    # `why` none is.
+    EventType("install.checked", ("stage", "landing", "switch", "why"),
+              required=("stage", "landing")),
     # A switch was said again: the `stage` attached, `how` or `needs` restated, and
     # `install` when the core read its key as an install question.
     EventType("switch.changed", ("id", "stage", "how", "needs", "install"),
