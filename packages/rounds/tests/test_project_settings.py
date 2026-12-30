@@ -76,6 +76,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,
         "landed_to": [],
+        "manual_install": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "settled_files": None,
         "batches_at_once": 1, "ci_server_error_minutes": 15,

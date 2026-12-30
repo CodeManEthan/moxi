@@ -199,7 +199,9 @@ class Switch:
     def state(self) -> str:
         if self.needs == NONE:
             return NOT_SWITCH
-        if self.left:
+        if self.left and self.kind != INSTALL:
+            # An install step stays owed for work that landed: its stage leaving the
+            # plan takes back none of it.
             return LEFT
         if self.answer == OFF:
             # An `off` answered at the install is the core's record already; one
@@ -924,19 +926,44 @@ def _not_fenced(key: str | None, needs: str | None, timers: list[str], again: st
 
 
 def install_entry(state: states.State, *, stage: str, landing: str, repo: str,
-                  prefix: str, host: str, what: str, how: str) -> write.Entry | None:
+                  prefix: str, host: str, what: str, how: str,
+                  manual: bool = False, name: str = "") -> write.Entry | None:
     """The `switch.recorded` entry for an install step of `stage` at `landing`, or None
-    when the round already holds one for that stage and landing. The caller appends it.
-    Rounds records this kind itself: the entry's `needs` is `director`."""
+    when the round already holds one for that stage and landing, open or closed. The
+    caller appends it. Rounds records this kind itself: the entry's `needs` is
+    `director`. A `manual` step, for a project deployed outside managed sources, names
+    no environment and is closed only by a mark with a pointer; its `how` ends with that
+    mark on the round `name`."""
     same = next((one for one in of_round(state)
                  if one.kind == INSTALL and one.stage == stage and one.landing == landing),
                 None)
     if same is not None:
         return None
-    return write.Entry(RECORDED, {
-        "id": next_id(state), "what": what, "how": how, "needs": DIRECTOR,
-        "stage": stage, "kind": INSTALL, "landing": landing, "repo": repo,
-        "prefix": prefix, "host": host})
+    switch_id = next_id(state)
+    fields = {"id": switch_id, "what": what, "how": how, "needs": DIRECTOR,
+              "stage": stage, "kind": INSTALL, "landing": landing, "repo": repo,
+              "prefix": prefix, "host": host}
+    if manual:
+        del fields["prefix"], fields["host"]
+        fields.update(manual=True,
+                      how=f"{how}, then moxi rounds mark {name} {switch_id} --done "
+                          "--record PTR, PTR naming the installation and showing it "
+                          f"carries {landing[:12]}")
+    return write.Entry(RECORDED, fields)
+
+
+def _takes_mark(name: str, switch_id: str):
+    """The gate that `switch_id` of the round `name` may be marked: the round takes new
+    work, or the switch is an install step, which a dropped or closed round still owes
+    for its landed work. Marking one there reopens nothing."""
+    work = ending.takes_new_work(name, "a mark")
+
+    def gate(view):
+        one = find(view.state, switch_id)
+        if one is not None and one.kind == INSTALL:
+            return None
+        return work(view)
+    return gate
 
 
 def record(target: str, *, how: str, needs: str, by: str, key: str | None = None,
@@ -1143,7 +1170,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
 
     An install step with no pointer is read with `install_steps.carry` unless `carry`
     is that read already. Raises `BadArgument` for an id that can't be one, `NoRound`
-    for a round never opened, and `Refused` when the round has ended, it holds no
+    for a round never opened, and `Refused` when the round has ended (an install step
+    excepted), it holds no
     such switch, the switch has no step, or the step can't be shown done. A switch
     closed already is returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
@@ -1183,7 +1211,7 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[ending.takes_new_work(name, "a mark"), can_be_marked],
+            gates=[_takes_mark(name, switch_id), can_be_marked],
             event=marked, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
