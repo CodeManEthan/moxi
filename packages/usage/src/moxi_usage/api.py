@@ -74,9 +74,10 @@ and `GroupRun`. A caller that labels a run or reads a group's usage loads usage 
 `interface=23`.
 Interface 24 is interface 23 plus the guess and the result saved for each opening of a
 group and the usual ranges of a repo, marked below: `save_guess`, `save_result`,
-`group_records`, `repo_records`, `usual_ranges`, `guess_group`, `GroupRecord`,
-`GroupGuess`, `GroupResult`, `UsualRange` and `UsualRanges`. A caller that saves or
-reads them loads usage with `interface=24`.
+`group_records`, `repo_records`, `usual_ranges`, `guess_group`, `held`,
+`HELD_STATES`, `week_rates`, `week_figures`, `range_figures`, `GroupRecord`,
+`GroupGuess`, `GroupResult`, `Held`, `UsualRange`, `UsualRanges`, `WeekFigure` and
+`WeekRate`. A caller that saves or reads them loads usage with `interface=24`.
 
 Model facts (`moxi_usage.models`):
 
@@ -229,6 +230,20 @@ Guesses and results (under interface 24; `moxi_usage.usual`):
   accounts they ran on.
 * `guess_group(group, repo, *, opened_at, part, now=None)`: open the group at
   `opened_at` and save the repo's ranges as they stand as its guess.
+* `held(record)`: how a `GroupRecord`'s result stands against its guess, as `Held`:
+  `state` is one of `HELD_STATES`. Only a complete result with a guess whose range is
+  known is judged (`is_judged`), by size alone: `inside`, `above` or `below`. An
+  incomplete one is `above` when its lower bound is already over the range, else
+  `not known`; then `no guess`, `no range` (the guess was saved with no range),
+  `dropped` and `no result`.
+* `week_rates(*, now=None)`: each account whose weekly window has a rate, as a
+  `WeekRate`, with no rate and the reason `rate not steady yet` where its
+  conservative rate is more than three times its optimistic one.
+* `week_figures(record, rates)` and `range_figures(ranges, rates)`: a record's range
+  and result, or a repo's usual range, in points of each account's week as if all of
+  it ran there, as `WeekFigure`s: one per account the runs ran on that has a weekly
+  rate, the range's ends rounded outward to a tenth, and no values where the rate is
+  not steady.
 * `group_records(group)` and `repo_records(repo)`: each opening with its repo, guess
   and result (`GroupRecord`), oldest first. The guess and the result are kept in the
   internal size and never shown: their `as_dict` holds no figure of it.
@@ -530,24 +545,32 @@ _HOMES: dict[str, str] = {
         "UsagePointProfile",
         "UsagePoints",
         "UsageWindowPoints",
+        "WeekRate",
         "WindowCost",
         "group_usage_points",
         "job_usage_points",
         "usage_point_jobs",
         "usage_points",
+        "week_rates",
     ), "points"),
     **dict.fromkeys((
         "GroupGuess",
         "GroupRecord",
         "GroupResult",
+        "HELD_STATES",
+        "Held",
         "UsualRange",
         "UsualRanges",
+        "WeekFigure",
         "group_records",
         "guess_group",
+        "held",
+        "range_figures",
         "repo_records",
         "save_guess",
         "save_result",
         "usual_ranges",
+        "week_figures",
     ), "usual"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),

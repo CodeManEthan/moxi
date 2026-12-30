@@ -38,7 +38,9 @@ of which reset. It exits 0 whatever the states.
 first: when it opened and closed, whether it is complete and why not, then the whole
 and each part with its runs counted and not counted and its cost on each account's
 window that has a figure, `at least` where the figure is a lower bound, and each run
-not counted with its reason. It exits 1 when the group has no opening on record.
+not counted with its reason. A window whose conservative rate is more than three times
+its optimistic one shows no figure: `rate not steady yet`. It exits 1 when the group
+has no opening on record.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there

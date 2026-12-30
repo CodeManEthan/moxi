@@ -31,6 +31,19 @@ oldest one used on (every one while none is used), so the ranges read "from 40 o
 last 93 landed". `guess_group` opens a group and saves its repo's ranges as they stand
 as its guess.
 
+**Held or not** (`held`): only a complete result with a saved guess whose range is known
+is judged, by size alone: `INSIDE` its whole range, both ends included, `ABOVE` or
+`BELOW` it. An incomplete result's total is a lower bound: it reads `ABOVE` when that is
+already over the range's high end, else `NOT_KNOWN`. A result with no saved guess reads
+`NO_GUESS`, one whose guess had no range `NO_RANGE`, a dropped opening `DROPPED`, and
+an opening with no result yet `NO_RESULT`.
+
+**Figures** (`week_figures`, `range_figures`) turn sizes into points of an account's
+week, as if the whole of it ran there, at the typical rate of that account's weekly
+window (`moxi_usage.points.week_rates`): one per account the runs ran on whose weekly
+window has a rate. A range's ends are rounded outward to a tenth of a point. Where the
+rate is not steady the figure has no values and says why.
+
 These are the numbers rounds' usual building time uses (`NEWEST`, `NEEDED`, `CUTS`, in
 `moxi_rounds.usual_time`); the two are kept the same so the two ranges read alike.
 """
@@ -54,6 +67,12 @@ NEWEST = 40
 NEEDED = 20
 #: The cuts the sizes are split into; a range runs from the first to the last.
 CUTS = 10
+
+#: How an opening's result stands against its guess (the module doc gives the rule).
+INSIDE, ABOVE, BELOW = "inside", "above", "below"
+NOT_KNOWN, NO_GUESS, NO_RANGE = "not known", "no guess", "no range"
+DROPPED, NO_RESULT = "dropped", "no result"
+HELD_STATES = (INSIDE, ABOVE, BELOW, NOT_KNOWN, NO_GUESS, NO_RANGE, DROPPED, NO_RESULT)
 
 _COLUMNS = (
     "label_group, opened_at, closed_at, outcome, missing_runs, repo, guessed_at, "
@@ -169,6 +188,109 @@ class UsualRanges:
                 "part_range": self.part_range.as_dict(), "landed": self.landed,
                 "incomplete": self.incomplete, "cloud_checked": self.cloud_checked,
                 "accounts": list(self.accounts)}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Held:
+    """How one opening's result stands against its guess: `state`, one of
+    `HELD_STATES`; `is_judged` for a complete result judged against a known range."""
+
+    state: str
+    is_judged: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"state": self.state, "is_judged": self.is_judged}
+
+
+def held(record: GroupRecord) -> Held:
+    """How `record`'s result stands against its guess (the module doc gives the rule)."""
+    result, guess = record.result, record.guess
+    if record.opening.outcome == groups.DROPPED:
+        return Held(state=DROPPED)
+    if result is None:
+        return Held(state=NO_RESULT)
+    if guess is None:
+        return Held(state=NO_GUESS)
+    low, high = guess.whole.low, guess.whole.high
+    if low is None or high is None:
+        return Held(state=NO_RANGE)
+    total = result.total
+    if not result.is_complete or total is None:
+        above = total is not None and total > high
+        return Held(state=ABOVE if above else NOT_KNOWN)
+    state = ABOVE if total > high else BELOW if total < low else INSIDE
+    return Held(state=state, is_judged=True)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WeekFigure:
+    """Sizes in points of one account's week, as if all of it ran there: a range's
+    ends, `low` rounded down and `high` up to a tenth, and what was `used`, each None
+    when not known; all None with `reason` where the account's rate is not steady."""
+
+    usage_account: str
+    account_name: str
+    low: float | None = None
+    high: float | None = None
+    used: float | None = None
+    reason: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"usage_account": self.usage_account,
+                               "account_name": self.account_name, "low": self.low,
+                               "high": self.high, "used": self.used,
+                               "reason": self.reason}
+        unknown = [name for name in ("low", "high", "used") if out[name] is None]
+        for name in unknown:
+            del out[name]
+        if unknown:
+            out["unknown"] = unknown
+        return out
+
+
+def week_figures(record: GroupRecord,
+                 rates: Mapping[str, Any]) -> tuple[WeekFigure, ...]:
+    """`record`'s guessed range and result in points of the week of each account its
+    counted runs ran on that has a weekly rate in `rates`
+    (`moxi_usage.points.week_rates`)."""
+    if record.result is None:
+        return ()
+    whole = None if record.guess is None else record.guess.whole
+    return _figures(record.result.accounts, rates, whole, record.result.total)
+
+
+def range_figures(ranges: UsualRanges,
+                  rates: Mapping[str, Any]) -> tuple[WeekFigure, ...]:
+    """`ranges`' whole range in points of the week of each account its openings ran
+    on that has a weekly rate in `rates`."""
+    return _figures(ranges.accounts, rates, ranges.whole, None)
+
+
+def _figures(accounts: tuple[str, ...], rates: Mapping[str, Any],
+             whole: UsualRange | None, used: float | None) -> tuple[WeekFigure, ...]:
+    out = []
+    for account in accounts:
+        rate = rates.get(account)
+        if rate is None:
+            continue
+        common = {"usage_account": account, "account_name": rate.account_name}
+        per = rate.typical
+        if per is None:
+            out.append(WeekFigure(reason=rate.reason, **common))
+            continue
+        low = high = None
+        if whole is not None and whole.low is not None and whole.high is not None:
+            low, high = _tenth(whole.low * per, math.floor), _tenth(whole.high * per,
+                                                                     math.ceil)
+        out.append(WeekFigure(low=low, high=high,
+                              used=None if used is None else used * per, **common))
+    return tuple(out)
+
+
+def _tenth(value: float, rounding: Any) -> float:
+    """`value` rounded to a tenth by `rounding` (`math.floor` or `math.ceil`), with
+    the float error of the scaling taken out first."""
+    return rounding(round(value * 10, 6)) / 10
 
 
 def usual_ranges(repo: str, *, part: str,
@@ -409,21 +531,35 @@ def _texts(raw: str | None) -> list[str]:
 
 __all__ = [
     # keep-sorted start
+    "ABOVE",
+    "BELOW",
     "CUTS",
+    "DROPPED",
     "GroupGuess",
     "GroupRecord",
     "GroupResult",
+    "HELD_STATES",
+    "Held",
+    "INSIDE",
     "NEEDED",
     "NEWEST",
+    "NOT_KNOWN",
+    "NO_GUESS",
+    "NO_RANGE",
+    "NO_RESULT",
     "UsualRange",
     "UsualRanges",
+    "WeekFigure",
     "group_records",
     "guess_group",
+    "held",
+    "range_figures",
     "ranges_of",
     "records_of",
     "repo_records",
     "save_guess",
     "save_result",
     "usual_ranges",
+    "week_figures",
     # keep-sorted end
 ]
