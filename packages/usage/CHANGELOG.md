@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The doctor now explains every Usage problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own; an agent that may not
+  run `moxi usage index` or `moxi usage prices update` is told you run it at your own
+  terminal, and is given no command to copy. The Modules page shows Usage's short line,
+  and the limit-notice timer has a name and says what it is for.
 - Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
   level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
 - An opening of a group can carry its repo, a guess and a result, each saved once

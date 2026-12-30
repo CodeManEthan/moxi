@@ -162,6 +162,10 @@ def test_on_with_a_threshold_at_zero_every_call_is_allowed_and_marks_warns(confi
     assert row.state == "warn"
     assert "the worker ceiling is on (ceiling.enabled)" in row.detail
     assert "allows every call" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The worker ceiling is on, but a limit of 0 lets every call through",
+        "Set both limits above 0: moxi config set usage ceiling.warn_tokens <tokens> and "
+        "moxi config set usage ceiling.hard_tokens <tokens>", None)
 
 
 def test_on_by_turns_list_alone_the_ceiling_acts_and_marks_warns_without_thresholds():
