@@ -86,7 +86,8 @@ def panel_of(page):
 
 
 def opened_server(page, shell):
-    name = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[SLOTS]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[SLOTS]
+    name = listed["title"] or listed["name"]
     panel = panel_of(page)
     item = panel.locator(f'.item[data-id="{SLOTS}"]')
     press(item.get_by_role("button", name=f"Open {name}", exact=True))
