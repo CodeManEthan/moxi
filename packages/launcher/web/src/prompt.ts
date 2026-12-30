@@ -1041,6 +1041,8 @@ interface Card {
 }
 /** The least room an open menu leaves between itself and each edge of the page. */
 const MENU_EDGE_PX = 16;
+/** The place menu's width at most, where the box is wider. */
+const PLACE_MENU_PX = 600;
 
 /** Where the box's row wraps rather than lets the Tools chip go. */
 const NARROW_QUERY = "(max-width: 720px)";
@@ -1887,12 +1889,21 @@ export class LauncherPrompt extends LitElement {
   };
 
   /** Moves each open menu inside the page's edges, by `MENU_EDGE_PX`: the title's popup and
-   * a menu open inside it, outer first. */
+   * a menu open inside it, outer first. The place menu first hangs from the box's left edge,
+   * as wide as the box up to `PLACE_MENU_PX`. */
   #clampMenu = (): void => {
     for (const menu of this.renderRoot.querySelectorAll<HTMLElement>(".anchor.open > .menu")) {
+      menu.style.left = "";
+      menu.style.width = "";
       // A palette that fills a narrow page has no edge to keep.
       if (getComputedStyle(menu).position === "fixed") continue;
       menu.style.transform = "";
+      const frame = this.renderRoot.querySelector(".box")?.getBoundingClientRect();
+      const from = menu.offsetParent?.getBoundingClientRect();
+      if (menu.classList.contains("placem") && frame !== undefined && from !== undefined) {
+        menu.style.left = `${frame.left - from.left}px`;
+        menu.style.width = `${Math.min(PLACE_MENU_PX, frame.width)}px`;
+      }
       const box = menu.getBoundingClientRect();
       let shift = Math.min(0, innerWidth - MENU_EDGE_PX - box.right);
       if (box.left + shift < MENU_EDGE_PX) shift = MENU_EDGE_PX - box.left;
