@@ -118,7 +118,8 @@ of its conversation, live or not). The Codex host's `session` answer carries the
 experimental host: no real run has confirmed it yet. It too runs in its caller or as a
 process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
-`opencode attach` in its terminal unless it runs with `--no-window`. With no window it
+OpenCode's window in its terminal (`opencode attach` on 1.x) unless it runs with
+`--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
 waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
@@ -131,13 +132,51 @@ compaction it posts the listeners' context into the idle session at once, as a p
 with no reply and one synthetic text part, or keeps it for the next delivery when the
 session is busy. It offers `clear` (a new session, which a window is asked to show
 first) and `compact`. A window's prompt box can't be read, so while a window is open
-the host reports a draft and turns holds every command there. After each server start
-it reads OpenCode's database path and the default agent's model under the server's
+the host reports a draft and turns holds every command there. On 1.x, after each server
+start it reads OpenCode's database path and the default agent's model under the server's
 environment, and its `session` answer carries them as `cache_source` and
 `agent_model` when the reads succeeded. It judges and tells its own session's tool
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
+
+The OpenCode host runs OpenCode 1 and OpenCode 2. Before it starts a server it reads
+`opencode --version`, and again before each restart, and speaks the major version it
+reads: 1.x as above, 2.x through OpenCode 2's own server (`opencode serve`) and window
+(`opencode --server URL --session ID`). A 2.x it hasn't been tried on runs. Any other
+major, and a version it can't read, is refused before a server starts, with what was read
+and how to install a 2.x; a server that exits before it listens is reported with its last
+lines, the host's password masked; a session whose major version changed since its start
+ends with a sentence that says so. The doctor's binary row reads `ok` for 1.x and 2.x
+and says when a 2.x is newer than the newest turns was tried on (2.7.0). On 2.x:
+
+- Once the server listens the host reads its `/openapi.json`. It refuses a server that
+  lacks what a start, a session, a delivery or a turn needs, and names the missing piece;
+  a missing route for forms, permissions, compact, fork or background shells turns that
+  one feature off, logged.
+- Each delivery is posted under one id of its own, with turns' mark in it, for its whole
+  life, and always queued behind whatever the person typed in the same instant. The host
+  reads OpenCode's inbox when a session is loaded, resumed or forked at the start, when
+  an execution ends, when a lost server is back and when it gives a delivery up (expiry,
+  the window's new session or fork, the host stopping): a delivery that waits there is
+  posted again under its id once and reads `Lost` the second time, and whatever the host
+  gave up, or a killed host left, is taken out, so mail reported lost never runs later
+  and none runs twice.
+- A turn opens when an item goes into the transcript and none is open; the host's own
+  post is tied to a turn when its own id goes in. A subagent's result while the session
+  is idle opens a turn nobody prompted. Background shells still running are reported at
+  a stop and among the session's agents.
+- With no window, a refused permission carries a message, so the model goes on, and a
+  form is deleted with the same message; the open asks are read again after the stream
+  reconnects.
+- With a window the host follows `/new` once its first prompt makes the session, and a
+  fork made in the window. A window whose server was lost is closed and opened again on
+  the new server.
+- Clear and compact answer `unsupported` and are not offered, the listeners' context at
+  a followed new session waits for the next delivery, and `tool_points()` answers
+  `after: false`. The `session` answer carries neither `cache_source` nor `agent_model`:
+  on 2.x the host runs no OpenCode command that can start OpenCode's background
+  service.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
 copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
