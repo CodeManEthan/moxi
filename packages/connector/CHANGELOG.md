@@ -45,6 +45,10 @@
   `moxi connector disable` takes the same two steps as Shut off and prints what it did
   before.
 
+- The page server serves the Connector page built from `web/`. It draws the page frame,
+  the Door with its status, last call, last check, fault notices and turn-on steps, and
+  Signed in with live and ended sign-ins and Add a sign-in. The Door opens to show its
+  details. The page is available from the page server before it appears in the UI shell.
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its

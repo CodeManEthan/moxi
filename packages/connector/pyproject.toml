@@ -102,7 +102,8 @@ packages = ["src/moxi_connector"]
 
 [tool.hatch.build.targets.sdist]
 # A source distribution holds these paths and nothing else.
-only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "docs", "src/moxi_connector", "tests"]
+only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "docs", "src/moxi_connector", "tests",
+                "web"]
 
 # A plain `pytest` runs the units and contract seams: the tiers are deselected here.
 # `moxi-dev check` runs the same, plus the browser tests when Playwright's Chromium
