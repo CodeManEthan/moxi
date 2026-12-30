@@ -3414,6 +3414,9 @@ def _hand_in(args, out) -> int:
     said = "handed in" if done.written else "already handed in, nothing written"
     print(f"{done.name} {args.stage}: {said}", file=out)
     print(f"hand-in: {hand_in.line(record)}", file=out)
+    owed = hand_in.owed_lines(record)
+    for item in owed if len(owed) > 1 else ():
+        print(f"  owed: {item}", file=out)
     if record.get("tip"):
         base = record.get("base") or "?"
         print(f"counted: {str(base)[:12]}..{str(record['tip'])[:12]}", file=out)

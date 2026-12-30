@@ -1504,8 +1504,24 @@ owed: a run on the Windows test machine of the start lines
 
 The first line is `state: done`, `state: left` or `state: blocked: <why>`, kept as
 written. `left:` is work the brief asks for that is not done, `owed:` is work that is
-not the job's but must happen for the build to count; each is optional, and `none`
-reads as nothing. What follows the key lines is prose.
+not the job's but must happen for the build to count; each is optional, may come more
+than once, and `none` reads as nothing. What follows the key lines is prose.
+
+Every item a report owes is kept. A key may stand under a list mark, in bold or with a
+capital (`- **Owed:** ...`); the lines straight under a key line, with no blank line
+between, are its wrapped text, and list items there are items of their own; under an
+empty `owed:` its list may follow a blank line:
+
+```
+state: done
+owed:
+- the Windows run: `uv run --locked python -m pytest tests/test_start.py`
+- the macOS run of the same file
+```
+
+`none` counts only as the whole value, so `owed: none of the Windows runs were made` is
+owed work. The record keeps the items joined in `owed` as before and each one in
+`owed_lines`; a record written before `owed_lines` reads as its one `owed` item.
 
 **`moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]`** reads the block from FILE
 (a relative name not found from here is read in the round folder, so `b1-build.md`
@@ -1522,7 +1538,9 @@ recorded. A stage with no open build and a FILE with no `state:` line are refuse
 
 `next`'s `verify-build` group and `show` print the newest hand-in of a build:
 `hand-in: done; 9 files (14 changed, 3 generated, 2 one-line, the design declares 10);
-left: none; owed: ...`, the design's count from the stage's `files`. While no hand-in
+left: none; owed: ...`, the design's count from the stage's `files`. Where several
+items are owed, the line says how many and each follows on an `owed:` line of its own,
+as `hand-in` prints them. While no hand-in
 is on record at the build's tip, `next` puts the `moxi rounds hand-in` command first in
 that group's `then`. A check brief prints the same line, without the command, and where
 `left` is not empty adds "the builder says it left: ...; judge whether the build is
