@@ -571,7 +571,7 @@ def test_leader_grace_s_is_refused_where_a_run_ends_by_other_rules(option):
 def test_proc_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
                             "ENDED_EXIT", "ENDED_WATCH", "ENDED_DEADLINE", "TerminalRun",
-                            "NoTerminal", "terminal_here", "plain_text", "ProcId", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
+                            "NoTerminal", "terminal_here", "plain_text", "ProcId", "Stop", "Stopped", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
                             "lifeline_kind", "last_interrupt", "identity", "alive", "children",
                             "end_tree",
                             "process_env",

@@ -9,7 +9,9 @@
   With `leave_tree=True`, stdin is closed, output goes to temporary files, and a timeout
   or interrupt ends only the first process while everything it started is left alone.
   A caller may tag the run, hear its first process once it starts, and have everything
-  the run started ended on every end, not only a timeout. With `terminal=True` the
+  the run started ended on every end, not only a timeout, and stop it from outside
+  (`Stop`): the run alone then decides whether it had finished or was stopped, and says
+  what of it still lives. With `terminal=True` the
   command runs on a pseudo-terminal of its own instead (a pseudo-console on Windows),
   only what a `keys` callback gives is written to its input, and `run` returns a
   `TerminalRun`: the exit code,
@@ -91,6 +93,8 @@ KILL_GRACE = 2.0
 # How often, in seconds, a run with `end_leftovers` reads whether its terminated Windows
 # job is empty yet.
 _JOB_POLL_S = 0.01
+# How often, in seconds, a run with a `stop` reads whether it was asked to stop.
+_STOP_POLL_S = 0.05
 #: How long `lifeline`'s default stop waits after interrupting the main thread before it
 #: ends the process.
 EXIT_GRACE = 5.0
@@ -186,7 +190,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         end_leftovers: bool = False, cap=None, no_window: bool = False,
         terminal: bool = False,
         watch: Callable[[str], bool] | None = None,
-        keys: Callable[[str], bytes | str | None] | None = None
+        keys: Callable[[str], bytes | str | None] | None = None,
+        stop: Stop | None = None
         ) -> subprocess.CompletedProcess | TerminalRun:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
@@ -271,6 +276,20 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       processes when the grace passes is logged as a warning with their count, and
       `run` returns or raises as it would have.
 
+    `stop`, a `Stop`, lets another thread ask the run to stop (`Stop.ask`), and the run
+    alone acts on it, so only it sends a signal, and only while its first process is
+    not yet reaped, to what it started: no number that may name another process by then.
+    It reads the ask at most `_STOP_POLL_S` seconds apart while it waits. At each read,
+    under the `Stop`'s lock, it decides once: a first process that has ended by then has
+    finished, and the run goes on as without a stop, whatever was asked; one still
+    running is stopped, ended as a timeout ends it (with `end_leftovers`, the first
+    signal reaches every member of its group and every process carrying `tag` at once),
+    and `Stopped` is raised. Once `run` has returned or raised, no signal goes out for the
+    stop any more. `Stop.stopped` says which it was, and `Stop.left` what of the run
+    still lives, read from what the run has seen of it (on Windows from its job, which
+    the `Stop` keeps open until `Stop.close`), so a caller can wait until nothing does.
+    Without `stop`, nothing changes. It takes no `terminal` or `leave_tree`.
+
     `cap`, a `Cap` or a `CapPlan`, starts the command under that memory cap, and changes
     nothing else `run` does. The backend comes from `cap_plan` (a `CapPlan` names its own):
 
@@ -337,6 +356,9 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
             if given:
                 raise ValueError(f"run(..., leader_grace_s=...) takes no {refused}: such a "
                                  "run is ended by rules of its own")
+    if stop is not None and (terminal or leave_tree):
+        raise ValueError("run(..., stop=...) takes no terminal or leave_tree: such a run "
+                         "is ended by rules of its own")
     if leave_tree and terminal:
         raise ValueError("run(..., leave_tree=True) takes no terminal: it waits on the "
                          "command's own process and captures output in temporary files")
@@ -383,7 +405,7 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
                 capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
                 end_tree=end_tree, tag=tag, on_start=on_start,
                 end_leftovers=end_leftovers, leader_grace_s=leader_grace_s,
-                no_window=no_window, plan=plan, started=[started_r, started_w])
+                no_window=no_window, plan=plan, started=[started_r, started_w], stop=stop)
 
 
 def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: str,
@@ -476,7 +498,7 @@ def _terminate_one_windows(proc: subprocess.Popen) -> None:
 
 def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
          grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, leader_grace_s,
-         no_window: bool, plan, started: list[int]
+         no_window: bool, plan, started: list[int], stop: Stop | None = None
          ) -> subprocess.CompletedProcess:
     """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
     to (`[-1, -1]` without one), and closes each end it holds; an end already closed reads
@@ -491,7 +513,7 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
                             end_tree=end_tree, tag=tag,
                             on_start=on_start, end_leftovers=end_leftovers,
                             leader_grace_s=leader_grace_s, no_window=no_window,
-                            plan=plan, started=started, begun=begun)
+                            plan=plan, started=started, begun=begun, stop=stop)
     finally:
         for fd in started:
             if fd >= 0:
@@ -501,7 +523,8 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
 def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
                  first_signal, grace_s, end_tree: bool, tag, on_start,
                  end_leftovers: bool, leader_grace_s, no_window: bool, plan,
-                 started: list, begun: float) -> subprocess.CompletedProcess:
+                 started: list, begun: float,
+                 stop: Stop | None = None) -> subprocess.CompletedProcess:
     global _LAST_INTERRUPT
 
     started_r, started_w = started
@@ -548,7 +571,12 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                 job = _cap_job(plan, proc.pid, root_name)
             else:
                 job = _win.Job(kill_on_close=end_leftovers)
+            if stop is not None:
+                stop._job = job
             _join_job(proc, job)
+        members = None
+        if stop is not None and not _WINDOWS:
+            members = stop._members = _run_members(proc.pid, tag)
         left_s = timeout_s
         if started_r >= 0:
             left_s = _await_cap(proc, started_r, plan, timeout_s, begun, output=output,
@@ -558,12 +586,26 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
             # still reads; a start time no process has stands in when it doesn't.
             on_start(identity(proc.pid) or ProcId(proc.pid, 0.0))
         try:
-            out, err = proc.communicate(stdin_data, timeout=left_s)
+            if stop is None:
+                out, err = proc.communicate(stdin_data, timeout=left_s)
+            else:
+                said = _communicate_unless_stopped(proc, stdin_data, left_s, stop)
+                if said is None:
+                    ended = True
+                    if end_leftovers:
+                        out, err = _end_run(proc, job, tag, first_signal=first_signal,
+                                            grace_s=grace_s, members=members)
+                    else:
+                        out, err = _end_timed_out(proc, job, first_signal=first_signal,
+                                                  grace_s=grace_s,
+                                                  leader_grace_s=leader_grace_s)
+                    raise Stopped(proc.args, output=out, stderr=err)
+                out, err = said
         except subprocess.TimeoutExpired:
             ended = True
             if end_leftovers:
                 out, err = _end_run(proc, job, tag, first_signal=first_signal,
-                                    grace_s=grace_s)
+                                    grace_s=grace_s, members=members)
             else:
                 out, err = _end_timed_out(proc, job, first_signal=first_signal,
                                           grace_s=grace_s, leader_grace_s=leader_grace_s)
@@ -571,7 +613,8 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                                             stderr=err) from None
         if end_leftovers:
             ended = True
-            _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
+            _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s,
+                     members=members)
         elif end_tree:
             _end_left(proc, job)
     except BaseException as exc:
@@ -581,14 +624,155 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
             _LAST_INTERRUPT = {"argv": list(proc.args), "pid": proc.pid,
                                "at": time.monotonic()}
         if end_leftovers and not ended:
-            _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
+            _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s,
+                     members=members)
         elif proc.returncode is None:
             _kill_now(proc, job)
         raise
     finally:
+        if stop is not None:
+            stop._end()
+        elif job is not None:
+            job.close()  # a `Stop` keeps it, to read what is left, until `Stop.close`
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+class Stopped(subprocess.SubprocessError):
+    """A `run` was stopped from outside (`run(..., stop=)`): everything it started has
+    been ended as a timeout ends it. `output` and `stderr` are what was captured."""
+
+    def __init__(self, cmd, output=None, stderr=None):
+        super().__init__(cmd)
+        self.cmd = cmd
+        self.output = output
+        self.stderr = stderr
+
+    def __str__(self) -> str:
+        return f"Command '{self.cmd}' was stopped"
+
+
+class Stop:
+    """A stop from outside for one `run` (`run(..., stop=)`), which owns it: another
+    thread asks (`ask`), and the run alone decides, under this object's lock, whether its
+    command had finished by then or is stopped, and does the stopping. Once the run has
+    returned or raised, `stopped` says which it was (False when it finished, was never
+    asked or never started), and `left` what of it still lives. Use one `Stop` for one
+    run, and `close` it once `left` is empty: on Windows it holds the run's job."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._asked = False
+        self._state: str | None = None
+        self._job = None
+        self._members: Callable[[], list] | None = None
+
+    def ask(self) -> None:
+        """Ask the run to stop. It does at its next read, unless its command has ended by
+        then; an ask after the run's end changes nothing."""
+        with self._lock:
+            self._asked = True
+
+    @property
+    def stopped(self) -> bool:
+        """Whether the run decided it was stopped, and ended its command for it."""
+        with self._lock:
+            return self._state == "stopped"
+
+    def _deciding(self, proc: subprocess.Popen) -> None:
+        """Called under the lock as the run decides, with its first process `proc`,
+        before it reads whether that has ended; nothing here, for a test to hold the
+        decision at."""
+
+    def _decide(self, proc: subprocess.Popen) -> bool:
+        """Under the lock, while `proc` is not reaped: whether the run is stopped now.
+        Asked, it stops a command that still runs and finishes one that has ended; it
+        decides once."""
+        with self._lock:
+            if self._state is not None:
+                return self._state == "stopped"
+            if not self._asked:
+                return False
+            self._deciding(proc)
+            self._state = "finished" if proc.poll() is not None else "stopped"
+            return self._state == "stopped"
+
+    def _end(self) -> None:
+        """The run returns or raises: what was not decided has finished."""
+        with self._lock:
+            if self._state is None:
+                self._state = "finished"
+
+    def left(self) -> list[str]:
+        """What of the run still lives, read now, each by name and pid. On Linux and
+        macOS: every member of its process group and every process carrying its tag,
+        and every process the run has seen as either that has not been seen to end,
+        though a look finds it no more by its group or tag. On Windows: its job's
+        running processes by their count, or that the count can't be read; either holds
+        until the job is read empty. Empty when nothing does, or nothing was started."""
+        if self._job is not None:
+            try:
+                running = self._job.running()
+            except OSError as exc:
+                return [f"the processes of its job, whose count can't be read ({exc})"]
+            return [f"{running} running process(es) of its job"] if running else []
+        if self._members is None:
+            return []
+        found = {one.pid: one for one in self._members()}
+        for one in self._members.seen():
+            if one.pid not in found and _lives(one):
+                found[one.pid] = one
+        return [f"{_name_of(found[pid])} ({pid})" for pid in sorted(found)]
+
+    def close(self) -> None:
+        """Let go of what the run kept for `left`: on Windows its job, which ends what
+        it still holds as it closes. Once only; a second call does nothing."""
+        job, self._job = self._job, None
         if job is not None:
             job.close()
-    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _lives(process) -> bool:
+    """Whether the `psutil.Process` `process`, named by its pid and start time, still
+    runs: neither gone nor a zombie."""
+    import psutil
+
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def _name_of(process) -> str:
+    import psutil
+
+    try:
+        return process.name()
+    except psutil.Error:
+        return "a process"
+
+
+def _communicate_unless_stopped(proc: subprocess.Popen, stdin_data, left_s: float | None,
+                                stop: Stop) -> tuple | None:
+    """`proc.communicate(stdin_data, timeout=left_s)`, reading `stop` at most
+    `_STOP_POLL_S` apart while it waits: what the command wrote when it has ended, None
+    when `stop` decided it is stopped. A first process that has ended is never stopped,
+    and none is reaped before the decision. Raises `subprocess.TimeoutExpired` at
+    `left_s` as `communicate` does."""
+    import time
+
+    deadline = None if left_s is None else time.monotonic() + left_s
+    data = stdin_data
+    while True:
+        wait_s = _STOP_POLL_S if deadline is None else min(
+            _STOP_POLL_S, max(deadline - time.monotonic(), 0.0))
+        try:
+            return proc.communicate(data, timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            data = None  # written once; a later call goes on from there
+            if stop._decide(proc):
+                return None
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
 
 
 def _join_job(proc: subprocess.Popen, job) -> None:
@@ -816,10 +1000,11 @@ def _set_var(env: dict[str, str], name: str, value: str) -> None:
 
 
 def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
-             grace_s: float | None) -> tuple:
+             grace_s: float | None, members: Callable[[], list] | None = None) -> tuple:
     """End everything a run started, its first process included, and collect what it
     wrote: what `run`'s `end_leftovers` promises. A second interrupt while it waits
-    sends SIGKILL to all of it at once, and is raised."""
+    sends SIGKILL to all of it at once, and is raised. `members`, when given, is the
+    run's own reading of what it started (`_run_members`), kept across its ends."""
     grace_s = KILL_GRACE if grace_s is None else grace_s
     if _WINDOWS:
         if job is not None:
@@ -835,7 +1020,7 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
 
     from . import _watch
 
-    members = _run_members(proc.pid, tag)
+    members = members or _run_members(proc.pid, tag)
     if proc.returncode is not None and not members():
         return None, None  # the usual end: nothing was left
     said: list = [None, None]
@@ -927,6 +1112,7 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
             found.append(process)
         return found
 
+    members.seen = lambda: [*grouped, *tagged]
     return members
 
 
@@ -2584,7 +2770,7 @@ def __getattr__(name: str):
 
 __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EXIT",
            "ENDED_WATCH", "ENDED_DEADLINE", "TerminalRun", "NoTerminal", "terminal_here",
-           "plain_text", "ProcId", "run",
+           "plain_text", "ProcId", "Stop", "Stopped", "run",
            "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
            "last_interrupt", "identity",
            "alive", "children", "end_tree", "process_env", "cmdline", "lower_priority",

@@ -3561,28 +3561,42 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
 
     With `give_way`, a picture run's: it is asked at each poll of the line once the
     command has started (`check_line.LINE_POLL_S`), and when it gives a ticket, the one
-    the run gives way to, the command is ended as its timeout ends it (`_GiveWay`), and
-    once nothing of the run lives (`check_line.run_left`, waited for `GIVE_WAY_END_S`,
-    then said by name to `say` and waited for still, the place held) `GaveWay` is raised.
-    A command that ended before the stop was sent ends as it ended."""
+    the run gives way to, the run is asked to stop (`moxi.proc.Stop`): the run alone
+    decides whether its command had finished by then, which then ends as it ended, or is
+    stopped, ended as its timeout ends it. A stopped run, and one that raises, lets its
+    place go only once nothing of it lives, as the run itself reads what it started
+    (`Stop.left`: waited for `GIVE_WAY_END_S`, then said by name to `say` and waited for
+    still, the place held); a stopped one then raises `GaveWay`."""
     check_line.update_holder(taken.path, cwd=str(cwd),
                              **({} if output is None else {"output": str(output)}))
     on_start = functools.partial(check_line.name_first, taken.path)
-    watch = None if give_way is None else _GiveWay(give_way, on_start)
-    stopped = None
+    if give_way is None:
+        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
+            return _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
+                               cap=cap, env=env, tag=taken.tag, signals=signals,
+                               on_start=on_start)
+    stop = proc.Stop()
+    watch = _GiveWay(give_way, stop, on_start)
+    given = None
+    ended = False
     try:
         with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
-            if watch is not None:
-                watch.begin()
-            result = _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s,
-                                 fix=fix, cap=cap, env=env, tag=taken.tag, signals=signals,
-                                 on_start=on_start if watch is None else watch.started)
+            watch.begin()
+            try:
+                result = _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s,
+                                     fix=fix, cap=cap, env=env, tag=taken.tag,
+                                     signals=signals, on_start=watch.started, stop=stop)
+            finally:
+                given = watch.end()
+        ended = True
     finally:
-        if watch is not None:
-            stopped = watch.end()
-    if stopped is not None:
-        _let_it_end(taken, say)
-        raise GaveWay(stopped)
+        try:
+            if not ended or stop.stopped:
+                _let_it_end(stop, say)
+        finally:
+            stop.close()
+    if stop.stopped:
+        raise GaveWay(given)
     return result
 
 
@@ -3603,22 +3617,20 @@ class GaveWay(Exception):
 class _GiveWay:
     """A picture run's watch over the line while its command runs, in a thread of its
     own: once the command has started (`started`, which also calls `on_start`), it asks
-    `ask` at each poll; the first ticket it gives is kept as `stopped`, under the lock
-    `end` takes too, so a command that has returned is never stopped, and a stop sent
-    always counts. The stop is the timeout's (`proc.run`'s `end_leftovers`): the
-    command's first signal, SIGINT, to its process group (on Windows its first process
-    ended, the job then ending the rest), whereupon the run's own end ends whatever is
-    left; a first process still alive `GRACE_S` later is killed."""
+    `ask` at each poll; at the first ticket it gives it keeps it and asks the run to
+    stop (`stop`), and asks nothing more. It sends no signal: the run decides, under the
+    stop's own lock, whether its command had finished or is stopped (`moxi.proc.Stop`),
+    and `end` gives the ticket only when it was stopped."""
 
-    def __init__(self, ask: Callable[[], object], on_start: Callable[[proc.ProcId], None]):
+    def __init__(self, ask: Callable[[], object], stop: proc.Stop,
+                 on_start: Callable[[proc.ProcId], None]):
         import threading
 
         self.ask = ask
+        self.stop = stop
         self.on_start = on_start
-        self.first: proc.ProcId | None = None
-        self.stopped: object = None
-        self._lock = threading.Lock()
-        self._done = False
+        self.given: object = None
+        self._started = threading.Event()
         self._ended = threading.Event()
         self._thread = threading.Thread(target=self._watch, name="give-way", daemon=True)
 
@@ -3627,11 +3639,11 @@ class _GiveWay:
 
     def started(self, first: proc.ProcId) -> None:
         self.on_start(first)
-        self.first = first
+        self._started.set()
 
     def _watch(self) -> None:
         while not self._ended.wait(check_line.LINE_POLL_S):
-            if self.first is None:
+            if not self._started.is_set():
                 continue
             try:
                 found = self.ask()
@@ -3639,61 +3651,27 @@ class _GiveWay:
                 continue
             if found is None:
                 continue
-            with self._lock:
-                if self._done:
-                    return
-                self.stopped = found
-            _stop_run(self.first, self._ended)
+            self.given = found
+            self.stop.ask()
             return
 
     def end(self) -> object:
-        """Say the command has returned, wait for the watch to end, and give the ticket
-        it gave way to, None when it gave none."""
-        with self._lock:
-            self._done = True
+        """Say the run has returned, wait for the watch to end, and give the ticket it
+        gave way to when the run was stopped for it; None when it was not."""
         self._ended.set()
         if self._thread.is_alive():
             self._thread.join()
-        return self.stopped
+        return self.given if self.stop.stopped else None
 
 
-def _stop_run(first: proc.ProcId, ended) -> None:
-    """End the command whose first process is `first` as its timeout does: SIGINT to its
-    process group (Windows: its first process ended), then, where `ended` is not set
-    within `GRACE_S`, SIGKILL to the group (Windows: the first process killed)."""
-    import signal
-
-    import psutil
-
-    def send(*, kill: bool) -> None:
-        if not proc.alive(first):
-            return
-        try:
-            if _WINDOWS_HOST:
-                one = psutil.Process(first.pid)
-                one.kill() if kill else one.terminate()
-            else:
-                os.killpg(first.pid, signal.SIGKILL if kill else signal.SIGINT)
-        except (OSError, psutil.Error):
-            pass
-
-    send(kill=False)
-    if not ended.wait(GRACE_S):
-        send(kill=True)
-
-
-_WINDOWS_HOST = os.name == "nt"
-
-
-def _let_it_end(taken: check_line.Taken, say: Callable[[str], None] | None) -> None:
-    """Wait until nothing of the run whose place is `taken` lives (`check_line.run_left`),
-    saying once by name what still runs after `GIVE_WAY_END_S`; the place is held until
-    then, so no check starts beside what is left of it."""
-    record = check_line.read_holder(taken.path) or {}
+def _let_it_end(stop: proc.Stop, say: Callable[[str], None] | None) -> None:
+    """Wait until nothing of the run `stop` was given to lives (`Stop.left`), saying once
+    by name what still runs after `GIVE_WAY_END_S`; the place is held until then, so no
+    check starts beside what is left of it. A reading the run can't make holds too."""
     started = _monotonic()
     said = False
     while True:
-        left = check_line.run_left(record)
+        left = stop.left()
         if not left:
             return
         if not said and _monotonic() - started >= GIVE_WAY_END_S:
@@ -3708,7 +3686,8 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
                 timeout_s: float | None, fix: str, cap=None,
                 env: Mapping[str, str] | None = None, tag: str | None = None,
                 on_start: Callable[[proc.ProcId], None] | None = None,
-                signals: _Signals | None = None) -> tuple[int | None, float]:
+                signals: _Signals | None = None,
+                stop: proc.Stop | None = None) -> tuple[int | None, float]:
     """The run itself, as `run_held` describes it, its temp folder of its own included
     (`check_temp.held`), with no place of its own: without a `tag`, only what stayed in
     the command's process group is ended with it.
@@ -3717,7 +3696,8 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
     returned, where `moxi.proc.run` ends the command on it, so none leaves the command
     running with its record not written or removed; a command that never started raises it
     here. The temp folder is made before they are held back, and goes when a signal ends
-    the run."""
+    the run. With `stop`, the run can be stopped from outside (`moxi.proc.Stop`): its
+    exit code is then None, as at its timeout."""
     signals = signals or _Signals()
 
     def started_now(first: proc.ProcId) -> None:
@@ -3737,8 +3717,9 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
                 code = proc.run(list(argv), timeout_s=timeout_s, env=temp.env, cwd=cwd,
                                 output=output, capture=False, first_signal="SIGINT",
                                 grace_s=GRACE_S, tag=tag, on_start=started_now,
-                                end_leftovers=True, cap=cap).returncode
-            except subprocess.TimeoutExpired:
+                                end_leftovers=True, cap=cap,
+                                **({} if stop is None else {"stop": stop})).returncode
+            except (subprocess.TimeoutExpired, proc.Stopped):
                 pass
             finally:
                 signals.let_go()

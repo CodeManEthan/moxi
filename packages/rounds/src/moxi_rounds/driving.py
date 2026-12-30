@@ -576,12 +576,14 @@ def render_groups(found: showing.Shown, seen: Mapping, jobs_read, *,
     return made
 
 
-def render_command(name: str, stage: str) -> list[str]:
-    """The command row 7's queue job runs, in the build's worktree."""
-    return ["moxi", "rounds", "render", name, stage]
+def render_command(name: str, stage: str, tip: str | None = None) -> list[str]:
+    """The command row 7's queue job runs, in the build's worktree: with `tip`, bound to
+    that tip (`--tip`), so it shoots nothing once the branch has moved; without it, the
+    command a person runs."""
+    return ["moxi", "rounds", "render", name, stage, *(() if tip is None else ("--tip", tip))]
 
 
-def _done_at_tip(state, stage: str, tip: str) -> bool:
+def done_at_tip(state, stage: str, tip: str) -> bool:
     """Whether the newest hand-in of `stage`'s build was counted at `tip` and reads
     `state: done`."""
     record = hand_in.newest(state, stage) or {}
@@ -612,7 +614,7 @@ def _pictures(ctx: _Round, group: Mapping, build, key: tuple) -> Decision:
     the tip, the worktree made here; then the step marked for the queue, with no brief."""
     stage, step = group["stage"], group["step"]
     state = ctx.found.state
-    if not _done_at_tip(state, stage, key[2]):
+    if not done_at_tip(state, stage, key[2]):
         return Decision(stage, step, 7, DECLINED,
                         "no hand-in reading state: done is at the build's tip", key=key)
     why = pictures_due(state, build, ctx.seen)
@@ -676,7 +678,7 @@ def _pictures_line(name: str, stage: str, *, settings) -> str | None:
         return None
     seen = checking.seen_of(state, found.name, settings=settings, run_trial=False)
     tip = getattr(seen.get(stage), "tip", None)
-    if not tip or not _done_at_tip(state, stage, tip) or pictures_due(state, build, seen):
+    if not tip or not done_at_tip(state, stage, tip) or pictures_due(state, build, seen):
         return None
     return (f"pictures: no launcher is installed to run the queue, so nothing is marked; "
             f"run: {' '.join(render_command(found.name, stage))}")
@@ -704,14 +706,18 @@ def pictures_said(state, build, tip: str | None, name: str) -> list[str]:
         if written[:3] != (build.stage, render_step.RENDER, tip):
             continue
         if event.get("type") == ENDED and event.get("state") in ("failed", "removed"):
+            reason = event.get("reason")
+            why = f" ({reason})" if isinstance(reason, str) and reason else ""
             said.append(f"the picture job {event.get('job')} at {tip[:7]} ended "
-                        f"{event.get('state')}, and is not started again at this tip by "
-                        f"itself: {command}")
+                        f"{event.get('state')}{why}, and is not started again at this tip "
+                        f"by itself: {command}")
             break
         if event.get("type") == DID and event.get("result") == REFUSED:
+            why = event.get("why")
+            words = f": {why}" if isinstance(why, str) and why else ""
             said.append(f"the driver could not queue the pictures at {tip[:7]} "
-                        f"({event.get('code') or 'refused'}), and does not try again at "
-                        f"this tip: {command}")
+                        f"({event.get('code') or 'refused'}{words}), and does not try again "
+                        f"at this tip: {command}")
             break
         if event.get("type") in (ENDED, DID):
             break
@@ -877,7 +883,7 @@ def _refused(ctx: _Round, group, row, key, reasons: list[str], fix, brief) -> De
     code = starting.code_of(reasons)
     shown = None if brief is None else str(brief)
     _did(ctx, row=row, stage=stage, step=step, act=QUEUED, brief=shown, key=key,
-         result=REFUSED, code=code)
+         result=REFUSED, code=code, why="; ".join(reasons))
     line = (f"{ctx.name} {stage}: the driver could not queue {step}: {'; '.join(reasons)}"
             + (f". {fix}" if fix else "") + f". Read it with: moxi rounds next {ctx.name}")
     _tell(ctx, (ctx.name, stage, step, code), line)
@@ -1118,11 +1124,37 @@ def open_rounds(settings=None, *, start: bool = True,
 
 
 def _ended_key(state, seen, ended: Mapping) -> list | None:
+    """The key a queue job's end is recorded against: for a render the driver queued,
+    the key its own act queued at (`queued_key`), so a job queued for one tip never
+    spends a later one; else the key as `seen` reads it now."""
     build = builds.current(state, str(ended.get("stage") or ""))
     if build is None:
         return None
-    key = key_of(state, seen, build, str(ended.get("step") or ""))
+    step = str(ended.get("step") or "")
+    key = queued_key(state, build, step) if step == render_step.RENDER else None
+    if key is None:
+        key = key_of(state, seen, build, step)
     return None if key is None else list(key)
+
+
+def queued_key(state, build, step: str) -> tuple | None:
+    """The key of the driver's newest act that queued `step` of `build` since the step
+    was last freed, None where it queued none or a person marked the step since: the
+    tip a job of that mark was queued for, since an open job holds the driver off
+    (`held_by`), so no second act of the step is written while it runs."""
+    since = _freed_at(state, build, step)
+    for event in reversed(state.history):
+        if event.get("n", 0) <= since:
+            break
+        if (event.get("type") == step_workers.EVENT and event.get("stage") == build.stage
+                and event.get("step") == step and event.get("actor") != ACTOR):
+            return None
+        if (event.get("type") == DID and event.get("stage") == build.stage
+                and event.get("step") == step and event.get("act") == QUEUED
+                and event.get("result") != REFUSED):
+            written = tuple(event.get("key") or ())
+            return written if len(written) >= 3 else None
+    return None
 
 
 def record_ended(ended: Mapping, *, settings) -> bool:
@@ -1139,6 +1171,11 @@ def record_ended(ended: Mapping, *, settings) -> bool:
     key = _ended_key(shown.state, seen, ended)
     fields = {"stage": ended.get("stage"), "step": ended.get("step"), "job": job,
               "run": run, "state": ended.get("state"), "key": key}
+    if ended.get("step") == render_step.RENDER and ended.get("state") in ("failed",
+                                                                          "removed"):
+        reason = _job_reason(job)
+        if reason is not None:
+            fields["reason"] = reason
     launch = ended.get("launch")
     if isinstance(launch, str) and launch.strip():
         fields["launch"] = launch.strip()
@@ -1152,6 +1189,19 @@ def record_ended(ended: Mapping, *, settings) -> bool:
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=ACTOR,
                            event=event)
     return bool(written.events)
+
+
+def _job_reason(job: str) -> str | None:
+    """The launcher's reason for how the queue job `job` ended, as its job rows carry
+    it (launcher interface 16), None where the queue can't be read or names none."""
+    read = queue_read.read(log.stamp(time.time() - 30 * 86400))
+    if not read.ok:
+        return None
+    for one in read.jobs:
+        if str(queue_read.field(one, "job_id") or "") == job:
+            reason = queue_read.field(one, "reason")
+            return reason.strip() if isinstance(reason, str) and reason.strip() else None
+    return None
 
 
 def _hand_in(ended: Mapping, *, settings, say: Callable[[str], None] = _say) -> None:
@@ -1627,6 +1677,7 @@ __all__ = [
     "after_finish",
     "after_writes",
     "any_on",
+    "done_at_tip",
     "drive",
     "drive_due",
     "drive_lock",
@@ -1649,6 +1700,7 @@ __all__ = [
     "pictures_line",
     "pictures_on",
     "pictures_said",
+    "queued_key",
     "queued_line",
     "record_ended",
     "render_command",

@@ -66,7 +66,7 @@ def test_a_hand_in_done_at_the_tip_queues_the_pictures_once_with_drive_off(
                                                                     driving.ACTOR)
     [row] = [r for r in step_launch.queue_work() if r["step"] == "render"]
     assert row["brief"] is None and row["tip"] == work.rev()
-    assert row["command"] == ["moxi", "rounds", "render", ROUND, "B1"]
+    assert row["command"] == ["moxi", "rounds", "render", ROUND, "B1", "--tip", work.rev()]
 
     again = pictures(driving.drive(ROUND, comms=comms))
     assert again.act == driving.DECLINED and "the driver queued it" in again.why
@@ -248,6 +248,118 @@ def test_a_refused_mark_shows_in_next_and_is_not_tried_again_at_that_tip(
     assert not render_marks(opened)
     assert next_then()[0].startswith(f"the driver could not queue the pictures at "
                                      f"{work.rev()[:7]}")
+    assert "the step can't be marked now" in next_then()[0]
+
+
+@pytest.mark.parametrize("ended", ["failed", "removed"])
+def test_a_job_queued_for_one_tip_that_ends_after_the_branch_moved_spends_that_tip_alone(
+        opened, work, monkeypatch, ended):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    queued_at = work.rev()
+    work.commit("page.html", "<p>a page, again</p>")
+    handed_in(opened)
+
+    driving.record_ended({"round": ROUND, "stage": "B1", "step": "render", "job": "pics-1",
+                          "run": 1, "state": ended}, settings=own.load())
+    one = pictures(driving.drive(ROUND, comms=FakeComms()))
+
+    [end] = events(opened, driving.ENDED)
+    assert end["key"] == ["B1", "render", queued_at]
+    assert one.act == driving.QUEUED and one.key == ("B1", "render", work.rev())
+
+
+def test_a_failed_jobs_reason_shows_in_next(opened, work, monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    launcher_in(monkeypatch, Launcher([queue_job(
+        "pics-1", "failed", name=ROUND, step="render", ended_at=now,
+        reason="the command exited 2")]))
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    driving.record_ended({"round": ROUND, "stage": "B1", "step": "render", "job": "pics-1",
+                          "run": 1, "state": "failed"}, settings=own.load())
+
+    assert next_then()[0].startswith(f"the picture job pics-1 at {work.rev()[:7]} ended "
+                                     "failed (the command exited 2), and is not started")
+
+
+def test_a_hand_in_left_after_the_done_one_gives_the_queue_no_command(opened, work,
+                                                                     monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+    assert [r for r in step_launch.queue_work() if r["step"] == "render"]
+
+    handed_in(opened, "left")
+
+    assert not [r for r in step_launch.queue_work() if r["step"] == "render"]
+
+
+def test_with_the_switch_turned_off_after_the_mark_the_queue_gets_no_command(
+        opened, work, write_config, command, monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    driving.drive(ROUND, comms=FakeComms())
+
+    write_config(config(command, needs="start_at_hand_in = false\n"))
+
+    assert not [r for r in step_launch.queue_work() if r["step"] == "render"]
+    # Where `next` lists the render group already, the row is read by `_render_row`
+    # alone, which reads the switch too.
+    state, _build = _state_build(opened)
+    [item] = [one for one in step_workers.queued_steps(state) if one.step == "render"]
+    assert step_launch._render_row(state, ROUND, item, own.load()) is None
+
+
+def test_a_persons_queued_render_runs_the_plain_command(opened, work, monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    step_workers.mark(ROUND, "render", stage="B1", queued=True, by="planner")
+
+    [row] = [r for r in step_launch.queue_work() if r["step"] == "render"]
+
+    assert row["command"] == ["moxi", "rounds", "render", ROUND, "B1"]
+
+
+def test_the_queued_command_shoots_nothing_once_the_branch_has_moved(opened, work):
+    queued_at = work.rev()
+    work.commit("page.html", "<p>a page, again</p>")
+
+    with pytest.raises(Refused) as refused:
+        shoot(tip=queued_at)
+
+    assert f"bound to {queued_at[:12]}" in str(refused.value.unmet[0].reason)
+    assert not [one for one in log.read_round(opened) if one["type"] == "render.ran"]
+    assert shoot(tip=work.rev()).tip == work.rev()
+
+
+def test_a_worktree_on_another_machine_whose_branch_cant_be_read_here_names_it(
+        opened, work, monkeypatch):
+    launcher_in(monkeypatch, Launcher())
+    handed_in(opened)
+    monkeypatch.setattr(places, "host", lambda: "another-machine")
+    host = checking.commission_of(*_state_build(opened)).get("host")
+    real = checking.seen_of
+
+    def unread(state, name, **options):
+        found = real(state, name, **options)
+        return {stage: _without_tip(one) for stage, one in found.items()}
+
+    monkeypatch.setattr(checking, "seen_of", unread)
+
+    [said, *_] = next_then()
+
+    assert said == (f"the worktree of B1 was made on {host}, so the pictures are not "
+                    f"started here: run on {host}: moxi rounds render {ROUND} B1")
+
+
+def _without_tip(one):
+    """A stage's reading as it is where git can't read the build's branch."""
+    import dataclasses
+
+    return dataclasses.replace(one, tip=None, render=None)
 
 
 def test_a_new_commit_that_owes_pictures_opens_the_key_again(opened, work, monkeypatch):

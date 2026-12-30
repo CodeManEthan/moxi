@@ -31,7 +31,7 @@
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
                       [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
-    moxi rounds render [ROUND STAGE] [--max-pages N] [--no-wait] [--as NAME]
+    moxi rounds render [ROUND STAGE] [--max-pages N] [--no-wait] [--tip SHA] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
@@ -3225,6 +3225,10 @@ def _declare_render(verbs) -> None:
     parser.add_argument("--no-wait", action="store_true", dest="no_wait",
                         help="refuse at once when no place of this machine's check "
                              "lock can be taken now, in place of waiting in line")
+    parser.add_argument("--tip", metavar="SHA", dest="tip",
+                        help="shoot only while the build's tip is the commit SHA: "
+                             "refused, with nothing run, once the branch has moved (the "
+                             "queue's runs the driver starts carry it)")
     _writes(parser)
 
 
@@ -3248,7 +3252,7 @@ def _render(args, out) -> int:
                           f"moxi rounds render {name} B<n>, or moxi rounds render in the "
                           "build's worktree")
     ran = render_step.render(name, stage, by=_actor(args), max_pages=args.max_pages,
-                             wait=not args.no_wait,
+                             wait=not args.no_wait, tip=args.tip,
                              say=lambda line: print(line, file=sys.stderr, flush=True))
     where = f"{ran.name} {ran.stage} at {ran.head[:12]}"
     code = ran.exit_code

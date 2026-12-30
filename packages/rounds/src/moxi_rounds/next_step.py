@@ -606,6 +606,14 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
     build = builds.current(found.state, step.stage)
     read = (seen or {}).get(step.stage)
     owed = None if read is None else read.render
+    if (build is not None and build.ended is None and (owed is None or read.tip is None)
+            and _elsewhere(found, build)):
+        from . import driving  # driving reads next, so it is loaded here
+
+        # Git here can't read the build's branch, but its worktree is known to be on
+        # another machine: name that machine and the command.
+        group["then"] = driving.pictures_said(found.state, build, None, found.name)
+        return
     if build is None or build.ended is not None or owed is None or not owed.owed:
         return
     name, stage = found.name, step.stage
@@ -990,11 +998,19 @@ def _pictures_groups(found: showing.Shown, made: Sequence[dict], models, seen,
             continue
         read = (seen or {}).get(build.stage)
         tip = None if read is None else (read.tip or read.head)
-        if driving.pictures_due(found.state, build, seen or {}) is not None:
+        unread = read is None or read.render is None or read.tip is None
+        if not (unread and not here) and driving.pictures_due(found.state, build,
+                                                              seen or {}) is not None:
             continue
         if driving.pictures_said(found.state, build, tip, found.name):
             added.append(group(found, step, models, seen))
     return added
+
+
+def _elsewhere(found: showing.Shown, build) -> bool:
+    """Whether `build`'s worktree is recorded as made on another machine."""
+    return not places.made_here(checking.commission_of(found.state, build),
+                                unrecorded_is_here=True)
 
 
 def _recheck_groups(found: showing.Shown, every: Sequence[steps.Step], made: list[dict],

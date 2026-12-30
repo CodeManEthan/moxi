@@ -1823,7 +1823,7 @@ def _half_record(half: _Half | None) -> dict | None:
 def render(name: str, stage: str, *, by: str,
            max_pages: int | None = None, settings=None, wait: bool = True,
            say: Callable[[str], None] | None = None, wait_s: float | None = None,
-           at: str | None = None, env=None) -> Rendered:
+           at: str | None = None, env=None, tip: str | None = None) -> Rendered:
     """Run the project's render command for the build of `stage` in the round `name`
     at its tip and at its merge base, compare the two halves, and record the run (the
     module's docstring says how).
@@ -1831,6 +1831,10 @@ def render(name: str, stage: str, *, by: str,
     `wait` says whether to wait for a place of the machine's check lock while none can be
      taken, and `say` gets the waiting lines and the test files the base half lays or
      refuses.
+
+    With `tip`, the run is bound to that commit: it is refused, with nothing run or
+    recorded, while the build's tip reads otherwise, before the place is waited for and
+    again once it is taken (the queue's run the driver started carries it).
 
     Raises `BadArgument` for no stage or a cap below 0; what `folders.home` raises for
     a round that can't be found; and `Refused` with every condition that does not hold
@@ -1853,10 +1857,16 @@ def render(name: str, stage: str, *, by: str,
     shot_at = AT_TIP
     first: list[_Look] = []
 
+    def bound(found) -> list[Unmet]:
+        if tip is None or found.unmet or found.tip == tip:
+            return []
+        return [Unmet(f"this run is bound to {tip[:12]}, but the tip of {stage} is now "
+                      f"{str(found.tip)[:12]}, so nothing is shot", again)]
+
     def gate(view):
         found = _look(view, name=name, stage=stage, settings=settings)
         first.append(found)
-        return found.unmet
+        return found.unmet or bound(found)
 
     staged: list[Path] = []
 
@@ -1879,7 +1889,6 @@ def render(name: str, stage: str, *, by: str,
         except OSError as exc:
             raise RoundsError(f"the render command of {build.repo} could not be started: "
                               f"{exc}", fix) from None
-        level_order, rank = checking.build_stands(view.state, stage, settings)
         lock = checking.lock_file(env)
 
         def shoot_half(taken, record: Mapping, cwd: Path, half_at: str, head: str,
@@ -1887,7 +1896,8 @@ def render(name: str, stage: str, *, by: str,
                        since: str) -> _Half:
             output = _output_file(found.scratch)
             give_way = None if check_line.gave_way(record) >= check_line.GIVE_WAY_MAX \
-                else functools.partial(check_line.gives_way_to, lock, record)
+                else functools.partial(check_line.gives_way_to, lock, record, taken.limits,
+                                       k=taken.k)
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
@@ -1916,6 +1926,11 @@ def render(name: str, stage: str, *, by: str,
 
         def in_place(gave: int):
             nonlocal found
+            # The build's level and rank as recorded now, read again for each new ticket,
+            # so a change recorded while the run gave way reaches its next place.
+            level_order, rank = checking.build_stands(
+                view.state if gave == 0 else write.look(where, env=env).state, stage,
+                settings)
             fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
                       "repo": build.repo,
                       **check_line.pictures_level(level_order, rank, gave)}
@@ -1926,8 +1941,8 @@ def render(name: str, stage: str, *, by: str,
                 # What the gate read may have changed while the place was waited for.
                 found = _look(write.look(where, env=env), name=name, stage=stage,
                               settings=settings)
-                if found.unmet:
-                    raise Refused(found.unmet)
+                if found.unmet or bound(found):
+                    raise Refused(found.unmet or bound(found))
                 first[0] = found
                 try:
                     scratch = scratch_place(name, found.commissioned or {},

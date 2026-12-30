@@ -150,7 +150,10 @@ def _render_row(round_state: states.State, name: str, item, settings) -> dict | 
     """A render queued with no brief: `moxi rounds render ROUND B<n>` and the build's
     `tip`, while the verb is to run there with no set serving the tip, and, where the
     driver marked it, while its newest act at that tip queued it; else None, and the
-    row is not given, so the queue starts no run the driver did not start."""
+    row is not given, so the queue starts no run the driver did not start. The
+    driver's mark is given only while the newest hand-in at that tip reads `state: done`
+    and the build's repo still starts its pictures (`driving.starts_pictures`), and its
+    command is bound to that tip (`--tip`); a person's mark runs the plain command."""
     from . import driving  # driving reads next, so it is loaded here
 
     build = builds.current(round_state, item.stage)
@@ -160,10 +163,13 @@ def _render_row(round_state: states.State, name: str, item, settings) -> dict | 
     tip = getattr(seen.get(item.stage), "tip", None)
     if not tip or driving.pictures_due(round_state, build, seen) is not None:
         return None
-    if item.actor == driving.ACTOR and driving.queued_line(
-            round_state, item.stage, item.step, tip) != {"driver": True}:
+    if item.actor != driving.ACTOR:
+        return {"command": driving.render_command(name, item.stage), "tip": tip}
+    if (driving.queued_line(round_state, item.stage, item.step, tip) != {"driver": True}
+            or not driving.done_at_tip(round_state, item.stage, tip)
+            or not driving.starts_pictures(settings, build.repo)):
         return None
-    return {"command": driving.render_command(name, item.stage), "tip": tip}
+    return {"command": driving.render_command(name, item.stage, tip), "tip": tip}
 
 
 def _land_row(round_state: states.State, name: str, stage: str, settings,

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi.proc.run(..., stop=Stop())` takes a stop from outside: another thread asks
+  (`Stop.ask`) and the run alone decides, under the stop's lock, whether its command had
+  finished by then, when it ends as without a stop, or is stopped: ended as a timeout
+  ends it, then `moxi.proc.Stopped` is raised. Only the run signals, only while its first
+  process is not reaped, and none once it has returned. `Stop.left()` names what of the
+  run still lives (a process seen before counts until it is seen to end; on Windows the
+  job, kept open until `Stop.close()`). Without `stop` nothing changes.
+
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no

@@ -210,14 +210,14 @@ any run's.
 by `order` as it stands, so an older rounds, which reads `level_order` alone, orders the
 line as this one does. While it holds a place, its run reads the line at each poll
 (`gives_way_to`): when the first live, fresh ticket here of its build's level or a more
-urgent one, no lander's and no picture run's, waits for something it may hold
-(`GIVES_WAY_FOR`), it gives way: its command is ended with the stop a timeout ends it
-with, its place is let go once nothing of the run lives (`run_left`), and it takes a new
-ticket. It does so at most `GIVE_WAY_MAX` times (`GAVE_WAY`, carried on its next
-ticket); then it keeps its place to the end. A ticket that names no reason, as one an
-older rounds wrote may, is given way to by nothing, and an older picture run, which has
-no `PICTURES`, stands and runs as any ticket does. To every check the picture run's
-ticket and place count as any other's.
+urgent one, no lander's and no picture run's (a ticket of the step `render` an older
+rounds wrote included), is kept from a place by the picture run alone, as the line's
+own admission decides it with the run's place held and with it free, it gives way: its
+command is stopped (`moxi.proc.Stop`), its place is let go once nothing of the run
+lives, and it takes a new ticket. It does so at most `GIVE_WAY_MAX` times (`GAVE_WAY`,
+carried on its next ticket); then it keeps its place to the end. An older picture run,
+which has no `PICTURES`, stands and runs as any ticket does. To every check the picture
+run's ticket and place count as any other's.
 
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
@@ -423,9 +423,9 @@ PICTURES = "pictures"
 PICTURES_BEHIND = 0.25
 GAVE_WAY = "gave_way"
 GIVE_WAY_MAX = 2
-#: The reasons a check waits for that a running picture run gives way to (`gives_way_to`):
-#: a place, memory or test workers it may hold.
-GIVES_WAY_FOR = ("alone", "held", "memory", "unknown", "workers")
+# The step of the render verb's tickets: an older rounds' picture run carries it with no
+# `PICTURES`, and is no check a picture run gives way to.
+_RENDER_STEP = "render"
 #: The field of a ticket that names the places its run would start at now, and the name
 #: this machine has there; every other name is a lane's.
 TAKES = "takes"
@@ -995,59 +995,49 @@ def gave_way(fields: Mapping) -> int:
     return found if isinstance(found, int) and not isinstance(found, bool) and found > 0 else 0
 
 
-def gives_way_to(lock_path: Path, record: Mapping, *,
-                 now_s: float | None = None) -> Ticket | None:
-    """The ticket a picture run that holds a place, its holder record `record`, gives way
-    to now, or None. It gives way only while it has given way fewer than `GIVE_WAY_MAX`
-    times, to the first live, fresh ticket of this machine's line of its build's level or
-    a more urgent one (`order`; no lander's, no other picture run's, none that only
-    waits for a whole check, `checks`), when that ticket waits for something the run
-    may hold (`GIVES_WAY_FOR`). A ticket that says no reason, as one of an older rounds
-    may, is given nothing. Reads the line without its lock and changes nothing."""
+def gives_way_to(lock_path: Path, record: Mapping, limits: Limits, *, k: int,
+                 now_s: float | None = None,
+                 available: Callable[[], int] | None = None) -> Ticket | None:
+    """The ticket a picture run that holds place `k`, its holder record `record`, gives
+    way to now, or None. It gives way only while it has given way fewer than
+    `GIVE_WAY_MAX` times, to the first live, fresh ticket of this machine's line, by
+    `order`, of its build's level or a more urgent one that is no lander's, no other
+    picture run's and none of the step `render` (an older rounds' picture run), and only
+    when the line's own admission (`_admit`, by the figures `limits` and that ticket's
+    fields) keeps that ticket waiting with the places held as they are now, and gives it
+    a place with place `k` free and what the run uses there (its `use_mib`) back in the
+    free memory. Reads the line and the places without their locks and changes
+    nothing."""
     if not is_pictures(record) or gave_way(record) >= GIVE_WAY_MAX:
         return None
-    own = record[PICTURES]
     now_s = _wall() if now_s is None else now_s
     line = sorted((one for one in tickets_here(lock_path)
                    if not one.dead and not one.stale(now_s) and not one.fields.get("first")
                    and not is_pictures(one.fields)
-                   and one.fields.get(WAITING_ON) != "checks"), key=order)
-    if not line or _level_order(line[0].fields) > own:
+                   and one.fields.get("step") != _RENDER_STEP), key=order)
+    if not line or _level_order(line[0].fields) > record[PICTURES]:
         return None
-    return line[0] if line[0].fields.get(WAITING_ON) in GIVES_WAY_FOR else None
-
-
-def run_left(record: Mapping) -> list[str]:
-    """What still runs of the run a holder record names, by process name and pid: its
-    first process (`run_pid`, `run_started`) while it lives, and, on Linux and macOS,
-    every live process whose environment carries the record's `run_tag`; on Windows the
-    first process alone, as `run_alive` reads it."""
-    import psutil
-
-    found: dict[int, str] = {}
-
-    def name(process) -> None:
-        try:
-            if process.status() != psutil.STATUS_ZOMBIE:
-                found[process.pid] = f"{process.name()} ({process.pid})"
-        except psutil.Error:
-            pass
-
-    try:
-        first = proc.ProcId(int(record["run_pid"]), float(record["run_started"]))
-    except (KeyError, TypeError, ValueError):
-        first = None
-    if first is not None and proc.alive(first):
-        try:
-            name(psutil.Process(first.pid))
-        except psutil.Error:
-            pass
-    tag = record.get("run_tag")
-    if not _WINDOWS and isinstance(tag, str) and tag:
-        for process in psutil.process_iter():
-            if _carries(process, proc.process_env(process.pid), tag):
-                name(process)
-    return [found[pid] for pid in sorted(found)]
+    first = line[0]
+    held = _live_places(lock_path)
+    ours = next((one for one in held if one.k == k), None)
+    if ours is None:
+        return None
+    at_once = _places_read(limits)
+    taken = {one.k for one in held}
+    free = [n for n in places(lock_path, at_once) if n not in taken and _may_take(n, at_once)]
+    fields = dict(first.fields)
+    own_mib = _whole_figure(fields.get("memory_mib"))
+    readings = _Readings(lock_path, available or available_mib)
+    now = _admit(lock_path, held, free, own_mib=own_mib, record=fields, limits=limits,
+                 readings=readings)
+    if now is None or now.k is not None:
+        return None
+    freed = ours.use_mib or 0
+    without = _admit(lock_path, [one for one in held if one.k != k],
+                     sorted([*free, k]) if _may_take(k, at_once) else free,
+                     own_mib=own_mib, record=fields, limits=limits,
+                     readings=_Readings(lock_path, lambda: readings.available() + freed))
+    return first if without is not None and without.k is not None else None
 
 
 def restand(lock_path: Path, own: Path, level_order: float, rank: int, *,
@@ -3906,7 +3896,6 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "line_order", "window_holds",
            "LEVEL_ORDER", "RANK", "ticket_level", "restand", "step_out", "take_again",
            "GAVE_WAY",
-           "GIVES_WAY_FOR",
            "GIVE_WAY_MAX",
            "PICTURES",
            "PICTURES_BEHIND",
@@ -3914,7 +3903,6 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "gives_way_to",
            "is_pictures",
            "pictures_level",
-           "run_left",
            "me", "read_holder", "run_alive",
            "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
            "last_start_file", "since_last_start", "window_file", "Window", "window_now", "disk_free_mib",

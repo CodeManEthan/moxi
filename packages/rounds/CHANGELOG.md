@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A picture set gives way only to a check it keeps from a place, as the line's own
+  admission decides with the set's place held and free, so a check that declares no
+  memory behind a set that holds one place of two is given way to, and an older rounds'
+  render ticket is no check. The stop goes through the command's own run, which decides
+  whether it had already ended (its end is then kept) or is stopped, and sends no signal
+  once it has returned; a child that left its group gets the first stop at once. The
+  place is kept until the run reads nothing of it alive, also when it raises as it
+  stops and while a Windows job's count can't be read. A new ticket after giving way
+  carries the build's level and rank as recorded then.
+- The driver's queued `moxi rounds render` is bound to the tip it was queued for (the
+  verb's new `--tip SHA`), is given to the queue only while the newest hand-in there
+  reads `state: done` and `render.start_at_hand_in` is on, and its job's end spends that
+  tip alone. `next` gives a failed picture job's reason and a refused mark's words, and
+  names the machine with the worktree where git here can't read the branch.
+
 - A picture set gives way to checks. `moxi rounds render` takes its ticket in the
   machine's check line at its build's urgency level, behind every check of that level
   and ahead of the next one, so an urgent build's pictures wait behind no ordinary check.
