@@ -15,6 +15,14 @@ read. `choose_default` then picks the launch's model from the row's list.
 
 Both commands run in the row's directory under the environment the host will run with,
 `OPENCODE_CONFIG_CONTENT` included, so they read the config the session will.
+
+**OpenCode 2** has neither `--pure` nor `--verbose`, and a plain `opencode models` starts
+its background service, which stays. It gives a model's price only on a running server:
+`GET /api/model` lists each model with its `cost` (input, output and cache prices per
+million tokens), and that list was empty right after a server's start. Nothing comms may
+run before the launch prints a price, and comms never takes a model whose price it
+doesn't know for free. So on 2.x a roster launch that asks for a free model runs neither
+command and is refused in words that say what to do (`no_price_words`).
 """
 
 from __future__ import annotations
@@ -58,6 +66,22 @@ MODELS_LIST_ARGS = ("models", "--verbose", "--pure")
 #: Where an automatic fallback comes from: OpenCode Zen, whose free models need no
 #: account. A model of any other provider is a fallback only when the roster names it.
 ZEN = "opencode/"
+
+
+#: Why a roster launch that asks for a free model is refused on OpenCode 2, and the way on.
+NO_PRICE_2 = ("OpenCode {version} gives a model's price only on its running server, not "
+              "before the launch, so comms can't tell which of the row's models is free, "
+              "and it never takes a model whose price it doesn't know. Launch it by name "
+              "with the model you choose (moxi comms opencode --name NAME --model "
+              "provider/model), or install OpenCode 1 for the roster's free choice: "
+              "{install}")
+
+
+def no_price_words(version: str | None) -> str:
+    """`NO_PRICE_2` for the OpenCode `version` the host would run."""
+    import moxi_turns
+
+    return NO_PRICE_2.format(version=version or "2", install=moxi_turns.opencode.INSTALL_1X)
 
 
 class ModelsUnread(OSError):
@@ -273,6 +297,7 @@ __all__ = [
     "MODELS_STALE",
     "ModelsUnread",
     "NO_FREE_MODEL",
+    "NO_PRICE_2",
     "SHIPPED_DEFAULT",
     "ZEN",
     "age_words",
@@ -282,6 +307,7 @@ __all__ = [
     "free_models",
     "list_age",
     "models_list_file",
+    "no_price_words",
     "offered_free",
     "parse_listing",
     "providers_answer",

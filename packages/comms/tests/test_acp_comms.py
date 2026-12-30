@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -428,10 +429,22 @@ def test_opencodes_evidence_is_asked_of_the_command_the_acp_host_starts(tmp_path
                                                                             None)
 
 
+#: What an OpenCode 2 prints for the commands comms' ACP adapter may run there.
+OC2_AGENTS = json.dumps([
+    {"id": "build", "name": "build", "mode": "primary", "hidden": False, "permissions": [],
+     "model": {"id": "big-pickle", "providerID": "opencode"}},
+    {"id": "general", "name": "general", "mode": "subagent", "hidden": False,
+     "permissions": []}])
+OC2_READS = {"debug paths": (0, "home /h\ndb   /h/data/opencode.db\n"),
+             "--standalone debug agents": (0, OC2_AGENTS),
+             "--standalone debug config": (0, "[]")}
+
+
 @pytest.mark.parametrize("printed", ["opencode v2.7.0\n", "2.4.3\n"])
-def test_opencode_2_is_asked_its_version_only_and_names_its_store(tmp_path, monkeypatch,
-                                                                  printed):
-    # On 2.x `db path` is gone and `debug config` starts a service that stays.
+def test_opencode_2_reads_both_facts_by_commands_that_start_no_background_service(
+        tmp_path, monkeypatch, printed):
+    # On 2.x `db path` is gone, and `debug config` and a plain `models` start a service
+    # that stays: only `--version`, `debug paths` and `--standalone` commands run.
     import moxi_turns
 
     monkeypatch.setattr(moxi_turns, "acp_command",
@@ -439,13 +452,62 @@ def test_opencode_2_is_asked_its_version_only_and_names_its_store(tmp_path, monk
     asked = []
 
     def run(binary, args, *, env, cwd, timeout_s):
-        asked.append(list(args))
-        return (0, printed) if args == ["--version"] else (0, "")
+        asked.append(" ".join(args))
+        return (0, printed) if args == ["--version"] else OC2_READS[" ".join(args)]
+
+    assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (
+        "/h/data/opencode.db", {"agent": "build", "model": "opencode/big-pickle"},
+        acp.OPENCODE_2_STORE)
+    assert acp.OPENCODE_2_STORE == "opencode-2"
+    assert asked == ["--version", "debug paths", "--standalone debug agents",
+                     "--standalone debug config"]
+
+
+@pytest.mark.parametrize(("broken", "want"), [
+    ({"debug paths": (1, "")}, (None, "read")),
+    ({"debug paths": (0, "home /h\n")}, (None, "read")),
+    ({"--standalone debug agents": (1, "")}, ("read", None)),
+    ({"--standalone debug config": (0, "not json")}, ("read", None)),
+    ({"--standalone debug config": (0, json.dumps([{"type": "document", "path": "/p",
+                                                     "info": {"default_agent": "gone"}}]))},
+     ("read", None)),
+])
+def test_an_opencode_2_fact_that_cant_be_read_is_none_and_stops_nothing(
+        tmp_path, monkeypatch, caplog, broken, want):
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "acp_command",
+                        lambda profile, env: ("/opt/opencode", "acp"), raising=False)
+    answers = {**OC2_READS, **broken}
+
+    def run(binary, args, *, env, cwd, timeout_s):
+        return (0, "2.7.0\n") if args == ["--version"] else answers[" ".join(args)]
+
+    caplog.set_level(logging.INFO, logger="comms")
+    source, model, store = acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run)
+    assert store == acp.OPENCODE_2_STORE
+    assert ("read" if source else None, "read" if model else None) == want
+    assert [r.getMessage() for r in caplog.records
+            if "evidence is incomplete" in r.getMessage()] == [
+        "OpenCode 2's cache evidence is incomplete (database %s, default agent %s)" % (
+            "read" if source else "unread", "read" if model else "unread")]
+
+
+def test_a_turns_that_cant_read_opencode_2s_facts_asks_nothing_more(tmp_path, monkeypatch):
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "acp_command",
+                        lambda profile, env: ("/opt/opencode", "acp"), raising=False)
+    monkeypatch.delattr(moxi_turns.opencode, "agent_model_2")
+    asked = []
+
+    def run(binary, args, *, env, cwd, timeout_s):
+        asked.append(" ".join(args))
+        return (0, "2.7.0\n")
 
     assert acp.opencode_evidence({"PATH": ""}, str(tmp_path), run=run) == (
         None, None, acp.OPENCODE_2_STORE)
-    assert acp.OPENCODE_2_STORE == "opencode-2"
-    assert asked == [["--version"]]
+    assert asked == ["--version"]
 
 
 @pytest.mark.parametrize("answer", [(1, ""), (0, ""), (0, "no number\n"),
@@ -565,7 +627,8 @@ def test_an_opencode_2_agent_is_asked_nothing_though_its_command_says_1(
     adapter = _launch_adapter(rig, tmp_path, harness="opencode", read_opencode=read,
                               session=opencode_session("2.7.0"))
     try:
-        assert asked == [], "neither db path nor debug config, nor --version"
+        assert [args for _, args in asked] == ["debug paths", "--standalone debug agents"], \
+            "neither db path nor debug config, nor --version"
         assert wait_until(lambda: WORKER in rig.daemon.bindings)
         assert wait_until(lambda: rig.daemon.bindings[WORKER].named_store == "opencode-2")
         code, out = send_to_worker(rig, "hello opencode 2")
@@ -620,7 +683,8 @@ def test_opencode_itself_is_asked_its_version(tmp_path, monkeypatch, command):
     read, asked = opencode_commands(monkeypatch, (command, "acp"),
                                     {"--version": (0, "opencode v2.7.0\n")})
     assert read({"PATH": ""}, str(tmp_path)) == (None, None, acp.OPENCODE_2_STORE)
-    assert asked == [(command, "--version")]
+    assert asked[0] == (command, "--version")
+    assert [args for _, args in asked[1:]] == ["debug paths", "--standalone debug agents"]
 
 
 def test_an_opencode_2_acp_session_takes_mail_with_cache_installed(rig, tmp_path,
@@ -641,6 +705,44 @@ def test_an_opencode_2_acp_session_takes_mail_with_cache_installed(rig, tmp_path
                             name="lead", scope="proj-a")
         assert code == moxi_exit.OK, out
         assert wait_until(lambda: len(adapter.fake.delivered) == 1)
+    finally:
+        adapter.stop()
+        adapter.fake.gone("the test ended")
+
+
+def test_an_opencode_2_acp_session_whose_database_was_read_is_asked_of_a_cache_listing_it(
+        rig, tmp_path, monkeypatch):
+    """Once the adapter reads a database and cache lists `opencode-2`, the daemon asks
+    cache for the session's clock; a cache without the name reads `no-clock`."""
+    from test_cache_clock import lists_store
+
+    cache_api()
+    lists_store(monkeypatch, "opencode-2")
+    rig.shim(name="lead", scope="proj-a")
+    db = tmp_path / "opencode.db"
+    adapter = _launch_adapter(rig, tmp_path, harness="opencode",
+                              read_opencode=lambda env, cwd, **_: (
+                                  str(db), {"agent": "build", "model": None},
+                                  "opencode-2"))
+    try:
+        report = adapter.session_report(register=True)
+        assert (report["cache_store"], report["cache_source"]) == ("opencode-2", str(db))
+        assert wait_until(lambda: WORKER in rig.daemon.bindings)
+        binding = rig.daemon.bindings[WORKER]
+        assert wait_until(lambda: binding.named_store == "opencode-2")
+        asked = []
+        real = cache_api().read
+
+        def read(*a, **kw):
+            asked.append(kw.get("cache_source"))
+            return real(*a, **kw)
+
+        monkeypatch.setattr(cache_api(), "read", read)
+        clock = rig.daemon._read(binding)
+        assert clock.code != cache.NO_CLOCK and asked == [str(db)]
+        monkeypatch.setattr(cache_api(), "STORES", (), raising=False)
+        clock = rig.daemon._read(binding)
+        assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.NO_CLOCK)
     finally:
         adapter.stop()
         adapter.fake.gone("the test ended")

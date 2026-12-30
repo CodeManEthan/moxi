@@ -138,8 +138,10 @@ def opencode_evidence(env, cwd: str, *, run=None, agent_version=None,
     (`_opencode_major`), since on OpenCode 2 `debug config` starts a background service
     that outlives it. OpenCode 1 is asked `db path` and `debug config`, as before; without
     both the session's cache reads `unknown`, which refuses every send to it. OpenCode 2
-    is asked nothing more: the store is named (`OPENCODE_2_STORE`), and the daemon reads it
-    `no-cache` until cache has its clock and the database is reported. A version that
+    names its store (`OPENCODE_2_STORE`) and is asked only what starts no background
+    service (`_opencode_2_evidence`): the database from `debug paths`, the default agent's
+    model from `--standalone debug agents` and `--standalone debug config`. The daemon
+    reads it `no-cache` unless cache lists the store and the database was read. A version that
     can't be told, or another major, is asked nothing more and names
     `cache.UNKNOWN_OPENCODE`: its cache reads `unknown`, and a send to it is refused in
     words that say comms couldn't tell which OpenCode it is."""
@@ -151,9 +153,8 @@ def opencode_evidence(env, cwd: str, *, run=None, agent_version=None,
         binary = moxi_turns.acp_command(moxi_turns.acp_profile("opencode"), env)[0]
         major = _opencode_major(binary, agent_version, run=run, env=env, cwd=cwd)
         if major == 2:
-            log.info("OpenCode 2 keeps its sessions in its own store; nothing more is "
-                     "asked of it")
-            return None, None, OPENCODE_2_STORE
+            return (*_opencode_2_evidence(opencode, binary, run=run, env=env, cwd=cwd),
+                    OPENCODE_2_STORE)
         if major != 1:
             log.warning("OpenCode's version could not be told as 1.x or 2.x (it reported "
                         "%s): nothing more is asked of it, and its cache reads unknown",
@@ -174,6 +175,39 @@ def opencode_evidence(env, cwd: str, *, run=None, agent_version=None,
                     "%s): its cache reads unknown", "read" if source else "unread",
                     "read" if model else "unread")
     return source, model, None
+
+
+def _opencode_2_evidence(opencode, binary: str, *, run, env, cwd
+                         ) -> tuple[str | None, dict | None]:
+    """`(database path, default agent's model)` of an OpenCode 2, each None when it can't
+    be read: the `db` line of `opencode debug paths`, and the default agent of
+    `opencode --standalone debug agents` and `--standalone debug config`
+    (`moxi_turns.opencode.agent_model_2`). None of them starts OpenCode's background
+    service. A read that fails is said in one log line and stops nothing."""
+    database_of = getattr(opencode, "database_of", None)
+    agent_model_2 = getattr(opencode, "agent_model_2", None)
+    if database_of is None or agent_model_2 is None:
+        log.info("this turns can't read OpenCode 2's database or agents: neither is "
+                 "asked")
+        return None, None
+    code, out = run(binary, ["debug", "paths"], env=env, cwd=cwd,
+                    timeout_s=OPENCODE_READ_S)
+    source = database_of(out) if code == 0 else None
+    model = None
+    code, agents = run(binary, ["--standalone", "debug", "agents"], env=env, cwd=cwd,
+                       timeout_s=OPENCODE_READ_S)
+    if code == 0:
+        code, documents = run(binary, ["--standalone", "debug", "config"], env=env,
+                              cwd=cwd, timeout_s=OPENCODE_READ_S)
+        if code == 0:
+            try:
+                model = agent_model_2(json.loads(agents), json.loads(documents))
+            except ValueError:
+                model = None
+    if source is None or model is None:
+        log.info("OpenCode 2's cache evidence is incomplete (database %s, default agent "
+                 "%s)", "read" if source else "unread", "read" if model else "unread")
+    return source, model
 
 
 @dataclass

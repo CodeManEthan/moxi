@@ -48,7 +48,10 @@ Where it differs from the Codex wrapper:
     free OpenCode Zen model, goes to the host as `--model M` and as `small_model` in an
     options file the wrapper writes. Its notices are said, and held on screen
     `--notice-hold-s` seconds before a window opens. A model listing that fails ends
-    the launch before the bind. The `--name` form chooses no model.
+    the launch before the bind. On OpenCode 2, which gives no price before its server
+    runs, a row with a model list is refused before the bind, in words that say what to
+    do (`opencode_models.no_price_words`); a row with none launches. The `--name` form
+    chooses no model.
   * **Where it can't run.** Where turns' OpenCode host can't start
     (`opencode_host_available()`: no `opencode` found), the launch is refused, exit 1,
     before the bind, on every system.
@@ -357,10 +360,19 @@ def choose_model(launch: Launch, *, say=None) -> None:
     the config the host will run with; it goes on the host's line as `--model` and as
     `small_model` in the options file. Raises `Refused` (`ERROR`) when the listing
     fails."""
+    import moxi_turns
+
     env = config_env(launch.env(), launch.options, None)
     binary = _binary(env)
     if binary is None:
         raise Refused("no opencode binary resolves", moxi_exit.ERROR)
+    text = moxi_turns.opencode.version_text(binary)
+    if moxi_turns.opencode.major_version(text) == 2:
+        # No price can be read before the launch, and a plain `models` would start
+        # OpenCode's background service: nothing more is run.
+        raise Refused(f"{launch.agent.qualified} was not launched: "
+                      + opencode_models.no_price_words(
+                          moxi_turns.opencode.version_number(text)), moxi_exit.ERROR)
     try:
         model, notices = opencode_models.choose(launch.wanted, binary, env, launch.cwd)
     except opencode_models.ModelsUnread as exc:
