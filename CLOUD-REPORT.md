@@ -238,7 +238,7 @@ where the argument changes nothing.
   1243 build: about 3 minutes. The harness moved several waits to the background; I waited
   on each.
 - **Times (UTC)**: first command 09:02:56. First push 09:08 (notes), fix pushed 09:20, the
-  second fix 10:01, last push the report's own commit at about 11:40. About 2 h 20 min of
+  second fix 10:01, last push the report's own commit at 11:32. About 2 h 20 min of
   the wall time was test, shot and check runs: the two proofs 37 min each, the whole
   suites, render runs and repeats 48 min, the static check and lint 5 min, and the rest
   slice runs and probes.
