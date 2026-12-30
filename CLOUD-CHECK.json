@@ -1,0 +1,29 @@
+{
+  "tip": "f167e56983d089cff599ffb5b331f08e62798d54",
+  "base": "bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "command": "uv run --locked moxi-dev check --base \"bc7b1b1857862ac5aba9492e69a305f738f0fd41\"",
+  "exit": 1,
+  "packages": {
+    "services": "passed",
+    "ui": "failed"
+  },
+  "failed_ids": [
+    "packages/ui/tests/test_browser_rail.py::test_the_worded_rail_renders_with_selected_and_stalled_steps",
+    "packages/ui/tests/test_browser_home.py::test_home_renders_open_health_with_worded_and_legacy_fixes"
+  ],
+  "flaky": [
+    "packages/ui/tests/test_browser_gate_pages.py::test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap[small-400]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1,
+    "ui": 24
+  },
+  "duration_s": 2529,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no test failure tied to it. Rail and home failures are a TypeError: their open_* helpers don't take the allow_desk_line keyword that moxi_ui.testing.browser._open_page now passes (browser.py:760); both failed their rerun too.",
+  "failure_text": {
+    "packages/ui/tests/test_browser_gate_pages.py::test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap[small-400]": "E       AssertionError: Locator expected to have text '['This phone was removed at the desk.', 'Moxi on gw.moxi.test no longer takes its passkey. Nothing from Moxi is kept on this phone.', 'To read Moxi here again, pair it again at the desk: Settings › ui › Pair a phone.']'\nE       Actual value: ['This phone is signed out of Moxi on gw.moxi.test.', 'A sign-in lasts 7 days, or 12 hours without a visit.', 'Paired without a passkey? Pair again at the desk: Settings › ui › Pair a phone.'] \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"main p\") with timeout 20000ms\nE         - waiting for locator(\"main p\")\nE           43 × locator resolved to 3 elements\n\ntests/test_browser_gate_pages.py:475: AssertionError",
+    "packages/ui/tests/test_browser_rail.py::test_the_worded_rail_renders_with_selected_and_stalled_steps": "            _on_shell(page)\n        has_band = page.evaluate(f\"() => document.querySelector('{_BAND_BUTTON}') !== null\")\n        toggled = toggle_band and has_band\n        script = _function(_JS_CLIPPED)\n        read: list[dict[str, Any]] = []\n        for width in widths:\n            page.set_viewport_size({\"width\": width, \"height\": height})\n            # The shell shows or hides the band for the new width at its next frame (see\n            # `_flip_band`): a band read before then holds the old width's state.\n            page.evaluate(_NEXT_FRAME)\n            if module is not None and not read:\n>               _open_page(page, module, route, allow_desk_line=allow_desk_line)\nE               TypeError: test_the_worded_rail_renders_with_selected_and_stalled_steps.<locals>.open_worded_rail() got an unexpected keyword argument 'allow_desk_line'\n\nsrc/moxi_ui/testing/browser.py:760: TypeError",
+    "packages/ui/tests/test_browser_home.py::test_home_renders_open_health_with_worded_and_legacy_fixes": "        \"\"\"\n        if module is not None:\n            _on_shell(page)\n        has_band = page.evaluate(f\"() => document.querySelector('{_BAND_BUTTON}') !== null\")\n        toggled = toggle_band and has_band\n        script = _function(_JS_CLIPPED)\n        read: list[dict[str, Any]] = []\n        for width in widths:\n            page.set_viewport_size({\"width\": width, \"height\": height})\n            # The shell shows or hides the band for the new width at its next frame (see\n            # `_flip_band`): a band read before then holds the old width's state.\n            page.evaluate(_NEXT_FRAME)\n            if module is not None and not read:\n>               _open_page(page, module, route, allow_desk_line=allow_desk_line)\nE               TypeError: test_home_renders_open_health_with_worded_and_legacy_fixes.<locals>.open_health() got an unexpected keyword argument 'allow_desk_line'\n\nsrc/moxi_ui/testing/browser.py:760: TypeError"
+  }
+}
