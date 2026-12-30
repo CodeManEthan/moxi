@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
+  launch without an identity included, beside a turns that gives `codex_host_refusal`.
+  Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
+  path too long for Codex, or a Codex older than 0.172.0), a Codex launch with a comms
+  identity, any Codex resume or fork, and a Codex launch in a terminal or slot with turns'
+  `codex` extra installed are refused (`not-yet`, exit 3) before anything starts, with
+  turns' reason; a headless launch without an identity is `codex exec`, with the reason in
+  its warning, and a window without the extra opens plain Codex. Beside an older turns,
+  a headless launch stays `codex exec` where Python has no Unix sockets, as before.
+  `keep_warm` and `recycle_on_expiry` are still refused where Python has no Unix sockets.
+- A launch in a project goes without the start text of each package the project leaves
+  out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
+  launch's own list only adds to the project's. A resume, a relaunch, a queued run and a
+  child read the project's list as it is then. `moxi launcher preview` names what comes
+  from the project, the page's start count shows such a text with no switch, and
+  `launcher` in a project's list is passed over with one line in the preview.
+- `moxi launcher previous [--json]` reads the session this one replaced from the launch
+  log. It gives the id just before a recorded `/clear` or `/resume`, or the last recorded
+  id of the launch that a relaunch replaced. If the order is unknown, it returns no id
+  with reason `order-unknown`. A launch already running at install answers
+  `order-unknown` until its id has changed twice. A missed ready during an endpoint
+  overlap can leave the next event's predecessor one step out of date.
+- The check job the tick queues after a build waits on this machine while another whole
+  check holds a place of rounds' check lock, so two checks the queue started never run
+  side by side here; checks you queue or run yourself start as before.
+- The tick no longer drops the check that follows a build while another whole check of
+  that stage runs or waits: in the machine's check line, on a lane, in a cloud session,
+  driving the build, or as a job of the queue that carries the check step or runs
+  `moxi rounds check ROUND B<n>`. The reading waits, says why in a `check-held` event,
+  and is read again each minute; once that check ends with no result (cut, given up,
+  unfinished, its job ended or removed) the check is queued then.
+- The doctor's catalog warning now says only that there's nothing to do when a flag
+  the catalog lists is gone or takes another value shape, and mentions an unknown
+  flag only when the harness has one.
+- The doctor now explains every launcher problem in a plain sentence, with the remedy
+  in words and a command you can copy when it can be run on its own. The Modules page
+  shows the launcher's short line, and each of its four timers has a name and says
+  what it is for.
+- A windowed Codex launch gives its saved seat instructions in the new thread's start
+  context after `/clear`.
+- Turns' Codex host uses launch instructions in place of the Codex config's
+  `developer_instructions` when it starts, resumes or forks a thread.
+- Under turns' Codex host, a Codex seat's instructions now travel as the thread's
+  developer instructions instead of in its start context, so they are no longer cut
+  there. This holds for every Codex seat, with or without a comms name; one with a
+  comms name needs a comms whose Codex wrapper takes `--instructions-file`, and is as
+  before with an older one. The start context keeps the identity block and the launch
+  lines. The instructions are read at launch, relaunch and resume, no longer at every
+  start and clear. `presets check` no longer warns such a seat at 4,500 characters.
+  With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
@@ -13,6 +63,13 @@
   `relaunch --self --dry-run` with no `--handoff` says whether the session can relaunch
   itself and whether a run is open. The handoff skill tells the agent what to do when the
   person typed `/relaunch`.
+- A queued run's usage record carries its build: the round and stage from the job's
+  round step or the line rounds writes at the top of a brief, and the run's part in it.
+  `queue add --counts-for ROUND:STAGE` names the build of a job nothing else ties.
+  A job removed while running ends its run's usage record, so its tokens are counted.
+  The launcher's read of a stage's jobs gives each job's agent run ids and the round and
+  stage of a job tied by its brief's line alone (interface 19). With an older usage the
+  runs are recorded as before, with no build.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

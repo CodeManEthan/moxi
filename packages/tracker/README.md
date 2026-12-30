@@ -128,7 +128,75 @@ agent's model provider can also see what it reads.
 
 Run `moxi config tracker` to see the settings. With Launcher installed, Moxi
 asks for your approval when an agent tries to change a setting you control.
-`door.port` is not among them. Notifications are unavailable in this version.
+`door.port` is not among them.
+
+## Told once, on a change
+
+A switched-on agent can ask to be told once when you leave a place, arrive at
+one, start driving or wake up. Tracker arranges nothing itself; the agent
+decides what to do with what it is told.
+
+```sh
+moxi config set tracker notify.enabled true
+moxi tracker notify add leaves:Work --within-hours 8
+moxi tracker notify list
+moxi tracker notify list --ended
+moxi tracker notify remove 3
+```
+
+`notify add` takes `leaves:NAME`, `arrives:NAME`, `driving` or `awake`, and
+waits 24 hours unless `--within-hours` says otherwise, at most 72. It answers
+with the fact as it stands, so an agent that asks for `leaves:Work` while you
+are elsewhere knows it waits for the next leaving. Only a switched-on agent
+with a comms name adds an ask. You can list and remove asks from your own
+terminal or scripts.
+
+An ask ends once: at the first such change whose own time is after the ask
+was made, or when its hours run out. The change's time is that of the report
+that completed it, not when the report arrived. A change from before the ask
+never ends it, however late your phone delivers it. A change that arrives
+late but in time is told with how late it came, and one that arrives after
+the ask ran out is not told. The message holds only the change that was asked
+about, and it stays in comms' history, where anyone who reads that history
+sees it. comms tries it for 24 hours. An ask whose last hour was more than 24
+hours past before a check could tell it, while notifications were off, say,
+is ended but told to no one. `notify list --ended` shows each ask that
+ended in the last 30 days, what ended it and how its telling came out.
+
+Every report that comes in runs this check. With `notify.enabled` on, the core
+also installs a timer that runs it every 5 minutes, so an ask runs out, up to
+5 minutes late, and an unsent message is tried again while your phone is off.
+`notify.enabled` is off as shipped and only you change it. Without comms,
+`moxi tracker notify` says comms isn't installed and does nothing else.
+
+## The start line
+
+With turns installed, a session launched with `tracker_access` on gets one line
+at its start, resume, clear and compaction: that `moxi tracker now` says where
+you are and whether you are asleep or driving, each with its age, and to read it
+rather than assume. The line never holds a place or a state, which would grow old
+in a session's start text. A session launched without the switch, a job of the
+launcher's queue, and an agent you opened by hand get nothing from the tracker at
+their start.
+
+turns' default `start.order` names `tracker`, last. If you set that list
+yourself, the first install of the tracker in a home adds `tracker` to its end and
+prints one line saying so, with the command that takes it off:
+
+```sh
+moxi config set turns start.order --remove tracker
+```
+
+A marker in the tracker's state directory, the `start-list` store, says the step
+has run. From then on the list is yours: later installs and upgrades leave it
+alone, whether you took `tracker` off or wrote a new list without it. A list you
+emptied stays empty. When turns' config doesn't read, the step leaves the list
+alone, names `moxi doctor turns`, and the next install tries again. With a turns
+whose shipped list doesn't name `tracker` yet, the step says to update turns and
+runs again at the next install. A failed write of the list fails the install step
+and writes no marker. Taking `tracker` off the list sets only the line's place:
+`moxi config set turns start.left_out --add tracker` leaves the line out of every
+session, and turns' doctor names a module with a start row that is off the list.
 
 ## Address lookup
 

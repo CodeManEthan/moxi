@@ -42,7 +42,7 @@ from moxi import exit as codes
 from moxi.config import ConfigError
 from moxi.store import StoreError
 
-from . import keys, listen, reports, settings, store
+from . import keys, listen, notify, reports, settings, store
 
 BODY_MAX_BYTES = 256 * 1024
 CONNECTIONS_MAX = 32
@@ -59,6 +59,8 @@ KEYS_FRESH_S = 1.0
 FLUSH_S = 5.0
 #: Seconds a connection may stay silent before the door closes it.
 IDLE_S = 10.0
+#: Seconds a closing door waits for an ask pass still running.
+PASS_WAIT_S = 10.0
 
 
 class Budget:
@@ -96,6 +98,8 @@ class Door(ThreadingHTTPServer):
         self._budgets: dict[str, Budget] = {}
         self._no_key = Budget(NO_KEY_CALLS_MAX)
         self._refused: Counter[str] = Counter()
+        self._pass_wanted = False
+        self._passer: threading.Thread | None = None
         super().__init__((listen.ADDRESS, port), _Handler, bind_and_activate=listener is None)
         if listener is not None:
             self.socket.close()
@@ -186,7 +190,35 @@ class Door(ThreadingHTTPServer):
                   if (report := reports.parse_report(value)) is not None]
         added = store.add_reports(parsed, sender="", arrived=time.time(), key_hash=key_hash,
                                   keep_days=settings.current()["keep_days"])
+        if added:
+            self.want_pass()
         return added is not None
+
+    def want_pass(self) -> None:
+        """Have the ask pass run after the answer, on a thread of its own, so a pass that
+        waits on comms holds up no answer and no report. Reports that come while a pass
+        runs are checked by one more pass after it."""
+        with self._lock:
+            self._pass_wanted = True
+            if self._passer is None:
+                self._passer = threading.Thread(target=self._run_passes, daemon=True)
+                self._passer.start()
+
+    def _run_passes(self) -> None:
+        while True:
+            with self._lock:
+                if not self._pass_wanted:
+                    self._passer = None
+                    return
+                self._pass_wanted = False
+            notify.after_report("moxi-tracker-door")
+
+    def server_close(self):
+        super().server_close()
+        with self._lock:
+            passer = self._passer
+        if passer is not None:
+            passer.join(PASS_WAIT_S)
 
 
 def _sent_key(header: str | None) -> str | None:

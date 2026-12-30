@@ -272,6 +272,7 @@ SAMPLES = {
     "--stop-at-commit": (lambda t: [], {"stop_at_commit"}, {}),
     "--keep-open": (lambda t: [], {"keep_open"}, {}),
     "--wall-clock-s": (lambda t: ["900"], {"wall_clock_s"}, {}),
+    "--counts-for": (lambda t: ["p/r:B1"], {round_step.COUNTS_FOR}, {}),
     "--no-reuse": (lambda t: [], {"reuse"}, {}),
     "--watcher": (lambda t: [], {counting.WATCHER}, {}),
     "--base": (lambda t: [str(write(t / "base.md", "Read the repository first.\n"))],
@@ -285,7 +286,9 @@ def test_each_settings_flag_alone_changes_its_setting_and_nothing_else(
         flag, tmp_path, capsys):
     words, keys, columns = SAMPLES[flag]
     command = flag == "--watcher"
-    build = rounds_brief(tmp_path, "build", role="build")
+    # a job a rounds line ties takes no --counts-for
+    build = (write(tmp_path / "plain.md", "Do the work.\n") if flag == "--counts-for"
+             else rounds_brief(tmp_path, "build", role="build"))
     if command:
         added(capsys, "--command", "--id", "j", "--", "echo", "hi")
     else:

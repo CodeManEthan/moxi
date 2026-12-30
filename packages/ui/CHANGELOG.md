@@ -21,6 +21,10 @@
   document the colour of the theme it is drawn in. A 503, no answer and any other status
   each have the page's own words, naming the computer by its tailnet name's first label;
   no text from an answer is shown.
+- Scale the full install's Settings timing limits by the machine's measured start of the
+  core's CLI, at most to where a section that waits out its read's limit still fails.
+- Drop the README's and the panels doc's word that no shipped module announces a pin
+  kind: launcher and rounds announce theirs, and their pages place the control.
 - Record the take count in the screenshot index when a shot needs more than two.
 - Collect Settings timing marks in the browser from the start of navigation.
 - Give step labels room below the selected marker's ring.

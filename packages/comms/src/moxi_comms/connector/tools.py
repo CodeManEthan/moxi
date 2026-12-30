@@ -29,7 +29,8 @@ result with a `refusal` code, never an exception.
 * **Read means written.** A tool that returns messages opens a digest for them before it
   answers and settles it through the connector's `after_answer`: `handled` once the
   answer's last byte went out, `unhandled` when it didn't, so the messages are unread
-  again.
+  again. A written answer that carried the messages' text writes their receipt
+  (`chat_activity`); a `brief` one, as a clear opens, writes none.
 * **A chat mail can't wake is told.** While ringing is on and `chat_address.wake_line`
   gives a line, every answer of the four tools ends with it (`_tells_wake`, the one place
   it is added), an error's too. No other module's tool carries it.
@@ -53,7 +54,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from .. import chat_address, envelope, machine_line, sending, words
+from .. import chat_activity, chat_address, envelope, machine_line, sending, words
 from .. import config as config_mod
 from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
@@ -818,7 +819,7 @@ class Tools:
             accepted = sorted(str(i) for i in answer.get("ids") or ())
             digest = answer.get("digest")
             if digest is not None:
-                ctx.after_answer(self._settler(digest, accepted))
+                ctx.after_answer(self._settler(digest, accepted, carried=not brief))
             kept.update(accepted)
         return [self._message(p, brief=brief) for p in payloads
                 if str(p["message_id"]) in kept]
@@ -905,7 +906,11 @@ class Tools:
             log.warning("digest %s of a cancelled call couldn't be released (%s); its "
                         "messages wait again when the binding closes", digest, exc)
 
-    def _settler(self, digest, ids):
+    def _settler(self, digest, ids, *, carried: bool = True):
+        """The settle of digest `digest`, once the answer that holds `ids` was written or
+        wasn't. An answer written that `carried` the messages' text (not a `brief` one)
+        writes a receipt for them (`chat_activity.received`), whether or not the daemon
+        took the settle: the chat has their text."""
         async def settle(written: bool) -> None:  # noqa: FBT001 -- connector callback protocol passes the result positionally
             try:
                 await asyncio.to_thread(self.link.settle, digest, handled=bool(written))
@@ -917,7 +922,9 @@ class Tools:
                     # The chat has them, and they will be pushed again: no ring may
                     # carry them.
                     await self._shown_outside_a_ring(ids)
-                return
+            if written and carried and ids:
+                await asyncio.to_thread(chat_activity.received, self.link.identity, digest,
+                                        ids, by=chat_activity.BY_ANSWER, env=self.env)
         return settle
 
     async def _shown_outside_a_ring(self, ids) -> None:

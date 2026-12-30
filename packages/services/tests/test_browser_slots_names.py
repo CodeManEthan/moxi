@@ -86,7 +86,8 @@ def panel_of(page):
 
 
 def opened_server(page, shell):
-    name = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[SLOTS]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[SLOTS]
+    name = listed["title"] or listed["name"]
     panel = panel_of(page)
     item = panel.locator(f'.item[data-id="{SLOTS}"]')
     press(item.get_by_role("button", name=f"Open {name}", exact=True))
@@ -109,6 +110,23 @@ def asked(part, name: str, *, verb: str = "Stop"):
 def keep(found) -> None:
     found.get_by_role("button", name="Keep it running", exact=True).click()
     expect(found).to_have_count(0)
+
+
+def test_the_slots_server_name_stays_on_the_row_for_stop_and_restart(with_neither, ui_contexts):
+    shell, base = with_neither
+    slots_said(base, slots=THREE)
+    page = ui_contexts(shell).pages[0]
+    panel = panel_of(page)
+    item = panel.locator(f'.item[data-id="{SLOTS}"]')
+    row_name = item.locator('[data-line="name"]')
+    name = "Slots server"
+    expect(row_name).to_have_text(name)
+    press(item.get_by_role("button", name=f"Open {name}", exact=True))
+    part = item.locator('[data-part="opened"]')
+    for verb in ("Stop", "Restart"):
+        found = asked(part, name, verb=verb)
+        expect(row_name).to_have_text(name)
+        keep(found)
 
 
 def sent_act(page, found, *, verb: str = "Stop") -> dict:

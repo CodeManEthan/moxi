@@ -119,9 +119,11 @@ def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_mo
     for (package, engine), parts in PICK.BROWSER_PARTS.items():
         assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
         assert isinstance(parts, int) and parts >= 2, (package, engine)
-    # Launcher shares a count across both engines. UI splits Firefox only.
+    # Launcher shares a count across both engines. Sessions and UI split Firefox only.
     assert PICK.browser_parts("launcher", "chromium") == 3
     assert PICK.browser_parts("launcher", "firefox") == 3
+    assert PICK.browser_parts("sessions", "chromium") == 1
+    assert PICK.browser_parts("sessions", "firefox") == 2
     assert PICK.browser_parts("ui", "chromium") == 1
     assert PICK.browser_parts("ui", "firefox") == 2
 

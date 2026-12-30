@@ -3,8 +3,9 @@
 Standard library only, and imports nothing of slots: it loads on every system.
 """
 
-#: Schema 4: the server's daemon names its slice.
-ANNOUNCES = 4
+#: Schema 4: the server's daemon names its slice. Schema 6: its words for a person
+#: (`title`, `purpose` and `needed_by` in `DAEMONS`).
+ANNOUNCES = 6
 #: Interface 2 adds `capture`, a run pane's visible rows as plain text.
 INTERFACES = frozenset({
     1,
@@ -15,6 +16,7 @@ API = "moxi_slots.api"
 #: What `moxi slots` runs, in process, as `main(argv, prog="moxi slots")`.
 CLI = "moxi_slots.cli:main"
 SUMMARY = "Numbered persistent terminal workspaces for launching sessions."
+SHORT_SUMMARY = "numbered terminals to launch sessions into"
 OPTIONAL = {}
 GATED = {}
 INTERNAL_ENV = {}
@@ -31,6 +33,11 @@ SEGMENT = None
 #: pane it makes, so a pane with a command of its own is counted as Moxi's.
 DAEMONS = {"server": {"command": "moxi-slots-server", "args": [], "stop": "group",
                       "doc": "the multiplexer server that holds the slots",
+                      "title": "Slots server",
+                      "purpose": "Keeps the numbered terminals that sessions are launched "
+                                 "into, and every session running in them.",
+                      "needed_by": "Every session in a slot ends when it stops, and the slots "
+                                   "stay empty until it runs again.",
                       "platforms": ["linux", "darwin", "win32"], "upgrade": "keep",
                       "slice": "moxi-sessions.slice"}}
 HEALTH = {"server": "moxi_slots.health:check"}

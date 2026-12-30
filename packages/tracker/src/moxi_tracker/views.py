@@ -184,6 +184,30 @@ def key_line(data: dict) -> str:
     return f"{data['name']}  gives {gives}  added {times.moment(data['made'])}  {last}"
 
 
+def ask_view(ask, *, told: dict | None = None) -> dict:
+    data = {"id": ask.ask_id, "kind": ask.kind, "place": ask.place, "agent": ask.agent,
+            "made": ask.made, "until": ask.until}
+    if ask.ended is not None:
+        data.update(ended_by=ask.ended_by, change_at=ask.change_at,
+                    change_arrived=ask.change_arrived, told=told)
+    return data
+
+
+def ask_line(data: dict) -> str:
+    what = {"leaves": f"leaves {data['place']}", "arrives": f"arrives at {data['place']}",
+            "driving": "starts driving", "awake": "wakes up"}[data["kind"]]
+    head = f"{data['id']}  {data['agent']}: when the person {what}"
+    if "ended_by" not in data:
+        return f"{head}, until {times.moment(data['until'])}"
+    if data["ended_by"] == "change":
+        end = f"ended by the change at {times.moment(data['change_at'])}"
+    else:
+        end = f"ran out at {times.moment(data['until'])}"
+    told = data["told"]
+    telling = "not told yet" if told is None else told["words"]
+    return f"{head}; {end}; {telling}"
+
+
 def show(data, lines, *, as_json: bool) -> int:
     if as_json:
         print(json.dumps(data))

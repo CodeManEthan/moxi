@@ -8,9 +8,11 @@ hands on; it adds nothing up, and where a figure is missing as tokens turns'
 `rounded_tokens` makes it.
 
 `ask(request, composition)` gives an `Asked`: the parts turns gathered, the start texts the
-launch goes without (`start_text.names`), whether start text reaches it
-(`start_text.reached`), or a `problem`, one sentence, where there is no count. `Asked.cost`
-counts the parts, again after a switch without asking the packages again. The request turns
+launch goes without (`start_text.names`), those its project leaves out among them
+(`start_text.project_names`), whether start text reaches it (`start_text.reached`), or a
+`problem`, one sentence, where there is no count. `Asked.cost` counts the parts, again
+after a switch without asking the packages again; a switch never brings back a text the
+project leaves out. The request turns
 is given:
 
 - `harness`, the composition's; `cwd`, where the session starts (`memory_seat.cwd_of`);
@@ -64,31 +66,35 @@ MODE_FLAG = "--mode"
 @dataclass(frozen=True)
 class Asked:
     """What the packages said of one launch's start, to count once or many times: `parts`
-    (turns' `StartParts`, or None), `off`, the start texts the launch goes without,
-    `is_reached`, whether start text reaches it, and `problem`, why there is no count, or
-    None."""
+    (turns' `StartParts`, or None), `off`, the start texts the launch goes without, its
+    project's among them, `project_off`, those its project leaves out
+    (`start_text.project_names`), and `project_key`, that project's key; `is_reached`,
+    whether start text reaches it, and `problem`, why there is no count, or None."""
 
     parts: Any = None
     off: tuple[str, ...] = ()
     is_reached: bool = True
     problem: str | None = None
+    project_off: tuple[str, ...] = ()
+    project_key: str | None = None
 
     def cost(self, off: Sequence[str] | None = None):
         """turns' `StartCost` of the parts, `off` in place of the launch's own list when
-        given; None where there is no count. Asks no package again; never raises."""
+        given, the project's names still off; None where there is no count. Asks no
+        package again; never raises."""
         return self.counted(off)[0]
 
     def counted(self, off: Sequence[str] | None = None) -> tuple[Any, str | None]:
         """`cost` and the problem where it is None."""
         if self.problem is not None or self.parts is None:
             return None, self.problem or FAILED.format(kind="nothing asked")
+        found = self.off if off is None else tuple(dict.fromkeys((*off, *self.project_off)))
         try:
             turns = modules.load("turns", interface=TURNS_INTERFACE)
             if not turns.ok or turns.api is None:
                 return None, OLD_TURNS
-            return turns.api.start_cost(
-                self.parts, off=self.off if off is None else tuple(off),
-                reached=self.is_reached), None
+            return turns.api.start_cost(self.parts, off=found,
+                                        reached=self.is_reached), None
         except Exception as exc:  # noqa: BLE001 -- the count never stops a preview
             return None, FAILED.format(kind=type(exc).__name__)
 
@@ -108,7 +114,9 @@ def ask(request, composition, *, env: Mapping[str, str] | None = None) -> Asked:
         from . import start_text
 
         return Asked(parts=parts, off=start_text.names(composition.values),
-                     is_reached=bool(start_text.reached(composition)))
+                     is_reached=bool(start_text.reached(composition)),
+                     project_off=start_text.project_names(composition.values),
+                     project_key=str(composition.values.get("project") or "") or None)
     except Exception as exc:  # noqa: BLE001 -- the count never stops a preview
         return Asked(problem=FAILED.format(kind=type(exc).__name__))
 

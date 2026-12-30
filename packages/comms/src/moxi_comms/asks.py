@@ -21,7 +21,9 @@ left alone, so either side may add one.
   on the command line and `api.send`, the folder the sender's session registered from on
   comms' tools;
 * `see`: present only on a send with `--see`: references for every new question it
-  asks, each a pointer, in order.
+  asks, each a pointer, in order;
+* `to`: every recipient the send resolved, each a qualified comms name, in order. A
+  provider that doesn't read it sends as before.
 
 It answers:
 
@@ -46,8 +48,11 @@ recorded or marked as put, and nothing else: while it has any, the provider hold
 message's ask and counts it as those questions, so comms marks the message as kept by the
 provider's entry name (`kept_asks.py`) and counts it no more itself.
 
-**`replied(reply)`**, after a person's reply posts. `reply`: `reply_id`, `referent_id`
-(the message it answers), `by` (the person's comms name) and `cures`, which says what
+**`replied(reply)`**, after a reply posts whose sender is a person or that carries a
+words line (the operator's quotes, `words.py`), whoever sent it; an agent's reply with
+neither is not handed over. Whether the words count as the operator's is the provider's
+to ask (`api.operator_words`). `reply`: `reply_id`, `referent_id` (the message it
+answers), `by` (the sender's qualified comms name) and `cures`, which says what
 the sender has to act with: `cli` (command lines and flags; the comms page's send hands
 this one too), `tool` (comms' tools and their parameters) or `connector` (the chat's
 tools, which run no command), so the provider can word what it answers for that sender.
@@ -57,6 +62,13 @@ tools and the chat's, and on the comms page after the words of the delivery
 (`SendResult.reply_notes`). A failure says `not marked` with the reason. The terminal
 and comms' tools then list each command. The chat and the comms page follow the reason
 with "What was not marked is still open." A failure leaves the reply posted.
+
+**`completed(call)`**, optional, after each completed call of one of the connector's four
+tools, in a thread of the connector's process, while the answer goes out. `call`:
+`identity` (the name the call acted for), `tool`, `request` (the call's id in the chat's
+activity, `api.chat_activity`), `start`, `end` (Unix seconds) and `seq` (the record's
+number for the end). Its answer is ignored; an exception is logged, and the call's answer
+is as it was. A provider without it is never called, and nothing else changes.
 
 An exception from `prepare` refuses a send that names questions, and lets a send the
 gate only had to decide post with a NOTE. An exception from `record` or `replied` is
@@ -195,6 +207,19 @@ def taught(env=None) -> bool:
         return active(env) is not None
     except Exception:  # noqa: BLE001 - a broken config teaches nothing
         return False
+
+
+def completed(call, env=None) -> None:
+    """Hand the active provider's optional `completed` one completed call of the
+    connector's tools, a dict (above). Never raises: a provider without it is skipped, and
+    a failure, its config's included, is logged."""
+    try:
+        found = active(env)
+        hook = getattr(found, "completed", None)
+        if callable(hook):
+            hook(dict(call))
+    except Exception:  # noqa: BLE001 - a provider's failure changes no answer
+        log.exception("the asks provider's completed failed")
 
 
 def _texts(value) -> list:

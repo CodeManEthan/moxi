@@ -35,6 +35,12 @@ NOW = 1793400000.0                  # 2026-10-30 22:40 UTC
 SESSION = "0190b000-0000-7000-8000-0000000000d1"
 THREAD_A = "0190c000-0000-7000-8000-00000000d0a1"
 THREAD_B = "0190c000-0000-7000-8000-00000000d0b2"
+#: The fix of a row whose config can't be read, and of one whose store a newer usage wrote.
+CONFIG_WORDS = "Show usage's settings to find what is wrong, then correct it"
+CONFIG_LINE = "moxi config usage"
+UPGRADE_WORDS = "Upgrade moxi-usage to the version that wrote it"
+INDEX_LINE = "moxi usage index"
+PRICES_LINE = "moxi usage prices update"
 
 
 def row(name, *, now=NOW):
@@ -181,7 +187,11 @@ def test_the_store_row_warns_when_launcher_observed_another_store(monkeypatch):
     found = doctor.store_row()
     assert (found.state, found.name) == ("warn", "store")
     assert "/state/queue" in found.detail
-    assert "MOXI_USAGE_STATE_HOME" in found.fix
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Usage and the launcher's queue keep usage's records in different folders",
+        "Remove MOXI_USAGE_STATE_HOME from the launcher service's environment and from "
+        "the relaunch environment", None)
+    assert found.fix == found.fix_words
 
 
 # --- windows -----------------------------------------------------------------------------
@@ -230,8 +240,10 @@ def test_the_history_cap_comes_from_limits_history_days():
 def test_a_config_that_cannot_be_read_warns_and_creates_no_store():
     write_config("[limits\n")
     found = row("windows")
-    assert found.state == "warn" and found.fix == "moxi config usage"
-    assert "cannot be read" in found.detail
+    assert found.state == "warn" and "cannot be read" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Usage's settings cannot be read, so which limit windows were read is unknown",
+        CONFIG_WORDS, CONFIG_LINE)
     assert not readings.path().exists()
 
 
@@ -331,8 +343,10 @@ def test_a_readings_store_newer_than_this_usage_does_not_guess():
     finally:
         conn.close()
     found = row("windows")
-    assert found.state == "warn" and found.fix == "upgrade moxi-usage"
-    assert "newer" in found.detail
+    assert found.state == "warn" and "newer" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The readings store was written by a newer usage, so which limit windows were "
+        "read is unknown", UPGRADE_WORDS, None)
     assert "claude" not in found.detail
 
 
@@ -371,6 +385,41 @@ def test_a_readings_file_that_cannot_be_opened_warns():
     found = row("windows")
     assert found.state == "warn"
     assert "cannot be opened" in found.detail or "cannot be read" in found.detail
+    assert found.problem in (
+        "The readings store cannot be opened, so which limit windows were read is unknown",
+        "The readings store cannot be read, so which limit windows were read is unknown")
+    assert (found.fix_words, found.fix_command, found.fix) == (None, None, None)
+
+
+@pytest.mark.parametrize("how", ["opened", "read", "columns"])
+def test_each_readings_store_fault_says_the_windows_read_are_unknown(monkeypatch, how):
+    path = readings.path()
+    path.parent.mkdir(parents=True)
+    if how == "columns":
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE readings (harness TEXT)")
+        conn.commit()
+        conn.close()
+    else:
+        path.write_text("")
+
+        def connect(*_args, **_kwargs):
+            if how == "opened":
+                raise sqlite3.OperationalError("unable to open database file")
+            return SimpleNamespace(execute=_failing, close=lambda: None)
+
+        monkeypatch.setattr(moxi.store, "connect", connect)
+    found = row("windows")
+    said = {"opened": "The readings store cannot be opened",
+            "read": "The readings store cannot be read",
+            "columns": "The readings store lacks what a window reading needs"}[how]
+    assert found.state == "warn"
+    assert found.problem == f"{said}, so which limit windows were read is unknown"
+    assert (found.fix_words, found.fix_command, found.fix) == (None, None, None)
+
+
+def _failing(*_args, **_kwargs):
+    raise sqlite3.DatabaseError("file is not a database")
 
 
 # --- models.snapshot ---------------------------------------------------------------------
@@ -387,7 +436,9 @@ def test_a_table_past_max_age_days_warns_with_the_update_as_its_fix():
     found = row("models.snapshot", now=shipped + 121 * DAY)
     assert found.state == "warn" and "121 days old" in found.detail
     assert "prices.max_age_days (120)" in found.detail
-    assert found.fix == "moxi usage prices update"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The price table in use is older than usage allows, so its prices may be out of "
+        "date", "Fetch the newest price table", PRICES_LINE)
     write_config("[prices]\nmax_age_days = 200\n")
     assert row("models.snapshot", now=shipped + 121 * DAY).state == "ok"
 
@@ -406,14 +457,43 @@ def test_a_snapshot_that_cannot_be_read_warns():
     path.write_text("{not json")
     found = row("models.snapshot")
     assert found.state == "warn" and "the shipped table rules" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The saved price table cannot be read, so the shipped one is used",
+        "Fetch the price table again", PRICES_LINE)
+
+
+def test_a_table_with_no_date_says_its_age_is_unknown():
+    table = SimpleNamespace(problems=[], dates={}, effective_date=None)
+    found = doctor.snapshot_row(table, 120, now=NOW)
+    assert found.state == "warn" and "carries no date" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The price table in use carries no date, so how old its prices are is unknown",
+        "Fetch the newest price table", PRICES_LINE)
 
 
 def test_a_config_that_cannot_be_read_warns_on_both_model_rows():
     write_config("[prices\n")
+    said = {"models.snapshot": "how old the price table is is unknown",
+            "models.unpriced": "which models lack a price is unknown"}
     for name in ("models.snapshot", "models.unpriced"):
         found = row(name)
         assert found.state == "warn" and "config cannot be read" in found.detail
-        assert found.fix == "moxi config usage"
+        assert (found.problem, found.fix_words, found.fix_command) == (
+            f"Usage's settings cannot be read, so {said[name]}", CONFIG_WORDS, CONFIG_LINE)
+
+
+@pytest.mark.parametrize("name, said", [
+    ("accounts", "the accounts it counts are unknown"),
+    ("points", "the accounts' plans and evidence are unknown"),
+    ("marks", "no old marks were cleared"),
+    ("notices", "whether limit notices are sent is unknown"),
+])
+def test_a_config_that_cannot_be_read_says_what_each_row_cannot_tell(name, said):
+    write_config("[prices\n")
+    found = row(name)
+    assert found.state == "warn"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        f"Usage's settings cannot be read, so {said}", CONFIG_WORDS, CONFIG_LINE)
 
 
 # --- models.unpriced ---------------------------------------------------------------------
@@ -454,8 +534,10 @@ def test_models_seen_lately_with_no_price_or_no_window_are_named():
                  request("r5", "long-ago-1", ts=NOW - 40 * DAY),
                  request("r6", "<synthetic>", synthetic=True))
     found = row("models.unpriced")
-    assert found.state == "warn" and found.fix == "moxi usage prices update"
-    assert "2 of the models seen in the last 30 days" in found.detail
+    assert found.state == "warn" and "2 of the models seen in the last 30 days" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Some models in use lack a fact in the price table, so some figures are estimated "
+        "or unknown", "Fetch the newest price table", PRICES_LINE)
     assert ("mystery-1 (no price, no window; marks estimated from standing ratios), "
             "nowindow-1 (no window)") in found.detail
     assert "priced-1" not in found.detail and "long-ago-1" not in found.detail
@@ -512,7 +594,10 @@ def test_each_missing_fact_is_named_with_the_basis_its_marks_would_go_by(own_tab
                  request("r3", "acme-nocache-1"), request("r4", "acme-nowindow-1"),
                  request("r5", "acme-nobody-9"))
     found = row("models.unpriced")
-    assert found.state == "warn" and found.fix == "moxi usage prices update"
+    assert found.state == "warn"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Some models in use lack a fact in the price table, so some figures are estimated "
+        "or unknown", "Fetch the newest price table", PRICES_LINE)
     assert found.detail == (
         "4 of the models seen in the last 30 days lack a fact: "
         "acme-coder-2 (no price, no window; marks estimated from acme-coder-1), "
@@ -564,10 +649,15 @@ def test_how_the_real_numbers_get_in_is_said_once_for_several_models(own_table, 
     if fresh:
         said = (f"The price table of {date} lacks them too: add a [[model]] row for each to "
                 f"{config} with id, input, output, cache_read and window.")
-        assert found.fix == "moxi config usage"
+        assert (found.fix_words, found.fix_command) == (
+            "Add a [[model]] row for each to usage's settings, since the price table "
+            "fetched lately lacks them too", CONFIG_LINE)
     else:
         said = UPDATE
-        assert found.fix == "moxi usage prices update"
+        assert (found.fix_words, found.fix_command) == ("Fetch the newest price table",
+                                                        PRICES_LINE)
+    assert found.problem == ("Some models in use lack a fact in the price table, so some "
+                             "figures are estimated or unknown")
     assert found.detail.endswith(said) and found.detail.count(said) == 1
     assert found.detail.count("[[model]]") == (1 if fresh else 0)
 
@@ -580,7 +670,11 @@ def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
     assert found.detail.endswith(
         f"The price table of {TODAY} lacks it too: add a [[model]] row to {config} with "
         "id, input, output, cache_read and window.")
-    assert found.fix == "moxi config usage"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "A model in use lacks a fact in the price table, so some of its figures are "
+        "estimated or unknown",
+        "Add a [[model]] row for it to usage's settings, since the price table fetched "
+        "lately lacks it too", CONFIG_LINE)
 
 
 
@@ -628,7 +722,9 @@ def test_an_index_older_than_a_week_warns():
     run_pass()
     found = row("index", now=NOW + 8 * DAY)
     assert found.state == "warn" and "the last pass is 8 days ago" in found.detail
-    assert found.fix == "moxi usage index"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The token index has not been brought up to date for over a week, so recent "
+        "tokens may be missing", "Index the sessions again", INDEX_LINE)
 
 
 def test_an_offline_archive_lane_and_its_held_rows_are_named(tmp_path):
@@ -643,6 +739,54 @@ def test_an_offline_archive_lane_and_its_held_rows_are_named(tmp_path):
     assert found.state == "warn"
     assert "archive:old was offline on the last pass" in found.detail
     assert "archive:old holds 1 row: archive:old could not be listed" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "An archive folder did not answer on the last pass, so its sessions' counts are "
+        "from before",
+        "Make each archive folder answer, for example by connecting its drive, and make "
+        "each source the detail names readable, then index the sessions again", INDEX_LINE)
+
+
+def lane(name, *, state="online", held=0, reasons=None):
+    return {"lane": name, "state": state, "files": 1, "held": held,
+            "held_reasons": reasons or {}}
+
+
+@pytest.mark.parametrize("lanes, last, problem, words", [
+    ([lane("claude", held=2, reasons={"could not be read": 2})], NOW,
+     "Some sessions could not be read on the last pass, so their counts are from an "
+     "earlier pass",
+     "Make each source the detail names readable, then index the sessions again"),
+    ([lane("archive:a", state="offline"), lane("archive:b", state="offline")], NOW,
+     "Some archive folders did not answer on the last pass, so their sessions' counts "
+     "are from before",
+     "Make each archive folder answer, for example by connecting its drive, then index "
+     "the sessions again"),
+    ([lane("claude")], None,
+     "No pass over the sessions has finished, so the token counts may be short",
+     "Index the sessions again"),
+    ([lane("claude", held=1, reasons={"could not be read": 1})], None,
+     "The token index may be incomplete or out of date",
+     "Make each source the detail names readable, then index the sessions again"),
+    ([lane("archive:a", state="offline")], NOW - 9 * DAY,
+     "The token index may be incomplete or out of date",
+     "Make each archive folder answer, for example by connecting its drive, then index "
+     "the sessions again"),
+])
+def test_each_fault_of_the_index_has_its_sentence_and_several_have_one(
+        monkeypatch, lanes, last, problem, words):
+    from moxi_usage import reports
+
+    status = SimpleNamespace(rows=lanes, total={"last_pass": last, "files": 1, "lanes": 1,
+                                                "excluded": 0})
+    monkeypatch.setattr(reports, "status", lambda conn, brief: status)
+    run_pass()
+    found = doctor.open_index()
+    try:
+        got = doctor.index_row(found, now=NOW)
+    finally:
+        found.close()
+    assert got.state == "warn"
+    assert (got.problem, got.fix_words, got.fix_command) == (problem, words, INDEX_LINE)
 
 
 def test_an_index_newer_than_this_usage_warns_and_is_not_read():
@@ -652,10 +796,63 @@ def test_an_index_newer_than_this_usage_warns_and_is_not_read():
         conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION + 1}")
     finally:
         conn.close()
+    said = {"index": "whether its counts are up to date is unknown",
+            "codex.imports": "whether Codex rollouts are counted twice is unknown",
+            "models.unpriced": "which models lack a price is unknown"}
     for name in ("index", "codex.imports", "models.unpriced"):
         found = row(name)
         assert found.state == "warn" and "newer than this usage's" in found.detail
-        assert found.fix == "upgrade moxi-usage"
+        assert (found.problem, found.fix_words, found.fix_command) == (
+            f"The token index was written by a newer usage, so {said[name]}",
+            UPGRADE_WORDS, None)
+
+
+@pytest.mark.parametrize("how", ["older", "unopened"])
+def test_an_older_or_unopened_index_says_what_each_row_cannot_tell(monkeypatch, how):
+    run_pass()
+    if how == "older":
+        conn = store.connect()
+        try:
+            conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+        finally:
+            conn.close()
+    else:
+        def refused(**_kwargs):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        monkeypatch.setattr(store, "connect", refused)
+    said = {"index": "whether its counts are up to date is unknown",
+            "codex.imports": "whether Codex rollouts are counted twice is unknown",
+            "models.unpriced": "which models lack a price is unknown"}
+    for name in ("index", "codex.imports", "models.unpriced"):
+        found = row(name)
+        assert found.state == "warn"
+        if how == "older":
+            assert (found.problem, found.fix_words, found.fix_command) == (
+                f"The token index is from an older usage, so {said[name]}",
+                "Bring the token index up to this usage", INDEX_LINE)
+        else:
+            assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+                f"The token index cannot be opened, so {said[name]}", None, None, None)
+
+
+def test_an_index_that_cannot_be_read_says_what_each_row_cannot_tell(monkeypatch):
+    from moxi_usage import reports
+
+    def broken(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(reports, "status", broken)
+    rollout(THREAD_A)
+    run_pass()
+    for name, said in (("index", "whether its counts are up to date is unknown"),
+                       ("codex.imports",
+                        "whether Codex rollouts are counted twice is unknown")):
+        found = row(name)
+        assert found.state == "warn" and "cannot be read" in found.detail
+        assert (found.problem, found.fix_words, found.fix_command) == (
+            f"The token index cannot be read, so {said}", "Index the sessions again",
+            INDEX_LINE)
 
 
 # --- codex.imports -----------------------------------------------------------------------
@@ -691,6 +888,23 @@ def test_an_unreadable_imports_file_warns_of_a_double_count():
     assert found.state == "warn"
     assert "could not read Codex's imports file" in found.detail
     assert "counted twice" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Codex's imports file could not be read, so an imported rollout may be counted "
+        "twice", "Make Codex's imports file readable, then index the sessions again",
+        INDEX_LINE)
+
+
+def test_an_unreadable_imports_file_and_the_originator_alone_say_both_with_no_fix():
+    rollout(THREAD_A, originator="Codex Desktop")
+    write_imports(sessions.root("codex"), text="{not json")
+    run_pass()
+    found = row("codex.imports")
+    assert found.state == "warn"
+    assert "could not read Codex's imports file" in found.detail
+    assert "whose only import mark is the desktop app's" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+        "Some Codex rollouts may be counted twice, for the two reasons the detail gives",
+        None, None, None)
 
 
 def test_rollouts_with_the_desktop_originator_alone_are_counted_and_named():
@@ -700,6 +914,14 @@ def test_rollouts_with_the_desktop_originator_alone_are_counted_and_named():
     found = row("codex.imports")
     assert found.state == "warn"
     assert "counted 2 rollouts whose only import mark is the desktop app's" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+        "Some Codex rollouts carry only the desktop app's import mark, so they may be "
+        "counted twice", None, None, None)
+    rollout(THREAD_B)
+    run_pass()
+    found = row("codex.imports")
+    assert found.problem == ("A Codex rollout carries only the desktop app's import mark, "
+                             "so it may be counted twice")
 
 
 # --- turns -------------------------------------------------------------------------------
@@ -799,6 +1021,161 @@ def test_the_marks_row_with_nothing_kept_is_ok():
     assert row("marks").state == "ok"
 
 
+def test_marks_that_could_not_be_deleted_warn_with_no_fix(monkeypatch):
+    from moxi_usage import marks
+
+    swept = SimpleNamespace(kept=0, marks=0, stops=0, ceiling=0,
+                            problems=["s1.json: permission denied"])
+    monkeypatch.setattr(marks, "sweep", lambda **_kwargs: swept)
+    found = row("marks")
+    assert found.state == "warn" and "could not delete: s1.json" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+        "Some old usage marks could not be deleted, so they are kept for now",
+        None, None, None)
+
+
+# --- points ------------------------------------------------------------------------------
+
+def test_a_readings_store_newer_than_this_usage_leaves_the_points_unknown():
+    _keep(_reading("claude", "plan", 300, NOW - 60))
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+    finally:
+        conn.close()
+    found = row("points")
+    assert found.state == "warn" and "newer than this usage's" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The readings store was written by a newer usage, so the accounts' window "
+        "readings are unknown", UPGRADE_WORDS, None)
+
+
+def test_a_readings_store_that_cannot_be_read_leaves_the_points_unknown():
+    path = readings.path()
+    path.parent.mkdir(parents=True)
+    path.write_text("not a database")
+    found = row("points")
+    assert found.state == "warn" and "cannot be read" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+        "The readings store cannot be read, so the accounts' window readings are unknown",
+        None, None, None)
+
+
+def test_an_index_that_cannot_be_read_leaves_the_points_evidence_unknown():
+    class Broken:
+        def execute(self, *_args):
+            raise sqlite3.DatabaseError("database disk image is malformed")
+
+    found = doctor.points_row(doctor.IndexOpen(Broken()))
+    assert found.state == "warn" and "cannot be read" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "The token index cannot be read, so how many tokens each account's windows rest "
+        "on is unknown", "Index the sessions again", INDEX_LINE)
+
+
+# --- who runs the fix ----------------------------------------------------------------------
+
+def _old_table():
+    return row("models.snapshot",
+               now=date_epoch(models.shipped()["snapshot"]["date"]) + 121 * DAY)
+
+
+def _unreadable_snapshot():
+    path = models.snapshot_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    return row("models.snapshot")
+
+
+def _undated_table():
+    return doctor.snapshot_row(SimpleNamespace(problems=[], dates={}, effective_date=None),
+                               120, now=NOW)
+
+
+def _unpriced_model():
+    put_requests(request("r1", "mystery-1"))
+    return row("models.unpriced")
+
+
+def _older(name):
+    def built():
+        run_pass()
+        conn = store.connect()
+        try:
+            conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+        finally:
+            conn.close()
+        return row(name)
+    return built
+
+
+def _stale_index():
+    transcript(sessions.root("claude"))
+    run_pass()
+    return row("index", now=NOW + 8 * DAY)
+
+
+def _unreadable_imports():
+    rollout(THREAD_A)
+    write_imports(sessions.root("codex"), text="{not json")
+    run_pass()
+    return row("codex.imports")
+
+
+class _Broken:
+    def execute(self, *_args):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    def close(self):
+        pass
+
+
+def _unread(fn):
+    def built():
+        found = doctor.IndexOpen(_Broken())
+        return fn(found)
+    return built
+
+
+#: Each row that names `moxi usage index` or `moxi usage prices update` as its command,
+#: in each state that names it, with that command and the words a reader who may run it
+#: gets.
+READERS = {
+    "snapshot-old": (_old_table, PRICES_LINE, "Fetch the newest price table"),
+    "snapshot-unreadable": (_unreadable_snapshot, PRICES_LINE, "Fetch the price table again"),
+    "snapshot-undated": (_undated_table, PRICES_LINE, "Fetch the newest price table"),
+    "unpriced": (_unpriced_model, PRICES_LINE, "Fetch the newest price table"),
+    "unpriced-older": (_older("models.unpriced"), INDEX_LINE,
+                       "Bring the token index up to this usage"),
+    "unpriced-unread": (_unread(lambda found: doctor.unpriced_row(
+        models.table(), found, now=NOW)), INDEX_LINE, "Index the sessions again"),
+    "index-older": (_older("index"), INDEX_LINE, "Bring the token index up to this usage"),
+    "index-stale": (_stale_index, INDEX_LINE, "Index the sessions again"),
+    "imports-older": (_older("codex.imports"), INDEX_LINE,
+                      "Bring the token index up to this usage"),
+    "imports-unreadable": (_unreadable_imports, INDEX_LINE,
+                           "Make Codex's imports file readable, then index the sessions "
+                           "again"),
+    "points-unread": (_unread(doctor.points_row), INDEX_LINE, "Index the sessions again"),
+}
+
+
+@pytest.mark.parametrize("site", READERS)
+def test_a_reader_refused_the_command_is_told_the_user_runs_it(site):
+    from moxi_usage import access
+
+    built, line, words = READERS[site]
+    found = built()
+    allowed = doctor._for_reader(found, {})
+    assert (allowed.fix_words, allowed.fix_command) == (words, line)
+    assert allowed.fix == f"{words}. Run: {line}"
+    refused = doctor._for_reader(found, {access.CLI_ENV: "off"})
+    told = f"{words}: the user runs {line} at their own terminal"
+    assert (refused.problem, refused.fix_words, refused.fix_command, refused.fix) == (
+        found.problem, told, None, told)
+
+
 # --- the announcement --------------------------------------------------------------------
 
 def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
@@ -826,6 +1203,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
                                    "comms", "launcher"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
     assert set(found.timers) == {"notice"}
+    assert found.announces == 6
     assert found.reserved_names == ("usage",)
     # each store's path is the one the code writes
     from moxi.paths import Layout
@@ -843,6 +1221,24 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     from moxi_usage import stop
 
     assert where["stop"] == stop.state_dir()
+
+
+def test_the_announcement_gives_the_short_line_and_the_timers_words():
+    from moxi import units
+    from moxi_usage import module
+
+    assert module.SHORT_SUMMARY == "plan limits, context and what the tokens cost"
+    timer = module.TIMERS["notice"]
+    assert (timer["title"], timer["purpose"]) == (
+        "Usage limit notices",
+        "Tells those each notice row names when a usage limit passes a configured mark or "
+        "resets.")
+    assert modules.words_schema_problem("TIMERS['notice']", "timer", timer,
+                                        module.ANNOUNCES) is None
+    assert "needed_by" not in timer
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in timer.items() if k not in ("title", "purpose")}
+    assert units.digest(timer) == units.digest(bare)
 
 
 def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):

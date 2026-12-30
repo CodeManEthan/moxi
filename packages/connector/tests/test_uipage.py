@@ -37,13 +37,50 @@ def test_the_gate_matrix_passes():
 
 def test_no_declared_route_is_the_gateways_or_confirmed():
     for route in loopback().export(uipage.PAGE)["routes"]:
-        assert route["kind"] == "read" and not route["gateway"], route["path"]
+        assert route["kind"] in ("read", "act") and not route["gateway"], route["path"]
     for route in uipage.PAGE.routes:
         assert not route.confirmed and not route.gateway, route.path
+    assert {r.path for r in uipage.PAGE.routes if r.kind == "act"} == {
+        "/api/check", "/api/revoke", "/api/shut-off"}
+
+
+JOB = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture
+def jobs(monkeypatch):
+    from moxi_connector import uipageacts
+
+    lb = loopback()
+    runner = lb.jobs.Jobs(lb.busy, name="moxi.connector.page.test")
+    monkeypatch.setattr(uipageacts, "JOBS", runner)
+    yield runner
+    runner.close()
+
+
+def answers(runner=None):
+    """`(path, status, body)` for every declared route: each read, the status of the job
+    the acts ran, and each act."""
+    for n, route in enumerate(r for r in uipage.PAGE.routes if r.kind == "act"):
+        body = {"job": f"{n:x}" + JOB[1:],
+                **({"grant": "0a0b0c0d"} if "grant" in route.body else {})}
+        status, sent = uipage_kit.post(route.path, body)
+        yield route.path, status, json.dumps(sent).encode("utf-8")
+    if runner is not None:
+        runner.close()
+    for route in uipage.PAGE.routes:
+        if route.kind == "read":
+            query = {"job": JOB} if "job" in route.query else {}
+            yield (route.path, *get_raw(route.path, **query))
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
-def test_no_answer_holds_a_seeded_secret_or_an_exception_text(unreadable):
+def test_no_answer_holds_a_seeded_secret_or_an_exception_text(config_file, jobs, monkeypatch,
+                                                              unreadable):
+    from moxi_connector import uipagehandlers
+
+    config_file("enabled = true\n")
+    monkeypatch.setattr(uipagehandlers, "elsewhere", lambda: None)
     if unreadable:
         from moxi_connector import grants
 
@@ -52,19 +89,19 @@ def test_no_answer_holds_a_seeded_secret_or_an_exception_text(unreadable):
         path.write_text('{"clients": "' + SECRETS["access"] + '"')
     else:
         seed_grants()
-    for route in uipage.PAGE.routes:
-        status, body = get_raw(route.path)
-        assert status == 200, (route.path, status, body)
+    for path, status, body in answers(jobs):
+        assert status in (200, 202), (path, status, body)
         text = body.decode("utf-8")
         for name, value in SECRETS.items():
-            assert value not in text, (route.path, name)
+            assert value not in text, (path, name)
         assert "Traceback" not in text and "Error(" not in text
         sent = json.loads(body)
-        assert sent["state"] in (uipage.UP, uipage.ERROR) and "today" in sent
+        assert status == 202 or (sent["state"] in (uipage.UP, uipage.ERROR)
+                                 and "today" in sent), path
 
 
 @pytest.mark.parametrize("broken_import", [True, False], ids=["import", "check"])
-def test_no_answer_exposes_text_from_a_failed_place_check(monkeypatch, broken_import):
+def test_no_answer_exposes_text_from_a_failed_place_check(jobs, monkeypatch, broken_import):
     seed_grants()
     lb = loopback()
     monkeypatch.setattr(uipage_kit, "loopback", lambda: lb)
@@ -88,13 +125,14 @@ def test_no_answer_exposes_text_from_a_failed_place_check(monkeypatch, broken_im
         monkeypatch.setattr(ui.api, "check", check)
         expected = "can't compare"
 
-    for route in uipage.PAGE.routes:
-        status, body = get_raw(route.path)
-        assert status == 200, (route.path, status, body)
-        assert marker.encode() not in body, route.path
-        if route.path == "/api/door":
+    for path, status, body in answers(jobs):
+        assert status in (200, 422), (path, status, body)
+        assert marker.encode() not in body, path
+        if path == "/api/door":
             got = json.loads(body)
             assert got["state"] == uipage.UP and expected in got["elsewhere"]
+        elif status == 422:
+            assert expected in json.loads(body)["refused"], path
 
 
 def test_no_page_module_sets_the_switch_on_adds_an_entry_or_makes_a_code():

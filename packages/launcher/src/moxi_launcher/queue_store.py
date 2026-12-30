@@ -103,6 +103,10 @@ REQUEUES = "requeues"
 REQUEUE_AT = "requeue_at"
 #: The key a re-queued run's end records its cause under (`requeue.py`).
 RUN_MARK = "requeued"
+#: The mark of a run that ended at its launch before its harness started, so it began no
+#: agent session: true where set, and absent on every other run and on rows written
+#: before the mark existed.
+NEVER_STARTED = "never_started"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -478,9 +482,18 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
     cause, a cause not counted included; `requeue_at` is the earliest time such a job may
     run again, None for a job that doesn't wait re-queued or whose wait has no time.
+    `run_ids` are the request ids of the job's agent runs, oldest first: the runs that
+    began an agent session, or may have. A run marked `NEVER_STARTED`, one that ended at
+    its launch before its harness started, is no agent run and is left out; a command
+    job's runs start no agent session, and it has none. `brief_round` and `brief_stage` are the
+    round and stage of rounds' fixed line in a brief of a job with no round step
+    (`round_step.brief_round`), None for a job with a round step or no such line.
     """
+    from . import round_step
+
     fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
-              "reason", REQUEUES, REQUEUE_AT, RUN_MARK)
+              "reason", REQUEUES, REQUEUE_AT, RUN_MARK, "brief", "runs", "request_id",
+              "is_command")
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
@@ -489,7 +502,10 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
         f"json_extract(settings_json, '$.{REQUEUES}'), "
         f"json_extract(settings_json, '$.{REQUEUE_AT}'), "
         "CASE WHEN json_array_length(runs_json) > 0 THEN json_extract(runs_json, "
-        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END "
+        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END, "
+        "CASE WHEN json_type(settings_json, '$.round_step') IS NULL THEN brief END, "
+        "runs_json, request_id, "
+        "harness = 'command' AND json_type(settings_json, '$.argv') = 'array' "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
@@ -502,7 +518,37 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
         at = one.pop(REQUEUE_AT)
         one["requeued"] = waits
         one[REQUEUE_AT] = at if waits and isinstance(at, str) and at else None
+        runs, request_id = _runs_of(one.pop("runs")), one.pop("request_id")
+        one["run_ids"] = [] if one.pop("is_command") else _run_ids(runs, request_id)
+        fixed = round_step.brief_round(one.pop("brief") or "")
+        one["brief_round"] = fixed.round if fixed is not None else None
+        one["brief_stage"] = fixed.stage if fixed is not None else None
     return found
+
+
+def _runs_of(text: str | None) -> list[Mapping[str, Any]]:
+    """The run records a row's `runs_json` holds, each a mapping; none where it can't be
+    read."""
+    try:
+        runs = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return [run for run in runs if isinstance(run, Mapping)] if isinstance(runs, list) \
+        else []
+
+
+def _run_ids(runs: Sequence[Mapping[str, Any]], request_id: str | None) -> list[str]:
+    """Each run's request id once, oldest first, but for a run marked `NEVER_STARTED`;
+    the row's own `request_id`, its newest launch, stands for a newest run that records
+    none."""
+    ids: list[str] = []
+    for n, run in enumerate(runs):
+        if run.get(NEVER_STARTED) is True:
+            continue
+        ident = run.get("request_id") or (request_id if n == len(runs) - 1 else None)
+        if isinstance(ident, str) and ident and ident not in ids:
+            ids.append(ident)
+    return ids
 
 
 def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
@@ -984,9 +1030,9 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
            **changes: Any) -> Job | None:
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
-    names columns (`settings` and `runs` as values, written as JSON); `settings` may be a
-    function, given the settings on the row read in this transaction and returning the new
-    ones, so a write made since the caller's read is not undone. A change of `state` to an
+    names columns (`settings` and `runs` as values, written as JSON); each of the two may
+    be a function, given the settings or runs on the row read in this transaction and
+    returning the new ones, so a write made since the caller's read is not undone. A change of `state` to an
     end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
@@ -1015,6 +1061,8 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
+                if name == "runs" and callable(value):
+                    value = value([dict(run) for run in job.runs])
                 if name == "settings":
                     given = dict(value(job.settings) if callable(value) else value)
                     settings = {k: v for k, v in given.items()
@@ -1243,6 +1291,9 @@ CHECK_OWED = "check_owed"
 CHECK_OWED_TRIES = "check_owed_tries"
 CHECK_OWED_TRIED_AT = "check_owed_tried_at"
 CHECK_OWED_KEYS = (CHECK_OWED, CHECK_OWED_TRIES, CHECK_OWED_TRIED_AT)
+#: The kind of a reading's decision that holds it while another check of the stage runs
+#: or waits; the reading is made again later.
+CHECK_HELD = "check-held"
 #: The once key of that reading's decision event, by the ended job's seq.
 CHECK_AFTER = "check-after:{seq}"
 #: The kind of the event that keeps the tip's once key of a job a reading added.
@@ -1287,7 +1338,10 @@ def check_decision(conn: sqlite3.Connection, seq: int,
     once key (the tip's key of the job added) also writes a `CHECK_KEY` event under that
     key, `{round, stage, tip, job}`; a key already kept rolls the whole write back.
     `decide` returns `(None, None, ())` for a reading that failed to read: the mark
-    stays, `CHECK_OWED_TRIES` goes up by one and `CHECK_OWED_TRIED_AT` takes `at`; and
+    stays, `CHECK_OWED_TRIES` goes up by one and `CHECK_OWED_TRIED_AT` takes `at`. A
+    decision event of the kind `CHECK_HELD` holds the reading while another check of the
+    stage runs or waits: the mark and its tries stay, `CHECK_OWED_TRIED_AT` takes `at`,
+    and the event is added under its own once key, so it is written once; and
     None to write nothing. None, writing nothing, when the job no longer owes it, or
     `decide` wrote nothing. Returns the job and the job added. Raises `IdInUse` for an
     id held, writing nothing."""
@@ -1309,6 +1363,15 @@ def _check_decision(conn: sqlite3.Connection, seq: int, decide, when: str):
         if decided is None:
             return None
         to_add, decision, notices = decided
+        if decision is not None and decision.kind == CHECK_HELD:
+            settings = {**job.settings, CHECK_OWED_TRIED_AT: when}
+            conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? "
+                         "WHERE seq = ?", (_encode(settings), when, seq))
+            job = get(conn, seq)
+            _add_event(conn, job, decision, when)
+            for notice in notices:
+                _add_event(conn, job, notice, when)
+            return job, None
         if decision is None:
             tries = int(job.settings.get(CHECK_OWED_TRIES) or 0) + 1
             settings = {**job.settings, CHECK_OWED_TRIES: tries, CHECK_OWED_TRIED_AT: when}
@@ -1601,6 +1664,7 @@ __all__ = [
     "Base",
     "BaseKey",
     "CHECK_AFTER",
+    "CHECK_HELD",
     "CHECK_KEY",
     "CHECK_OWED",
     "CHECK_OWED_KEYS",
@@ -1632,6 +1696,7 @@ __all__ = [
     "NEEDS_NOTHING",
     "NEEDS_TENDER",
     "NEEDS_VALUES",
+    "NEVER_STARTED",
     "NewEvent",
     "NewJob",
     "OPEN",

@@ -123,13 +123,60 @@ CI's Linux browser jobs run a package's browser tests in parts, one job each, wi
 `MOXI_TEST_PART=k/n`: every nth test of what the run's `-m` and `-k` select, in
 collected order, from the kth on, for any n. The check clears it with the others.
 
+## A check in two parts
+
+`moxi-dev check [--base REV] --part K/2 --receipt PATH` runs one of the two halves of
+a check, with K 1 or 2. Both parts run the same plan as the check without `--part`: the
+same pick, the same dependent test files, and the lock, the whole-tree steps, the stamps
+and the lint. Every suite and every session of dependent files gets
+`MOXI_TEST_PART=K/2`, so it keeps every second test of what the rest of its selection
+leaves, in pytest's own collected order, from the Kth on. Two parts run on the same
+tip, base and dependencies hold each test of the check once. Nothing stands on a line
+pass, and a part keeps no durations record and reads no delta: its times are half a
+suite's. The summary line names the part after the packages.
+
+`--part` needs `--receipt`, and `--receipt` needs `--part`. `--part` takes only `1/2`
+and `2/2`, and neither goes with `--static`, `--only` or `--pick`. Every other form
+stops the check with exit 2 and the reason, before anything runs.
+
+The receipt is a JSON file with `format` 1, `tip`, `base` (the commit `--base`, else
+`main`, names), `part`, `packages`, `steps` (the lock's, each whole-tree step's, the
+stamps', the web's, the sync's and the lint's results), `complete` and `sessions`.
+Before it reads anything else, a part removes what an earlier run left at PATH, so a
+check that stops before the pick (a bad `--base`, a git or workspace error) leaves no
+receipt at all; when that file can't be removed, the check stops with exit 2 before
+anything runs. The check writes it once the packages are picked, again with every session of its plan
+before the first one runs, again as each session ends and once more at its end. Each
+write replaces the file whole, so a kill in the middle of one leaves the last write.
+Each session names its `package`, its `role` (`suite`, or `readers` for dependent
+files), its sorted `files` and its `selector`, and says whether its browser tests run
+(`browser`: `run`, `left out` when Chromium can't start, or null). Once it ends it holds
+what the test kit says of its collection: `collected` (its tests before the cut),
+`digest` (the SHA-256 of the UTF-8 JSON array of their ids in order, with no space
+between items), `selected`, `ran` (each test whose run ended, counted once: a rerun
+counts once and an ordinary skip counts), `omitted` (the tests of each tier left out),
+`agree` (every xdist worker collected the same), `empty`, `exit` and `cut`. Two parts of
+one collection give the same `collected` and `digest`; a collection that changed
+between them gives another digest.
+
+`complete` is true only when every session of the plan ran to its end (pytest's exit
+0, 1 or 5), said what it collected with every worker agreeing, and ran every test it
+selected. A run cut at its bound or interrupted, a check that stopped before its
+sessions, and a session that said nothing of its collection read false. A failed test
+reads in the session's `exit`, not in `complete`.
+
+A session whose pytest ends with exit 5, no test, passes (`none` in the summary) only
+when its collection proves an empty half: one test or more collected, none selected,
+and the stride of K/2 giving this part none (`empty`). Exit 5 without that proof is
+what it is in a check without `--part`.
+
 ## Skipping what a line check already passed
 
 A caller that records the checks it runs (Moxi's rounds module) can hand a check the
 passing ones in `MOXI_ROUNDS_PASSED`: entries `<commit>:<merge-base>:<clean|hand>`,
 newest first, joined by commas. `moxi-dev check` reads the list only from that variable
 and has no flag for it; it ignores it under `--full`, `--finding`, `--package`,
-`--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
+`--part`, `--static`, `--only` and `--pick`, and no suite inherits it. `precheck show` and `run`
 take the same list as `--passed LIST`, refused when the variable is set, and print it in
 every command they name. Neither command writes a pass record.
 
@@ -329,17 +376,51 @@ suites, the check prints why each file was added and runs the files in one sessi
 package. The summary shows those sessions under `readers:`. These sessions earn
 no whole-package pass or commit duration record.
 
+Two kinds of change reach another package's browser tests with no dependency between
+the packages, and the scoped check adds those browser test files too, whatever the
+packages depend on (`moxi_dev.page_readers`), and runs them with their browser tests:
+
+- A module's declared words. A change to a package's `module.py`, or to a file it takes
+  a value from (a module it imports, a file it names beside it), is read against the
+  fork commit as the declarations it changes, each a name and the key whose value
+  changed (`DAEMONS` `title`). Only text with a space in it counts as words: a name, a
+  path, a command or a number is none. A package draws a declaration when one of its
+  shipped source files reads the core's declarations (`moxi.modules` or `moxi.units`)
+  and names the declaration and its key. Its browser test files that hold a text the
+  change took out or put in are added; for words the check can't read, those that
+  name the changed package.
+- A changed page, component or form. A changed file of a package's page sources
+  (`web/src`) is read as the `moxi-<package>-` tags and events it defines, before and
+  after the change; a file that defines none (a model, a view) as those of the page
+  files that import it. A change to its page server (`page.py`, `pagehandlers.py`) is
+  read as the routes under `/m/<package>` its changed lines name, or the whole route
+  when they name none. Every other package's browser test file that names one, itself
+  or through a test helper it imports, is added. Built files are not read: a bundle
+  holds every name of the page.
+
+A browser test file that reads the change can have come to `main` after the branch
+left it. After the suites the check names each one `main`'s tip (the tip of `--base`,
+or `--target`) holds while the tree lacks it, or holds as the fork commit had it while
+`main` holds it changed, read from that commit, and fails: `moxi-dev check: main holds
+<package>/<file>, which reads ..., and this tree lacks it; merge main, then check
+again`, with `behind:` on the summary line. No test runs out of another tree. Where
+the tip can't be read here (a cloud checkout without it), a line says so and nothing
+fails for it.
+
 The merge queue's wider check covers the core's dependents, tests of the core and
-moxi-dev, browser tests in other packages, and reads the test source does not show.
-A change to moxi-dev itself adds no reader files.
+moxi-dev, the rest of other packages' browser tests, and reads the test source does
+not show. A change to moxi-dev itself adds no reader files.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does. It prints one JSON line and runs
 no check steps. `packages` lists the picked folders under `packages/` in workspace order.
 `readers` lists added files with their `package` and package-relative `file`. Each
 `reads` entry names the touched `package` and how the file reads it under `via`
-(`import`, `distribution`, or `touches`). With `--with-dependents`, `packages` includes
-the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
+(`import`, `distribution`, `touches`, `words <NAME> <key>` or `page <name>`). Each added
+file is said on stderr as well, a line each: `moxi-dev check: pick: <package>/<file>
+reads <package> via <via>, ...`, and so is each browser test file `main` holds that the
+tree lacks, as the check says it, with no change to the exit code. With
+`--with-dependents`, `packages` includes the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
