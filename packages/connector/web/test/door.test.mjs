@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  CODE_HERE, doorLines, mcpAddress, NO_CODE_HERE, NOT_CHECKED_YET, parseDoor, PASTE_THIS, SET_ADDRESS_BY_HAND,
-  stateMark, TURN_ON_FIRST, turnOnSteps,
+  CODE_HERE, doorLines, faultViews, mcpAddress, NO_CODE_HERE, NOT_CHECKED_YET, ON_REACHABLE, ON_RUNNING,
+  parseDoor, PASTE_THIS, SET_ADDRESS_BY_HAND, stateLine, stateMark, TURN_ON_FIRST, turnOnSteps,
 } from "../src/words.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -94,4 +95,59 @@ test("the state line's mark", () => {
   assert.equal(stateMark(door({ faults: [{ kind: "port", one: "The address uses port 8443", two: "", fix: null }] })),
                "failed");
   assert.equal(stateMark(door({ elsewhere: "x" })), "off");
+});
+
+test("the Door row and title draw the same state mark", () => {
+  const page = readFileSync(new URL("../src/page.ts", import.meta.url), "utf8");
+  const title = page.match(/<p class="moxi-summary"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? "";
+  const row = page.match(/<moxi-ui-row data-row="door"([\s\S]*?)<\/moxi-ui-row>/)?.[1] ?? "";
+  const mark = /<moxi-ui-mark\s+[^>]*\bplain\s+state=\$\{stateMark\(door\)\}/;
+  assert.match(title, mark);
+  assert.match(row, mark);
+});
+
+const EDGES = [
+  ["cloudflare", "Cloudflare stands in front of the address", ON_REACHABLE],
+  ["typed", "You typed the address, so Moxi can't see what stands in front of it", ON_RUNNING],
+];
+
+for (const [edge, one, checkedState] of EDGES) {
+  const fault = { kind: "edge", one, two: "Check the address from outside.", fix: "moxi connector check" };
+
+  test(`${edge} with a passed check puts the edge note on Checked`, () => {
+    const checkedDoor = door({ edge, faults: [fault] });
+    assert.equal(stateMark(checkedDoor), "running");
+    assert.deepEqual(stateLine(checkedDoor), { text: checkedState, heavy: false });
+    assert.deepEqual(faultViews(checkedDoor), []);
+    const checked = doorLines(checkedDoor, NEAR, { services: false }).find((line) => line.key === "checked");
+    assert.deepEqual([checked.value, checked.note, checked.copy], ["09:12, passed", one, null]);
+  });
+
+  for (const [check, last_check] of [["no check", null], ["last_check missing", undefined]]) {
+    test(`${edge} with ${check} shows a waiting notice`, () => {
+      const uncheckedDoor = door({ edge, last_check, faults: [fault] });
+      assert.equal(stateMark(uncheckedDoor), "waiting");
+      assert.deepEqual(stateLine(uncheckedDoor), { text: ON_RUNNING, heavy: false });
+      assert.deepEqual(faultViews(uncheckedDoor), [{
+        kind: "edge", what: one, why: fault.two, fix: fault.fix, copy: true, notice: "waiting",
+      }]);
+      const checked = doorLines(uncheckedDoor, NEAR, { services: false }).find((line) => line.key === "checked");
+      if (last_check === null) assert.deepEqual([checked.value, checked.note], [NOT_CHECKED_YET, null]);
+      else assert.equal(checked, undefined);
+    });
+  }
+}
+
+test("an edge warning alongside another fault still gives the Door a failed mark", () => {
+  const faults = [
+    { kind: "edge", one: EDGES[0][1], two: "Check the address from outside.", fix: "moxi connector check" },
+    { kind: "port", one: "The address uses port 8443", two: "Apps reach port 443.", fix: null },
+  ];
+  const checkedDoor = door({ edge: "cloudflare", faults });
+  const uncheckedDoor = door({ edge: "cloudflare", last_check: null, faults });
+  assert.equal(stateMark(checkedDoor), "failed");
+  assert.equal(stateMark(uncheckedDoor), "failed");
+  assert.deepEqual(faultViews(checkedDoor).map((view) => [view.kind, view.notice]), [["port", "failure"]]);
+  assert.deepEqual(faultViews(uncheckedDoor).map((view) => [view.kind, view.notice]),
+                   [["edge", "waiting"], ["port", "failure"]]);
 });

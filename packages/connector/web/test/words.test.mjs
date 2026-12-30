@@ -184,13 +184,13 @@ const FAULTS = [
         + "again, shut the door."),
 ];
 
-test("each fault is three lines, red, with Copy only for a command", () => {
+test("each notice has three lines, with Copy only for a command", () => {
   const views = faultViews(door({ faults: FAULTS }));
   assert.equal(views.length, FAULTS.length);
   views.forEach((view, i) => {
     const given = FAULTS[i];
     assert.deepEqual(view, { kind: given.kind, what: given.one, why: given.two, fix: given.fix,
-                             copy: given.fix !== null, mark: "failed" });
+                             copy: given.fix !== null, notice: given.kind === "edge" ? "waiting" : "failure" });
   });
   assert.deepEqual(views.filter((view) => !view.copy).map((view) => view.kind),
                    ["no-address", "port", "provider", "provider", "no-tools", "no-gate", "row", "grants", "reuse"]);

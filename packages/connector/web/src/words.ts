@@ -243,11 +243,12 @@ export function isOff(door: Door): boolean {
     && door.server === "nobody";
 }
 
-/** The status mark before the state line: failed with a fault, waiting on a state that
- * needs you, running while on and well, off otherwise. */
+/** The status mark before the state line: failed with a failure notice, waiting with
+ * a warning or a state that needs you, running while on and well, off otherwise. */
 export function stateMark(door: Door): "failed" | "waiting" | "running" | "off" {
-  if (faultViews(door).length > 0) return "failed";
-  if (stateLine(door)?.heavy) return "waiting";
+  const notices = faultViews(door);
+  if (notices.some((one) => one.notice === "failure")) return "failed";
+  if (notices.length > 0 || stateLine(door)?.heavy) return "waiting";
   return door.switch === true && door.elsewhere === null ? "running" : "off";
 }
 
@@ -274,22 +275,22 @@ export function proofLine(door: Door, times: Times): string[] {
 
 // -- the faults ---------------------------------------------------------------------------
 
-/** A fault as the Door draws it: three lines, what, why and the fix, each red. `copy` says
- * the fix is a command to copy; without one the words say what to do. */
+/** A notice and its fix. `copy` says the fix is a command to copy. */
 export interface FaultView {
   kind: string;
   what: string;
   why: string;
   fix: string | null;
   copy: boolean;
-  mark: "failed";
+  notice: "failure" | "waiting";
 }
 
-/** Each fault of the answer, in its order. */
+/** The answer's notices in order. A checked edge is a note on the Checked line. */
 export function faultViews(door: Door): FaultView[] {
   if (door.elsewhere !== null) return [];
-  return door.faults.map((one) => ({ kind: one.kind, what: one.one, why: one.two, fix: one.fix,
-                                     copy: one.fix !== null, mark: "failed" }));
+  return door.faults.filter((one) => one.kind !== "edge" || door.last_check?.passed !== true)
+    .map((one) => ({ kind: one.kind, what: one.one, why: one.two, fix: one.fix,
+                     copy: one.fix !== null, notice: one.kind === "edge" ? "waiting" : "failure" }));
 }
 
 // -- the steps to turn it on --------------------------------------------------------------
@@ -365,7 +366,9 @@ export function doorLines(door: Door, times: Times, { services }: { services: bo
   if (door.port !== null) out.push(line("port", "Port", String(door.port)));
   if (door.last_check) {
     const outcome = door.last_check.passed ? "passed" : "failed";
-    out.push(line("checked", "Checked", `${times.near(door.last_check.at, { words: true })}, ${outcome}`));
+    const edge = door.last_check.passed ? door.faults.find((one) => one.kind === "edge") : undefined;
+    out.push(line("checked", "Checked", `${times.near(door.last_check.at, { words: true })}, ${outcome}`,
+                  { note: edge?.one ?? null }));
   } else if (door.last_check === null) out.push(line("checked", "Checked", NOT_CHECKED_YET));
   if (door.tools !== null) {
     const modules = [...new Set(door.tools.map((tool) => tool.provider).filter((name) => name !== ""))];

@@ -30,7 +30,7 @@ import {
 } from "./signins.ts";
 import type { AddStep, EndedRow, SigninRow, Signins } from "./signins.ts";
 import {
-  doorLines, faultViews, isOff, stateMark, parseDoor, proofLine, stateLine, TURN_ON_FIRST, turnOnSteps,
+  doorLines, faultViews, isOff, parseDoor, proofLine, stateLine, stateMark, TURN_ON_FIRST, turnOnSteps,
 } from "./words.ts";
 import type { Door, DoorLine, FaultView, Step } from "./words.ts";
 
@@ -58,6 +58,10 @@ const ENDED = "Ended";
 const STYLES = css`
   .moxi-summary strong { font-weight: 600; }
   .moxi-summary moxi-ui-mark { margin-right: 6px; vertical-align: -1px; }
+  :is(.moxi-summary, [data-row="door"]) moxi-ui-mark[state="waiting"] { --moxi-text-dim: var(--moxi-warn); }
+  /* The kit row takes text for its name. Set the slotted mark beside that first line. */
+  [data-row="door"]:has(.door-mark) { position: relative; padding-inline-start: 17px; }
+  .door-mark { position: absolute; inset-block-start: 11px; inset-inline-start: 0; pointer-events: none; }
   .lines { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0 4px; }
   .lines dt { color: var(--moxi-text-dim); }
   .lines dd { margin: 0; overflow-wrap: anywhere; }
@@ -302,6 +306,8 @@ export class ConnectorPage extends LitElement {
     return html`<moxi-ui-row data-row="door" name=${line?.text ?? ""}
         lead=${proof[0] ?? nothing} lead-more=${proof[1] ?? nothing} toggles ?open=${open}
         @moxi-row-toggle=${() => this.#toggle("door")}>
+        ${line === null ? nothing : html`<moxi-ui-mark slot="acts" class="door-mark"
+          plain state=${stateMark(door)}></moxi-ui-mark>`}
         <button slot="acts" type="button" class="moxi-button moxi-small moxi-quiet" data-action="open-door"
           aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle("door")}>${open ? CLOSE : OPEN}</button>
         ${open ? this.#doorLines(doorLines(door, times, { services: installed("services") })) : nothing}
@@ -335,7 +341,7 @@ export class ConnectorPage extends LitElement {
 
   #fault(fault: FaultView, i: number): TemplateResult {
     return html`<div data-fault=${fault.kind}>
-      <moxi-ui-notice kind="failure" summary=${fault.what} cause=${fault.why}></moxi-ui-notice>
+      <moxi-ui-notice kind=${fault.notice} summary=${fault.what} cause=${fault.why}></moxi-ui-notice>
       ${fault.fix !== null ? html`<p class="fix" data-line="fix"><code>${fault.fix}</code>${fault.copy
         ? this.#copyButton(`fault:${i}`, fault.fix) : nothing}</p>` : nothing}
     </div>`;
