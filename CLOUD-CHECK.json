@@ -1,0 +1,28 @@
+{
+  "tip": "60764bb9849a83ebcc70631d42a7609bd38d2acc",
+  "base": "3508609f1cdcc2f6ed72bd63aaa356d7d7650852",
+  "command": "uv run --locked moxi-dev check --base 3508609f1cdcc2f6ed72bd63aaa356d7d7650852 (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000, timeout -s INT -k 30 3600)",
+  "exit": 124,
+  "packages": {
+    "turns": "passed",
+    "comms": "passed",
+    "launcher": "passed",
+    "services": "failed",
+    "fleet": "not run"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "comms": 76,
+    "launcher": 10
+  },
+  "duration_s": 3600,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]": "            found.get_by_role(\"button\", name=\"Save template\").click()\n        expect(found).to_have_count(0)\n>       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261230-1052-fresh-5 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261230-1052-fresh-5\">\u2026</button>\nE              - unexpected value \"Title: 20261230-1052-fresh-5\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261230-1052-fresh-5\"': 20261230-1052-fresh-5\n\ntests/test_browser_home_title.py:151: AssertionError"
+  },
+  "notes": "The 3600 s bound cut the run during the services suite (about 90% done, no failures yet), so no summary line was printed. The package list comes from the suites and lint steps seen; fleet was linted but its suite never started. git is 2.43.0 because the PPA was blocked by the proxy. Chromium 1248 is symlinked to the preinstalled 1243. All static steps passed."
+}
