@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi install comms` and `moxi install statusline` install both from PyPI by name. The
+  shipped catalogue, now version 17, no longer marks them unreleased.
 - On macOS a second install whose unit changed no longer leaves the service stopped:
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
@@ -172,9 +174,9 @@
   A catalogue row may give `requires`, the modules it needs besides the core
   (`catalogue.Entry.requires`, None when the row doesn't say); `parse` refuses one that is
   no list of module names, names one twice or names its own module. The shipped
-  catalogue, now version 15, gives every row's. Each row of `moxi modules --available
-  --json` gains `brings`, what installing it would add beside it
-  (`catalogue.Catalogue.brings`), null when that is unknown.
+  catalogue gives every row's. Each row of `moxi modules --available --json` gains
+  `brings`, what installing it would add beside it (`catalogue.Catalogue.brings`), null
+  when that is unknown.
 - Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
   optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
   for a daemon only, `needed_by` (at most 160). A module that gives one without
