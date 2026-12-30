@@ -239,6 +239,32 @@ def test_the_desk_keeps_its_band_and_places_a_page_the_phone_does_not_read(ui_sh
     expect(page.locator("#moxi-reads")).to_be_hidden()
 
 
+# --- no side panels on the phone --------------------------------------------------------
+
+@pytest.mark.parametrize("width", [1024, 1440])
+def test_a_wide_phone_page_has_no_side_panel_and_home_counts_for_itself(full_gw, phones, width):
+    page, errors = phones(full_gw, width)
+    home = home_on(page)
+    # Home draws its rows, the Health row last among them, with no side to hand its count to.
+    expect(home.get_by_text("Health", exact=True)).to_be_visible()
+    expect(page.locator("#moxi-shell")).not_to_have_attribute("data-panels", "")
+    expect(page.locator(".moxi-panel-toggle, .moxi-side, .moxi-panel-held")).to_have_count(0)
+    # Away from Home and back, still none.
+    page.goto(ORIGIN + "/m/services/")
+    expect(page.locator("#moxi-panel moxi-services-page")).to_be_attached()
+    home_on(page)
+    expect(page.locator(".moxi-panel-toggle, .moxi-side, .moxi-panel-held")).to_have_count(0)
+    assert policy_errors(errors) == [], errors
+
+
+def test_the_desk_keeps_its_side_panels_on_home(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_visible()
+    expect(page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
+    expect(page.locator(".moxi-panel-toggle").first).to_be_visible()
+
+
 # --- render tests: a desk shell marked as the gateway's ---------------------------------
 
 def as_phone(page) -> None:
