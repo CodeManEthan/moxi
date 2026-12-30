@@ -38,7 +38,7 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
     found = modules.load("rounds")
     assert sorted(dict(found.optional)) == ["cloud", "comms", "connector", "launcher",
                                             "machines", "notes", "repo", "secrets",
-                                            "sessions", "turns", "ui"]
+                                            "sessions", "turns", "ui", "usage"]
     assert "refuses before it pushes" in dict(found.optional)["cloud"]
     assert "--lane is refused" in dict(found.optional)["machines"]
     assert dict(found.optional)["ui"] == (
@@ -50,9 +50,9 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
         "rounds folder, and the notes root the chat's open_questions gives a question's "
         "file references from, so read_note opens them.")
     assert dict(found.optional)["turns"] == (
-        "Runs the leftover sweep at a session's start, unless sweep.at_start or "
-        "sweep.armed is set to false, and the watched-paths guard, when "
-        "watched_paths_guard.enabled is on.")
+        "Runs the leftover sweep at a session's start too, beside the hourly timer, "
+        "unless sweep.at_start or sweep.armed is set to false, and the watched-paths "
+        "guard, when watched_paths_guard.enabled is on.")
     assert "send-only name rounds" in dict(found.optional)["comms"]
     assert "startup tool" in dict(found.optional)["connector"]
     assert dict(found.gated) == {}
@@ -154,7 +154,8 @@ def test_the_notice_timer_words_do_not_change_its_planned_unit_files(tmp_path, m
     load = modules.load
 
     def planned(timer):
-        installed = found._replace(distribution=None, timers={"notices": timer})
+        installed = found._replace(distribution=None, timers={"notices": timer},
+                                   units_from=None)
         monkeypatch.setattr(modules, "load", lambda name, **kw:
                             installed if name == "rounds" else load(name, **kw))
         [change] = units.plan("rounds")
@@ -163,6 +164,54 @@ def test_the_notice_timer_words_do_not_change_its_planned_unit_files(tmp_path, m
         return change.paths, change.texts, change.digest
 
     assert planned(entry) == planned(before)
+
+
+def test_the_sweep_timer_is_declared_at_run_time_every_hour_with_no_switch():
+    from moxi_rounds import sweep_timer
+
+    found = units.declarations("rounds")
+    assert not found.rejected
+    assert "sweep" not in module.TIMERS and module.UNITS_FROM == "moxi_rounds.sweep_timer:declared"
+    timer = dict(found.timers["sweep"])
+    assert (timer["command"], timer["every"]) == ("moxi-rounds-sweep", "1h")
+    assert "switch" not in timer
+    assert timer["title"] == "Rounds sweep" and "sweep.at_start" in timer["purpose"]
+    assert {key: timer[key] for key in sweep_timer.declared()["timers"]["sweep"]} == (
+        sweep_timer.declared()["timers"]["sweep"])
+    assert dict(found.timers["notices"])["switch"] == "notices.timer"
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["scripts"]
+    assert scripts["moxi-rounds-sweep"] == "moxi_rounds.sweep_timer:main"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="planning reads Task Scheduler on Windows")
+def test_an_install_plans_the_sweep_timer_s_unit_with_its_command(tmp_path, monkeypatch):
+    runtime_dir = tmp_path / "run"
+    (runtime_dir / "systemd").mkdir(parents=True)
+    (runtime_dir / "systemd" / "private").touch()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+    if units.backend() is None:
+        pytest.skip("this machine has no unit renderer available")
+    for name in core_paths.Layout("rounds").locators():
+        if name != core_paths.HOME_ENV:
+            monkeypatch.delenv(name, raising=False)
+    installed = modules.load("rounds")._replace(distribution=None)
+    load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw:
+                        installed if name == "rounds" else load(name, **kw))
+
+    [sweep] = [change for change in units.plan("rounds") if change.name == "sweep"]
+
+    assert (sweep.kind, sweep.action, sweep.switch) == ("timer", "add", None), sweep.reason
+    assert any("moxi-rounds-sweep" in text for text in sweep.texts)
+
+
+@pytest.mark.parametrize("key", ["sweep.armed", "sweep.at_start"])
+def test_no_install_sets_the_sweep_timer_off_since_neither_key_is_its_switch(key):
+    # An install writes a switched timer's switch off; this timer has none, so a full
+    # install writes it on and the units alone ask for it, as for every such timer.
+    assert units.switched_timers("rounds", key) == []
+    assert units.switched_timers("rounds", "notices.timer") == ["notices"]
 
 
 def test_every_timer_switch_passes_the_core_switch_check():

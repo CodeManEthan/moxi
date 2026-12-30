@@ -22,23 +22,39 @@ classifiers = [
 dependencies = ["moxi>=0.1.16,<0.2"]
 
 [project.optional-dependencies]
+# An agent's ask to be told once of a change is sent through comms' teller.
+comms = ["moxi-comms>=0.3.4,<0.4"]
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The door's address away from home comes from tunnel. Without it the door is reachable
 # on this computer only.
 tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
+# The start line a launch switched on for the tracker reads. The tracker reaches turns only
+# through the moxi.turns.listeners and moxi.turns.start_previews groups and, at its preview
+# and its install step, through moxi.modules.
+turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
-# The daemon: the door, run by the core's writer behind the `door.enabled` switch.
+# The daemon: the door, run by the core's writer behind the `door.enabled` switch. The
+# timer: one pass over the asks, behind `notify.enabled`.
 [project.scripts]
 moxi-tracker-door = "moxi_tracker.door:main"
+moxi-tracker-notify = "moxi_tracker.notify:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 tracker = "moxi_tracker.module"
+
+# The start line's row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+tracker = "moxi_tracker.listeners"
+
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+tracker = "moxi_tracker.start:preview"
 
 # The door's two reaches: tunnel gives the one a person adds its address.
 [project.entry-points."moxi.tunnel"]
@@ -46,7 +62,7 @@ tracker = "moxi_tracker.module"
 "tracker.door-public" = "moxi_tracker.tunnel:DOOR_PUBLIC"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+dev = ["pytest", "moxi-dev", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

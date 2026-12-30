@@ -870,6 +870,62 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
         "notice waits")
 
 
+#: What a director's notice of main green again never says: the red spell's advice.
+RED_ADVICE = ("likely owns the fix", "Bring lead-a back", "moxi launcher resume",
+              "--kind red-main", "give it to a lead", "keeps landing")
+
+
+def red_then_green(repo, fake, lander_pass) -> str:
+    """A red spell owned by lead-a, then a hand commit that reads green; its head."""
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    assert queue().mains[-1]["event"] == queue_file.RED
+    after = hand_commit(repo, "fix.txt")
+    fake.words[after] = ci.GREEN
+    return after
+
+
+def assert_green_notice(notice: str, after: str) -> None:
+    assert f"main is green again at {after[:12]}" in notice and "is over" in notice
+    assert "Nothing is owed" in notice
+    for words in RED_ADVICE:
+        assert words not in notice, words
+
+
+def test_a_director_told_main_is_green_again_is_owed_nothing(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    comms.states.update({"lead-a": "standing", "dir-a": "free"})
+    after = red_then_green(repo, fake, lander_pass)
+
+    lander_pass(2 * batching.ABSENT_S)
+
+    assert queue().mains[-1]["event"] == queue_file.GREEN
+    assert "is over" in comms.to("lead-a")[-1]
+    [record] = [one for one in told("director") if str(one["key"]).startswith("green:")]
+    assert_green_notice(comms.to("dir-a")[-1], after)
+    assert_green_notice(str(record.get("summary") or record["text"]), after)
+
+
+def test_a_retry_of_main_green_again_tells_the_director_nothing_is_owed(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    after = red_then_green(repo, fake, lander_pass)
+    comms.outcome["lead-a"] = "offline"
+    lander_pass(2 * batching.ABSENT_S)
+    assert not [one for one in told("director") if str(one["key"]).startswith("green:")]
+
+    comms.states["lead-a"] = "standing"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+
+    [record] = [one for one in told("director") if str(one["key"]).startswith("green:")]
+    assert_green_notice(str(record["text"]), after)
+
+
 def test_a_shared_teller_retry_keeps_the_resolved_recipient_set(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()

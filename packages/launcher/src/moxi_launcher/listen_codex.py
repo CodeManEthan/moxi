@@ -1,9 +1,15 @@
-"""The seat listener: a Codex session's identity block and seat instructions, and an ACP
-session's launch lines, in start context.
+"""The seat listener: a Codex session's identity block, launch lines and, where its
+launch did not give them to the host, seat instructions, and an ACP session's launch
+lines, in start context.
 
 A Claude session carries both in the system prompt file its launch appends. A Codex session
 under turns' host gets them from this `start` row instead, at every source (startup,
-resume, clear, compaction), as Claude's appended prompt holds across all of them. A launch
+resume, clear, compaction), as Claude's appended prompt holds across all of them. A
+Codex launch that gave its seat's instructions to the host as the thread's developer
+instructions records that (`compose.common.INSTRUCTIONS_HOSTED`), and this row then
+holds only the identity block and the launch lines; a launch without the record, one
+made before the launcher recorded it or one whose comms' wrapper takes no instructions
+file, gets the instructions here. A launch
 on the `acp` target, of any harness, has its standing instructions (the identity block,
 the seat's instructions and the posture line) in the host's instructions file already, so
 this row gives it only what that file can't hold: the session id the agent named. It
@@ -148,7 +154,9 @@ def _with_writing(seat, row, env, conn) -> str | list | None:
 def held_text(row, *, session_id: str | None, handoff_dir_of=None,
               warn: bool = True) -> str | None:
     """What `answer` gives for the launch `row` once it holds it: an ACP launch's launch
-    lines, else a Codex launch's identity block, launch lines and instructions; None for
+    lines, else a Codex launch's identity block, launch lines and instructions, the
+    instructions left out for a launch that gave them to the host
+    (`compose.common.INSTRUCTIONS_HOSTED` true in its values); None for
     an ACP launch with no line. `row` needs `target`, `cwd`, `project_key`, `identity`,
     `scope`, `posture` and `values` (and what `handoffs.key_of_row` reads).
     `handoff_dir_of(row)` gives the block's handoff folder, or None; by default the row's
@@ -156,7 +164,7 @@ def held_text(row, *, session_id: str | None, handoff_dir_of=None,
     file that can't be read."""
     if row.target == "acp":
         return _launch_lines(session_id=session_id, posture="") or None
-    from .compose.common import identity_block, seat_text
+    from .compose.common import INSTRUCTIONS_HOSTED, identity_block, seat_text
 
     handoff_dir = (_handoff_dir_of if handoff_dir_of is None else handoff_dir_of)(row)
     block = identity_block(cwd=row.cwd, project_key=row.project_key, identity=row.identity,
@@ -165,8 +173,9 @@ def held_text(row, *, session_id: str | None, handoff_dir_of=None,
     # The launch lines go ahead of the instructions here, unlike in Claude's prompt file:
     # turns cuts an answer past the launcher's share from its end, and the session id and
     # posture must outlive that cut.
+    hosted = row.values.get(INSTRUCTIONS_HOSTED) is True
     return seat_text(f"{block}\n\n{launch}" if launch else block,
-                     instructions(row.values, warn=warn))
+                     None if hosted else instructions(row.values, warn=warn))
 
 
 def _handoff_dir_of(row):

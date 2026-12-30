@@ -125,7 +125,11 @@ is no box, and `draft` is False.
 
 **The session.** A launch creates a session, or with `resume` loads the one it names
 (`GET /session/:id`), or with `fork` forks the one it names (`POST /session/:id/fork`)
-and hosts the new copy. A server started again later reloads the same session.
+and hosts the new copy. A server started again later reloads the same session. That
+request is the first a server takes, and OpenCode may install its plugins' packages
+before it answers it, so it is waited for while the server runs, up to
+`FIRST_START_WAIT_S`, not the 10 s of every other request; once it has taken
+`FIRST_START_SAY_S` the host says in its terminal what it waits for.
 
 **Permission asks.** With `asks` set, the host answers every permission ask of its
 session and of the child sessions the stream announced, as `opencode run` does:
@@ -771,10 +775,8 @@ class OpenCodeHarness(Harness):
                                    f"/session/{self.fork}/fork")
         else:
             doing, method, path = "creating the session", "POST", "/session"
-        try:
-            status, body = self.http.json(method, path, None if method == "GET" else {})
-        except (Unreachable, NoAnswer) as exc:
-            raise OpenCodeOffline(f"{doing}: {exc}") from exc
+        status, body = self._first_answer(doing, method, path,
+                                          None if method == "GET" else {})
         if status == 404 and (self.resume is not None or self.fork is not None):
             raise OpenCodeOffline(f"{doing}: the server has no such session in "
                                   f"{self.cwd}")
@@ -790,6 +792,50 @@ class OpenCodeHarness(Harness):
             log.info("forked OpenCode session %s into %s", self.fork, self.session_id)
         else:
             log.info("started OpenCode session %s", self.session_id)
+
+    def _first_answer(self, doing: str, method: str, path: str, body) -> tuple:
+        """The session's request, the first the server takes: OpenCode may install its
+        plugins' packages before it answers it. It is waited for while the server runs,
+        up to `FIRST_START_WAIT_S`, and once it has taken `FIRST_START_SAY_S` the host
+        says in its terminal what it waits for. Raises `OpenCodeOffline`."""
+        from . import opencode_server as server_mod
+
+        wait_s, say_s = server_mod.FIRST_START_WAIT_S, server_mod.FIRST_START_SAY_S
+        got: list = []
+
+        def ask() -> None:
+            try:
+                got.append(self.http.json(method, path, body, timeout=wait_s))
+            except (Unreachable, NoAnswer) as exc:
+                got.append(exc)
+
+        asking = threading.Thread(target=ask, daemon=True, name="turns-opencode-first")
+        asking.start()
+        began = time.monotonic()
+        said = False
+        while not got:
+            asking.join(0.1)
+            if got:
+                break
+            if self._stop.is_set():
+                raise OpenCodeOffline(f"{doing}: the launch was stopped")
+            server = self.server
+            if server is not None and not server.alive:
+                raise OpenCodeOffline(f"{doing}: the opencode server ended before it "
+                                      f"answered (exit {server.returncode})")
+            waited = time.monotonic() - began
+            if waited >= wait_s:
+                raise OpenCodeOffline(f"{doing}: OpenCode didn't answer within "
+                                      f"{wait_s:g} s")
+            if not said and waited >= say_s:
+                print(f"Waiting for OpenCode to make its first session: on a first start "
+                      f"it installs its plugins' packages first, which can take minutes "
+                      f"on a slow network. Moxi waits while its server runs, up to "
+                      f"{wait_s / 60:g} minutes.", file=sys.stderr, flush=True)
+                said = True
+        if isinstance(got[0], Exception):
+            raise OpenCodeOffline(f"{doing}: {got[0]}") from got[0]
+        return got[0]
 
     def _connect_stream(self) -> None:
         with self._lock:

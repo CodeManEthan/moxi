@@ -288,7 +288,7 @@ DRIVE_COUNTS = {"defaults.drive_fix_passes": 0,
                 "drive.per_tick": 1,
                 "drive.sweep_minutes": 0}
 #: The keys read for a build, from the build's repo.
-BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_check", "ci", "finish", "check_on",
+BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_build", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
@@ -360,6 +360,23 @@ PLACE_CLOUD = "cloud"
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
                     "full_wait_s": 1800, "remote": "origin", "packages_max": 0,
                     "not_packages": (), "start": "", "at_once": 2, "push_env": {}}
+#: The keys of a project's `cloud_build` table, each with what it reads when left out:
+#: `start`, the cloud task (of the cloud module's `tasks`) a build is sent to, empty for no
+#: build to go to the cloud by itself; `at_once`, how many cloud places the project's
+#: builds may hold at once on this machine; `week_stop`, the percent of `account`'s
+#: week of usage at or past which no build is placed in the cloud, 0 for no stop;
+#: `account`, the usage account the task spends, as usage names it, needed where
+#: `week_stop` is above 0; `wait_s`, how many seconds a sent session is waited for before
+#: its place is given up; `branch`, the template of the branch the session pushes;
+#: `push_env`, as `cloud_check`'s; `slices_max`, the most slices a build's brief may hold
+#: and still go to the cloud, 0 for no limit; and `not_touches`, the words of a stage's
+#: `touches` that keep its build here.
+CLOUD_BUILD_KEYS = {"start": "", "at_once": 2, "week_stop": 0, "account": "",
+                    "wait_s": 14400, "branch": "claude/cloud-build-{slug}-{stage}",
+                    "push_env": {}, "slices_max": 0, "not_touches": ()}
+#: What the `cloud_build.branch` template may hold, each filled in for the build: the
+#: round's project and slug, and the stage in lower case.
+CLOUD_BUILD_FIELDS = ("project", "slug", "stage")
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -403,7 +420,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None,
-                 "check_by": CHECK_BY_LOCAL, "check_places": None, "cloud_check": None,
+                 "check_by": CHECK_BY_LOCAL, "check_places": None, "cloud_build": None,
+                 "cloud_check": None,
                  "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None, "manual_install": False,
@@ -1114,13 +1132,113 @@ def _check_cloud_check(file, where, value) -> None:
                               "give how many of the project's cloud sessions this machine "
                               "may have going at once")
     if "push_env" in value:
-        found = value["push_env"]
-        if not isinstance(found, dict) or not all(
-                name.strip() and "=" not in name and isinstance(one, str)
-                and "\0" not in name + one for name, one in found.items()):
-            raise ConfigError(file, f"{where}.push_env", "is not a table of environment "
-                              "variables", "give each variable's name and its text: "
-                              'push_env = { NAME = "text" }')
+        _check_push_env(file, f"{where}.push_env", value["push_env"])
+
+
+def _check_push_env(file, where, value) -> None:
+    if not isinstance(value, dict) or not all(
+            name.strip() and "=" not in name and isinstance(one, str)
+            and "\0" not in name + one for name, one in value.items()):
+        raise ConfigError(file, where, "is not a table of environment variables",
+                          "give each variable's name and its text: "
+                          'push_env = { NAME = "text" }')
+
+
+def _check_cloud_build(file, where, value) -> None:
+    """A project's `cloud_build` table: each key one of `CLOUD_BUILD_KEYS`, of its kind,
+    each number finite, and an `account` wherever `week_stop` is above 0."""
+    from .design_block import TOUCHES
+
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, "is not a table",
+                          'give it as a table: cloud_build = { start = "<cloud task>" }')
+    for other in value:
+        if other not in CLOUD_BUILD_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_build",
+                              "remove it; cloud_build takes " + ", ".join(CLOUD_BUILD_KEYS))
+    if "start" in value and not isinstance(value["start"], str):
+        raise ConfigError(file, f"{where}.start", f"is {value['start']!r}, not a cloud "
+                          "task's name", "name one of the cloud module's tasks, or leave "
+                          "it empty for no build to go to the cloud by itself")
+    if "at_once" in value:
+        found = value["at_once"]
+        if isinstance(found, bool) or not isinstance(found, int) or found < 1:
+            raise ConfigError(file, f"{where}.at_once", f"is {found!r}, not a whole "
+                              "number of places, 1 or more",
+                              "give how many cloud places the project's builds may hold "
+                              "at once on this machine")
+    if "week_stop" in value:
+        found = value["week_stop"]
+        if (isinstance(found, bool) or not isinstance(found, int | float)
+                or not 0 <= found <= 100):
+            raise ConfigError(file, f"{where}.week_stop", f"is {found!r}, not a percent "
+                              "from 0 to 100", "give the percent of the account's week "
+                              "at which no build is placed in the cloud, or 0 for no stop")
+    if "account" in value and not isinstance(value["account"], str):
+        raise ConfigError(file, f"{where}.account", f"is {value['account']!r}, not a "
+                          "usage account's name", "name the usage account the cloud task "
+                          "spends, as usage names it, or leave it out")
+    if value.get("week_stop") and not str(value.get("account") or "").strip():
+        raise ConfigError(file, f"{where}.week_stop", "is above 0 in a cloud_build that "
+                          "names no account, so no week could be read",
+                          "name the usage account the cloud task spends in account, as "
+                          "usage names it, or set week_stop = 0")
+    if "wait_s" in value:
+        found = value["wait_s"]
+        if (isinstance(found, bool) or not isinstance(found, int | float)
+                or not math.isfinite(found) or found <= 0):
+            raise ConfigError(file, f"{where}.wait_s", f"is {found!r}, not a finite "
+                              "number of seconds above 0",
+                              "give how long a sent session is waited for, in seconds: "
+                              "14400 by default")
+    if "branch" in value:
+        _check_cloud_build_branch(file, f"{where}.branch", value["branch"])
+    if "push_env" in value:
+        _check_push_env(file, f"{where}.push_env", value["push_env"])
+    if "slices_max" in value:
+        found = value["slices_max"]
+        if isinstance(found, bool) or not isinstance(found, int) or found < 0:
+            raise ConfigError(file, f"{where}.slices_max", f"is {found!r}, not a whole "
+                              "number of slices, 0 or more",
+                              "give the most slices a build sent to the cloud may hold, "
+                              "or 0 for no limit")
+    if "not_touches" in value:
+        found = value["not_touches"]
+        if not isinstance(found, list) or not all(one in TOUCHES for one in found):
+            raise ConfigError(file, f"{where}.not_touches", "is not a list of the words "
+                              "a stage's touches holds",
+                              "name each of " + ", ".join(TOUCHES) + " that keeps a "
+                              'build here: not_touches = ["harness"]')
+
+
+def _check_cloud_build_branch(file, where, value) -> None:
+    """A `cloud_build.branch` template: text whose placeholders are `CLOUD_BUILD_FIELDS`,
+    and that names no ref another workflow pushes or runs on: no `main`, nothing under
+    `ci/` or `ci-full/`, and no queue candidate's shape."""
+    from . import queue_file
+
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(file, where, "is not a branch name's template",
+                          'give one such as "claude/cloud-build-{slug}-{stage}"')
+    named = re.findall(r"\{([^{}]*)\}", value)
+    unknown = sorted(set(named) - set(CLOUD_BUILD_FIELDS))
+    if unknown:
+        raise ConfigError(file, where, f"names {', '.join(unknown)}, which no build "
+                          "fills in", "use only " + ", ".join(
+                              f"{{{one}}}" for one in CLOUD_BUILD_FIELDS))
+    fixed = value.split("{", 1)[0]
+    if (value == "main" or fixed.startswith(("ci/", "ci-full/"))
+            or fixed.startswith(queue_file.BRANCH_PREFIX)):
+        raise ConfigError(file, where, "names a branch another workflow pushes or runs "
+                          "on: main, ci/, ci-full/ or a queue candidate's",
+                          'start it elsewhere, as "claude/cloud-build-" does')
+
+
+def cloud_build(settings, repo: str) -> dict:
+    """The repo's `cloud_build` table with each key of `CLOUD_BUILD_KEYS` it leaves out
+    read as its default."""
+    found = build_setting(settings, repo, "cloud_build")
+    return {**CLOUD_BUILD_KEYS, **(found if isinstance(found, Mapping) else {})}
 
 
 def _check_packages_max(file, where, value, what: str) -> None:
@@ -2903,6 +3021,7 @@ _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "check_by": _check_check_by,
     "check_places": _check_check_places,
+    "cloud_build": _check_cloud_build,
     "cloud_check": _check_cloud_check,
     "ci": _check_ci, "finish": _check_finish,
     "shared_paths": _check_strings, "drift_ignore": _check_globs,
@@ -2946,6 +3065,8 @@ __all__ = [
     "CHECK_BY_CI",
     "CHECK_BY_CLOUD",
     "CHECK_BY_LOCAL",
+    "CLOUD_BUILD_FIELDS",
+    "CLOUD_BUILD_KEYS",
     "CLOUD_CHECK_FIELDS",
     "CLOUD_CHECK_KEYS",
     "COMMAND",
@@ -2989,6 +3110,7 @@ __all__ = [
     "check",
     "check_cap_policy",
     "check_text",
+    "cloud_build",
     "cloud_check",
     "core_pressure_max",
     "fill_figures",

@@ -79,6 +79,7 @@ from . import children
 from . import named_terminal
 from . import skills
 from . import slots
+from . import start_text
 from .catalog import BadValue
 from .catalog import NeedsModule
 from .catalog import Owned
@@ -100,7 +101,9 @@ PLACE = ("cwd", "project", "scratch", "inbox", HOME)
 #: The catalog rows of `PLACE`: every place but a seat's `home`.
 PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
-#: identity block and instructions pass it is warned about at check. turns gives the
+#: identity block and instructions pass it is warned about at check, where its
+#: instructions travel in the start context (`_codex_instructions_hosted` false). turns
+#: gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
 #: share each, and comms answers there too, so the launcher counts on half.
 CODEX_START_CEILING = 4500
@@ -1411,7 +1414,8 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                         f"{harness}'s role files",
                                         "add the role's file to the harness's agents folder, "
                                         "or fix the name", "no-role", ERROR, codes.REFUSED))
-    if harness == "codex" and text is not None:
+    if harness == "codex" and text is not None and not _codex_instructions_hosted(
+            values, avail):
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:
             problems.append(Problem(where, "instructions", f"the identity block and "
@@ -1421,6 +1425,17 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                     "cuts what passes and marks the cut", "too-long",
                                     WARNING))
     return problems
+
+
+def _codex_instructions_hosted(values, avail) -> bool:
+    """Whether a Codex seat's instructions travel as the thread's developer instructions
+    here, outside the start context: turns' Codex host can start, and a seat with a comms
+    name has a comms whose wrapper takes the file (`comms_codex_instructions`). The
+    composer decides again at each launch (`compose.codex.carries_instructions`)."""
+    if not avail("turns") or codex_host() is None:
+        return False
+    named = bool(values.get("identity")) and avail("comms")
+    return not named or comms_codex_instructions()
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
@@ -1443,7 +1458,8 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
 #: The one row a preset may hold as an empty list, `[]`: there an empty list says that
-#: nothing is off, over a list `[defaults]` gives.
+#: the launch itself leaves nothing out, over a list `[defaults]` gives. What its
+#: project leaves out stays out.
 EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
@@ -2715,6 +2731,9 @@ class Resolved:
     #: `compose.acp.ACP_MODE_VALUES` with a saved mode where nothing asks, or a replay of
     #: a row with the mark. With `mode_from_defaults` the host takes the mode unchosen.
     persons_launch: bool = False
+    #: What the launch's project leaves out (`start_text.ProjectOff`), read when the launch
+    #: was resolved; None where nothing read it, and the composer reads it then.
+    project_off: object = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -3123,7 +3142,8 @@ def resolve(request, *, presets: Presets | None = None,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
         children=tuple(kids), name_sequence=name_sequence, settings=given,
         needs_guards=needs_guards, mode_from_defaults=mode_from_defaults,
-        persons_launch=persons)
+        persons_launch=persons, project_off=start_text.project_off(
+            project.key if project is not None else None))
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,
@@ -3768,6 +3788,16 @@ def comms_codex_resume() -> bool:
     every launch."""
     api = comms_api()
     return api is not None and bool(getattr(api, "CODEX_RESUME", False))
+
+
+def comms_codex_instructions() -> bool:
+    """Whether comms' Codex wrapper takes its caller's instructions file
+    (`moxi comms codex --name N --instructions-file F`) and joins F's text after its own
+    in the thread's developer instructions: its API says so with
+    `CODEX_INSTRUCTIONS_FILE` set true. An older comms has no such constant, and its
+    wrapper takes no file."""
+    api = comms_api()
+    return api is not None and bool(getattr(api, "CODEX_INSTRUCTIONS_FILE", False))
 
 
 def comms_bind_wait(api: object | None) -> float | None:
@@ -4538,6 +4568,7 @@ __all__ = [
     "comms_api",
     "comms_bind_wait",
     "comms_codex",
+    "comms_codex_instructions",
     "comms_codex_resume",
     "comms_ends_on_bind_timeout",
     "comms_has_policy",

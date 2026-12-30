@@ -288,6 +288,11 @@ def test_the_doctors_view_counts_live_grants_and_the_stale_ones(config_file):
     assert doctor.grants_view(None).stale == 0          # with no origin nothing is stale
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert row.state == "warn" and doctor.STALE in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so a sign-in made at the old one is refused",
+        "In each app that signed in before the change, remove the connector and add it "
+        "again with the new address. That ends the old sign-in, which works only if the "
+        "old address comes back", None)
 
 
 def test_grants_show_each_ones_kind_app_and_identity(config_file, monkeypatch, capsys):
@@ -324,10 +329,25 @@ def test_a_stale_key_asks_for_a_new_key_and_a_stale_sign_in_for_a_new_sign_in(
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert row.state == "warn" and doctor.STALE_KEY in row.detail
     assert doctor.STALE not in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so a key minted for the old one is refused",
+        "Mint a new key with moxi connector key --identity NAME, putting the identity the "
+        "old key acted as in place of NAME, and give it to the app in place of the old key",
+        None)
     made(store, resource=ORIGIN.resource)
     view = doctor.grants_view(OTHER)
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert doctor.STALE in row.detail and doctor.STALE_KEY in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so sign-ins and keys made for the old one are "
+        "refused",
+        "In each app that signed in before the change, remove the connector and add it "
+        "again with the new address, which ends the old sign-in; for each key, mint a new "
+        "one with moxi connector key --identity NAME, putting the old key's identity in "
+        "place of NAME, and give it to the app", None)
+    # No sentence or remedy names a grant, a key or a token.
+    for grant in grants.listing(store.view(), resource=OTHER.resource, now=0, days=30):
+        assert grant["id"] not in row.problem + row.fix_words
     assert cli.main(["grants"]) == 0
     out = capsys.readouterr().out
     assert doctor.STALE in out and doctor.STALE_KEY in out

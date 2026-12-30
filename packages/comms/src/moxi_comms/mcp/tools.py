@@ -121,8 +121,10 @@ def _result(text: str, structured: dict, *, error: bool = False) -> CallToolResu
 
 
 def refused(code: str, text: str, **fields) -> CallToolResult:
-    """An error result: the refusal's text, and its code word as `refusal`."""
-    return _result(text, {"refusal": code, **fields}, error=True)
+    """An error result: the refusal's text, and in its structured part its code word as
+    `refusal` and the same text, the cure included, as `message`, for a client that hands
+    its model only the structured part (Codex)."""
+    return _result(text, {"refusal": code, **fields, "message": text}, error=True)
 
 
 def _send_result(daemon, result: sending.SendResult, *, interrupt: bool) -> CallToolResult:

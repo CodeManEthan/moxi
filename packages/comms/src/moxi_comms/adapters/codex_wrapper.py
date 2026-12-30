@@ -5,6 +5,7 @@ Codex session with a comms identity, through turns' Codex host.
                      [--no-policy-directors] [--steered-by WHO] [--lead NAME]
                      [--model M] [--sandbox MODE | --permissions PROFILE]
                      [--option KEY=VALUE]... [--options-file F]
+                     [--instructions-file F]
                      [--resume THREAD_ID] [--no-window] [--comms-tools] [--dry-run]
     moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
                      [--no-policy-directors] [settings flags] --headless [--exit WHEN]...
@@ -17,6 +18,11 @@ reads the same with or without comms. The second form is for an existing roster:
 the row IDENTITY names in the `[codex]` table of comms' config file (or of the file
 `--config` names, checked whole) and turns the row into the same flags, so there is one
 launch path. A roster launch runs with no window unless it asks for one.
+
+`--instructions-file F`, in the `--name` form only, is the caller's own text for the
+thread's developer instructions, the channel the host's `--instructions-file` fills. The
+wrapper reads F when it plans the launch (a file that can't be read refuses it, exit 2)
+and joins that text after layer one (step 5 below). A roster launch refuses the flag.
 
 **A headless launch** (`--headless`, the `--name` form only) runs with no window, as
 `--no-window` does, hands the session its brief (`--brief TEXT`, or `--brief-file F`) as
@@ -69,9 +75,12 @@ What the wrapper does, in order:
      word. A bind that isn't answered in that time ends the launch with `TEMPFAIL` (75):
      the host never starts under a name the daemon hasn't bound, and the adapter, finding
      nobody waiting for its word, lets the name go;
-  5. writes layer one, the thread's developer instructions, to a 0600 file in that
-     directory; a launch that goes without comms' start text
-     (`context.leaves_start_text_out`) gets no file, and its host's line names none;
+  5. writes the thread's developer instructions to a 0600 file in that directory:
+     layer one, then, after a blank line, the text of the caller's
+     `--instructions-file F` when the launch names one, so a seat's text can't hide
+     layer one. A launch that goes without comms' start text
+     (`context.leaves_start_text_out`) gets no file of the wrapper's: its host is given
+     F as it is, or no instructions file;
   6. execs `moxi-turns-codex-host` (found by `moxi.paths.script`, never on PATH) with
      the line and `--instructions-file`. The host keeps this process's pid, so it is the
      session's process in the terminal, and the adapter finds its session with
@@ -332,6 +341,8 @@ class Launch(hosted_wrapper.HostedLaunch):
 
     write_root: object = None
     write_root_reason: str = ""
+    #: The caller's own instructions, joined after layer one; None for none.
+    caller_instructions: str | None = None
 
     KIND = "codex"
     INSTRUCTIONS_NAME = INSTRUCTIONS_NAME
@@ -438,6 +449,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     passed, since its answer is the network default. None asks nothing and reads as no
     tools."""
     exit_rule, brief = headless_plan(args)
+    caller_file = None
     if args.identity is not None:
         if args.name is not None:
             raise Refused("name the launch once: a roster IDENTITY or --name, not both")
@@ -451,6 +463,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--model", args.model),
             ("--sandbox", args.sandbox), ("--permissions", args.permissions),
             ("--option", args.option or None), ("--options-file", args.options_file),
+            ("--instructions-file", args.instructions_file),
             ("--no-window", args.no_window or None),
             ("--comms-tools", getattr(args, "comms_tools", False) or None))
             if value is not None]
@@ -477,6 +490,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
         agent = _named_agent(args, cwd)
         source, window, settings = "the command line", \
             not (args.no_window or exit_rule is not None), settings_flags(args)
+        caller_file = args.instructions_file
     asked = launch_args(["--cwd", cwd, *settings])["options"]
     write_root, reason = codex_roster.record_write_root(agent.env(), cwd)
     tools_url, tools_why = endpoint() if endpoint is not None else (None, "")
@@ -485,7 +499,11 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     flags = settings + comms_flags(asked, write_root, allow_network=tools_url is None)
     if not window:
         flags.append("--no-window")
-    read = launch_args(["--cwd", cwd, *flags])
+    # The caller's file is read here, with the line, and never goes among the flags: the
+    # host's line names one instructions file, the wrapper's own or the caller's.
+    read = launch_args(["--cwd", cwd, *flags,
+                        *([] if caller_file is None
+                          else ["--instructions-file", caller_file])])
     choice = _codex_comms(agent)
     comms_tools = bool(getattr(args, "comms_tools", False))
     answer = None
@@ -503,7 +521,11 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
                   comms_path_class=None if choice is None else choice.path_class,
                   tools_url=tools_url,
                   tools_why=tools_why, resume=read["resume"], exit_rule=exit_rule,
-                  brief=brief, start_text_off=leaves_start_text_out(os.environ))
+                  brief=brief,
+                  caller_instructions=None if caller_file is None else read["instructions"],
+                  caller_instructions_path=None if caller_file is None
+                  else os.path.abspath(caller_file),
+                  start_text_off=leaves_start_text_out(os.environ))
 
 
 def reach_note(launch: Launch) -> str | None:
@@ -553,6 +575,9 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
         say(line)
     say(f"  claim      {launch.claim_socket}")
     say(f"  adapter    log {launch.log_path()}")
+    if launch.caller_instructions is not None:
+        whose = "layer one, then the caller's" if launch.writes_layer_one else "the caller's"
+        say(f"  instructions  {whose} ({len(launch.caller_instructions)} chars)")
     if launch.headless:
         say(f"  headless   no window; ends on {', '.join(launch.exit_rule.values)}, "
             "exit-session, or its host or adapter ending")
@@ -593,6 +618,9 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                       help="one Codex config override (KEY a TOML dotted key, VALUE TOML)")
     host.add_argument("--options-file", metavar="F",
                       help="a JSON object of thread parameters")
+    host.add_argument("--instructions-file", metavar="F",
+                      help="a file whose text follows comms' own in the thread's "
+                           "developer instructions (with --name)")
     host.add_argument("--resume", metavar="THREAD_ID",
                       help="resume this Codex thread instead of starting a new one "
                            "(with --name)")
@@ -722,10 +750,18 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
             launch, host, env, prog=prog, ready_wait=ready_wait, roster=roster))
 
 
+def instructions_text(layer_one: str, caller: str | None) -> str:
+    """Layer one, then, after a blank line, the caller's instructions when there are any."""
+    if not caller:
+        return layer_one
+    return f"{layer_one.rstrip()}\n\n{caller}"
+
+
 def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
-    """Layer one into the session's directory. A launch carrying comms' tools gets its
-    tools form: the tools first, the CLI last as the fallback, or not at all when the
-    shell can't reach comms. The director sentence keys on the launch's own directors,
+    """The host's one instructions file into the session's directory: layer one, then
+    the caller's own (`instructions_text`). A launch carrying comms' tools gets layer
+    one's tools form: the tools first, the CLI last as the fallback, or not at all when
+    the shell can't reach comms. The director sentence keys on the launch's own directors,
     not the policy ones. Nothing for a launch that goes without comms' start text."""
     if not launch.writes_layer_one:
         return
@@ -733,11 +769,12 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
     from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    launch.write_instructions(wrapper_layer_one(
+    text = wrapper_layer_one(
         info, launch.comms_path, self_q=launch.agent.qualified,
         directors=launch.agent.directors,
         policy_directors=launch.agent.policy_directors, form=layer_one_form(env),
-        path_class=launch.comms_path_class))
+        path_class=launch.comms_path_class)
+    launch.write_instructions(instructions_text(text, launch.caller_instructions))
 
 
 # ------------------------------------------------------------- Windows: spawn and wait
@@ -758,6 +795,7 @@ def launch_spec(launch: Launch) -> dict:
     return {"agent": agent, "cwd": launch.cwd, "key": launch.key,
             "comms_path": launch.comms_path, "comms_path_class": launch.comms_path_class,
             "resume": launch.resume, "start_text_off": launch.start_text_off,
+            "caller_instructions_path": launch.caller_instructions_path,
             "exit": list(launch.exit_rule.values) if launch.headless else None}
 
 
@@ -772,7 +810,8 @@ def launch_of(spec: dict) -> Launch:
                     comms_path=spec.get("comms_path"),
                     comms_path_class=spec.get("comms_path_class"),
                     resume=spec.get("resume"),
-                    start_text_off=bool(spec.get("start_text_off")))
+                    start_text_off=bool(spec.get("start_text_off")),
+                    caller_instructions_path=spec.get("caller_instructions_path"))
     if spec.get("exit") is not None:
         launch.exit_rule = headless_mod.parse_exit(spec["exit"], harness="codex")
         launch.brief = launch.brief_path.read_text(encoding="utf-8")
@@ -1012,7 +1051,7 @@ def _remove(launch: Launch) -> None:
 
 __all__ = ["ADAPTER_CODE", "BRIEF_NAME", "HOST", "Launch", "MULTI_AGENT_OFF", "NobodyWaits",
            "PROG", "READY_WAIT", "Refused", "adapter_main", "build_parser", "comms_flags",
-           "headless_plan", "launch_args", "launch_of", "launch_spec", "main", "option",
+           "headless_plan", "instructions_text", "launch_args", "launch_of", "launch_spec", "main", "option",
            "plan", "preview_options", "print_plan", "reach_note", "row_flags", "serve",
            "shell_reach_off", "spawn_and_wait", "start", "toml_key", "toml_value"]
 

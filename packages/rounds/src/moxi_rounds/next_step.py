@@ -1498,7 +1498,9 @@ def _hand_in_lines(said: dict) -> list[str]:
     if record is None:
         return ["hand-in: none on record"]
     where = "" if said["at_tip"] else " (not at the tip)"
-    return [f"hand-in: {hand_in.line(record, said['declared'])}{where}"]
+    owed = hand_in.owed_lines(record)
+    return [f"hand-in: {hand_in.line(record, said['declared'])}{where}",
+            *(f"  owed: {one}" for one in (owed if len(owed) > 1 else ()))]
 
 
 def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[str]:
