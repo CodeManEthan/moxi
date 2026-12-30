@@ -200,7 +200,7 @@ export function githubSaid(acted: Acted<Created>, key: string, { asked, account,
 }
 
 /** The characters PowerShell ends a single-quoted string at, each doubled inside one: the
- * same four as the core's `pasted_line`. */
+ * plain quote and the four typographic ones, as the core's `pasted_line` doubles them. */
 const PS_QUOTES = /['\u2018\u2019\u201a\u201b]/g;
 
 /** `word` as one word this system's shell takes, PowerShell's with `windows`, else a
