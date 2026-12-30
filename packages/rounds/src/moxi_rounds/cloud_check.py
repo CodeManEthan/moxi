@@ -2,7 +2,8 @@
 check and reads its result; someone else runs it.
 
 **Who does what.** rounds pushes nothing, starts nothing and calls no other module for
-such a check. `moxi rounds check` records a request (`check.requested`); whoever runs
+such a check. `moxi rounds check` records a request (`check.requested`, or where the
+sender runs the check in two parts `check.split-requested`); whoever runs
 the project's cloud-check lanes reads the open requests (`open_requests`, `moxi rounds
 show ROUND --json`, the read API's `check_requests`), pushes one commit to the
 request's branch whose parent is the tip and whose tree is the tip's, starts a cloud
@@ -121,6 +122,12 @@ from .gitreads import Git, GitError
 
 #: The record of a request for a check in the cloud.
 REQUESTED = "check.requested"
+#: The record of a request for a check in the cloud run in two parts, a session each
+#: (`settings.cloud_split`). Whoever asks whether a request stands reads it as one
+#: (`requests`); only the sender and the read of a result know its parts.
+SPLIT_REQUESTED = "check.split-requested"
+#: The types of record that are a request for a check in the cloud.
+REQUEST_TYPES = (REQUESTED, SPLIT_REQUESTED)
 #: The record of a check that a place started and that gave no result there: a cloud
 #: session's, or in a project that names its check places a machine's too.
 UNFINISHED_EVENT = "check.unfinished"
@@ -185,13 +192,20 @@ def branch_of(template: str, *, name: str, stage: str, tip: str, n: int = 1) -> 
 
 
 def requests(state: states.State, stage: str) -> list[dict]:
-    """Every `check.requested` of the stage's current build, oldest first."""
+    """Every request of the stage's current build, oldest first: each `check.requested`
+    and each `check.split-requested` (`REQUEST_TYPES`). Every question about requests is
+    asked of this list, so a split request is joined, replaced and numbered as any other."""
     build = builds.current(state, stage)
     if build is None:
         return []
     return [event for event in state.history
-            if event["n"] > build.n and event["type"] == REQUESTED
+            if event["n"] > build.n and event["type"] in REQUEST_TYPES
             and event.get("stage") == stage]
+
+
+def is_split(request: Mapping) -> bool:
+    """Whether `request` is a `check.split-requested`, run in two parts."""
+    return request.get("type") == SPLIT_REQUESTED
 
 
 def results(state: states.State, stage: str) -> list[dict]:
@@ -281,7 +295,9 @@ def open_request(state: states.State, stage: str) -> dict | None:
 def open_requests(state: states.State, name: str) -> list[dict]:
     """Each open request of the round `name`, by stage in the order commissioned: `{"round",
     "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`, `n` being the
-    request's line in the round's log and `worktree` the build's, as a path here."""
+    request's line in the round's log and `worktree` the build's, as a path here. A
+    request run in two parts (`is_split`) also names its `parts`, whose branches its
+    sessions push to: nothing is pushed to its `branch`."""
     if state.status != states.OPEN:
         return []
     found = []
@@ -297,7 +313,8 @@ def open_requests(state: states.State, name: str) -> list[dict]:
                       "branch": request.get("branch"), "n": request["n"],
                       "at": request.get("at"),
                       "worktree": (places.expand_home(worktree)
-                                   if isinstance(worktree, str) else None)})
+                                   if isinstance(worktree, str) else None),
+                      **({"parts": request.get("parts")} if is_split(request) else {})})
     return found
 
 
@@ -970,10 +987,11 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None, listed: bool = False) ->
                           "--local too, to run the check outside the cloud")
 
 
-__all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "REQUEST_TYPES", "SPLIT_REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "COMMAND", "DEAD", "KILLED", "LOST", "MAY_BE_CHANCE", "MEMORY", "TIME",
-           "cuts", "cut_cause", "cut_place", "branch_of", "requests", "results", "asked_at",
+           "cuts", "cut_cause", "cut_place", "branch_of", "is_split", "requests", "results",
+           "asked_at",
            "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
