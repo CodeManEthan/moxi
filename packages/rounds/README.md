@@ -91,10 +91,10 @@ lower-case letters, digits and `-`.
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
-| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; exits 3 when a row's verb was refused |
+| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; row 1 reads the stage as the self-start's pass does, so a parked stage reads declined with its hold; exits 3 when a row's verb was refused |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
-| `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
+| `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report. A report named `round-note.md` or `retro.md` in the round's folder is refused: rounds writes those files over |
 | `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions), and `--tags` its tags, which its answer takes (see Tags) |
 | `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none] [--tags LIST]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
 | `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
@@ -170,7 +170,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work; each ended build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed, and the build's worktree, scratch folder and screenshot sets go, as the removal rule allows |
-| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, once `sweep.armed` is true. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network |
+| `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, unless `sweep.armed` was set to false. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network; with `--remove` it deletes them only once `sweep.refs_armed` is true, and until then removes nothing |
 
 No command closes a round: a round closes itself (see Closing).
 
@@ -439,8 +439,10 @@ tiers, and needs a `build` step. A step of your own may not be called `render`. 
 owes the step at its tip when it has an open render finding, or when a commit since its
 last render verdict (since its base when there is none), read by the paths it changes
 against its first parent, changes a path `render.paths` matches, or when its stage names
-pages, which makes every commit owe it. Nothing else owes it: not the target moving, nor
-commits that touch no render path. A build whose commission recorded no render settings,
+pages, which makes every commit owe it. A merge of the target into the branch is read by
+the paths where its tree differs from the target's side too, so a clean merge of the
+target owes nothing and a conflict it resolved in a page's file owes that file. Nothing
+else owes it: not the target moving, nor commits that touch no render path. A build whose commission recorded no render settings,
 `render.enabled` false or no `render.command` never owes it, and its row reads `done`.
 At an owed render step `next` names what comes next: `moxi rounds render` to take a
 set; once a set waits for it, the judge, who reads the newest set's folder and
@@ -1309,7 +1311,11 @@ tip reads `state: done`, it writes the check brief and marks `verify-build` for 
 queue; a ready `fix` gets a fix brief from the newest verdict's report and is queued,
 while the build has had fewer than `defaults.drive_fix_passes` fix passes and its stage
 declared no slices (else the lead is told once); and a re-check after a verdict is
-queued the same way. With `defaults.land_command` set (empty as shipped), a ready
+queued the same way. To try it on some rounds alone, `defaults.drive_rounds` names them,
+each by its slug or as `<project>/<slug>`; the project's other rounds are then driven as
+with `drive` off. The fix and check briefs it writes carry
+`defaults.drive_load_line`, the load line of the machine its jobs run on, where it is
+set. With `defaults.land_command` set (empty as shipped), a ready
 `finish` is marked for the queue with no brief, the command filled for the build, while
 the repo's merge queue is not paused. The driver also runs the self-start where it is on.
 It writes no build brief, records no verdict, ruling, switch, skip or drop, and gives no
@@ -2254,6 +2260,33 @@ then the question carries a mark, and holds what it held:
 
 A ruling of the question, or a reopen, ends both marks, and an answered mark ends a
 replied one.
+
+**A reply marks only as the operator's answer.** A reply comms hands over marks the
+questions its message put only when comms marks it as sent by the person at their own
+terminal or page, or when it carries the operator's words from a name that may carry
+them (comms' `operator_words`). rounds asks comms the person mark first and the words
+second, and asks nothing when the message put no question still open. A reply with
+neither marks nothing and messages nobody; its sender gets one line, and the send exits
+0:
+
+    Still open: <ids>. This reply marked nothing: <cause>. <cure>.
+
+The ids are the open questions its message put, newest first, at most five, then how
+many more. The cause is said once, with its cure:
+
+| Why it didn't count | The cure |
+|---|---|
+| the operator's own lane, with no person mark and no words | reply again from your own terminal, or more briefly from the comms page |
+| the sender may not carry the operator's words | nothing to send: it stays open until the operator answers, or a name that may carry their words does |
+| the sender may carry them but wasn't a verified standing identity when it sent | have the name provisioned as a standing identity, then reply again with the operator's words |
+| the sender may carry them and sent none that count | reply again with the operator's exact words: in the words field for comms' tools and the chat's, in a message file (`--message-file`) at the terminal |
+
+A comms or a daemon that keeps no person mark gives none, and the words decide; a
+hand-over that doesn't say which door the reply came through names no field. When comms
+can't be asked (not installed or too old, its daemon offline, no such message), nothing
+is marked: the send says `not marked` with the reason, and gives for each question, at
+most five, the `moxi rounds rule ROUND Q<n> --text TEXT --record comms:<id>` that
+copies the words from the reply once comms answers.
 
 **Who is told:** the question's asker, the comms name that sent the asking message or
 recorded the question; when it can't be told (no comms name, a send-only name, or comms
@@ -4188,7 +4221,22 @@ folder either half keeps is left, named with the check that kept it, for a later
 Finish's worktree gate reads the worktree with the same git read, so an untracked file
 stays a change whatever the user's git config says.
 
-**The sweep of leftover folders.** `moxi rounds drop --leftovers` finds the folders that
+**The sweep of leftover folders.** The sweep is on from install: it removes the folders
+ended builds left on this machine, once each may go, with no command typed: every hour
+by its timer, and at each session's start where turns is installed. To switch it off:
+
+```sh
+moxi config set rounds sweep.armed false
+```
+
+After that no sweep removes anything, whether it starts by itself or you type it, and
+`moxi rounds drop --leftovers` still lists what it would take. `sweep.at_start = false`
+keeps it on and runs it only when you type it: the timer and a session's start both do
+nothing then. The switch is for the sweep alone: a
+`finish` and a `drop` still remove the folders of the build they end, and have no
+switch.
+
+`moxi rounds drop --leftovers` finds the folders that
 ended builds left on this machine: each worktree and scratch folder that the record of
 a finished or dropped build names and that is still there, and each round's own step's
 scratch folder of a round that has ended, with a marked temporary folder beside it that
@@ -4207,8 +4255,9 @@ and its marker was written, and nothing in it changed, more than `sweep.grace_ho
 the target. It prints each folder with whether it would go or the check that keeps it,
 and for a worktree kept for its work, the paths that are work.
 
-Every sweep is a dry run until `sweep.armed` is true in rounds' config. `--remove`
-while unarmed prints the dry run and is refused; once you have read it, arm it, and
+Without `--remove` a sweep is a dry run, and while `sweep.armed` is false in rounds'
+config every sweep is: `--remove` then prints the dry run and is refused, naming the
+key. Armed, as it ships,
 `--remove` takes each folder every rule lets go, reading the rules again just before
 each removal. A worktree goes by `git worktree remove` and its branch stays; a scratch
 folder is moved into the trash and deleted there. A run starts no removal after 60
@@ -4218,10 +4267,62 @@ trash entry the sweep, a finish or a drop moved and did not delete, because a ru
 stopped, is deleted by the next run; anything else in the trash is reported and left.
 The doctor's `leftovers` row is the same dry run.
 
-With turns installed, `sweep.at_start = true` and the sweep armed, each session's start
-(and resume, clear or compaction) starts the sweep in a detached process of its own,
-unless the last removing run began less than ten minutes ago; the session waits on
-nothing. Without turns the sweep runs only by hand and in the doctor.
+The sweep runs by itself by two routes, and each does nothing while `sweep.at_start` or
+`sweep.armed` is false, or while the last removing run, by any route or by hand, began
+less than ten minutes ago:
+
+- **The timer.** `sweep`, every hour, runs `moxi-rounds-sweep`, which does the removing
+  sweep in its own process and waits for it, starting no other. It says in its log why
+  it did nothing, exits 75 while another run holds the sweep's lock, and with a config
+  it can't read removes nothing and exits 1. The timer has no switch: it reads the two
+  keys at each run. A full `moxi install rounds` installs it, on, with no question;
+  `moxi install rounds --units-only` asks at the keyboard and, with nobody there, leaves
+  it out and says how to install it.
+- **A session's start.** With turns installed, each session's start (and resume, clear or
+  compaction) starts the sweep in a detached process of its own; the session waits on
+  nothing.
+
+Without turns, and before the timer is installed, the sweep runs only by hand and in
+the doctor.
+
+**Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
+refs on each project's remote. To remove them with `--remove`, set `sweep.refs_armed`
+to `true` and keep `sweep.armed` true. `sweep.refs_armed` ships false. While either
+key is false, `--refs --remove` prints both lists, names the key to set and refuses
+to remove any folders or refs. If `sweep.armed` is true, the same command without
+`--refs` can remove folders. No sweep that starts by itself passes `--refs`. A `finish`
+and a `drop` go on removing the refs of the build they end, whatever the key says.
+
+**What the removal promises, and its limits.** rounds removes only folders it made,
+only for work that ended.
+
+- *rounds made it.* A folder goes only from the place rounds makes such folders, and
+  only with a marker rounds wrote that names that build or step; a worktree's marker
+  sits in git's own folder for it. The marker proves who made the folder, not what was
+  put in it: anything you save in a scratch folder goes with the folder, and nothing
+  looks for it.
+- *The work ended.* rounds' own record says so. If a session leaves a program running
+  after its record ended, only two checks keep the folder from the sweep: that no
+  process uses it, and that nothing in it changed for a while, two hours
+  (`sweep.grace_hours`), or one hour for a step's temporary folder. The process check
+  sees only your own processes, and a detail the system won't show counts as nothing.
+  What a `finish` or a `drop` removes at a build's own end waits for no quiet time, and
+  they look for processes in the scratch folder only, not in the worktree.
+- *Uncommitted work in a worktree is kept,* whatever the settings: a changed file, a
+  new file, a commit on no branch. Two kinds of ignored file are lost with the
+  worktree. One is a file that a pattern in the project's `disposable` list names (its
+  own list, or `defaults.disposable` where it has none), such as anything under `.venv`
+  or `node_modules`, even if someone put it there by hand. The other is a private file
+  that the commission copied in and nobody changed since.
+- *A scratch folder goes with whatever is in it,* saved or not: uncommitted work is
+  kept in a worktree only.
+- *A `drop` removes the folders of work that was not merged.* Its commits stay on the
+  branch, which is not deleted.
+- *While a round's log can't be read, the sweep takes nothing,* and a folder no record
+  names stays.
+- *The switch* is `sweep.armed`, for the sweep. What a `finish` and a `drop` do at a
+  build's own end has none: a finished build's work is merged, and its folder going is
+  what finishing means.
 
 A build is `unclear` when its target was fast-forwarded onto its work and nothing on
 record says the branch held that work first. The operator either drops it or credits
@@ -4504,6 +4605,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.start_kind` | `"work"` | the kind of a stage the self-start commissions when no kind was set ahead for it and its round has none; a kind that can't be given leaves the build with no kind, at the plain level; the config check refuses a value set to name no configured kind; a project's `start_kind` replaces it (see the self-start, under Stages) |
 | `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
 | `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
+| `defaults.drive_load_line` | `""` | the load line of the machine the driver's queue jobs run on (which tests a worker runs, with how many workers), carried by each fix and check brief the driver writes, in a section of its own that holds over any other line on tests and workers; set it in the machine's own config; empty, no line |
+| `defaults.drive_rounds` | `[]` | the rounds `drive` is kept to, each by its slug or as `<project>/<slug>`; with any named, every other round of the project is driven as with `drive` off; empty, every round |
 | `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.later_again_days` | `7` | days before a reminder about due put-off work, and days again before it waits on you. Set it for one project under `[projects.<key>]`. At 0, it waits on you seven days after the first message. |
@@ -4848,10 +4951,11 @@ queue project the ref of a candidate the queue shows running is kept too, since 
 it would cancel its run, and every candidate's ref is kept while the queue file can't be
 read; the lander removes a candidate's ref when its batch ends, and the sweep removes one
 a stopped lander left. The lander's own worktree, `<repo>/.queue`, is never swept. A
-removal that fails leaves the finish or drop standing and names the ref; `moxi rounds
+removal that fails leaves the finish or drop standing and names the ref. `moxi rounds
 drop --leftovers --refs` lists the branches under `ref`'s prefix on each project's
-remote that the same rule does not keep, and with `--remove`, once the sweep is armed,
-removes them. The session-start sweep never runs it. Every push and removal goes through
+remote that the same rule does not keep. With `--remove`, it removes them only when
+`sweep.armed` and `sweep.refs_armed` are both true. `sweep.refs_armed` ships false.
+The session-start sweep never runs it. Every push and removal goes through
 the repo's hooks, so a push guard's refusal is printed with its words and nothing is
 recorded; fix a hit in your own commits and check again, and give any other to your
 lead. Where `ref` was never set, nothing is removed; once it was, the refs a build's
@@ -4959,8 +5063,10 @@ project's table `finish`, the list of finish actions, `keep_branch`, which keeps
 finished build's branch, and `lock_ref`, the ref of the repo's finish lock.
 `defaults.dormant_days` and `defaults.sitting_at` are checked when the file is read,
 and nothing in this version reads them. The `[sweep]` table is this machine's and set in no project's table: `armed`
-(false: every sweep of leftover folders is a dry run), `at_start` (false) and
-`grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
+(true; false switches the sweep of leftover folders off, so every sweep is a dry run),
+`at_start` (true; false runs the sweep only by hand), `grace_hours` (2, at least 1)
+and `refs_armed` (false; true lets `drop --leftovers --refs --remove` delete CI's own
+stale refs on the remotes). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
 A carry reads the same globs, and also the path of every workflow the project's `ci`
 names, which counts as shared for the carry without being listed in `shared_paths`.
@@ -7295,7 +7401,8 @@ fixes. With the `notes` extra (`moxi-notes`), a project that names no notes fold
 the one notes gives it by default.
 
 rounds works without the turns module too. With turns, rounds' listener on a session's
-`ready` event runs the sweep of leftover folders when `sweep.at_start` is on; rounds
+`ready` event runs the sweep of leftover folders unless `sweep.at_start` or `sweep.armed`
+is off; rounds
 imports nothing of turns, and turns finds the listener by its entry point.
 
 **The start lines.** With turns, rounds also answers a session's `start` (its start,

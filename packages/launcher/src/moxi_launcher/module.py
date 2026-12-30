@@ -363,6 +363,8 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
     "MOXI_LAUNCHER_WRITING_SKILL": "the writing skill and drafts folders for this launch",
+    "MOXI_TRACKER_ACCESS": "whether this launch may use the tracker. The launcher carries "
+                           "its launch marks into Codex tool shells",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
     "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "

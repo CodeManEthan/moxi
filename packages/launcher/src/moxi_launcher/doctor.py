@@ -97,23 +97,24 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 
 With cache installed it also adds `session.clock`, after `keep-warm.timer`: whether a live
 launch has a setting that acts only through cache's clock while cache's watcher doesn't
-cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`) and
-`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), each only where its row is
-offered for the launch's harness here. It reads cache's interface 2 (`uncovered` and
-`clock_records`) and the launch log, starts nothing and writes nothing. An uncovered entry
+cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`),
+`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), and `handoff_before_expiry`
+on. Each counts only where its row is offered for the launch's harness here. It reads
+cache's interface 2 (`uncovered` and `clock_records`) and the launch log, starts nothing
+and writes nothing. An uncovered entry
 is a launch's when its session id is one the launch holds (`store.session_ids`), or its
 process is the launch's own by pid and start time (`store.is_launch_parent`); two live
 launches holding one id are both named. The first of these that holds:
 
 * `warn`: the launch log can't be read.
-* no row: no live launch has either setting, and cache doesn't say what it covers.
-* `ok`: no live launch has either setting.
+* no row: no live launch has any of these settings, and cache doesn't say what it covers.
+* `ok`: no live launch has any of these settings.
 * `warn`: the installed cache has no `uncovered` (it offers no interface 2), so whether
   its watcher covers these launches isn't known. cache is upgraded first.
 * `warn`: `uncovered` answers None, since the watcher isn't reading; cache's own row says
   why.
-* `fail`: a live launch with either setting has an uncovered session: each launch by name
-  or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
+* `fail`: a live launch with one of these settings has an uncovered session: each launch
+  by name or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
 * `ok`: none of these.
 
 `old-code.<session id>` (`old_code_rows`), a `warn`, names a live session the launcher
@@ -157,6 +158,7 @@ from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
+from . import handoff_prompt
 from . import jobcap
 from . import joiner
 from . import keepwarm
@@ -1329,34 +1331,36 @@ def session_clock_row(cache: Any | None) -> Row | None:
     except (StoreError, sqlite3.Error, OSError) as exc:
         return Row(MODULE, SESSION_CLOCK, "warn",
                    f"the launch log could not be read ({exc}), so whether a live launch's "
-                   "keep-warm or clear or compact at expiry waits on a session cache's "
-                   "watcher doesn't cover is not known")
+                   "keep-warm, clear or compact at expiry, or handoff before expiry waits "
+                   "on a session cache's watcher doesn't cover is not known")
     uncovered = getattr(cache, "uncovered", None)
     entries = uncovered() if uncovered is not None else None
     if not waiting:
         if entries is None:
             return None
         return Row(MODULE, SESSION_CLOCK, "ok",
-                   "no live launch has keep-warm on or a clear or compact at expiry set")
+                   "no live launch has keep-warm on, a clear or compact at expiry set, "
+                   "or handoff before expiry on")
     count = len(waiting)
     launches = "launch has" if count == 1 else "launches have"
     if uncovered is None:
         return Row(MODULE, SESSION_CLOCK, "warn",
-                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
-                   "set, and the installed moxi-cache is too old to say which sessions its "
-                   "watcher doesn't cover, so whether these act is not known; upgrade "
-                   "moxi-cache")
+                   f"{count} live {launches} keep-warm on, a clear or compact at expiry "
+                   "set, or handoff before expiry on, and the installed moxi-cache is "
+                   "too old to say which sessions its watcher doesn't cover. Upgrade "
+                   "moxi-cache to find out whether these settings can act")
     if entries is None:
         return Row(MODULE, SESSION_CLOCK, "warn",
-                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
-                   "set, and cache's watcher isn't reading, so whether it covers their "
-                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+                   f"{count} live {launches} keep-warm on, a clear or compact at expiry "
+                   "set, or handoff before expiry on, and cache's watcher isn't reading, "
+                   "so whether it covers their sessions is not known. Cache's own row "
+                   "says why", "moxi cache doctor")
     named = [(launch, own) for launch in waiting
              if (own := _own_entries(launch, entries, cache))]
     if not named:
         return Row(MODULE, SESSION_CLOCK, "ok",
                    "cache's watcher covers the session of every live launch with keep-warm "
-                   "on or a clear or compact at expiry set")
+                   "on, a clear or compact at expiry set, or handoff before expiry on")
     return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
                cache.uncovered_fix([entry for _, own in named for entry in own]))
 
@@ -1387,6 +1391,9 @@ def _clock_settings(row: store.LaunchRow) -> list[str]:
     if (expiry in recycle.EXPIRY
             and catalog.launcher()["recycle_on_expiry"].offered(harness=row.harness)):
         settings.append(f"{expiry} at expiry")
+    if (row.values.get(handoff_prompt.ROW) == "on"
+            and catalog.launcher()[handoff_prompt.ROW].offered(harness=row.harness)):
+        settings.append("handoff before expiry")
     return settings
 
 
@@ -1427,9 +1434,9 @@ def _uncovered_words(named, cache: Any) -> str:
         shown.append(f"and {count - NAMED_MAX} more")
     return (f"{count} live {launches} a setting that acts only on a session with a clock, "
             "and cache's watcher doesn't cover the session: " + ", ".join(shown)
-            + "; until the watcher covers the folder no keep-warm nudge is sent and no "
-            "clear or compact happens by itself at expiry (a hand-run moxi launcher "
-            "clear-expired still works)")
+            + ". Until the watcher covers the folder, no keep-warm nudge or handoff "
+            "prompt is sent and no clear or compact happens by itself at expiry "
+            "(a hand-run moxi launcher clear-expired still works)")
 
 
 def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:

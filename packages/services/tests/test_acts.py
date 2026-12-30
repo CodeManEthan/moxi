@@ -288,6 +288,47 @@ def test_a_daemon_start_that_does_not_read_active_fails(fake):
     assert out.code == 1 and "services/web reads inactive, not running" in out.lines[-1]
 
 
+def test_a_stop_reads_again_until_the_daemon_has_ended(fake, monkeypatch):
+    # launchd answers a stop while the process is still closing: the unit reads active
+    # at the first reads after it, and stopped a moment later.
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
+    fake.drift = True
+    status = fake.status
+    reads = []
+
+    def closing(*args, **kwargs):
+        reads.append(fake.written["web"].active)
+        if len(reads) == 3:
+            fake.written["web"].active = False
+        return status(*args, **kwargs)
+
+    monkeypatch.setattr(fake, "status", closing)
+    out = acts.stop("web")
+    assert out.code == 0, out
+    assert reads == [True, True, True]
+    assert not any("not stopped" in line for line in out.lines)
+
+
+def test_a_stop_that_does_not_end_fails_after_the_wait(fake, monkeypatch):
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
+    monkeypatch.setattr(acts, "STOP_WAIT_S", 0.2)
+    monkeypatch.setattr(acts, "STOP_READ_EVERY_S", 0.01)
+    fake.drift = True
+    status = fake.status
+    reads = []
+
+    def counted(*args, **kwargs):
+        reads.append(fake.written["web"].active)
+        return status(*args, **kwargs)
+
+    monkeypatch.setattr(fake, "status", counted)
+    began = time.monotonic()
+    out = acts.stop("web")
+    assert time.monotonic() - began >= 0.2
+    assert out.code == 1 and "services/web reads active, not stopped" in out.lines[-1]
+    assert len(reads) > 1 and all(reads)
+
+
 def test_a_failed_act_exits_1_with_the_supervisors_line(fake):
     acts.add_written("web", [PY])
     fake.fail.add(("start", "web"))

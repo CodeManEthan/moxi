@@ -488,10 +488,10 @@ _RUN_LINE_OR_NONE = Out("table", items=RUN_LINE.items, nullable=True)
 #: One direct tell to the operator about a session: `key` names what it was about, `copy`
 #: and `ring` say how its copy and its ring went, `why` says why one failed.
 OPERATOR_TELL = _table(key=_texts(), copy=_text(), ring=_text(), why=_text(nullable=True))
-#: A launched session's state: its relaunch, recycle and keep-warm, its direct tells to the
-#: operator, and whether it is red. When one launch's state could not be read, its entry
-#: names the launch, says why in `unreadable`, holds null for its relaunch, recycle and
-#: keep-warm and no tells; the others stand.
+#: A launched session's state: its relaunch, recycle, keep-warm and handoff prompt, its
+#: direct tells to the operator, and whether it is red. When one launch's state could not
+#: be read, its entry names the launch, says why in `unreadable`, holds null for its
+#: relaunch, recycle, keep-warm and handoff prompt and no tells; the others stand.
 SESSION_STATE = _table(
     session_id=_text(), request_id=_text(),
     relaunch=_table(state=_text(nullable=True), run=_RUN_LINE_OR_NONE,
@@ -501,6 +501,8 @@ SESSION_STATE = _table(
                    told_at=_text(nullable=True), mark=_text(nullable=True), nullable=True),
     keep_warm=_table(on=Out("bool"), holds=_texts(), nudges=Out("int"),
                      last=_RUN_LINE_OR_NONE, window=_text(nullable=True), nullable=True),
+    handoff_before_expiry=_table(on=Out("bool"), prompted_at=_text(nullable=True),
+                                 nullable=True),
     red=Out("bool"), operators=Out("list", items=OPERATOR_TELL),
     since=_text(nullable=True), why=_text(nullable=True),
     word=_text(nullable=True), run_id=_text(nullable=True),

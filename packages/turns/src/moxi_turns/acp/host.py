@@ -1812,6 +1812,8 @@ class AcpHost(Harness):
             self._remove_hooks()
         if self._conn is not None:
             self._conn.close()
+        if self.guards is not None:
+            self.guards.close()
         if self.process_config.plugin_contact is not None:
             with contextlib.suppress(OSError):
                 self.process_config.plugin_contact[0].unlink()

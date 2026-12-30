@@ -97,6 +97,10 @@ user's own list: with no `add_dir` asked for, the list those settings give comes
 a layer of them that can't be read leaves the folder out, with a warning. Nothing of it is
 in the launch's values.
 
+The start mark, request id and tracker stamp also go into each tool shell's `set`.
+An include-only policy the launcher can read gets those names added for this launch.
+A layer the launcher can't read produces a warning about the tracker's switch.
+
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
 mode is refused. An explicit resume of a launch with a comms name continues its thread
@@ -135,6 +139,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
+from moxi import terminal
 
 from .. import catalog, codex_trust, skills
 from . import common
@@ -492,11 +497,28 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name in HOST_ORDER if host else ORDER:
         if name in applied and not (identity and name == "cwd"):
             flags += rows[name].tokens(mode_, applied[name], cwd=cwd)
+    env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
+                        fork_of=ctx.fork_of,
+                        warn_at=str(values.get("warn_at") or "") or None,
+                        notes_dir=str(values.get("notes_dir") or "") or None,
+                        granted=common.commands(values),
+                        options=ctx.options(values))
+    passthrough = [] if identity else extra
+    file_policy = None if "--ignore-user-config" in passthrough else ctx.codex_config
+    mark_items, warning = launch_mark_items(file_policy, mode_, flags + passthrough, env)
+    if warning:
+        warnings.append(warning)
+    mark_flags = rows["config"].tokens(mode_, mark_items, cwd=cwd)
+    # Leave pass-through words last unless their config overrides the shell policy.
+    if items_policy(override_items(passthrough, mode_)) is None:
+        flags += mark_flags
+    else:
+        end = passthrough.index("--") if "--" in passthrough else len(passthrough)
+        passthrough = [*passthrough[:end], *mark_flags, *passthrough[end:]]
     if ctx.resume:
         flags += ["--resume", str(ctx.session_id)]
     if ctx.fork_of:
         flags += ["--fork", str(ctx.fork_of)]
-
     if identity:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
@@ -506,19 +528,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         if headless:
             argv += common.headless_words(values, str(prompt))
     elif host:
-        argv = [str(ctx.host)] + flags + extra + (["--no-window"] if windowless else [])
+        argv = [str(ctx.host)] + flags + passthrough
+        if windowless:
+            argv.append("--no-window")
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
-            [prompt] if prompt is not None else []) + flags + extra
+            [prompt] if prompt is not None else []) + flags + passthrough
     if live_search(flags + extra, mode_):
         warnings.append(LIVE_SEARCH)
 
-    env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
-                        fork_of=ctx.fork_of,
-                        warn_at=str(values.get("warn_at") or "") or None,
-                        notes_dir=str(values.get("notes_dir") or "") or None,
-                        granted=common.commands(values),
-                        options=ctx.options(values))
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
     if trust is not None:
         recorded[TRUST] = trust.recorded()
@@ -571,17 +589,19 @@ WRITABLE_ROOTS = ("sandbox_workspace_write", "writable_roots")
 
 @dataclass(frozen=True)
 class UserConfig:
-    """What a Codex launch reads of Codex's own settings for its scratch folder
+    """The Codex settings a launch reads for its scratch folder and launch marks
     (`user_config`): the user's `config.toml` path, the merged `writable_roots` (empty
     when none is set), `problem` when a layer is there and can't be read, `include_only`,
     a line naming an include-only shell environment policy the merged settings set (None
-    for none), and `include_from`, the layers whose own policy sets it."""
+    for none), `include_from`, the layers whose own policy sets it, and `policy`, the
+    merged shell environment policy."""
 
     path: str
     writable_roots: tuple[str, ...] = ()
     problem: str | None = None
     include_only: str | None = None
     include_from: tuple[str, ...] = ()
+    policy: object = None
 
 
 #: The folder of a project's own Codex config, and the markers of a project's root when
@@ -643,7 +663,12 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
             if codex_trust.level_of(projects, str(project_dir))[0] == codex_trust.TRUSTED:
                 read(project_dir / PROJECT_DIR / codex_trust.CONFIG_FILE)
     merged = _merged(config for _, config in layers)
-    found = include_only(merged.get(SHELL_POLICY))
+    try:
+        policy = _merged_policy(config.get(SHELL_POLICY) for _, config in layers)
+    except ValueError as exc:
+        problems.append(str(exc))
+        policy = {}
+    found = include_only(policy)
     where = tuple(path for path, config in layers
                   if include_only(config.get(SHELL_POLICY))) if found else ()
     table = merged.get(WRITABLE_ROOTS[0])
@@ -652,7 +677,8 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
         problems.append(f"Codex's settings set {'.'.join(WRITABLE_ROOTS)} to something "
                         "other than a list of paths")
         roots = []
-    return UserConfig(str(base), tuple(roots), "; ".join(problems) or None, found, where)
+    return UserConfig(str(base), tuple(roots), "; ".join(problems) or None, found, where,
+                      policy)
 
 
 def _merged(configs) -> dict:
@@ -670,6 +696,31 @@ def _merge_into(into: dict, config: Mapping) -> None:
             _merge_into(into[key], value)
         else:
             into[key] = _merged([value]) if isinstance(value, Mapping) else value
+
+
+def _merged_policy(layers) -> dict:
+    """Merge the Codex policy, including replacement of the filter representation."""
+    policy: dict = {}
+    for layer in layers:
+        if layer is None:
+            continue
+        if not isinstance(layer, Mapping):
+            raise ValueError(f"{SHELL_POLICY} must be a table")
+        if "filters" in layer:
+            if "exclude" in layer or "include_only" in layer:
+                raise ValueError("shell policy mixes filters and legacy lists in one layer")
+            policy.pop("include_only", None)
+            policy.pop("exclude", None)
+            previous = policy.get("filters")
+            filters = layer["filters"]
+            if isinstance(previous, Mapping) and isinstance(filters, Mapping):
+                replaced = {name.upper() for name in filters}
+                policy["filters"] = {name: value for name, value in previous.items()
+                                     if name.upper() not in replaced}
+        elif "exclude" in layer or "include_only" in layer:
+            policy.pop("filters", None)
+        _merge_into(policy, layer)
+    return policy
 
 
 def _project_dirs(cwd: Path, markers: object) -> list[Path]:
@@ -729,6 +780,111 @@ def items_policy(items: Sequence[object]) -> object:
     return config.get(SHELL_POLICY)
 
 
+def override_items(words: Sequence[str], mode: str) -> list[str]:
+    """The config overrides in the order the started program receives them."""
+    items = []
+    args = iter(words)
+    for word in args:
+        if word == "--":
+            break
+        flag, item = _override(word, OVERRIDE_FLAGS[mode])
+        if flag is not None:
+            item = next(args, None) if item is None else item
+            if item is not None:
+                items.append(item)
+    return items
+
+
+def shell_marks(env: Mapping[str, str]) -> dict[str, str]:
+    """The marks Tracker uses to place a run, with the core's mark for a Moxi child."""
+    marks = terminal.marked({})
+    marks[common.REQUEST_ENV] = env[common.REQUEST_ENV]
+    if catalog.TRACKER_ACCESS_ENV in env:
+        marks[catalog.TRACKER_ACCESS_ENV] = env[catalog.TRACKER_ACCESS_ENV]
+    return marks
+
+
+def acp_config(ctx: Context, env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """The ACP adapter's Codex config with this launch's shell policy additions."""
+    raw = (ctx.env or {}).get(ACP_CONFIG_ENV) or "{}"
+    try:
+        config = json.loads(raw)
+    except ValueError:
+        config = None
+    if not isinstance(config, dict):
+        return None, f"{ACP_CONFIG_ENV} cannot be read. {_TRACKER_POLICY_WARNING}"
+    own = config.get(SHELL_POLICY, {})
+    if not isinstance(own, dict) or not isinstance(own.get("set", {}), dict):
+        return None, f"{ACP_CONFIG_ENV}.{SHELL_POLICY} cannot be read. {_TRACKER_POLICY_WARNING}"
+    # A Codex ACP launch inside another may inherit that launch's generated config.
+    if "set" in own:
+        norm = str.upper if ctx.windows else str
+        own["set"] = {name: value for name, value in own["set"].items()
+                      if norm(name) != catalog.TRACKER_ACCESS_ENV}
+    policy, warning = mark_policy(ctx.codex_config, own, shell_marks(env), legacy=True)
+    if "include_only" in policy:
+        own.pop("filters", None)
+    config[SHELL_POLICY] = _merged((own, policy))
+    return json.dumps(config, separators=(",", ":")), warning
+
+
+#: The ACP adapter reads its per-launch config as JSON in this variable.
+ACP_CONFIG_ENV = "CODEX_CONFIG"
+_TRACKER_POLICY_WARNING = "The tracker's switch may not hold in this session."
+
+
+def mark_policy(user: UserConfig | None, own_policy: object,
+                marks: Mapping[str, str], *, legacy: bool = False) -> tuple[dict, str | None]:
+    """The launch's additions to the effective shell policy and any warning."""
+    additions: dict = {"set": dict(marks)}
+    problem = user.problem if user is not None else None
+    if problem is None:
+        try:
+            policy = _merged_policy((user.policy if user else None, own_policy))
+        except ValueError as exc:
+            problem = str(exc)
+    if problem is None:
+        includes = policy.get("include_only", [])
+        filters = policy.get("filters", {})
+        if (isinstance(filters, Mapping) and isinstance(includes, list)
+                and all(isinstance(name, str) for name in includes)
+                and all(action in ("include", "exclude") for action in filters.values())):
+            if "include" in filters.values():
+                if legacy:
+                    # The ACP host adds its MCP token exclusions to the legacy list.
+                    includes = [name for name, action in filters.items() if action == "include"]
+                    additions["exclude"] = [name for name, action in filters.items()
+                                             if action == "exclude"]
+                else:
+                    written = {name.upper(): name for name in filters}
+                    additions["filters"] = {
+                        written.get(name, name): "include" for name in marks
+                    }
+            if includes:
+                seen = {name.upper() for name in includes}
+                additions["include_only"] = [*includes, *(name for name in marks if name not in seen)]
+        else:
+            problem = "the shell policy has an unreadable include list or filters"
+    warning = (f"Codex's {SHELL_POLICY} could not be read completely: {problem}. "
+               f"{_TRACKER_POLICY_WARNING}"
+               if problem else None)
+    return additions, warning
+
+
+def launch_mark_items(user: UserConfig | None, mode: str, words: Sequence[str],
+                      env: Mapping[str, str]) -> tuple[list[str], str | None]:
+    """Dotted config overrides for the marks and any entries their include list needs."""
+    policy, warning = mark_policy(user, items_policy(override_items(words, mode)), shell_marks(env))
+    items = []
+    for key, value in policy.items():
+        if isinstance(value, Mapping):
+            items.extend(f"{SHELL_POLICY}.{key}.{name}={toml_string(item)}"
+                         for name, item in value.items())
+        else:
+            items.append(f"{SHELL_POLICY}.{key}={catalog.toml_literal(value)}")
+    return items, warning
+
+
 def toml_string(text: str) -> str:
     """`text` as a TOML literal string, so a Windows path's backslashes stay as they are;
     a text a literal string can't hold (a single quote, a control character) as a basic
@@ -769,8 +925,7 @@ def scratch_rows(applied: dict[str, object], ctx: Context, mode_: str, *, host: 
     for where, found in policies:
         if found:
             warnings.append(f"Codex's {SHELL_POLICY} in {where} sets {found}, so its tool "
-                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path}); the "
-                            "launcher leaves your policy as it is")
+                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path})")
     if read_only or mode_ not in catalog.load(HARNESS).rows["add_dir"].modes:
         return warnings
     given = list(applied.get("add_dir") or ())

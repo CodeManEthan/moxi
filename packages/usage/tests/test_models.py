@@ -365,6 +365,24 @@ def test_the_newer_rows_come_from_the_supplement_with_its_source_and_date():
         assert cited["source"] and cited["as_of"] == read
 
 
+def test_antigravitys_opus_5_5_at_high_thinking_is_priced_as_opus_5_5():
+    """Antigravity ends a model's id with its thinking level, which is no price of its
+    own: the id is found as itself, at every price and limit of the base model."""
+    table = models.Table(models.shipped())
+    high, base = table.lookup("claude-opus-5-5-high"), table.lookup("claude-opus-5-5")
+    assert high.priced and high.provenance.step == 2
+    assert high.provenance.row == "claude-opus-5-5-high"
+    for name in (*models.PRICE_FIELDS, "window", "max_output", "provider"):
+        assert getattr(high, name) == getattr(base, name), name
+    (cited,) = models.shipped()["models"]["claude-opus-5-5-high"]["provenance"]["supplement"]
+    assert "platform.claude.com" in cited["source"] and cited["as_of"] == "2026-12-30"
+
+
+def test_muse_wonder_full_has_no_published_price_and_stays_unpriced():
+    facts = models.Table(models.shipped()).lookup("muse-wonder-full-1.0")
+    assert not facts.priced and facts.input is UNKNOWN and facts.output is UNKNOWN
+
+
 # --- Grok Build's and Muse Code's models ------------------------------------------------
 
 #: Each model id a Grok or Muse session records, with the window and the input, cached

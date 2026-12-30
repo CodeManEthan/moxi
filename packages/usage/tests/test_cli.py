@@ -129,6 +129,20 @@ def test_update_keeps_a_model_priced_when_litellm_drops_one_the_supplement_adds_
     assert "no longer in LiteLLM: 1: claude-opus-4-8" in capsys.readouterr().out
 
 
+def test_update_keeps_a_supplement_only_model_priced_that_litellm_never_lists(
+        fetched, capsys):
+    """A model the downloaded file lacks, such as Antigravity's claude-opus-5-5-high, is
+    priced by the supplement in the snapshot the update writes."""
+    file = big_litellm()
+    assert "claude-opus-5-5-high" not in file
+    fetched(file)
+    assert cli.main(["prices", "update", "--json"]) == 0
+    capsys.readouterr()
+    facts = models.model_facts("claude-opus-5-5-high")
+    assert facts.priced and facts.provenance.layer == "snapshot"
+    assert (facts.input, facts.output, facts.cache_read) == (4.0, 20.0, 0.2)
+
+
 def test_update_names_the_models_litellm_no_longer_lists(fetched, capsys):
     gone = big_litellm()
     first = next(key for key in gone if key not in LITELLM)

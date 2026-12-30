@@ -26,8 +26,9 @@ OPTIONAL = {
     "notes": "Gives the default notes folder of a project that names none, for a "
              "relative rounds folder, and the notes root the chat's open_questions "
              "gives a question's file references from, so read_note opens them.",
-    "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
-             "and the watched-paths guard, when watched_paths_guard.enabled is on.",
+    "turns": "Runs the leftover sweep at a session's start too, beside the hourly "
+             "timer, unless sweep.at_start or sweep.armed is set to false, and the "
+             "watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
              "what became of their builds and of main, a finish that puts a build on "
              "its target sends the Landed line to the project's landed_to names, and a "
@@ -107,6 +108,10 @@ TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15
                        "title": "Rounds notices",
                        "purpose": "Advances rounds when their next step is due, retries queue "
                                   "notices and reports stalls."}}
+#: The sweep's timer (`sweep`, every hour, `moxi-rounds-sweep`), declared at run time
+#: because it has no switch: an install sets a switched timer off, and this one reads
+#: `sweep.armed` and `sweep.at_start` itself at each run.
+UNITS_FROM = "moxi_rounds.sweep_timer:declared"
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"

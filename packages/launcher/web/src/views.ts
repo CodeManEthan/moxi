@@ -2,8 +2,8 @@
 // so the Node tests can read it. Every string here goes into the page as text.
 //
 // A session's lines say what `moxi launcher show` prints: whether it needs a look, its
-// relaunch, its recycle and its keep-warm. Red is the server's: a component never judges a
-// run itself, it shows `red` and `word` as the state sent them.
+// relaunch, its recycle, its keep-warm and its handoff prompt. Red is the server's: a
+// component never judges a run itself, it shows `red` and `word` as the state sent them.
 
 import { entryOf } from "./feed.ts";
 import type { Times } from "/m/ui/client.js";
@@ -46,7 +46,8 @@ export function headline(entry: SessionState, times: Times): string {
   return `${entry.word ?? "failed"}${since}${entry.why ? `: ${entry.why}` : ""}`;
 }
 
-/** The relaunch, recycle and keep-warm lines, as `moxi launcher show` prints them. */
+/** The relaunch, recycle, keep-warm and handoff prompt lines, as `moxi launcher show`
+ * prints them; a launch with `handoff_before_expiry` off has no line for it. */
 export function stateLines(entry: SessionState, times: Times): string[] {
   const lines: string[] = [];
   const relaunch = entry.relaunch;
@@ -74,6 +75,12 @@ export function stateLines(entry: SessionState, times: Times): string[] {
       if (warm.nudges) line += `; nudges in a row: ${warm.nudges}`;
       if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at, times)}`; // noqa: MX7 -- when calls times.moment
     }
+    lines.push(line);
+  }
+  const handoff = entry.handoff_before_expiry;
+  if (handoff?.on) {
+    let line = "handoff before expiry on";
+    if (handoff.prompted_at) line += `; prompted at ${when(handoff.prompted_at, times)}`; // noqa: MX7 -- when calls times.moment
     lines.push(line);
   }
   return lines;

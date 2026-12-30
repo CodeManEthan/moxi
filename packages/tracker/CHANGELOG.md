@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add `moxi tracker notify` for a switched-on agent to be told once, through
+  comms, when you leave or arrive at a place, start driving or wake up. Each ask
+  waits up to 72 hours and ends once, at a change later than the ask or when
+  its hours run out. `notify list --ended` shows how each telling came out.
+  Every report runs the check, and with `notify.enabled` on a timer runs it
+  every 5 minutes. Notifications are off until you turn them on.
+- Pause address lookups for ten minutes after an unreadable map response, including
+  JSON that lacks the expected address fields. Approval requests use the same wording
+  for stored addresses as the removal command.
+- Look up the address of a stop at a place with no name. The lookup is off until you set
+  `lookup.enabled` and type your own map service key with `moxi tracker lookup key`.
+  `now --address` and `history --address` show the address, a place the map names there
+  and the source's credit. Tracker stores each answer and uses it again.
 - When an agent adds a door key with your approval, text and JSON output give
   the `moxi tracker key claim NAME` command for your own terminal, where Tracker
   shows the key once.
