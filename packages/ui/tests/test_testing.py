@@ -252,6 +252,17 @@ def test_a_shell_anchored_at_home_keeps_the_record_under_its_own_home(fence, tmp
     assert env["MOXI_ANCHOR_HOME"] != str(fence.anchor_home)
 
 
+def test_a_shell_keeps_the_accounts_name_that_getuser_reads_on_windows(tmp_path,
+                                                                     monkeypatch):
+    from moxi_ui.testing.shell import shell_env
+
+    # A page server that asks `getpass.getuser()` finds the name on Windows only here.
+    monkeypatch.setenv("USERNAME", "someone")
+    assert shell_env(tmp_path)["USERNAME"] == "someone"
+    monkeypatch.delenv("USERNAME")
+    assert "USERNAME" not in shell_env(tmp_path)
+
+
 @pytest.fixture(scope="module")
 def wider_fixture_says():
     from moxi_ui import testing
