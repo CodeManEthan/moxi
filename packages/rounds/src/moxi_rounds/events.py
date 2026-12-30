@@ -535,11 +535,18 @@ TYPES = _types(
     # finish), the `stage` it lands with, and `install` when the core read its key as
     # an install question. An install step also carries its `kind` (`install`), the
     # `landing`, the build's `repo`, and the finishing environment's `prefix` and
-    # `host`.
+    # `host`; a `manual` one, for a project deployed outside managed sources, names no
+    # environment.
     EventType("switch.recorded",
               ("id", "key", "what", "how", "needs", "stage", "install", "kind",
-               "landing", "repo", "prefix", "host"),
+               "landing", "repo", "prefix", "host", "manual"),
               required=("id", "how", "needs")),
+    # The install sweep ran the install check a finish runs for a queue landing no
+    # finish can follow (its build or its round dropped first): the `stage`, the
+    # `landing`, the install step it recorded (`switch`, none when none is owed) and
+    # `why` none is.
+    EventType("install.checked", ("stage", "landing", "switch", "why"),
+              required=("stage", "landing")),
     # A switch was said again: the `stage` attached, `how` or `needs` restated, and
     # `install` when the core read its key as an install question.
     EventType("switch.changed", ("id", "stage", "how", "needs", "install"),
