@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
+  base, and compares the two picture by picture. For a project with a `render.command`
+  a run takes about twice as long. Both halves run in a worktree kept in the build's
+  scratch folder, so the build's own worktree may hold uncommitted work while it runs.
+  `compare.json` reads each picture `same`, `differs`, `new` or `gone` by the bytes of
+  its tiles, and is copied to the round's folder. A set whose every picture is the same
+  needs no judge; else the judge looks only at the pictures that differ, are new or are
+  gone, each beside its base picture, and at the page of each open render finding. A set
+  keeps serving later tips while no commit since it owes pictures, and the verb shoots
+  nothing while one does. A render finding marked `before = true` now names its
+  `picture` and its `base`, and `verdict` refuses it unless `base` is the base picture
+  of the same key; the judge sets such an old fault `no-action` with a `[[wait]]` in the
+  report that raises it. `--at base` is refused, naming the plain command; a base run
+  already on record still answers the finding an older report marked `before`.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and

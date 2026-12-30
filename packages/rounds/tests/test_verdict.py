@@ -1267,18 +1267,22 @@ def shot_at_base(round_dir, tip, *, exit_code=0, pages=1, missing=()):
                 "missing": list(missing), "problems": []}, by="coder")
 
 
-def test_a_render_report_is_recorded_with_each_finding_s_page(built):
+def test_a_render_report_is_recorded_with_each_finding_s_page(built, tmp_path):
     round_dir, _repo, tree = built
+    shot_both(round_dir, tree.rev(), tmp_path)
 
     done = record(of_render(round_dir, tree.rev(), findings=[
-        shown_on("rounds:board", "L1"), shown_on("rounds", "L2", "minor", before=True)]))
+        shown_on("rounds:board", "L1"),
+        shown_in("rounds", "L2", picture="rounds-390-light.png",
+                 base="base/rounds-390-light.png", state_="open")]))
 
     [event] = [one for one in events(round_dir) if one["type"] == "verdict.recorded"]
     assert (event["kind"], event["step"], event["by"]) == ("step", "render", "judge")
-    assert [{key: one.get(key) for key in ("id", "page", "before")}
+    assert [{key: one.get(key) for key in ("id", "page", "before", "picture")}
             for one in event["findings"]] == [
-        {"id": "L1", "page": "rounds:board", "before": None},
-        {"id": "L2", "page": "rounds", "before": True}]
+        {"id": "L1", "page": "rounds:board", "before": None, "picture": None},
+        {"id": "L2", "page": "rounds", "before": True,
+         "picture": "rounds-390-light.png"}]
     assert [(one.key, one.step) for one in done.findings] == [
         ("B1.L1", "render"), ("B1.L2", "render")]
 
@@ -1309,47 +1313,22 @@ def test_a_report_of_the_build_lists_a_render_finding_as_the_render_report_left_
         ("B1.L1", "open", "render")]
 
 
-def test_an_old_defect_is_set_no_action_once_the_base_is_shot_and_a_wait_names_it(
-        built):
-    round_dir, _repo, tree = built
-    record(of_render(round_dir, tree.rev(), findings=[
-        shown_on("rounds", "L1", before=True)]))
-    wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
-    settled = [shown_on("rounds", "L1", state_="no-action", before=True)]
-
-    early = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                              findings=settled, waits=[wait], name="early.md"))
-    assert ("the render finding B1.L1 is marked before = true and set \"no-action\", "
-            "and no set of its page shot at the build's base is recorded since it was "
-            "raised") in early
-    assert f"moxi rounds render {ROUND} B1 --at base" in early
-
-    shot_at_base(round_dir, tree.rev(), exit_code=1)
-    assert "no set of its page shot at the build's base" in refusal(
-        of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                  findings=settled, waits=[wait], name="failed-run.md"))
-
-    shot_at_base(round_dir, tree.rev())
-    unnamed = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                                findings=settled, waits=[("W1", "see the legend")],
-                                name="unnamed.md"))
-    assert ("no [[wait]] of the report names L1: the defect the page already had waits "
-            "on the operator as a waiting item") in unnamed
-
-    done = record(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                            findings=settled, waits=[wait], name="re-check.md"))
-
-    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
-    assert [(one.key, one.text) for one in done.opened] == [("B1.W1", wait[1])]
-    assert not [line for line in done.waits if line.startswith("gate 2,")]
+def old_form_before(round_dir, head):
+    """A render report of the older form at `head`, recorded before a finding named its
+    picture: it raised L1 on `rounds`, open and marked before."""
+    log.append(log.round_log(round_dir), "verdict.recorded",
+               {"kind": "step", "step": "render", "verdict": "fold-first",
+                "pass": "full", "stage": "B1", "head": head, "by": "judge",
+                "findings": [{"id": "L1", "severity": "major", "state": "open",
+                              "text": "the run button is cut at 390 px",
+                              "page": "rounds", "before": True}]}, by="judge")
 
 
 def test_a_base_set_counts_only_when_it_shot_the_finding_s_page(built):
     round_dir, _repo, tree = built
-    record(of_render(round_dir, tree.rev(), findings=[
-        shown_on("rounds", "L1", before=True)]))
+    old_form_before(round_dir, tree.rev())
     wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
-    settled = [shown_on("rounds", "L1", state_="no-action", before=True)]
+    settled = [shown_on("rounds", "L1", state_="no-action")]
     unshot = "no set of its page shot at the build's base is recorded since it was raised"
 
     shot_at_base(round_dir, tree.rev(),
@@ -1371,41 +1350,6 @@ def test_a_base_set_counts_only_when_it_shot_the_finding_s_page(built):
     assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
 
 
-def test_a_re_check_that_leaves_before_out_still_needs_the_base_and_a_wait(built):
-    round_dir, _repo, tree = built
-    record(of_render(round_dir, tree.rev(), findings=[
-        shown_on("rounds", "L1", before=True)]))
-    dropped = [shown_on("rounds", "L1", state_="no-action")]
-
-    said = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                             findings=dropped, name="dropped.md"))
-
-    assert ("the render finding B1.L1 was raised marked before = true and set "
-            "\"no-action\", and no set of its page shot at the build's base is "
-            "recorded since it was raised") in said
-    assert "no [[wait]] of the report names L1" in said
-
-    shot_at_base(round_dir, tree.rev())
-    wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
-    done = record(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
-                            findings=dropped, waits=[wait], name="re-check.md"))
-
-    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
-    assert [(one.key, one.text) for one in done.opened] == [("B1.W1", wait[1])]
-
-
-def test_a_new_finding_marked_before_is_not_set_no_action_in_the_report_that_raises_it(
-        built):
-    round_dir, _repo, tree = built
-    shot_at_base(round_dir, tree.rev())
-
-    said = refusal(of_render(round_dir, tree.rev(), "publishable", findings=[
-        shown_on("rounds", "L1", state_="no-action", before=True)],
-        waits=[("W1", "rounds: as at the base (L1)")]))
-
-    assert "is recorded since it is raised by this report" in said
-
-
 def test_a_finding_not_marked_before_is_set_no_action_as_in_any_report(built):
     round_dir, _repo, tree = built
     record(of_render(round_dir, tree.rev(), findings=[shown_on("rounds", "L1")]))
@@ -1413,6 +1357,119 @@ def test_a_finding_not_marked_before_is_set_no_action_as_in_any_report(built):
     done = record(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
                             findings=[shown_on("rounds", "L1", state_="no-action")],
                             name="re-check.md"))
+
+    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
+
+
+def shown_in(page: str, id_: str, *, picture: str, base: str | None = None,
+             state_: str = "no-action", before: bool = True) -> str:
+    """A render finding of `page` seen in `picture`, marked before with `base`."""
+    return (shown_on(page, id_, state_=state_, before=before) + f'\npicture = "{picture}"'
+            + ("" if base is None else f'\nbase = "{base}"'))
+
+
+def shot_both(round_dir, tip, tmp_path, *, pictures=None):
+    """A set at `tip` with both halves and a compare: `rounds` at 390 light reads
+    differs, at 390 dark new."""
+    shots_dir = tmp_path / "set"
+    shots_dir.mkdir(exist_ok=True)
+    pictures = pictures if pictures is not None else [
+        {"page": "rounds", "data": "fixture", "width": 390, "band": "shown",
+         "theme": "light", "compare": "differs", "files": ["rounds-390-light.png"],
+         "base_files": ["base/rounds-390-light.png"]},
+        {"page": "rounds", "data": "fixture", "width": 1280, "band": "shown",
+         "theme": "light", "compare": "differs", "files": ["rounds-1280-light.png"],
+         "base_files": ["base/rounds-1280-light.png"]},
+        {"page": "rounds", "data": "fixture", "width": 390, "band": "shown",
+         "theme": "dark", "compare": "new", "files": ["rounds-390-dark.png"]}]
+    (shots_dir / "compare.json").write_text(json.dumps(
+        {"version": 1, "tip": tip, "merge_base": "m" * 40, "pictures": pictures}))
+    log.append(log.round_log(round_dir), "render.ran",
+               {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": tip,
+                "exit_code": 0, "folder": str(shots_dir), "pages": 1, "missing": [],
+                "problems": [], "merge_base": "m" * 40, "base_half": None,
+                "compare": {"same": 0, "differs": 2, "new": 1, "gone": 0}}, by="coder")
+
+
+def test_an_old_fault_passes_in_the_first_report_with_its_base_picture_named(
+        built, tmp_path):
+    round_dir, _repo, tree = built
+    shot_both(round_dir, tree.rev(), tmp_path)
+    wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
+
+    done = record(of_render(round_dir, tree.rev(), "publishable", findings=[
+        shown_in("rounds", "L1", picture="rounds-390-light.png",
+                 base="base/rounds-390-light.png")], waits=[wait]))
+
+    assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
+    assert [(one.key, one.text) for one in done.opened] == [("B1.W1", wait[1])]
+    [event] = [one for one in events(round_dir) if one["type"] == "verdict.recorded"]
+    assert {key: event["findings"][0].get(key) for key in ("picture", "base", "before")} == {
+        "picture": "rounds-390-light.png", "base": "base/rounds-390-light.png",
+        "before": True}
+
+
+@pytest.mark.parametrize(("picture", "base", "said"), [
+    (None, "base/rounds-390-light.png", "it names no picture"),
+    ("rounds-1920-light.png", "base/rounds-390-light.png",
+     "its picture rounds-1920-light.png is not in the set at"),
+    ("rounds-390-light.png", "base/rounds-1280-light.png",
+     "its base 'base/rounds-1280-light.png' is not the base picture of "
+     "rounds-390-light.png (page rounds, data fixture, width 390, band shown, theme "
+     "light), which is base/rounds-390-light.png"),
+    ("rounds-390-light.png", None, "its base None is not the base picture"),
+    ("rounds-390-dark.png", "base/rounds-390-light.png",
+     "its picture rounds-390-dark.png (page rounds, data fixture, width 390, band "
+     "shown, theme dark) reads new: the base has no picture of its key"),
+])
+def test_before_is_refused_unless_base_is_the_base_picture_of_its_own_key(
+        built, tmp_path, picture, base, said):
+    round_dir, _repo, tree = built
+    shot_both(round_dir, tree.rev(), tmp_path)
+    finding_ = shown_on("rounds", "L1", state_="no-action", before=True)
+    if picture is not None:
+        finding_ += f'\npicture = "{picture}"'
+    if base is not None:
+        finding_ += f'\nbase = "{base}"'
+    before = raw(round_dir)
+
+    refused = refusal(of_render(round_dir, tree.rev(), "publishable", findings=[finding_],
+                                waits=[("W1", "rounds: as at the base (L1)")]))
+
+    assert "the render finding B1.L1 is marked before = true, and " + said in refused
+    assert raw(round_dir) == before
+
+
+def test_a_page_with_no_base_picture_has_its_faults_as_the_builds_own(built, tmp_path):
+    round_dir, _repo, tree = built
+    log.append(log.round_log(round_dir), "render.ran",
+               {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": tree.rev(),
+                "exit_code": 0, "folder": str(tmp_path), "pages": 1, "missing": [],
+                "problems": []}, by="coder")
+
+    said = refusal(of_render(round_dir, tree.rev(), "publishable", findings=[
+        shown_in("rounds", "L1", picture="rounds-390-light.png",
+                 base="base/rounds-390-light.png")],
+        waits=[("W1", "rounds: as at the base (L1)")]))
+
+    assert "has no compare.json, so its pages have no base picture" in said
+
+
+def test_an_old_form_finding_marked_before_is_settled_by_a_base_run_on_record(built):
+    round_dir, _repo, tree = built
+    old_form_before(round_dir, tree.rev())
+    dropped = [shown_on("rounds", "L1", state_="no-action")]
+    wait = ("W1", "rounds: the run button is cut at 390 px, as at the base (B1.L1)")
+
+    said = refusal(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
+                             findings=dropped, waits=[wait], name="early.md"))
+    assert ("was raised marked before = true and set \"no-action\", and no set of its "
+            "page shot at the build's base is recorded since it was raised") in said
+    assert f"moxi rounds render {ROUND} B1" in said and "--at base" not in said
+
+    shot_at_base(round_dir, tree.rev())
+    done = record(of_render(round_dir, tree.rev(), "publishable", pass_="re-check",
+                            findings=dropped, waits=[wait], name="re-check.md"))
 
     assert [(one.key, one.state) for one in done.findings] == [("B1.L1", "no-action")]
 

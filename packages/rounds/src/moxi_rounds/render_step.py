@@ -102,12 +102,6 @@ is an empty set: the last render verdict at its tip. The pages asked for by name
 (`asked`) are the stage's `render_pages`, the recorded `render.pages` and the page each
 open render finding names.
 
-**At the base** (`at_base`): the pages of the open render findings marked `before`
-are shot at the build's merge base alone, in the kept worktree, into the set's `base`
-folder, `{root}` the kept worktree, `{tip}` and `{since}` the merge base and `{shot_at}`
-`base`; the base index is checked as any and copied as
-`shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot_at = "base"`.
-
 **The sets** live in the store `shots`, `<rounds data>/shots/<project>/<slug>/B<n>/<head,
 12 hex>/` (`set_dir`). After each run the build keeps its two newest sets by their
 `render.ran` lines and the folder just written, and the rest of its folders go.
@@ -115,20 +109,27 @@ folder, `{root}` the kept worktree, `{tip}` and `{since}` the merge base and `{s
 `remove_worktree` its kept worktree, before its scratch folder goes.
 A folder that can't be removed is named with why and stays.
 
-**The base pictures** (`asking_base`): an open render finding marked `before` asks for
-them until its page is answered at the base by a run recorded after the first report
-that marked it `before`. A clean run (exit 0, a valid index, `made_set`) that shot the
-page (`is_base_set`) answers it once a render report lists the finding after that run;
-one that names the page missing answers it at once, and the finding is new. A failed run
-(a non-zero exit, a time-out or an invalid index) answers nothing.
+**Old faults** (`base_problem`): a finding the judge marks `before = true` names its
+picture, a file of the set at the report's head, and `base`, a file of the base half;
+it holds only where the set has a compare, the picture is a tile of one of its pictures
+of the finding's page, and `base` is a tile of the base picture the compare gives for
+that picture's key. The key is read from the picture, never from `base`. A page with no
+base picture, or a set with no compare, has its faults as the build's own.
+
+**What the older forms read.** A set taken before the compare was made has none and is
+read whole. A `render.ran` with `shot_at = "base"`, which runs no longer make, still
+answers the page of a finding an older report marked `before` with no picture
+(`_old_before`): a clean one that shot the page answers it once a render report lists
+the finding after it, one that names the page missing answers it at once. While such a
+finding is open and the set that serves the tip has no compare, the verb runs once more
+at the same tip, both halves, and the judge settles it from them.
 
 **What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
 waits for the judge (the set that serves the tip is neither read with no judge nor read
-by the newest render verdict, or a set at the base of the page of a finding that asks
-for base pictures is newer than the newest render verdict); the base pictures are to
-be taken (an open finding asks for them), with a fix only for the open findings that do
-not ask, and the base run that failed, when the newest since they were marked did; a
-fix is to be committed first (only open findings owe the step and the newest render
+by the newest render verdict, or a set of an older run at the base of the page of an
+older form's `before` finding is newer than the newest render verdict); the verb is to
+run for such a finding while the set that serves the tip has no compare; a fix is to
+be committed first (only open findings owe the step and the newest render
 verdict read the tip or the set that serves it, so shooting again shows the same
 pages); else the verb is to run. The judge reads of the set (`looked_at`) only the
 pictures its compare reads `differs`, `new` or `gone`, each with its base picture, and
@@ -173,8 +174,8 @@ RENDER = "render"
 #: The event a run of the render command records.
 RAN = "render.ran"
 #: The field of a `render.ran` that says where its set was shot (`at` is the log's own
-#: time of the line): the build's tip, or the base its pre-existing defects are read
-#: against.
+#: time of the line): the build's tip, the only one a run records now; `base` is an older
+#: run's, at the base alone.
 SHOT_AT = "shot_at"
 AT_TIP = "tip"
 AT_BASE = "base"
@@ -207,7 +208,7 @@ OUTPUT = "render-{n}.log"
 #: folder: kept between the runs of one build and moved to each half's commit.
 WORKTREE = "render-worktree"
 #: The file each half writes in its folder: the two commits of the run it was shot in
-#: (`tip`, `merge_base`) and where it was shot (`at`).
+#: (`tip`, `merge_base`) and where it was shot (`shot_at`).
 HALF_FILE = "half.json"
 #: The compare of a set's two halves, in the tip's folder, the contract the judge reads.
 COMPARE_FILE = "compare.json"
@@ -487,25 +488,23 @@ def logged(state: states.State, build: builds.Build) -> Owed:
 
 # -- what comes next ------------------------------------------------------------------
 
-#: What comes next at an owed render step: the judge reads a set, the base pictures are
-#: taken, a fix is committed first, or the verb runs.
-JUDGE, BASE_RUN, FIX, RUN = "judge", "base", "fix", "run"
+#: What comes next at an owed render step: the judge reads a set, a fix is committed
+#: first, or the verb runs.
+JUDGE, FIX, RUN = "judge", "fix", "run"
 
 
 @dataclass(frozen=True)
 class Move:
-    """What comes next at a build's owed render step (`what`, one of `JUDGE`,
-    `BASE_RUN`, `FIX` and `RUN`): for `JUDGE` the `render.ran` whose set the judge
-    reads; for `BASE_RUN` the keys of the open findings marked `before` that still ask
-    for pictures of the base (`before`, `asking_base`), of those a fix is for (`fix`),
-    and the base run that failed since they were marked, when the newest one did
-    (`failed`); for `FIX` the keys of the open findings (`fix`)."""
+    """What comes next at a build's owed render step (`what`, one of `JUDGE`, `FIX` and
+    `RUN`): for `JUDGE` the `render.ran` whose set the judge reads; for `FIX` the keys of
+    the open findings (`fix`); for `RUN`, the keys of the open findings an older report
+    marked `before` whose set has no compare (`before`), which a run of both halves at
+    the same tip settles."""
 
     what: str
     run: Mapping | None = None
     before: tuple[str, ...] = ()
     fix: tuple[str, ...] = ()
-    failed: Mapping | None = None
 
 
 def newest_set(state: states.State, build: builds.Build, *,
@@ -524,28 +523,21 @@ def move(state: states.State, build: builds.Build, owed_: Owed,
     verdict_n = -1 if verdict is None or verdict.n is None else verdict.n
     serves = serving(owed_)
     read_tip = verdict is not None and tip is not None and (
-        verdict.head == tip or (serves is not None and verdict.head == serves.get("tip")
-                                and verdict_n > serves["n"]))
+        verdict.head == tip if serves is None
+        else verdict_n > serves["n"] and verdict.head in (tip, serves.get("tip")))
     every = runs(state, build)
     if (serves is not None and not read_tip
             and not (is_read_set(serves)
                      and not open_findings(state, build, before=serves["n"]))):
         return Move(JUDGE, run=serves)
-    asking = _asking(state, build)
+    old = _old_before(state, build)
     at_base = next((event for event in reversed(every)
                     if event["n"] > verdict_n
-                    and any(is_base_set(event, one.page) for one in asking)), None)
+                    and any(is_base_set(event, one.page) for one in old)), None)
     if at_base is not None:
         return Move(JUDGE, run=at_base)
-    if asking:
-        before = tuple(one.key for one in asking)
-        since = min((one.marked for one in asking if one.marked is not None), default=None)
-        last = next((event for event in reversed(every)
-                     if event.get(SHOT_AT) == AT_BASE), None)
-        failed = (last if last is not None and since is not None and last["n"] > since
-                  and not made_set(last) else None)
-        return Move(BASE_RUN, before=before, failed=failed,
-                    fix=tuple(one for one in owed_.open if one not in before))
+    if old and (serves is None or serves.get("compare") is None):
+        return Move(RUN, before=tuple(one.key for one in old))
     if owed_.open and read_tip and (not owed_.commits or serves is not None):
         return Move(FIX, fix=owed_.open)
     return Move(RUN)
@@ -586,34 +578,34 @@ def _listed(state: states.State, build: builds.Build) -> dict[str, tuple[str | N
     return found
 
 
-def finding_pages(state: states.State, build: builds.Build, *,
-                  before: bool = False) -> tuple[str, ...]:
-    """The pages `build`'s open render findings name, each once, in the order raised;
-    with `before`, of those marked `before` alone."""
+def finding_pages(state: states.State, build: builds.Build) -> tuple[str, ...]:
+    """The pages `build`'s open render findings name, each once, in the order raised."""
     listed = _listed(state, build)
     pages = []
     for one in findings.of_build(state, build):
         if one.step != RENDER or not one.open:
             continue
-        page, marked = listed.get(one.id, (None, False))
-        if page is not None and (marked or not before):
+        page, _marked = listed.get(one.id, (None, False))
+        if page is not None:
             pages.append(page)
     return tuple(dict.fromkeys(pages))
 
 
 @dataclass(frozen=True)
-class _Asking:
-    """An open render finding marked `before` that asks for base pictures: its key, the
-    page it names and the line of the first report that marked it `before`."""
+class _Old:
+    """An open render finding a report of the older form marked `before`, naming no
+    picture, that no base run has answered: its key, the page it names and the line of
+    the first report that marked it `before`."""
 
     key: str
     page: str | None
     marked: int | None
 
 
-def _asking(state: states.State, build: builds.Build) -> tuple[_Asking, ...]:
-    """`build`'s open render findings marked `before` whose page no base run has
-    answered (the module's docstring says how one does)."""
+def _old_before(state: states.State, build: builds.Build) -> tuple[_Old, ...]:
+    """`build`'s open render findings a report of the older form marked `before`, with
+    no picture, whose page no base run has answered (the module's docstring says how
+    one does)."""
     listed = _listed(state, build)
     bases = [event for event in runs(state, build)
              if event.get(SHOT_AT) == AT_BASE and made_set(event)]
@@ -626,11 +618,12 @@ def _asking(state: states.State, build: builds.Build) -> tuple[_Asking, ...]:
             continue
         marked = next((verdict.n for verdict in reports
                        if any(entry.get("id") == one.id and entry.get("before") is True
+                              and not entry.get("picture")
                               for entry in verdict.findings)), None)
-        if marked is None or not any(
+        if marked is not None and not any(
                 _answers(event, page, one.id, reports) for event in bases
                 if event["n"] > marked):
-            asking.append(_Asking(one.key, page, marked))
+            asking.append(_Old(one.key, page, marked))
     return tuple(asking)
 
 
@@ -645,12 +638,6 @@ def _answers(event: Mapping, page: str | None, id_: str, reports) -> bool:
         for verdict in reports)
 
 
-def asking_base(state: states.State, build: builds.Build) -> tuple[str, ...]:
-    """The keys of `build`'s open render findings marked `before` that still ask for
-    pictures of the base (the module's docstring says until when)."""
-    return tuple(one.key for one in _asking(state, build))
-
-
 def asked(state: states.State, build: builds.Build, render: Mapping | None) -> tuple[str, ...]:
     """The pages a run at the tip asks for by name, each once: the stage's
     `render_pages`, the recorded `render.pages`, then the page each open render finding
@@ -659,6 +646,47 @@ def asked(state: states.State, build: builds.Build, render: Mapping | None) -> t
     named = [*(stage.render_pages if stage is not None else ()),
              *((render or {}).get("pages") or ()), *finding_pages(state, build)]
     return tuple(dict.fromkeys(str(one) for one in named))
+
+
+def set_at(state: states.State, build: builds.Build, head: str) -> Mapping | None:
+    """The newest `render.ran` of `build` that took a set at the tip `head`, or None."""
+    return next((event for event in reversed(runs(state, build))
+                 if event.get(SHOT_AT) == AT_TIP and made_set(event)
+                 and event.get("tip") == head), None)
+
+
+def base_problem(state: states.State, build: builds.Build, *, head: str,
+                 page: str | None, picture: str | None, base: str | None) -> str | None:
+    """Why a render finding of the page `page`, seen in the picture `picture` of the set
+    at `head`, may not be marked `before = true` with the base picture `base`, or None
+    where it may: the set at `head` has a compare, `picture` is a tile of one of its
+    pictures, of `page`, and `base` is a tile of the base picture the compare gives for
+    that picture's key. The key is read from `picture`, never from `base`."""
+    if not picture:
+        return "it names no picture, so the key of its base picture can't be read"
+    event = set_at(state, build, head)
+    if event is None:
+        return f"no set at {head[:12]} is on record, the head the report read"
+    compared = read_compare(Path(places.expand_home(str(event.get("folder")))))
+    if compared is None or compared.get("tip") != head:
+        return (f"the set at {head[:12]} has no {COMPARE_FILE}, so its pages have no base "
+                "picture and their faults are the build's own")
+    found = next((one for one in compared.get("pictures") or ()
+                  if isinstance(one, Mapping) and picture in (one.get("files") or ())),
+                 None)
+    if found is None:
+        return f"its picture {picture} is not in the set at {head[:12]}"
+    key = ", ".join(f"{field} {found.get(field)}" for field in KEY_FIELDS)
+    if page is not None and found.get("page") != page:
+        return f"its picture {picture} is of the page {found.get('page')}, not {page}"
+    bases = [str(one) for one in found.get("base_files") or ()]
+    if not bases:
+        return (f"its picture {picture} ({key}) reads {found.get('compare')}: the base has "
+                "no picture of its key, so its faults are the build's own")
+    if base not in bases:
+        return (f"its base {base!r} is not the base picture of {picture} ({key}), which "
+                f"is {', '.join(bases)}")
+    return None
 
 
 # -- the owed item ----------------------------------------------------------------------
@@ -1031,31 +1059,33 @@ def index_problems(shots_dir: Path, expected: Expected) -> tuple[dict | None, li
 
 # -- the compare -----------------------------------------------------------------------
 
-def write_half(shots_dir: Path, *, at: str, tip: str, merge_base: str) -> None:
-    """Write the half file of the half shot `at` the tip or the base into its folder
-    `shots_dir`: the run's two commits."""
+def write_half(shots_dir: Path, *, shot_at: str, tip: str, merge_base: str) -> None:
+    """Write the half file of the half shot at `shot_at`, the tip or the base, into its
+    folder `shots_dir`: the run's two commits."""
     from moxi import files
 
     files.atomic_write(shots_dir / HALF_FILE, json.dumps(
-        {"at": at, "tip": tip, "merge_base": merge_base}, indent=2) + "\n", mode=0o644)
+        {SHOT_AT: shot_at, "tip": tip, "merge_base": merge_base}, indent=2) + "\n",
+        mode=0o644)
 
 
-def half_problem(shots_dir: Path, *, at: str, tip: str, merge_base: str) -> str | None:
-    """Why the half in `shots_dir` is not the half `at` the tip or the base of the run
-    at `tip` and `merge_base`, or None when it is: a half counts only with the same two
-    commits."""
+def half_problem(shots_dir: Path, *, shot_at: str, tip: str,
+                 merge_base: str) -> str | None:
+    """Why the half in `shots_dir` is not the half shot at `shot_at`, the tip or the
+    base, of the run at `tip` and `merge_base`, or None when it is: a half counts only
+    with the same two commits."""
     path = shots_dir / HALF_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return f"the half in {shots_dir} has no {HALF_FILE} that can be read: {exc}"
-    wanted = {"at": at, "tip": tip, "merge_base": merge_base}
+    wanted = {SHOT_AT: shot_at, "tip": tip, "merge_base": merge_base}
     if not isinstance(data, dict) or any(data.get(key) != value
                                          for key, value in wanted.items()):
         got = data if isinstance(data, dict) else {}
-        return (f"the half in {shots_dir} was shot at {str(got.get('at'))} with the tip "
-                f"{str(got.get('tip'))[:12]} and the merge base "
-                f"{str(got.get('merge_base'))[:12]}, not at {at} with {tip[:12]} and "
+        return (f"the half in {shots_dir} was shot at {str(got.get(SHOT_AT))} with the "
+                f"tip {str(got.get('tip'))[:12]} and the merge base "
+                f"{str(got.get('merge_base'))[:12]}, not at {shot_at} with {tip[:12]} and "  # noqa: MX7 -- shot_at is tip or base, not a time
                 f"{merge_base[:12]}")
     return None
 
@@ -1198,7 +1228,7 @@ class _Look:
     scratch_line: str = ""
 
 
-def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
+def _look(view, *, name: str, stage: str, settings) -> _Look:
     """What step 1 reads under the round's lock, and every condition that does not
     hold."""
     from . import checking, open_builds, private_files, skips
@@ -1288,7 +1318,8 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
             f"{stage} owes no render step at {tip[:12]}: {is_owed.why}", show))
         return found
     served = serving(is_owed)
-    if served is not None and failed_base(served) is None and not at_base:
+    if (served is not None and failed_base(served) is None
+            and not (served.get("compare") is None and _old_before(state, build))):
         shot = str(served.get("tip"))
         how = ("" if shot == tip else
                f", and no commit since {shot[:12]} owes pictures")  # noqa: MX7 -- shot is a commit
@@ -1298,14 +1329,7 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
         return found
     found.since = is_owed.since or build.base
     found.base = bases[0] if len(bases) == 1 else build.base
-    if at_base:
-        found.pages = finding_pages(state, build, before=True)
-        if not found.pages:
-            found.unmet.append(Unmet(
-                f"no open render finding of {stage} is marked before = true, so no page "
-                "is shot at its base", f"moxi rounds render {name} {stage}"))
-    else:
-        found.pages = asked(state, build, found.render)
+    found.pages = asked(state, build, found.render)
     return found
 
 
@@ -1325,9 +1349,8 @@ def _widths(found: _Look, key: str, settings) -> tuple[int, ...]:
     return tuple(int(one) for one in given)
 
 
-def _clear_set(shots_dir: Path, *, at_base: bool) -> None:
-    """Empty the set's folder `shots_dir` for a run, making it where it is not there:
-    the base's folder whole for a run at the base alone, else the whole set."""
+def _clear_set(shots_dir: Path) -> None:
+    """Empty the set's folder `shots_dir` for a run, making it where it is not there."""
     if shots_dir.exists():
         shutil.rmtree(shots_dir)
     shots_dir.mkdir(parents=True, exist_ok=True)
@@ -1417,14 +1440,13 @@ def _half_record(half: _Half | None) -> dict | None:
             "problems": list(half.problems), "output": places.contract_home(half.output)}
 
 
-def render(name: str, stage: str, *, by: str, at_base: bool = False,
+def render(name: str, stage: str, *, by: str,
            max_pages: int | None = None, settings=None, wait: bool = True,
            say: Callable[[str], None] | None = None, wait_s: float | None = None,
            at: str | None = None, env=None) -> Rendered:
     """Run the project's render command for the build of `stage` in the round `name`
     at its tip and at its merge base, compare the two halves, and record the run (the
-    module's docstring says how); with `at_base`, shoot the pages of its open `before`
-    findings at its merge base alone instead.
+    module's docstring says how).
     `max_pages` is the sample's cap for this run, in place of the recorded one.
     `wait` says whether to wait for a place of the machine's check lock while none can be
     taken, and `say` gets the waiting lines.
@@ -1446,12 +1468,12 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     where = write.Where(home.project, home.rounds_dir, slug)
-    again = f"moxi rounds render {name} {stage}" + (" --at base" if at_base else "")
-    shot_at = AT_BASE if at_base else AT_TIP
+    again = f"moxi rounds render {name} {stage}"
+    shot_at = AT_TIP
     first: list[_Look] = []
 
     def gate(view):
-        found = _look(view, name=name, stage=stage, at_base=at_base, settings=settings)
+        found = _look(view, name=name, stage=stage, settings=settings)
         first.append(found)
         return found.unmet
 
@@ -1481,9 +1503,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                       "shot_at": half_at}
             return fill(found.words, values)
 
-        first_argv = (argv_of(AT_BASE, found.base, tip_dir / BASE_DIR, found.pages,
-                              found.base) if at_base
-                      else argv_of(AT_TIP, found.tip, tip_dir, found.pages, found.since))
+        first_argv = argv_of(AT_TIP, found.tip, tip_dir, found.pages, found.since)
         try:
             plan = None if memory_mib is None else checking.check_cap(memory_mib, env=env)
         except OSError as exc:
@@ -1505,7 +1525,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                                     pages=tuple(pages))
                 index, problems = index_problems(shots_dir, expected)
                 if index is not None and not problems:
-                    write_half(shots_dir, at=half_at, tip=found.tip,
+                    write_half(shots_dir, shot_at=half_at, tip=found.tip,
                                merge_base=found.base)
             return _Half(half_at, head, argv, code, duration_s, output, shots_dir,
                          index, problems, checking.cap_fields(plan, code, output))
@@ -1515,16 +1535,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                                  workers=own.workers(live), root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
                                  say=say, available=check_line.available_mib) as taken:
-                if at_base:
-                    _clear_set(tip_dir / BASE_DIR, at_base=True)
-                    try:
-                        prepare_base(found.root, cwd, found.base)
-                    except GitError as exc:
-                        raise RoundsError(f"the base {found.base[:12]} could not be checked "
-                                          f"out in {cwd}: {exc.reason}", again) from None
-                    return (shoot_half(taken, AT_BASE, found.base, tip_dir / BASE_DIR,
-                                       first_argv, found.pages, found.base), None, None)
-                _clear_set(tip_dir, at_base=False)
+                _clear_set(tip_dir)
                 try:
                     check_out(found.root, cwd, found.tip)
                 except GitError as exc:
@@ -1551,9 +1562,9 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                                        listed, found.base)
                 compared = None
                 if base_half.has_set:
-                    problem = (half_problem(tip_dir, at=AT_TIP, tip=found.tip,
+                    problem = (half_problem(tip_dir, shot_at=AT_TIP, tip=found.tip,
                                             merge_base=found.base)
-                               or half_problem(base_dir, at=AT_BASE, tip=found.tip,
+                               or half_problem(base_dir, shot_at=AT_BASE, tip=found.tip,
                                                merge_base=found.base))
                     if problem is None:
                         compared = compare(tip_dir, tip_half.index, base_dir,
@@ -1600,7 +1611,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         if half.has_set:
             pages = len(half.index.get("pages") or ())
             missing = [dict(one) for one in half.index.get("missing") or ()]
-            copy = round_dir / copy_name(stage, found.tip, base=at_base)
+            copy = round_dir / copy_name(stage, found.tip)
             files.atomic_write(copy, json.dumps(
                 {**half.index, "folder": places.contract_home(half.shots_dir)},
                 indent=2) + "\n", mode=0o644)
@@ -1616,7 +1627,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
             files.atomic_write(compare_copy, json.dumps(
                 {**compared, "folder": places.contract_home(half.shots_dir)},
                 indent=2) + "\n", mode=0o644)
-        empty = (not at_base and pages == 0 and not missing
+        empty = (pages == 0 and not missing
                  and not open_findings(view.state, found.build))
         done.append((copy, empty, half, base_half, compared, compare_copy))
         fields = {"stage": stage, SHOT_AT: shot_at,
@@ -1624,9 +1635,8 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                   "exit_code": half.exit_code,
                   "folder": places.contract_home(half.shots_dir), "pages": pages,
                   "missing": missing, "problems": list(half.problems)}
-        if not at_base:
-            fields |= {"merge_base": found.base, "base_half": _half_record(base_half),
-                       "compare": None if compared is None else dict(compared["counts"])}
+        fields |= {"merge_base": found.base, "base_half": _half_record(base_half),
+                   "compare": None if compared is None else dict(compared["counts"])}
         return write.Entry(RAN, fields)
 
     done: list = []
@@ -1637,13 +1647,10 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
     one = written.events[-1]
     copy, empty, half, base_half, compared, compare_copy = done[-1]
     shots_dir = Path(places.expand_home(str(one["folder"])))
-    removed, kept = (), ()
-    if not at_base:
-        removed, kept = _prune(states.fold(list(written.round_events)), found.build,
-                               shots_dir.parent if shots_dir.name == BASE_DIR
-                               else shots_dir, env=env)
+    removed, kept = _prune(states.fold(list(written.round_events)), found.build,
+                           shots_dir, env=env)
     return Rendered(name=name, stage=stage, shot_at=shot_at, tip=found.tip,
-                    head=found.base if at_base else found.tip,
+                    head=found.tip,
                     argv=tuple(one["argv"]), exit_code=one["exit_code"],
                     duration_s=half.duration_s, output=half.output, shots_dir=shots_dir,
                     copy=copy, pages=one["pages"], missing=tuple(one["missing"] or ()),
@@ -1661,7 +1668,6 @@ __all__ = [
     "AT_TIP",
     "BAND_WORDS",
     "BASE_DIR",
-    "BASE_RUN",
     "COMPARE_FILE",
     "COMPARE_VERSION",
     "COMPARE_WORDS",
@@ -1697,8 +1703,8 @@ __all__ = [
     "WHY_WORDS",
     "WORKTREE",
     "asked",
-    "asking_base",
     "asking_for",
+    "base_problem",
     "build_dir",
     "check_out",
     "command_of",
@@ -1734,6 +1740,7 @@ __all__ = [
     "render",
     "runs",
     "serving",
+    "set_at",
     "set_dir",
     "store_dir",
     "write_half",

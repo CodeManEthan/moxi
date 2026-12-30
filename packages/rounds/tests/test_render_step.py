@@ -388,8 +388,8 @@ def test_both_halves_are_shot_in_the_kept_worktree_and_compared(opened, work, re
     assert rendered.shots_dir == tip_dir
     halves = [json.loads((one / render_step.HALF_FILE).read_text())
               for one in (tip_dir, tip_dir / "base")]
-    assert halves == [{"at": "tip", "tip": tip, "merge_base": base},
-                      {"at": "base", "tip": tip, "merge_base": base}]
+    assert halves == [{"shot_at": "tip", "tip": tip, "merge_base": base},
+                      {"shot_at": "base", "tip": tip, "merge_base": base}]
     base_index = json.loads((tip_dir / "base" / "index.json").read_text())
     assert (base_index["head"], base_index["at"], base_index["since"]) == (base, "base", base)
     compared = json.loads((tip_dir / render_step.COMPARE_FILE).read_text())
@@ -505,15 +505,15 @@ def test_a_rewritten_branch_records_nothing_and_says_so(opened, work, monkeypatc
 
 
 def test_a_half_counts_only_with_the_runs_two_commits(tmp_path):
-    render_step.write_half(tmp_path, at="base", tip="a" * 40, merge_base="b" * 40)
+    render_step.write_half(tmp_path, shot_at="base", tip="a" * 40, merge_base="b" * 40)
 
-    assert render_step.half_problem(tmp_path, at="base", tip="a" * 40,
+    assert render_step.half_problem(tmp_path, shot_at="base", tip="a" * 40,
                                     merge_base="b" * 40) is None
     assert "not at base with cccccccccccc" in render_step.half_problem(
-        tmp_path, at="base", tip="c" * 40, merge_base="b" * 40)
+        tmp_path, shot_at="base", tip="c" * 40, merge_base="b" * 40)
     assert "not at base with aaaaaaaaaaaa and dddddddddddd" in render_step.half_problem(
-        tmp_path, at="base", tip="a" * 40, merge_base="d" * 40)
-    assert render_step.half_problem(tmp_path / "none", at="base", tip="a" * 40,
+        tmp_path, shot_at="base", tip="a" * 40, merge_base="d" * 40)
+    assert render_step.half_problem(tmp_path / "none", shot_at="base", tip="a" * 40,
                                     merge_base="b" * 40) is not None
 
 
@@ -550,29 +550,6 @@ def test_the_compare_reads_bytes_alone_and_names_new_and_gone(tmp_path):
     assert "files" not in compared["pictures"][-1]
 
 
-def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, repo):
-    base = repo.rev("main")
-    judged(opened, work.rev(), before=True, page="answers")
-
-    rendered = shoot(at_base=True)
-
-    tip = work.rev()
-    assert rendered.has_set and (rendered.tip, rendered.head) == (tip, base)
-    assert rendered.shots_dir == render_step.set_dir("proj-a", "a-round", "B1", tip) / "base"
-    assert rendered.argv[4:6] == ("B1", base) and rendered.argv[7] == "answers"
-    assert rendered.argv[10] == "base"
-    assert rendered.copy == opened.parent / f"shots-B1-{tip[:12]}-base.json"
-    event = ran(opened)[-1]
-    assert event["shot_at"] == "base" and render_step.is_base_set(event, "answers")
-
-
-def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
-    judged(opened, work.rev(), page="answers")
-
-    with pytest.raises(Refused, match="no open render finding of B1 is marked before"):
-        shoot(at_base=True)
-
-
 def hold_lock(holder) -> None:
     """The machine's check lock, held by another process until the test ends."""
     path = checking.lock_file()
@@ -594,19 +571,6 @@ def test_a_run_refused_for_a_busy_lock_leaves_the_last_set(opened, work, holder)
     assert (shots_dir / "index.json").is_file()
 
 
-def test_a_base_run_refused_for_a_busy_lock_leaves_the_base_set(opened, work, repo,
-                                                                holder):
-    judged(opened, work.rev(), before=True, page="answers")
-    base_dir = shoot(at_base=True).shots_dir
-    before = sorted(one.name for one in base_dir.iterdir())
-    hold_lock(holder)
-
-    with pytest.raises(Refused, match="run it again once those are done"):
-        shoot(at_base=True, wait=False)
-
-    assert sorted(one.name for one in base_dir.iterdir()) == before
-
-
 # -- its place beside a running check ---------------------------------------------------
 
 @pytest.fixture
@@ -624,22 +588,19 @@ def held_runs(monkeypatch) -> list:
     return found
 
 
-@pytest.mark.parametrize("at_base", [False, True], ids=["tip", "base"])
 def test_a_run_that_declares_its_memory_starts_beside_a_check(
-        opened, work, command, write_config, holder, monkeypatch, held_runs, at_base):
-    if at_base:
-        judged(opened, work.rev(), before=True, page="answers")
+        opened, work, command, write_config, holder, monkeypatch, held_runs):
     # Set after the build was commissioned: the run reads the settings as they stand.
     write_config(config(command, needs="memory_mib = 100\nworkers = 1\n",
                         lock="at_once = 2\nworkers_max = 9\n"))
     hold_place(holder, 1, memory_mib=7168, workers=8)
     monkeypatch.setattr(check_line, "available_mib", lambda: 7268)
 
-    assert shoot(at_base=at_base, wait=False).has_set
+    assert shoot(wait=False).has_set
 
-    (taken, record), *others = held_runs
-    # Both halves run under the one place the run took; a run at the base alone is one.
-    assert [one for one, _record in others] == ([] if at_base else [taken])
+    # Both halves run under the one place the run took.
+    (taken, record), (also, _record) = held_runs
+    assert also is taken
     assert (taken.k, taken.decision.reason, taken.decision.need_mib) == (2, "beside", 7268)
     assert (record["step"], record["memory_mib"], record["workers"]) == ("render", 100, 1)
 
@@ -868,31 +829,6 @@ def test_next_gives_the_projects_render_brief(opened, work, command, write_confi
     assert render_group()["brief"] == ["the tables hold long names"]
 
 
-def test_next_names_the_base_run_for_a_finding_marked_before(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-
-    group = render_group()
-
-    assert len(group["then"]) == 1
-    assert group["then"][0].startswith(f"moxi rounds render {ROUND} B1 --at base: the "
-                                       "pages of B1.")
-    # A render verdict is on record, so the re-check's tier holds.
-    assert group["tier"] == "third"
-
-
-def test_next_sends_a_base_set_to_the_judge(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    base = shoot(at_base=True).shots_dir
-
-    group = render_group()
-
-    assert group["then"][0].startswith(f"the judge reads the set in {base} and writes")
-    assert any(one.startswith(f"the set at the build's merge base in {base}:")
-               for one in group["reads"])
-
-
 def reported(path: Path, head: str, *listed: dict) -> None:
     """A render report at `head` that lists `listed`, each an open major on `rounds`
     unless it says otherwise."""
@@ -902,115 +838,6 @@ def reported(path: Path, head: str, *listed: dict) -> None:
                {"kind": report_block.STEP, "step": "render", "verdict": "fold-first",
                 "pass": report_block.FULL, "stage": "B1", "head": head, "by": "judge",
                 "findings": entries}, by="judge")
-
-
-def test_next_names_a_fix_once_the_re_check_read_the_base_and_kept_it_open(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    shoot(at_base=True)
-    # The re-check read the base, did not see the defect there, and kept it open.
-    reported(opened, work.rev(), {"id": "F1"})
-
-    [then] = render_group()["then"]
-
-    assert then.startswith("commit a fix of B1.F1 first:")
-    assert render_step.asking_base(folded(opened), _build(opened)) == ()
-    work.commit("page.html", "<p>a page, fixed</p>")
-    assert render_group()["then"] == [RUN]
-
-
-def test_a_finding_listed_again_before_any_base_run_still_asks_for_one(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    work.commit("other.html", "<p>another page</p>")
-    shoot()
-    reported(opened, work.rev(), {"id": "F1", "before": True})
-
-    then = render_group()["then"]
-
-    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
-                              "B1.F1,")
-    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
-
-
-def test_a_before_finding_raised_after_the_base_run_asks_for_its_own(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    shoot(at_base=True)
-    # The re-check keeps F1 open as new and raises F2, which it thinks the page had.
-    reported(opened, work.rev(), {"id": "F1"},
-             {"id": "F2", "before": True, "page": "answers"})
-
-    then = render_group()["then"]
-
-    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
-                              "B1.F2,")
-    assert then[1].startswith("a fix of B1.F1 only (not of the findings that ask for "
-                              "base pictures)")
-    # A later report with no base run since F2 was raised leaves F2 asking.
-    reported(opened, work.rev(), {"id": "F1"}, {"id": "F2", "page": "answers"})
-    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F2",)
-
-
-@pytest.mark.parametrize(("mode", "why"), [("fail", "exit 3"),
-                                           ("version", "its index failed a check")])
-def test_a_failed_base_run_answers_nothing_and_waits_for_no_judge(opened, work, command,
-                                                                  mode, why):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    command["now"] = mode
-    assert not shoot(at_base=True).has_set
-    failed = ran(opened)[-1]
-
-    then = render_group()["then"]
-
-    assert then[0].startswith(f"the run at the base at line {failed['n']} took no set "
-                              f"({why}")
-    assert ("fix projects.proj-a.render.command, or the operator's skip: moxi rounds "
-            f"rule {ROUND} skip:render:B1 --record PTR; then run it again") in then[0]
-    assert then[1].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
-                              "B1.F1,")
-    # A report after it changes nothing: the failed run answered no page.
-    reported(opened, work.rev(), {"id": "F1", "before": True})
-    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
-
-
-def test_a_base_run_that_names_the_page_missing_answers_it_at_once(opened, work, command):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    command["now"] = "missing"
-    rendered = shoot(at_base=True)
-    assert rendered.missing and rendered.pages == 0
-
-    [then] = render_group()["then"]
-
-    # No report read anything: the finding is new, and fixed as any.
-    assert render_step.asking_base(folded(opened), _build(opened)) == ()
-    assert then.startswith("commit a fix of B1.F1 first:")
-
-
-def test_a_base_set_of_the_page_waits_for_the_judge_until_a_report_lists_it(opened, work):
-    shoot()
-    judged(opened, work.rev(), before=True)
-    base = shoot(at_base=True).shots_dir
-
-    assert render_group()["then"][0].startswith(f"the judge reads the set in {base}")
-    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F1",)
-
-
-def test_a_base_set_taken_before_the_finding_was_marked_ends_no_ask(opened, work):
-    shoot()
-    # F2 is raised on the same page beside F1, and marked before only after the base set.
-    reported(opened, work.rev(), {"id": "F1", "before": True}, {"id": "F2"})
-    shoot(at_base=True)
-    reported(opened, work.rev(), {"id": "F1"}, {"id": "F2", "before": True})
-
-    then = render_group()["then"]
-
-    assert render_step.asking_base(folded(opened), _build(opened)) == ("B1.F2",)
-    assert then[0].startswith(f"moxi rounds render {ROUND} B1 --at base: the pages of "
-                              "B1.F2,")
-    assert then[1].startswith("a fix of B1.F1 only")
 
 
 def test_next_asks_for_a_fix_first_when_the_last_verdict_read_the_tip(opened, work):
@@ -1203,3 +1030,80 @@ def test_a_failed_base_half_is_named_with_the_command_that_tries_it_again(
     again = shoot()
 
     assert again.compare is not None
+
+
+# -- old faults and the older forms -------------------------------------------------------
+
+def test_at_base_is_refused_with_the_plain_command(opened, work, capsys):
+    from moxi_rounds import cli
+
+    code = cli.main(["render", ROUND, "B1", "--at", "base"])
+
+    err = capsys.readouterr().err
+    assert code != 0 and "--at base is refused" in err
+    assert f"moxi rounds render {ROUND} B1" in err
+    assert ran(opened) == []
+
+
+def old_base_run(path: Path, tip: str, *, page: str = "rounds") -> None:
+    """A run at the base alone, as an older rounds recorded it."""
+    log.append(path, "render.ran",
+               {"stage": "B1", "shot_at": "base", "argv": ["render"], "tip": tip,
+                "exit_code": 0, "folder": "shots", "pages": 1, "missing": [],
+                "problems": []}, by="coder")
+
+
+def test_an_older_reports_before_finding_takes_both_halves_at_the_same_tip(
+        opened, work, command):
+    shots_dir = shoot().shots_dir
+    (shots_dir / render_step.COMPARE_FILE).unlink()
+    # The set as an older rounds recorded it, with no compare.
+    log.append(opened, "render.ran",
+               {"stage": "B1", "shot_at": "tip", "argv": ["render"], "tip": work.rev(),
+                "exit_code": 0, "folder": str(shots_dir), "pages": 1, "missing": [],
+                "problems": []}, by="coder")
+    judged(opened, work.rev(), before=True)
+
+    [then] = render_group()["then"]
+
+    assert then.startswith(RUN) and "B1.F1, marked before by an older report" in then
+    again = shoot()
+    assert again.tip == work.rev() and again.compare is not None
+    assert render_group()["then"][0].startswith(
+        f"the judge reads the set in {again.shots_dir}")
+
+
+def test_a_base_run_already_on_record_still_answers_its_finding(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    old_base_run(opened, work.rev())
+    base = ran(opened)[-1]
+
+    group = render_group()
+
+    assert group["then"][0].startswith(f"the judge reads the set in {base['folder']}")
+    reported(opened, work.rev(), {"id": "F1"})
+    assert render_group()["then"][0].startswith("commit a fix of B1.F1 first:")
+
+
+def test_a_finding_marked_before_with_its_picture_asks_for_no_more_runs(opened, work):
+    shoot()
+    reported(opened, work.rev(), {"id": "F1", "before": True,
+                                  "picture": "rounds-390-shown.png",
+                                  "base": "base/rounds-390-shown.png",
+                                  "state": report_block.NO_ACTION})
+
+    assert row(opened).state == steps.DONE
+
+
+def test_an_older_rounds_reads_a_new_equal_set_as_one_for_its_judge(opened, work, command):
+    command["now"] = "same"
+    shoot()
+    event = ran(opened)[-1]
+    # An older rounds knows none of the three new fields.
+    old = {key: value for key, value in event.items()
+           if key not in ("merge_base", "base_half", "compare")}
+
+    assert render_step.is_equal_set(event)
+    assert render_step.made_set(old) and not render_step.is_empty_set(old)
+    assert not render_step.is_equal_set(old)
