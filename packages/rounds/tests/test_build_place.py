@@ -4,6 +4,7 @@ missing. No test reads a real account: usage and cloud are stood in for here."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -40,17 +41,20 @@ class Usage:
 
 @pytest.fixture
 def neighbours(monkeypatch):
-    """Stands cloud and usage in for `moxi.modules.load`: each name's found entry is
-    set on the returned mapping, present with an empty API by default."""
+    """Stands cloud and usage in for `moxi.modules.load`, every other module loading as
+    it does: each name's found entry is set on the returned mapping, present by
+    default."""
     found = {"cloud": SimpleNamespace(ok=True, api=SimpleNamespace(), state="present",
                                       reason=""),
              "usage": SimpleNamespace(ok=True, api=Usage(), state="present", reason="")}
     asked = []
+    real = build_place.modules.load
 
     def load(name, *, interface=None):
+        if name not in ("cloud", "usage"):
+            return real(name, interface=interface)
         asked.append((name, interface))
-        return found.get(name) or SimpleNamespace(ok=False, api=None, state="absent",
-                                                  reason=f"moxi-{name} is not installed")
+        return found[name]
 
     monkeypatch.setattr(build_place.modules, "load", load)
     found["asked"] = asked
@@ -298,3 +302,97 @@ def test_a_build_that_does_not_fit_never_asks_the_week(neighbours):
                                   brief=SMALL)
     assert (found.place, found.week) == (build_place.HERE, None)
     assert neighbours["usage"].api.calls == []
+
+
+# -- moxi rounds place ROUND B<n> -----------------------------------------------------------
+
+ROUND = "proj-a/a-fix"
+
+
+@pytest.fixture
+def round_dir(git_repo, tmp_path, capsys):
+    """`proj-a` rooted at the test's git repo, `a-fix` opened in the fix flow and B1
+    commissioned on `work`. Returns the round's folder."""
+    from moxi import cli
+
+    from moxi_rounds import opening
+    from moxi_rounds.cli import main
+
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="fix", lead="planner")
+    assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
+                 "--builder", "coder", "--kind", "work"]) == 0
+    capsys.readouterr()
+    return tmp_path / "notes" / "rounds" / "a-fix"
+
+
+def _log_bytes(round_dir):
+    from moxi_rounds import log
+
+    return log.round_log(round_dir).read_bytes()
+
+
+def test_place_with_start_empty_says_here_and_why_and_records_nothing(
+        round_dir, capsys, neighbours):
+    from moxi_rounds.cli import main
+
+    before = _log_bytes(round_dir)
+    assert main(["place", ROUND, "B1"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "proj-a/a-fix B1: would be placed here, on this computer",
+        "why: its project sets no cloud_build.start, so no build goes to the cloud by "
+        "itself",
+        "Nothing was recorded."]
+    assert _log_bytes(round_dir) == before
+
+
+def test_place_of_a_build_that_fits_names_the_places_and_what_waits_on_its_brief(
+        round_dir, capsys, neighbours, write_config):
+    from moxi_rounds.cli import main
+
+    write_config('[projects.proj-a]\n'
+                 'cloud_build = { start = "build", at_once = 6, week_stop = 75, '
+                 'account = "backup" }\n')
+    before = _log_bytes(round_dir)
+    assert main(["place", ROUND, "B1"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "proj-a/a-fix B1: would be placed in a cloud session if one of the project's 6 "
+        "cloud build places on this computer is free when it is placed, and here if none "
+        "is",
+        "why: it fits a cloud session, and the week of backup reads 40% under "
+        "cloud_build.week_stop (75%)",
+        "brief: whether its brief and its base brief are longer than 60,000 characters "
+        "is not known until its brief is given",
+        "Nothing was recorded."]
+    assert _log_bytes(round_dir) == before
+
+
+def test_place_as_json_gives_the_answer_as_data(round_dir, capsys, neighbours,
+                                                write_config):
+    from moxi_rounds.cli import main
+
+    write_config('[projects.proj-a]\ncloud_build = { start = "build", slices_max = 2 }\n')
+    neighbours["cloud"] = absent("cloud")
+    assert main(["place", ROUND, "B1", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found == {"round": ROUND, "stage": "B1", "place": "here",
+                     "why": "cloud, which starts a cloud session, can't be used here "
+                            "(moxi-cloud is not installed)",
+                     "line": 1, "unknown": [], "unknown_why": None, "at_once": 2,
+                     "recorded": False}
+
+
+@pytest.mark.parametrize(("argv", "code", "said"), [
+    (["place", ROUND, "B2"], 3, "proj-a/a-fix declares no stage B2"),
+    (["place", ROUND, "S1"], 2, "'S1' is not a stage's id"),
+    (["place", "proj-a", "B1"], 2, "'proj-a' is not a round"),
+    (["place", "proj-a/none", "B1"], 3, "none"),
+])
+def test_place_refuses_what_names_no_stage_of_a_round(round_dir, capsys, argv, code, said):
+    from moxi_rounds.cli import main
+
+    assert main(argv) == code
+    assert said in capsys.readouterr().err
