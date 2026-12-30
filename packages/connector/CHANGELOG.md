@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The Connector page draws Today, Refused and Offers, closed and opened, with the earlier
+  days of the first two. Today counts the day's calls by sign-in and how many failed, and
+  gives each call what it did and how it ended; a send that was cut or hung up on reads
+  as one that may have gone out. Refused counts what the door turned away by kind, with
+  wrong codes by client, an earlier day's burns, calls from sign-ins that had ended and
+  return addresses refused. Offers lists the served tools by module and, with comms
+  installed, the names of the connector's own its sign-ins send under. The page is still
+  not shown in the UI shell.
 - The Refused read lists the day's burns that dropped codes. The Door names what was
   dropped and offers a replacement command for one labelled code with a matching mint
   record, keeping its identity. The call log digest reopens older day files when their
