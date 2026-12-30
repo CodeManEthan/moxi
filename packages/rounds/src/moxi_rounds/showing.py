@@ -1079,9 +1079,14 @@ def check_line(run: dict) -> str:
 def _run_source(run: dict) -> str:
     """Where a run's account is, after its `check_line`: `output FILE` for a run here or
     on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
-    in a cloud session."""
+    in a cloud session, or `result 1a2b3c4d5e6f on BRANCH-p1 (part 1/2 of BRANCH)` for a
+    pair's, by the part whose result it is (`cloud_split.result_place`)."""
     if run.get("by") == checking.BY_CLOUD:
-        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+        from . import cloud_split
+
+        _file, branch, part = cloud_split.result_place(run)
+        of = "" if part is None else f" (part {part} of {run.get('branch')})"
+        return (f"result {str(run.get('result_commit'))[:12]} on {branch}{of} in a "
                 "cloud session")
     if run.get("by") == checking.BY_CI and run.get("output") is None:
         return "read from CI"

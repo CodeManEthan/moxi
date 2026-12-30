@@ -953,8 +953,8 @@ class Checked:
         if ended is not None:
             return Standing(DONE, request=request, ended=ended)
         wait_s = float(table["wait_s"])
-        pair = cloud_split.read_pair(self.look.worktree, request, remote=str(table["remote"]),
-                                     now_s=cloud_check._now())
+        pair = cloud_split.read_pair(self.look.worktree, state, request,
+                                     remote=str(table["remote"]), now_s=cloud_check._now())
         if pair.state != cloud_check.PENDING:
             return Standing(ANSWERED, request=request)
         counted = Sessions(self.repo, self.env, self.say, kind=self.kind)

@@ -116,7 +116,7 @@ import dataclasses
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -480,7 +480,7 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
 
 
 def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
-                within_s: float | None = None) -> Read:
+                within_s: float | None = None, seeds: Collection[str] | None = None) -> Read:
     """What `branch` on `remote` holds of a session's result in `file`, read by the one
     commit id `git ls-remote` names for it, fetched into the repo at `cwd` when the repo
     lacks it. The fetch writes no `FETCH_HEAD` and names no ref to write, so two reads in
@@ -490,7 +490,10 @@ def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
     the tip's tree and no `file`; else unusable, said with why, unless the head's one
     parent holds the tip's tree, the head changes `file` alone, its message holds `[skip
     ci]` and `file` is a JSON object, which is then the read's `data` (its state
-    `RESULT` with nothing found against it, its fields not read). Raises `ReadFailed`
+    `RESULT` with nothing found against it, its fields not read). With `seeds`, the
+    commits pushed to `branch` for the session, the head's parent must be one of them
+    too: a commit with the tip's tree and another history is not what was sent. Raises
+    `ReadFailed`
     when git can't read the remote, or the commit isn't in the repo after the fetch;
     `within_s` as `read_result` says."""
     ends_s = None if within_s is None else _monotonic() + within_s
@@ -540,6 +543,11 @@ def read_branch(cwd: Path, *, remote: str, branch: str, tip: str, file: str,
         elif git.tree(parents[0]) != tip_tree:
             why.append(f"the result commit's parent {parents[0][:12]} does not hold the "
                        f"tip's tree, so the session checked other code")
+        elif seeds is not None and parents[0] not in seeds:
+            why.append(f"the result commit's parent {parents[0][:12]} is not the commit "
+                       f"sent to {branch}"
+                       + (f" ({', '.join(sorted(one[:12] for one in seeds))})"
+                          if seeds else ", where nothing sent is on record"))
         else:
             changed = sorted(git.changed_paths(parents[0], head))
             if changed != [file]:
@@ -903,7 +911,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         table = own.cloud_check(settings, look.build.repo)
         try:
             if is_split(found.request):
-                return cloud_split.read_pair(look.worktree, found.request,
+                return cloud_split.read_pair(look.worktree, view.state, found.request,
                                              remote=str(table["remote"]), now_s=_now())
             return read_result(look.worktree, remote=str(table["remote"]),
                                branch=str(found.request["branch"]), tip=look.tip,

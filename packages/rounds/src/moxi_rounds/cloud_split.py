@@ -12,11 +12,16 @@ finds the end of a pair as it finds any other.
 **A part's result** is the one file `PART_FILE` on top of the commit the sender pushed to
 the part's branch, read as `cloud_check.read_branch` reads a result (one parent holding
 the tip's tree, the file alone changed, `[skip ci]` in the message, a JSON object) and
-each branch fetched by itself, its commit read by its id. The file holds `format` 1, the
+each branch fetched by itself, its commit read by its id; its parent must also be a
+commit a `check.sending` of that part names (`seeds_of`). The file holds `format` 1, the
 request's line in the round's log (`request`), the `part`, the `receipt` that
 `moxi-dev check --part K/2 --receipt PATH` wrote, and the evidence an ordinary result
 holds (`exit`, `packages`, `failed_ids`, `flaky`, `environment_failures`, `notes`). A
-file that names another request or part, or holds no receipt, is unusable.
+file that names another request or part, or holds no receipt, or a receipt of another
+format, part, tip or base, or one whose packages, steps or sessions are not of its
+format's shape (`part_faults`), is unusable, and nothing else it says is weighed. Where
+the command refused `--part` and `--receipt`, the file holds, in place of the receipt
+and the evidence, `unsupported`: the command's own words (`unsupported`).
 
 **The pair** (`judge`), both branches read before anything is decided:
 
@@ -24,20 +29,26 @@ file that names another request or part, or holds no receipt, is unusable.
    missing or cut: its result names a failed test or a package not passed
    (`cloud_check.not_green` with `cloud_check.is_unfinished` false), or a common step of
    its receipt failed, which can be before any test was collected.
-2. Else a part with no result yet is waited for until the request's `deadline`, and
-   nothing is decided (`PENDING`); at the deadline the pair is unfinished.
-3. Else a part that is unusable, or whose result says it didn't run to its end, makes
+2. Else a part whose command takes no parts at the tip makes the pair unfinished at once,
+   with that named in its `parts`: its peer runs the same command at the same tip.
+3. Else a part with no result yet is waited for until the request's `deadline`, and
+   nothing is decided (`PENDING`), even where its peer is unusable or cut, since a red
+   of the part still to come decides the pair; at the deadline the pair is unfinished.
+4. Else a part that is unusable, or whose result says it didn't run to its end, makes
    the pair unfinished, with why.
-4. Else both receipts must cover the check whole (`coverage`): parts 1/2 and 2/2, the same
-   tip and base as the request, the same packages, those the request's pick holds, the
-   same sessions in the same order, each with the same package, role, files, selector but
-   its part, browser omission, collection, digest and omitted tests; each session's
-   selected count the stride of its part over the collection, its ran count equal to it,
-   the pair's ran counts summing to the collection, every session ended (pytest's 0, 1,
-   or 5 with its empty half proved), every worker agreeing, and every common step of
-   both passed. The receipt's `complete` is never read: it says only that a part was
-   covered. Anything that differs makes the pair unfinished, the difference named.
-5. Only then are the ordinary rules applied to the pair's evidence together
+5. Else both receipts must cover the check whole (`coverage`): the same packages, those
+   the request's pick holds, the same common steps, each passed, a session or more in
+   each, and the plan of the receipt's format (`_plan_faults`): each picked package's
+   `suite` session once, its outcome in the part's result, and a session that ended
+   with failed tests answered there by a failed or rerun test; the same sessions in the
+   same order, each with the same package, role, files, selector but its part, browser
+   omission, collection, digest and omitted tests; each session's selected count the
+   stride of its part over the collection, its ran count equal to it, the pair's ran
+   counts summing to the collection, every session ended (pytest's 0, 1, or 5 with its
+   empty half proved), every worker agreeing. The receipt's `complete` is never read: it
+   says only that a part was covered. Anything that differs makes the pair unfinished,
+   the difference named.
+6. Only then are the ordinary rules applied to the pair's evidence together
    (`aggregate`): green, red, or unfinished as `cloud_check` judges one result.
 
 No part's result is ever an outcome: the pair writes one, and only once it is decided.
@@ -45,7 +56,7 @@ No part's result is ever an outcome: the pair writes one, and only once it is de
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,11 +73,18 @@ PARTS = ("1/2", "2/2")
 #: result read, red by itself, unusable, or a result that didn't run to its end.
 MISSING = "missing"
 READ = "read"
+#: A part whose command refused `--part` and `--receipt` at the tip, as its file says
+#: in `UNSUPPORTED_KEY`.
+UNSUPPORTED = "unsupported"
+UNSUPPORTED_KEY = "unsupported"
 #: The words of a receipt's common step that passed, or had nothing to do.
 STEP_PASSED = ("pass", "none", "skipped")
 #: pytest's exit codes of a session that ran to its end, and of one that ran no test.
 SESSION_ENDED = (0, 1, 5)
+FAILED_TESTS = 1
 NO_TESTS = 5
+#: A receipt's role of a picked package's own session.
+SUITE = "suite"
 #: A session's fields that both parts' receipts must hold the same.
 SAME_FIELDS = ("package", "role", "files", "browser", "collected", "digest", "omitted")
 
@@ -84,27 +102,92 @@ def parts_of(request: Mapping) -> list[dict]:
     return [{"part": part, "branch": str(named[part]["branch"])} for part in PARTS]
 
 
+def seeds_of(state, request: Mapping, part: Mapping) -> set[str]:
+    """The commits sent to `part` of the split `request`, by the `check.sending` of each
+    of its sends on record (`cloud_place.sends` of `as_part`): a result counts only on
+    top of one of them."""
+    from . import cloud_place
+
+    view = as_part(request, part)
+    return {str(sending["push_commit"]) for sending, _sent in cloud_place.sends(
+                state, str(request.get("stage")), view, kind=cloud_place.CHECK)
+            if isinstance(sending.get("push_commit"), str) and sending["push_commit"]}
+
+
 def read_part(cwd: Path, request: Mapping, part: Mapping, *, remote: str,
-              within_s: float | None = None) -> Read:
+              seeds: Collection[str], within_s: float | None = None) -> Read:
     """What the branch of `part` of the split `request` holds (`cloud_check.read_branch`
-    with `PART_FILE`), its file's own fields read too. Raises `cloud_check.ReadFailed`
-    when git can't read the remote."""
+    with `PART_FILE`, its result on top of one of `seeds`, the commits sent to it,
+    `seeds_of`), its file's own fields read too (`part_faults`). Raises
+    `cloud_check.ReadFailed` when git can't read the remote."""
     read = cloud_check.read_branch(cwd, remote=remote, branch=str(part["branch"]),
                                    tip=str(request["commit"]), file=PART_FILE,
-                                   within_s=within_s)
+                                   within_s=within_s, seeds=seeds)
     if read.data is None:
         return read
-    why, data = list(read.why), read.data
+    why = [*read.why, *part_faults(request, str(part["part"]), read.data)]
+    return Read(UNUSABLE if why else RESULT, read.head, tuple(why), read.data)
+
+
+def unsupported(data: Mapping) -> str | None:
+    """What a part's file says where the command refused `--part` and `--receipt` at the
+    tip (`UNSUPPORTED_KEY`, the command's own words), None where it says nothing so."""
+    said = data.get(UNSUPPORTED_KEY)
+    return said.strip() if isinstance(said, str) and said.strip() else None
+
+
+def part_faults(request: Mapping, part: str, data: Mapping) -> list[str]:
+    """What keeps the file `data` of `part` from being a result of the split `request`, a
+    line each, before anything it says is weighed: its format, request and part, and its
+    receipt's (`receipt_faults`). A file that says the tip takes no parts
+    (`unsupported`) holds no receipt."""
+    why = []
     if data.get("format") != FORMAT:
         why.append(f"{PART_FILE} is of format {data.get('format')!r}, not {FORMAT}")
     if data.get("request") != request.get("n"):
         why.append(f"{PART_FILE} names request {data.get('request')!r}, not "
                    f"{request.get('n')}")
-    if data.get("part") != part["part"]:
-        why.append(f"{PART_FILE} names part {data.get('part')!r}, not {part['part']}")
-    if not isinstance(data.get("receipt"), dict):
-        why.append(f"{PART_FILE} holds no receipt")
-    return Read(UNUSABLE if why else RESULT, read.head, tuple(why), data)
+    if data.get("part") != part:
+        why.append(f"{PART_FILE} names part {data.get('part')!r}, not {part}")
+    if unsupported(data) is not None:
+        return why
+    receipt = data.get("receipt")
+    if not isinstance(receipt, dict):
+        return [*why, f"{PART_FILE} holds no receipt"]
+    return why + receipt_faults(request, part, receipt)
+
+
+def receipt_faults(request: Mapping, part: str, receipt: Mapping) -> list[str]:
+    """What keeps `receipt` from being the receipt of `part` of the split `request`, a
+    line each: its format, part, tip and base, and the shape of its `packages` (names),
+    `steps` (words by name) and `sessions` (null before they are planned, else tables,
+    each with a table for its `selector`)."""
+    why = []
+    if receipt.get("format") != FORMAT:
+        why.append(f"the receipt of {part} is of format {receipt.get('format')!r}")
+    if receipt.get("part") != part:
+        why.append(f"the receipt of {part} names part {receipt.get('part')!r}")
+    if receipt.get("tip") != request.get("commit"):
+        why.append(f"the receipt of {part} names the tip {str(receipt.get('tip'))[:12]}, "
+                   f"not {str(request.get('commit'))[:12]}")
+    if receipt.get("base") != request.get("merge_base"):
+        why.append(f"the receipt of {part} names the base "
+                   f"{str(receipt.get('base'))[:12]}, not "
+                   f"{str(request.get('merge_base'))[:12]}")
+    packages = receipt.get("packages")
+    if not isinstance(packages, list) or not all(isinstance(one, str) for one in packages):
+        why.append(f"the receipt of {part} gives no list of package names")
+    steps = receipt.get("steps")
+    if not isinstance(steps, dict) or not all(isinstance(one, str)
+                                              for one in steps.values()):
+        why.append(f"the receipt of {part} gives no table of its common steps")
+    sessions = receipt.get("sessions")
+    if sessions is not None and (not isinstance(sessions, list) or not all(
+            isinstance(one, dict) and isinstance(one.get("selector"), dict)
+            for one in sessions)):
+        why.append(f"the receipt of {part} lists its sessions as other than tables, each "
+                   "with its selector")
+    return why
 
 
 @dataclass(frozen=True)
@@ -166,27 +249,20 @@ def _stride(collected: int, part: str) -> int:
 
 def coverage(request: Mapping, first: Mapping, second: Mapping) -> list[str]:
     """What keeps the two parts' result files `first` (1/2) and `second` (2/2) of the
-    split `request` from holding its check whole, a line each; empty when they do."""
+    split `request`, each of them a result of its part already (`part_faults`), from
+    holding its check whole, a line each; empty when they do."""
     why: list[str] = []
-    one, two = first.get("receipt") or {}, second.get("receipt") or {}
-    for part, receipt in (("1/2", one), ("2/2", two)):
-        if receipt.get("format") != FORMAT:
-            why.append(f"the receipt of {part} is of format {receipt.get('format')!r}")
-        if receipt.get("part") != part:
-            why.append(f"the receipt of {part} names part {receipt.get('part')!r}")
-        if receipt.get("tip") != request.get("commit"):
-            why.append(f"the receipt of {part} names the tip "
-                       f"{str(receipt.get('tip'))[:12]}, not "
-                       f"{str(request.get('commit'))[:12]}")
-        if receipt.get("base") != request.get("merge_base"):
-            why.append(f"the receipt of {part} names the base "
-                       f"{str(receipt.get('base'))[:12]}, not "
-                       f"{str(request.get('merge_base'))[:12]}")
+    one, two = first["receipt"], second["receipt"]
+    for part, data, receipt in (("1/2", first, one), ("2/2", second, two)):
         not_passed = steps_not_passed(receipt)
         if not_passed:
             why.append(f"the common steps of {part} did not all pass: "
                        + ", ".join(not_passed))
-    packages = [sorted(map(str, receipt.get("packages") or [])) for receipt in (one, two)]
+        why += _plan_faults(part, data, receipt)
+    if sorted(one["steps"]) != sorted(two["steps"]):
+        why.append(f"the parts ran other common steps: {', '.join(sorted(one['steps']))} "
+                   f"and {', '.join(sorted(two['steps']))}")
+    packages = [sorted(receipt["packages"]) for receipt in (one, two)]
     if packages[0] != packages[1]:
         why.append(f"the parts picked other packages: {', '.join(packages[0]) or 'none'} "
                    f"and {', '.join(packages[1]) or 'none'}")
@@ -194,23 +270,17 @@ def coverage(request: Mapping, first: Mapping, second: Mapping) -> list[str]:
     if isinstance(pick, list) and packages[0] != sorted(map(str, pick)):
         why.append(f"the parts picked {', '.join(packages[0]) or 'none'}, not the "
                    f"request's pick {', '.join(sorted(map(str, pick)))}")
-    sessions = [receipt.get("sessions") for receipt in (one, two)]
-    if not all(isinstance(found, list) for found in sessions):
-        why.append("a receipt lists no sessions")
-        return why
+    sessions = [receipt["sessions"] or [] for receipt in (one, two)]
     if len(sessions[0]) != len(sessions[1]):
         why.append(f"the parts list {len(sessions[0])} and {len(sessions[1])} sessions")
         return why
     for at, (a, b) in enumerate(zip(*sessions, strict=True)):
-        if not isinstance(a, dict) or not isinstance(b, dict):
-            why.append(f"session {at + 1} is not a table in both receipts")
-            continue
         name = f"session {at + 1} ({a.get('package')} {a.get('role')})"
         for key in SAME_FIELDS:
             if a.get(key) != b.get(key):
                 why.append(f"{name} differs in {key}: {a.get(key)!r} and {b.get(key)!r}")
-        selectors = [{key: value for key, value in (one.get("selector") or {}).items()
-                      if key != "part"} for one in (a, b)]
+        selectors = [{key: value for key, value in entry["selector"].items()
+                      if key != "part"} for entry in (a, b)]
         if selectors[0] != selectors[1]:
             why.append(f"{name} differs in its selector")
         collected = a.get("collected")
@@ -220,9 +290,9 @@ def coverage(request: Mapping, first: Mapping, second: Mapping) -> list[str]:
             continue
         ran = []
         for part, entry in (("1/2", a), ("2/2", b)):
-            if (entry.get("selector") or {}).get("part") != part:
+            if entry["selector"].get("part") != part:
                 why.append(f"{name} of {part} ran under part "
-                           f"{(entry.get('selector') or {}).get('part')!r}")
+                           f"{entry['selector'].get('part')!r}")
             if entry.get("agree") is not True:
                 why.append(f"{name} of {part}: its workers collected differently")
             if entry.get("cut") or entry.get("exit") not in SESSION_ENDED:
@@ -237,8 +307,41 @@ def coverage(request: Mapping, first: Mapping, second: Mapping) -> list[str]:
                 why.append(f"{name} of {part} ran {entry.get('ran')!r} of "
                            f"{entry.get('selected')!r} selected")
             ran.append(entry.get("ran"))
-        if all(isinstance(count, int) for count in ran) and sum(ran) != collected:
+        if all(isinstance(count, int) and not isinstance(count, bool) for count in ran) \
+                and sum(ran) != collected:
             why.append(f"{name} ran {ran[0]} and {ran[1]}, not the {collected} collected")
+    return why
+
+
+def _plan_faults(part: str, data: Mapping, receipt: Mapping) -> list[str]:
+    """What keeps the receipt of `part` from holding the whole plan of its pick, by the
+    receipt's own format (each package it picked runs one `suite` session, and the
+    readers' sessions follow), and the part's result `data` from saying what those
+    sessions came to: a session that ended with failed tests needs a failed or rerun
+    test named in the result, and each picked package its outcome there."""
+    why = []
+    sessions = receipt["sessions"] or []
+    if not sessions:
+        why.append(f"the receipt of {part} lists no session")
+    suites = [entry.get("package") for entry in sessions if entry.get("role") == SUITE]
+    for package in receipt["packages"]:
+        if suites.count(package) != 1:
+            why.append(f"the receipt of {part} lists {suites.count(package)} suite "
+                       f"sessions of {package}, not one")
+    for package in sorted({one for one in suites if one not in receipt["packages"]},
+                          key=str):
+        why.append(f"the receipt of {part} runs the suite of {package}, which it did not "
+                   "pick")
+    named = data.get("packages") if isinstance(data.get("packages"), dict) else {}
+    left = [package for package in receipt["packages"] if package not in named]
+    if left:
+        why.append(f"the result of {part} names no outcome of {', '.join(left)}")
+    failing = [f"{entry.get('package')} {entry.get('role')}" for entry in sessions
+               if entry.get("exit") == FAILED_TESTS and not entry.get("cut")]
+    evidence = [data.get(key) for key in ("failed_ids", "flaky", "environment_failures")]
+    if failing and not any(isinstance(one, list) and one for one in evidence):
+        why.append(f"the sessions {', '.join(failing)} of {part} ended with failed tests "
+                   "and its result names no failed or rerun test")
     return why
 
 
@@ -288,15 +391,12 @@ def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
     rows = {}
     for one in named:
         read = reads.get(one["part"])
-        status = (MISSING if read is None or read.state == PENDING
-                  else UNUSABLE if read.state == UNUSABLE
-                  else RED if is_red(read.data or {})
-                  else UNFINISHED if cloud_check.is_unfinished(read.data or {})
-                  else READ)
+        status, reason = _status(request, one["part"], read)
         rows[one["part"]] = {"part": one["part"], "branch": one["branch"],
                              "result_commit": None if read is None else read.head,
-                             "status": status, "reason": _reason(status, read)}
-    available = next((row["result_commit"] for row in rows.values()
+                             "status": status, "reason": reason}
+    red = [row for row in rows.values() if row["status"] == RED]
+    available = next((row["result_commit"] for row in [*red, *rows.values()]
                       if row["status"] != MISSING and row["result_commit"]), None)
 
     def ended(state: str, why: list[str], *, data: Mapping | None = None,
@@ -304,28 +404,35 @@ def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
         return Pair(state, tuple(why), tuple(rows.values()), data, available, cause,
                     dict(reads))
 
-    red = [row for row in rows.values() if row["status"] == RED]
+    def said(statuses: tuple[str, ...]) -> list[str]:
+        return [f"part {row['part']}: {row['reason']}" for row in rows.values()
+                if row["status"] in statuses]
+
     if red:
-        why = [f"part {row['part']}: {row['reason']}" for row in red]
         data = aggregate(*(reads[part].data for part in PARTS
-                           if rows[part]["status"] != MISSING
-                           and reads[part].data is not None))
-        return ended(RED, why, data=data)
+                           if rows[part]["status"] in (RED, READ)))
+        return ended(RED, said((RED,)), data=data)
+    if any(row["status"] == UNSUPPORTED for row in rows.values()):
+        return ended(UNFINISHED, said((UNSUPPORTED,)))
     missing = [row for row in rows.values() if row["status"] == MISSING]
-    unusable = [row for row in rows.values() if row["status"] in (UNUSABLE, UNFINISHED)]
-    if unusable:
-        return ended(UNFINISHED, [f"part {row['part']}: {row['reason']}" for row in unusable])
     if missing:
         deadline_s = check_line.seconds(request.get("deadline"))
         if deadline_s is None or now_s < deadline_s:
+            # A part that ended with nothing to decide by waits for its peer, whose red
+            # would decide the pair.
             return Pair(PENDING, tuple(f"part {row['part']} has no result yet on "
-                                       f"{row['branch']}" for row in missing),
+                                       f"{row['branch']}" for row in missing)
+                        + tuple(said((UNUSABLE, UNFINISHED))),
                         tuple(rows.values()), reads=dict(reads))
         for row in missing:
             row["reason"] = "no result by the deadline"
-        return ended(UNFINISHED, [f"part {row['part']} gave no result by the deadline "
-                                  f"{request.get('deadline')}" for row in missing],
+        return ended(UNFINISHED, said((UNUSABLE, UNFINISHED))
+                     + [f"part {row['part']} gave no result by the deadline "
+                        f"{request.get('deadline')}" for row in missing],
                      cause=cloud_check.DEAD)
+    unusable = said((UNUSABLE, UNFINISHED))
+    if unusable:
+        return ended(UNFINISHED, unusable)
     first, second = (reads[part].data or {} for part in PARTS)
     differs = coverage(request, first, second)
     if differs:
@@ -339,17 +446,26 @@ def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
     return ended(RED if not_green else GREEN, not_green, data=data)
 
 
-def _reason(status: str, read: Read | None) -> str | None:
-    if status == MISSING:
-        return "no result yet"
-    if status == UNUSABLE:
-        return "; ".join(read.why) or "its branch is not a result"
+def _status(request: Mapping, part: str, read: Read | None) -> tuple[str, str | None]:
+    """What `read` of `part` comes to, and why: missing, unusable (its own reasons, then
+    `part_faults`, before anything its file says is weighed), unsupported, red,
+    unfinished, or read."""
+    if read is None or read.state == PENDING:
+        return MISSING, "no result yet"
+    if read.state == UNUSABLE:
+        return UNUSABLE, "; ".join(read.why) or "its branch is not a result"
     data = read.data or {}
-    if status == RED:
-        return "; ".join(why_red(data))
-    if status == UNFINISHED:
-        return cloud_check.why_unfinished(data)
-    return None
+    faults = part_faults(request, part, data)
+    if faults:
+        return UNUSABLE, "; ".join(faults)
+    words = unsupported(data)
+    if words is not None:
+        return UNSUPPORTED, f"its command takes no parts at this tip: {words}"
+    if is_red(data):
+        return RED, "; ".join(why_red(data))
+    if cloud_check.is_unfinished(data):
+        return UNFINISHED, cloud_check.why_unfinished(data)
+    return READ, None
 
 
 def part_branches(branch: str) -> list[dict]:
@@ -386,11 +502,13 @@ def after_a_cut_pair(state, stage: str, request: Mapping) -> bool:
     return ended is not None and ended["type"] == cloud_check.UNFINISHED_EVENT
 
 
-def read_pair(cwd: Path, request: Mapping, *, remote: str, now_s: float) -> Pair:
+def read_pair(cwd: Path, state, request: Mapping, *, remote: str, now_s: float) -> Pair:
     """Read both parts' branches of the split `request` from `remote` into the repo at
-    `cwd`, then judge the pair (`judge`). Raises `cloud_check.ReadFailed` when git can't
-    read the remote: nothing is decided on one branch alone."""
-    reads = {one["part"]: read_part(cwd, request, one, remote=remote)
+    `cwd`, each result on top of a commit sent to its part as the round's `state` has
+    them (`seeds_of`), then judge the pair (`judge`). Raises `cloud_check.ReadFailed`
+    when git can't read the remote: nothing is decided on one branch alone."""
+    reads = {one["part"]: read_part(cwd, request, one, remote=remote,
+                                    seeds=seeds_of(state, request, one))
              for one in parts_of(request)}
     return judge(request, reads, now_s=now_s)
 
@@ -404,7 +522,20 @@ def outcome_parts(pair: Pair, request: Mapping) -> list[dict]:
              "status": row["status"], "reason": row["reason"]} for row in pair.parts]
 
 
+def result_place(ran: Mapping) -> tuple[str, str, str | None]:
+    """Where the result commit of the outcome `ran` is to be read: a pair's `PART_FILE`
+    on the branch of the part whose result it is, with that part, where `parts` names
+    one with that commit; else `cloud_check.RESULT_FILE` on the outcome's own branch,
+    with no part."""
+    commit = ran.get("result_commit")
+    for row in ran.get("parts") or ():
+        if isinstance(row, dict) and commit and row.get("result_commit") == commit:
+            return PART_FILE, str(row.get("branch")), str(row.get("part"))
+    return cloud_check.RESULT_FILE, str(ran.get("branch")), None
+
+
 __all__ = ["FORMAT", "MISSING", "PARTS", "PART_FILE", "Pair", "READ", "SAME_FIELDS",
-           "after_a_cut_pair", "aggregate", "as_part", "coverage", "is_red", "judge",
-           "outcome_parts", "part_branches", "parts_of", "read_pair", "read_part",
-           "steps_failed", "takes"]
+           "UNSUPPORTED", "UNSUPPORTED_KEY", "after_a_cut_pair", "aggregate", "as_part",
+           "coverage", "is_red", "judge", "outcome_parts", "part_branches", "part_faults",
+           "parts_of", "read_pair", "read_part", "receipt_faults", "result_place", "seeds_of",
+           "steps_failed", "takes", "unsupported"]
