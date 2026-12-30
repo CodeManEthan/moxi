@@ -4189,8 +4189,8 @@ Finish's worktree gate reads the worktree with the same git read, so an untracke
 stays a change whatever the user's git config says.
 
 **The sweep of leftover folders.** The sweep is on from install: it removes the folders
-ended builds left on this machine, once each may go, with no command typed where turns
-is installed. To switch it off:
+ended builds left on this machine, once each may go, with no command typed: every hour
+by its timer, and at each session's start where turns is installed. To switch it off:
 
 ```sh
 moxi config set rounds sweep.armed false
@@ -4198,7 +4198,8 @@ moxi config set rounds sweep.armed false
 
 After that no sweep removes anything, whether it starts by itself or you type it, and
 `moxi rounds drop --leftovers` still lists what it would take. `sweep.at_start = false`
-keeps it on and runs it only when you type it. The switch is for the sweep alone: a
+keeps it on and runs it only when you type it: the timer and a session's start both do
+nothing then. The switch is for the sweep alone: a
 `finish` and a `drop` still remove the folders of the build they end, and have no
 switch.
 
@@ -4233,11 +4234,23 @@ trash entry the sweep, a finish or a drop moved and did not delete, because a ru
 stopped, is deleted by the next run; anything else in the trash is reported and left.
 The doctor's `leftovers` row is the same dry run.
 
-With turns installed, each session's start
-(and resume, clear or compaction) starts the sweep in a detached process of its own,
-unless `sweep.at_start` or `sweep.armed` is false, or the last removing run began less
-than ten minutes ago; the session waits on
-nothing. Without turns the sweep runs only by hand and in the doctor.
+The sweep runs by itself by two routes, and each does nothing while `sweep.at_start` or
+`sweep.armed` is false, or while the last removing run, by any route or by hand, began
+less than ten minutes ago:
+
+- **The timer.** `sweep`, every hour, runs `moxi-rounds-sweep`, which does the removing
+  sweep in its own process and waits for it, starting no other. It says in its log why
+  it did nothing, exits 75 while another run holds the sweep's lock, and with a config
+  it can't read removes nothing and exits 1. The timer has no switch: it reads the two
+  keys at each run. A full `moxi install rounds` installs it, on, with no question;
+  `moxi install rounds --units-only` asks at the keyboard and, with nobody there, leaves
+  it out and says how to install it.
+- **A session's start.** With turns installed, each session's start (and resume, clear or
+  compaction) starts the sweep in a detached process of its own; the session waits on
+  nothing.
+
+Without turns, and before the timer is installed, the sweep runs only by hand and in
+the doctor.
 
 **Refs on a remote.** `moxi rounds drop --leftovers --refs` also lists CI's own stale
 refs on each project's remote. To remove them with `--remove`, set `sweep.refs_armed`
