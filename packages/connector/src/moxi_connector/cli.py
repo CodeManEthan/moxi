@@ -11,10 +11,15 @@
     moxi connector revoke <id> | --all
 
 `on` sets the switch (the core writes and starts the daemon), then asks the control socket
-for up to `ENABLE_WAIT` seconds; a server that doesn't answer, stopped or hung, is started
-again once (`moxi.units.restart`) and asked for up to `RESTART_WAIT` seconds more, so an
-`enable` that ends well leaves a server that answers. One that answers is never
-restarted. Then it prints the next steps.
+for up to `ENABLE_WAIT` seconds. With no answer it reads the server's unit once
+(`moxi.units.status`): one that isn't running is started again at once
+(`moxi.units.restart`); one that runs, or whose state can't be read, is still starting,
+says so on stderr (`STILL_STARTING`) and is asked until `STARTING_WAIT` seconds after the
+first ask, then started again as hung. Right before a restart it asks once more, so a
+server that has just begun to answer is left alone. A restarted server is asked for up to
+`RESTART_WAIT` seconds, so an `enable` that ends well leaves a server that answers. One
+that answers is never restarted, and there is one restart at most. Then it prints the
+next steps.
 `off` revokes every grant, then sets the switch false (both steps are `shut`'s, which the
 connector's page takes too). `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
@@ -127,37 +132,61 @@ def revoke_every_grant() -> str | None:
     return REVOKED_ALL
 
 
-#: Seconds `enable` asks the control socket for an answer before it starts the server
-#: again, and seconds it asks once it has.
+#: Seconds `enable` asks the control socket for an answer before it reads the server's
+#: unit; seconds from that first ask it waits for a server whose unit runs (or can't be
+#: read) before it takes it as hung; and seconds it asks once it has started it again.
 ENABLE_WAIT = 5.0
-RESTART_WAIT = 10.0
+STARTING_WAIT = 30.0
+RESTART_WAIT = 30.0
 #: How often it asks again in those times.
 ASK_EVERY = 0.1
 #: The line `enable` prints first when it started the server again.
 STARTED_AGAIN = "The connector's server was started again."
+#: The line `enable` prints to stderr while it waits for a server whose unit runs.
+STILL_STARTING = "The connector's server is still starting."
 #: The line of an `enable` whose server didn't answer after it was started again.
 STILL_DOWN = "The connector's server doesn't answer, though it was started again."
 
 
-def _answers(within: float) -> bool:
-    """Whether the server answers `status` on the control socket within `within`
-    seconds."""
+def _now() -> float:
+    """The clock `enable` waits by, in seconds (monotonic)."""
     import time
 
+    return time.monotonic()
+
+
+def _sleep(seconds: float) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def _answers(within: float) -> bool:
+    """Whether the server answers `status` on the control socket within `within`
+    seconds. It asks at least once, also when `within` is 0 or less."""
     from moxi import ipc
 
-    deadline = time.monotonic() + within
+    deadline = _now() + within
     while True:
-        left = deadline - time.monotonic()
+        left = deadline - _now()
         try:
             checks.ask("status", wait=max(0.1, min(checks.ASK_WAIT, left)))
         except ipc.IpcError:
             pass
         else:
             return True
-        if time.monotonic() >= deadline:
+        if _now() >= deadline:
             return False
-        time.sleep(ASK_EVERY)
+        _sleep(ASK_EVERY)
+
+
+def _unit_runs() -> bool:
+    """Whether the server's unit runs, as the core's `moxi.units.status` reads it once;
+    True also when its state can't be read (`unknown`), so that a server that may still
+    be starting isn't ended."""
+    from . import listen
+
+    return listen.server_unit_state() in ("active", "unknown")
 
 
 def _restart() -> list[str]:
@@ -173,8 +202,13 @@ def _restart() -> list[str]:
 
 def _on(args, out: TextIO) -> int:
     said = _set_switch(enabled=True, by="moxi connector enable")
+    begun = _now()
     restarted = False
-    if not _answers(ENABLE_WAIT):
+    answered = _answers(ENABLE_WAIT)
+    if not answered and _unit_runs():
+        print(STILL_STARTING, file=sys.stderr)
+        answered = _answers(begun + STARTING_WAIT - _now())
+    if not answered and not _answers(0):
         lines = _restart()
         if not _answers(RESTART_WAIT):
             for line in said:
@@ -754,7 +788,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     verbs.add_parser("enable", help="turn the connector on",
                      description="Set the switch; the core writes and starts the daemon. "
-                                 "Prints the next steps.")
+                                 "A server that doesn't answer within 5 s is started "
+                                 "again when its unit isn't running; one whose unit runs "
+                                 "is given 30 s to answer, then started again. A server "
+                                 "started again is given 30 s more. Prints the next "
+                                 "steps.")
     verbs.add_parser("disable", help="revoke every grant and turn the connector off",
                      description="Revoke every grant, so the next sign-in needs a code, "
                                  "then set the switch false. The tunnel entry stays.")
@@ -851,5 +889,6 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi connector") -> 
 
 
 __all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "ASK_EVERY", "ENABLE_WAIT", "KEY_GIVE",
-           "NOPERM", "RESTART_WAIT", "REVOKED_ALL", "STARTED_AGAIN", "STILL_DOWN", "Refused",
+           "NOPERM", "RESTART_WAIT", "REVOKED_ALL", "STARTED_AGAIN", "STARTING_WAIT", "STILL_DOWN",
+           "STILL_STARTING", "Refused",
            "VERBS", "main", "revoke_every_grant"]

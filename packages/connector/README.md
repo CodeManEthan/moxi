@@ -14,9 +14,13 @@ one-time code minted at your own terminal, and each key is minted there too.
 ## Commands
 
 - `moxi connector enable` turns it on and prints the next steps. When its server doesn't
-  answer within 5 s, stopped or hung, `enable` starts it again once and waits up to 10 s
-  more, printing `The connector's server was started again.` first; a server that still
-  doesn't answer ends it in exit 1 with what the restart said and `moxi doctor connector`.
+  answer within 5 s and its unit isn't running, `enable` starts it again once; when the
+  unit runs, or its state can't be read, it prints `The connector's server is still
+  starting.` to stderr and waits until 30 s have passed, then starts a server that still
+  doesn't answer again as hung. It asks once more right before a restart, and waits up to
+  30 s for a server it started again, printing `The connector's server was started
+  again.` first; a server that still doesn't answer ends it in exit 1 with what the
+  restart said and `moxi doctor connector`.
   A server that answers is left alone, so `enable` is also the fix the doctor gives for a
   server that is down. `moxi connector disable` revokes every grant, then turns it off;
   the tunnel entry stays until you remove it.
