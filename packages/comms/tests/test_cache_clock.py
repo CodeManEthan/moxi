@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 from conftest import cache_absent, cache_api, record_rows, reregister, wait_until, write_transcript
 
+from moxi import exit as moxi_exit
 from moxi_comms import cache, cli, codex_threads, paths
 from moxi_comms.cache import CacheState
 from moxi_comms.client import DaemonClient
@@ -535,11 +536,19 @@ def lists_store(monkeypatch, *stores):
     monkeypatch.setattr(cache_api(), "STORES", tuple(stores), raising=False)
 
 
+def store_lines(caplog):
+    """The daemon's lines about a named store's missing clock, with their levels."""
+    return [(r.levelno, r.getMessage()) for r in caplog.records
+            if r.name == "comms.daemon" and "skips the cold-cache hold" in r.getMessage()]
+
+
 @pytest.mark.parametrize("with_db", [False, True])
 def test_a_store_cache_lists_no_clock_for_gets_its_mail_at_once(rig, adapters, tmp_path,
-                                                                 monkeypatch, with_db):
+                                                                 monkeypatch, with_db,
+                                                                 caplog):
     # Today's cache has no STORES: that lists no store, and is no error.
     monkeypatch.delattr(cache_api(), "STORES", raising=False)
+    caplog.set_level(logging.INFO, logger="comms")
     oc = oc_bind(adapters, real_oc(tmp_path, 3600) if with_db else None,
                  cache_store=OC2)
     assert rig.daemon.bindings[CODER_Q].named_store == OC2
@@ -548,6 +557,108 @@ def test_a_store_cache_lists_no_clock_for_gets_its_mail_at_once(rig, adapters, t
     clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
     assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.NO_CLOCK)
     assert clock.reason == "cache has no clock for OpenCode 2 yet"
+    # The expected case is an ordinary line, said once, that promises no delivery.
+    assert store_lines(caplog) == [(logging.INFO, "coder@proj-a: cache has no clock for "
+                                    "OpenCode 2 yet; comms skips the cold-cache hold for "
+                                    "it")]
+    assert not any("at once" in r.getMessage() for r in caplog.records)
+
+
+def test_the_store_line_comes_again_for_a_binding_made_again(rig, adapters, monkeypatch,
+                                                             caplog):
+    monkeypatch.delattr(cache_api(), "STORES", raising=False)
+    caplog.set_level(logging.INFO, logger="comms")
+    oc = oc_bind(adapters, None, cache_store=OC2)
+    rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    assert len(store_lines(caplog)) == 1
+    first = rig.daemon.bindings[CODER_Q]
+    oc.client.close()
+    wait_until(lambda: CODER_Q not in rig.daemon.bindings)
+    time.sleep(0.01)
+    oc_bind(adapters, None, cache_store=OC2)
+    assert rig.daemon.bindings[CODER_Q] is not first
+    rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    assert len(store_lines(caplog)) == 2, "the same name and session id, bound again"
+
+
+def test_a_named_store_with_cache_absent_reads_module_absent(rig, adapters, monkeypatch):
+    cache_absent(monkeypatch)
+    oc = oc_bind(adapters, None, cache_store=OC2)
+    clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
+    assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.MODULE_ABSENT)
+    code, out = send(rig, CODER_Q)
+    assert code == 0, out
+    assert delivered(oc, rig.record.history(rig.names_channel)[-1])
+    # `[cache] required` keeps its distinction: cache is absent, so the daemon refuses.
+    assert cache.required_refusal(required=True, found=cache.module()) is not None
+
+
+def test_a_legacy_session_whose_cache_cant_be_read_is_refused_by_the_sender(
+        rig, adapters, tmp_path):
+    """An OpenCode 1 session with an id and no database reads `unknown`: the sender
+    refuses and writes no message."""
+    cache_api()
+    oc = oc_bind(adapters, None)
+    assert rig.daemon._read(rig.daemon.bindings[CODER_Q]).kind == cache.UNKNOWN
+    before = len(rig.record.history(rig.names_channel))
+    code, out = send(rig, CODER_Q, "not to be written")
+    assert code == moxi_exit.TEMPFAIL, out
+    assert out.splitlines()[0].startswith(
+        "Nothing was sent: comms could not read coder@proj-a's cache (")
+    assert len(rig.record.history(rig.names_channel)) == before
+    assert oc.ids() == [] and held_of(rig, CODER_Q) == set()
+
+
+def report(oc, **fields):
+    """A frame on the binding's own connection, as an adapter's report sends it."""
+    oc.client.notify("activity", {"identity": CODER_Q, **fields})
+
+
+def test_the_same_store_without_its_database_withdraws_the_database(rig, adapters,
+                                                                    tmp_path, monkeypatch):
+    lists_store(monkeypatch, OC2)
+    db = real_oc(tmp_path, 3600)
+    oc = oc_bind(adapters, db, cache_store=OC2)
+    assert rig.daemon._read(rig.daemon.bindings[CODER_Q]).kind == cache.COLD
+    report(oc, session_id=SID, cache_store=OC2)
+    assert wait_until(lambda: rig.daemon.bindings[CODER_Q].cache_source is None)
+    assert rig.daemon.bindings[CODER_Q].named_store == OC2
+    code, out = send(rig, CODER_Q)
+    assert code == 0, out
+    assert not any(line.startswith("held:") for line in out.splitlines()), out
+    assert delivered(oc, rig.record.history(rig.names_channel)[-1])
+
+
+def test_a_null_store_clears_the_store_and_its_database(rig, adapters, tmp_path,
+                                                         monkeypatch):
+    lists_store(monkeypatch, OC2)
+    oc = oc_bind(adapters, real_oc(tmp_path, 60), cache_store=OC2)
+    report(oc, session_id=SID, cache_store=None)
+    assert wait_until(lambda: rig.daemon.bindings[CODER_Q].cache_source is None)
+    assert rig.daemon.bindings[CODER_Q].named_store is None
+    assert rig.daemon._read(rig.daemon.bindings[CODER_Q]).kind == cache.UNKNOWN
+    code, out = send(rig, CODER_Q)
+    assert code == moxi_exit.TEMPFAIL, out
+
+
+@pytest.mark.parametrize("frame", ["no-key", "new-session-id"])
+def test_a_frame_without_the_key_keeps_the_store_and_its_database(rig, adapters,
+                                                                  tmp_path, monkeypatch,
+                                                                  frame):
+    """An activity frame, an older adapter's report and a new session id alone (a
+    window's /new: the same host and the same database) change neither."""
+    lists_store(monkeypatch, OC2)
+    db = real_oc(tmp_path, 3600)
+    oc = oc_bind(adapters, db, cache_store=OC2)
+    if frame == "no-key":
+        report(oc, session_id=SID, turned=True)
+    else:
+        report(oc, session_id=SID_B)
+        assert wait_until(lambda: rig.daemon.bindings[CODER_Q].session_id == SID_B)
+    time.sleep(0.2)
+    binding = rig.daemon.bindings[CODER_Q]
+    assert (binding.named_store, binding.cache_source) == (OC2, str(db.path))
 
 
 def test_a_listed_store_with_its_database_is_read_as_today(rig, adapters, tmp_path,
@@ -569,7 +680,7 @@ def test_a_listed_store_whose_host_reported_no_database_is_sent_and_logged(
     clock = rig.daemon._read(rig.daemon.bindings[CODER_Q])
     assert (clock.kind, clock.code) == (cache.NO_CACHE, cache.NO_CLOCK)
     assert "reported no database" in clock.reason
-    assert wait_until(lambda: logged_about(caplog, "its mail goes in at once"))
+    assert wait_until(lambda: logged_about(caplog, "comms skips the cold-cache hold"))
 
 
 @pytest.mark.parametrize("cache_on", [True, False])

@@ -8,13 +8,19 @@
   answer, and in the adapter's report), and the daemon reads a named store `no-cache`,
   code `no-clock` ("cache has no clock for OpenCode 2 yet"), unless cache lists it in
   its `STORES` and the host reported the store's database; then cache's clock reads it
-  as before. A session read so is logged once, since its mail has no cold-cache hold.
-  An OpenCode 1 session names no store and reads exactly as before.
-- The ACP adapter reads OpenCode's version before it asks anything else. On OpenCode 2
-  it asks nothing more, so it no longer starts OpenCode's background service with
-  `opencode debug config`, and it names the store. A version it can't read as 1.x or
-  2.x is asked nothing more either, and its cache reads `unknown` as an OpenCode 1
-  whose database can't be read does.
+  as before. A session read so is logged once per binding as an ordinary line that
+  says comms skips the cold-cache hold; a store cache lists whose host reported no
+  database is a warning. A report that carries `cache_store`, null included, replaces
+  the store and the database together; one without it changes neither. An OpenCode 1
+  session names no store and reads as before.
+- The ACP adapter takes OpenCode's version from the running agent (its `initialize`
+  answer, as turns' `session` answer carries it), and asks `opencode --version` only
+  when the agent reported none and the configured command is OpenCode itself; only a
+  line that is a version and nothing else counts. On OpenCode 1 it asks `db path` and
+  `debug config` as before. On OpenCode 2 it asks nothing more, so it no longer starts
+  OpenCode's background service with `opencode debug config`, and it names the store.
+  When it can't tell the version it asks nothing more, and a send to the session is
+  refused with words that say comms couldn't tell which OpenCode this is.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,
   is now handed to the module that keeps questions whoever sent it, so the module can
   mark the question it answers. Before, only a person's reply was handed over. An

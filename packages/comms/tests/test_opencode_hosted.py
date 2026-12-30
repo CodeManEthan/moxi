@@ -330,7 +330,31 @@ def test_a_host_that_names_no_store_reports_none(rig, tmp_path):
     adapter.session = session
     adapter.thread_id = session.session_id
     report = adapter.session_report(register=True)
-    assert report["cache_source"] == "host.db" and "cache_store" not in report
+    assert report["cache_source"] == "host.db" and report["cache_store"] is None
+
+
+def test_a_failed_call_keeps_the_hosts_last_answer_and_the_next_replaces_it(rig, tmp_path):
+    from opencode_host_kit import OpenCodeSession, hosted_adapter
+
+    session = OpenCodeSession("ses-1", cache_source="a.db", cache_store="opencode-2")
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session)
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2")
+    session._staged.pop("cache_source")
+    asked = session.refresh
+
+    def fails():
+        raise OSError("the endpoint went away")
+
+    session.refresh = fails
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2"), \
+        "the call failed: the same host's last answer stands"
+    session.refresh = asked
+    report = adapter.session_report(register=True)
+    assert "cache_source" not in report and report["cache_store"] == "opencode-2"
 
 
 def test_default_agent_model_is_turns_function():

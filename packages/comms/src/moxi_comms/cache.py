@@ -29,7 +29,8 @@ display, and that run passes no evidence.
 3. the store the binding's host named (`cache_store`), when it named one: it reads
    `no-cache`, code `no-clock`, unless cache's api lists the store in `STORES` and the
    host reported where the store is (`cache_source`). A cache with no `STORES` lists
-   none. A host that names no store is read as before;
+   none. An OpenCode whose version comms couldn't tell (`UNKNOWN_OPENCODE`) reads
+   `unknown`. A host that names no store is read as before;
 4. a kind's evidence function, for a kind that declares one: it names the session to
    read and whether the next delivery starts a new one, or says the record is unreadable;
    its session id names a session someone has run, so it is read with no root of its own
@@ -147,15 +148,35 @@ def _no_store_source(store: str) -> str:
             "store, so cache's clock has nothing to read")
 
 
+#: The store comms' ACP adapter names for an OpenCode whose version it couldn't tell:
+#: it reads `unknown`, so a send to it is refused, and the refusal says why.
+UNKNOWN_OPENCODE = "opencode-unknown"
+
+
+def _listed(api) -> tuple:
+    """The stores `api` lists in `STORES`: none for a cache without it."""
+    stores = getattr(api, "STORES", ())
+    return tuple(stores) if isinstance(stores, (tuple, list, set, frozenset)) else ()
+
+
+def listed_stores() -> tuple:
+    """The stores the installed cache has a clock for (its `STORES`): none when cache is
+    absent or lists none."""
+    found = module()
+    return _listed(found.api) if found.state == "present" and found.api is not None else ()
+
+
 def store_clock(api, store, cache_source):
     """`no-cache`, code `no-clock`, for a store a host named that cache can't read here:
     one its api's `STORES` doesn't list (a cache without `STORES` lists none), or one
-    whose place the host didn't report. None when the store is read as today: no store
-    named, or a listed store with its place."""
+    whose place the host didn't report. `unknown` for `UNKNOWN_OPENCODE`. None when the
+    store is read as today: no store named, or a listed store with its place."""
     if not isinstance(store, str) or not store:
         return None
-    stores = getattr(api, "STORES", ())
-    if not isinstance(stores, (tuple, list, set, frozenset)) or store not in stores:
+    if store == UNKNOWN_OPENCODE:
+        return Clock(UNKNOWN, reason="comms couldn't tell which OpenCode this is: its "
+                     "version read as neither 1.x nor 2.x", code=EVIDENCE_UNREADABLE)
+    if store not in _listed(api):
         return Clock(NO_CACHE, reason=_no_store_clock(store), code=NO_CLOCK)
     if not cache_source:
         return Clock(NO_CACHE, reason=_no_store_source(store), code=NO_CLOCK)
@@ -731,7 +752,8 @@ __all__ = ["WARM", "COLD", "FRESH", "NO_CACHE", "UNKNOWN", "KINDS", "PASSING", "
            "projects_root", "open_store", "close_store", "Target", "CacheState",
            "cache_state", "cache_states", "kind_of", "session_target", "target_for_name",
            "target_for_session_id", "hold_line", "spoken_line", "span", "spoken_span",
-           "no_clock", "store_clock", "MISSING", "MODULE_ABSENT", "NO_CLOCK", "PERSON",
+           "no_clock", "store_clock", "listed_stores", "UNKNOWN_OPENCODE", "MISSING",
+           "MODULE_ABSENT", "NO_CLOCK", "PERSON",
            "EVIDENCE_UNREADABLE", "EVIDENCE_FAILED", "READ_FAILED", "NO_ROW", "FREE",
            "UNKNOWN_HARNESS", "DRIFT_HELD", "LIMIT_BLOCKED", "NO_DRIFT_RECORD",
            "NO_CLOCK_CODES", "SESSION_ID_RE", "NOT_BOUND", "INSTALL", "waits"]

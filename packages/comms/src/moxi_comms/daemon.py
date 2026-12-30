@@ -342,6 +342,9 @@ class Binding:
     #: report, as turns' host names it), None when it named none. The read compares it
     #: with the stores cache can read (`cache.store_clock`).
     named_store: str | None = None
+    #: The `(session id, store, reason)` lines said for this binding about its named
+    #: store's missing clock (`Daemon._store_line`): a binding made again says them again.
+    store_said: set = field(default_factory=set)
     #: The newest id CLAIMED for this binding since it registered (what the `owed`
     #: query reads as undelivered mail).
     handed_max: str = "0"
@@ -4363,11 +4366,15 @@ class Daemon:
         if isinstance(root, str) and root:
             b.projects_root = root
         source = frame.get("cache_source")
-        if isinstance(source, str) and source:
+        if "cache_store" in frame:
+            # A host's whole answer, null included: the store and the database it names
+            # replace the ones before together, and what it leaves out is withdrawn. A
+            # frame with no key (an older adapter, another harness) changes neither.
+            named = frame.get("cache_store")
+            b.named_store = named if isinstance(named, str) and named else None
+            b.cache_source = source if isinstance(source, str) and source else None
+        elif isinstance(source, str) and source:
             b.cache_source = source
-        named = frame.get("cache_store")
-        if isinstance(named, str) and named:
-            b.named_store = named
         if "agent_model" in frame:
             # A wrapper that re-read its config and could not name the default agent
             # sends null: the report it made before may be stale, so it is withdrawn.
@@ -4474,15 +4481,21 @@ class Daemon:
 
     # ------------------------------------------------------------------ the drift record
     def _store_line(self, binding: Binding, named: str, clock) -> None:
-        """One log line, once per binding, session and reason, for a session whose
-        named store reads `no-cache`: its mail goes in at once."""
-        key = ("store", binding.qualified, binding.session_id, named, clock.reason)
+        """One log line, once per binding, session and reason, for a session whose named
+        store reads `no-cache`: comms skips the cold-cache hold for it. Where cache has no
+        clock for the store, which is expected, the line is ordinary; where cache lists
+        the store but its host reported no database, it is a warning. A binding made
+        again (a daemon rebind) says it again."""
+        key = (binding.session_id, named, clock.reason)
         with self._drift_lock:
-            fresh = key not in self._drift_said
-            self._drift_said.add(key)
-        if fresh:
-            log.warning("%s: %s; its mail goes in at once, with no cold-cache hold",
-                     binding.qualified, clock.reason)
+            fresh = key not in binding.store_said
+            binding.store_said.add(key)
+        if not fresh:
+            return
+        listed = named in cache.listed_stores()
+        (log.warning if listed else log.info)(
+            "%s: %s; comms skips the cold-cache hold for it", binding.qualified,
+            clock.reason)
 
     def _drift_lines(self, binding: Binding, clock, *, quiet: bool = False) -> None:
         """comms' words about a Codex read's drift results: the journal notes (not on a

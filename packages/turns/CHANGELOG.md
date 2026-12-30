@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `session` answer of an ACP host carries `agent_version`, the version the agent
+  reported of itself in its `initialize` answer, when it reported one.
 - The `session` answer carries `cache_store`, the kind of store the session is kept in,
   when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
   it with the stores it can read; the answer never says what a reader can do.
