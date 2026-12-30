@@ -1,322 +1,123 @@
-# Build report: stage B5, the usage package
+## Fix pass (buu-b5-f1)
 
-Stage B5 of the design `design.md` (sections 2, 4, 5, 6, 8 and 9, and the stage's entry
-in its data block), built in a cloud sandbox on branch `claude/cloud-build-buu-b5` from
-the base commit 4deba3e786c73e6bd26651a0b2cd5288feddd501, four slices in the brief's
-order, each committed and pushed with its tests green before the next. The package
-touched is `usage` alone.
+Start: `00e6cf09e2` on the first builder's branch, the cloud copy of the tip the brief
+calls ce4e6bf005. No merge: the cloud prompt forbids fetching or merging main, so main
+brought nothing and touched no finding's code. Everything changed is in
+`packages/usage`; the interface number stays 24 and the store's step stays 12 (its
+column `guess_part` is changed in place to `guess_parts`, since nothing of it has
+landed).
 
-All runs below: the cloud sandbox, Linux, 4 cores, Python 3.12, as a non-root user under
-tini, `-n 2`, one pytest run at a time. Baseline at the base commit: the usage suite
-3320 passed, 5 skipped (73 s).
+Fix commit: `3164c449f` `usage: refuse a guess on a closed opening, and name a part by
+several labels`.
 
-## Slice 1: the saved guess and the saved result of an opening
+- **L1, fixed.** `save_guess` refuses a first guess on an opening that has closed, with
+  its result saved or not, with a ValueError (`group ... has closed: a guess is made
+  while it is open`), as the module refuses its other wrong calls. `guess_group` gets
+  the same refusal through `save_guess`. An opening that already has its guess still
+  gives that guess back unchanged, closed or not. New tests:
+  `test_a_guess_on_a_closed_opening_is_refused`,
+  `test_a_guess_on_an_opening_with_its_result_saved_is_refused`,
+  `test_a_guessed_opening_gives_its_guess_back_once_closed`. With the refusal taken out,
+  the first two fail; the third pins the behaviour that stays.
+- **L2, fixed by the lead's ruling** (lead-notes.md, b5-part-names). One part of a guess
+  is a set of label names. `usual_ranges`, `ranges_of` and `guess_group` take `parts`,
+  either one name or several. There must be at least one; each is trimmed, a repeat is
+  dropped and the names are kept sorted, so their order means nothing. A blank name is
+  refused like every other blank text in the module. A part's size in an opening is the
+  sum over its names, and an opening with none of them counts 0. `GroupGuess.parts` and
+  `UsualRanges.parts` hold the sorted names, saved as JSON in `guess_parts`, and
+  `as_dict` gives them as `parts`. Results stay by raw label. The new helper
+  `part_names` is in `moxi_usage.usual` only, not in the api. New tests:
+  `test_a_part_of_several_names_counts_builds_labelled_either_way` (ten builds labelled
+  each way, all in one range),
+  `test_a_part_of_several_names_adds_a_builds_runs_under_each`,
+  `test_a_parts_names_in_another_order_or_twice_give_the_same_range` (with refusals of
+  none and of a blank), and `test_a_guess_is_saved_with_the_names_of_its_part`. With the
+  sum taken back to one name, the first two fail.
+  **Not done, and why:** the ruling says "the command line takes the option more than
+  once", but B5 has no command-line option for a part. `points record` takes only
+  REPO and `--json` and shows no part. There was nothing to change, and adding an option
+  or a command would build beyond the slice. The JSON of `points record` now holds each
+  guess's `parts`. This is for the lead: either a later stage adds the option, or that
+  line of the ruling has nothing to apply to.
+- **L3, fixed (tests only).** `test_the_newest_40_go_by_landing_not_by_opening` seeds 41
+  openings that close in the reverse of the order they opened, the oldest landed being
+  above its guess. The range is that of the newest 40 by landing, and the record's share
+  is 40 of 40. When the sort key is changed to `opened_at` in both places, the test
+  fails. `test_a_rate_is_steady_up_to_exactly_three_times` covers 2.9999, exactly 3 and
+  3.0 (steady), then 3.0001 and 5 (not steady). The guess on a closed opening is L1's
+  tests. No code change.
+- L4 to L6 and M1 to M5 are untouched, as the lead's note says. M1 now reads with the
+  ruling: the part the caller names is a set of names.
+- Docs: `api.py`'s interface text, the README section and its example, and the
+  CHANGELOG line, for `parts` and the refusal.
+- No Citations rows moved, and no switch added.
 
-Commit 42321a0f8 `usage: save a guess and a result for each opening of a group`.
+Runs, all on this cloud sandbox (Linux, 4 cores), at `-n 2`:
 
-### What it built
+- `packages/usage/tests/test_usual.py`: 48 passed. That count includes the new tests.
+- The whole plain suite of usage, `test_contract.py` included: 3373 passed, 5 skipped,
+  in 71 s. Nothing was red, so the base was not compared.
+- The browser tests of usage, `-m browser`, in Chromium, in three parts by file:
+  80, 83 and 71 passed, so 234 passed and none failed, in 2 min 43 s, 3 min 45 s and
+  3 min 46 s.
+- `moxi-dev check --only names packages/usage`: pass. `--only lint packages/usage`:
+  sync pass, lint pass, exit 0. `ruff check` on the touched files: pass.
+- `moxi-dev check --static` at `3164c449f`: refs, names, ruff, release, pronouns, times,
+  reads and starts pass. `tags` and `machine` failed only on the first builder's
+  CLOUD-REPORT.md, on its parenthesised tags and a sandbox home path. This report
+  replaces that file.
+  Run again with this report in the tree, `machine` passes and `tags` fails only on
+  this report's finding ids, which the brief asks it to name. On the lead's computer
+  the report goes into the notes, outside the repo. The code has no tag.
+- No test added here waits on time, a process or a socket, so the five repeats do not
+  apply.
 
-- `readings.py`: store step 12 adds columns to `usage_group_openings`, B1's table (no
-  second table): `repo`; the guess `guessed_at`, `guess_part`, `guess_low`,
-  `guess_high`, `guess_builds`, `guess_part_low`, `guess_part_high`,
-  `guess_part_builds`, `guess_landed`; the result `result_at`, `result_total`,
-  `result_parts` (JSON, part to size), `result_counted`, `result_uncounted`,
-  `result_cloud_checks`, `result_complete`, `result_accounts` (JSON); and an index on
-  `(repo, closed_at)`. Old rows keep NULL and read with no repo, guess or result.
-- New `moxi_usage/usual.py`: `UsualRange`, `GroupGuess`, `GroupResult`, `GroupRecord`;
-  `save_guess(group, opened_at, *, repo, guess)` and `save_result(group, *,
-  opened_at=None, repo=None, cloud_checks=0, now=None)`, each saved once (a second save
-  returns the record on record, unchanged); `group_records`, `repo_records`,
-  `records_of`. The result is read from B1's `points.group_sums` in the same
-  transaction. Sizes are never in an `as_dict`.
-- `api.py`, `module.py`: interface 24, with the names above.
-- Tests pinning the store's step and the interface numbers updated:
-  `test_unscheduled_resets.py` (step 11 → 12), `test_page.py` and `test_room.py`
-  (interfaces 1 to 24).
-
-### Tests
-
-New `tests/test_usual.py`: `test_an_opening_from_before_the_guesses_reads_with_none`,
-`test_a_guess_is_saved_once_and_never_changed`,
-`test_a_guess_with_no_range_is_saved_with_its_count`,
-`test_a_guess_needs_its_opening_and_keeps_its_repo`,
-`test_a_result_is_saved_once_after_the_close`,
-`test_an_incomplete_result_is_saved_as_a_lower_bound_with_its_repo`,
-`test_a_result_needs_an_opening_and_a_count_of_cloud_checks`,
-`test_a_record_outlives_its_runs_and_its_json_holds_no_size`,
-`test_interface_24_exports_the_guesses_and_results`.
-
-Runs: the usage suite 3329 passed, 5 skipped (after the pinned tests and the
-keep-sorted list were mended; a first run had 5 red, all of them this slice's own
-pins). `moxi-dev check --only names packages/usage`: clean. `ruff check
-packages/usage`: clean.
-
-### What the next slice must know
-
-The guess is built by the caller; slice 2 adds the function that makes it from the
-repo's results.
-
-## Slice 2: a repo's two ranges
-
-Commit 60299a05a `usage: give a repo its usual ranges from its newest complete openings`.
-
-### What it built
-
-- `usual.py`: `NEWEST = 40`, `NEEDED = 20`, `CUTS = 10`, the same numbers as rounds'
-  `usual_time.py`, with a module-doc line saying the two are kept the same.
-  `usual_ranges(repo, *, part)` and `ranges_of(records, *, repo, part)` give
-  `UsualRanges`: the whole and the part's range, each the first to the last cut of
-  `statistics.quantiles(sizes, n=10)` over the newest 40 openings of the repo that
-  closed as finished with a complete saved result, both ends None under 20; with
-  `landed` (finished openings from the oldest used on), `incomplete` (of those, left
-  out), `cloud_checked` (used ones whose caller named a cloud check) and the accounts
-  they ran on. `guess_group(group, repo, *, opened_at, part, now=None)` opens the
-  group and saves the ranges as they stand as its guess.
-- `api.py`, `module.py`: `usual_ranges`, `guess_group`, `UsualRanges` on interface 24.
-
-### Tests
-
-`test_a_repo_with_under_20_complete_openings_has_no_range`,
-`test_a_repos_ranges_run_from_the_10th_to_the_90th_percentile`,
-`test_the_ranges_take_the_newest_40_and_count_the_landed_from_the_oldest_used`,
-`test_a_group_opened_with_its_guess_keeps_the_ranges_as_they_stood`.
-
-Runs: the usage suite 3333 passed, 5 skipped. Names and ruff clean.
-
-### What the next slice must know
-
-Ranges stay in the size; rounding outward is done where they are shown in points.
-
-## Slice 3: held or not, and the steady-rate rule
-
-Commit 2bdd85d82 `usage: say whether a saved result held, and show no figure on a rate
-not steady`.
-
-### What it built
-
-- `usual.py`: `held(record)` → `Held(state, is_judged)`, states `inside`, `above`,
-  `below` (judged: a complete result against a known range, both ends inside),
-  `not known` and `above` for an incomplete one (its total a lower bound), `no guess`,
-  `no range`, `dropped`, `no result` (`HELD_STATES`). `WeekFigure`, `week_figures`
-  (a record) and `range_figures` (a repo's range): points of each account's week, as
-  if all ran there, at the typical rate, the range's ends rounded outward to a tenth.
-- `points.py`: `STEADY_SPREAD = 3.0`, `NOT_STEADY = "rate not steady yet"`,
-  `is_steady`, `steady_frames` (a window whose conservative rate is over three times
-  its optimistic one gets no rate and the reason), applied in `_shown_group`, the
-  caller of `_window_costs` for `points group` (the lead's call); `WeekRate` and
-  `week_rates`: each account's weekly window rate, none where not steady.
-- `cli.py`: the doc of `points group` names the rule.
-
-### Tests
-
-`test_only_a_complete_result_with_a_range_is_judged` (13 cases),
-`test_figures_are_points_of_each_accounts_week_with_the_range_rounded_outward`,
-`test_a_weekly_rate_is_given_where_it_is_steady`,
-`test_a_weekly_rate_that_is_not_steady_gives_no_figure`,
-`test_an_account_with_no_weekly_window_has_no_weekly_rate`,
-`test_points_group_shows_no_figure_on_a_window_whose_rate_is_not_steady`.
-
-Runs: the usage suite 3351 passed, 5 skipped. B1's `test_groups.py` stays green under
-the rule (its accounts' rates are steady). Names and ruff clean.
-
-## Slice 4: the record command
-
-Commit dc73f0e7a `usage: add points record, the record of guesses against results`.
-
-### What it built
-
-- `usual.py`: `usage_record(repo, *, now=None)` → `UsageRecord` with `RecordEntry`s
-  (record, held, figures) for every closed opening of the repo, oldest first; `judged`
-  and `inside` over the newest 40 judged, `share`; `incomplete`, `incomplete_above`
-  and `no_guess` over the landed openings from the oldest of those judged on.
-- `cli.py`: `moxi usage points record REPO [--json]`, exit 1 for a repo with no closed
-  build. Text: `<repo>: inside its usual range N of the last M judged (P%); left out: X
-  incomplete (Y of them already above), Z with no guess`, then a line per build: when
-  it closed, how it held, `<Account>'s week: 0.3 (usual under 0.1 to 0.6) of 100` per
-  account with a weekly rate, `at least` for a lower bound, `<Account>: rate not steady
-  yet`, and `cloud checks not counted` where the caller named one.
-- `access.py`: `("points", "record"): None`, so it is refused to an agent at
-  `usage_cli = own` and `off`, as `points group` is.
-- README (a section "Usual ranges, guesses and the record" under Usage points, the
-  command list, the interface 24 example and paragraph) and CHANGELOG.
-
-### Tests
-
-`test_the_record_gives_the_share_that_held_and_what_was_left_out`,
-`test_the_share_is_over_the_newest_40_judged`,
-`test_points_record_prints_the_share_and_each_build_in_points_of_a_week`,
-`test_points_record_shows_no_figure_on_a_rate_not_steady`,
-`test_points_record_exits_1_for_a_repo_with_no_closed_build`; and in
-`test_cli_access.py` the form `points record example` added to `NEVER_FORMS`.
-
-Runs: the usage suite 3361 passed, 5 skipped (64 s). Names and ruff clean.
-The touched package's browser tests in Chromium: `pytest packages/usage -m browser -n 2`,
-234 passed in 595 s, in one part (under the 25-minute bound). No page file changed in
-this stage, so no render test was added.
-
-## Hand-in checks
-
-- The whole usage suite at the tip: 3361 passed, 5 skipped (64 s); browser, 234 passed.
-- `moxi-dev check --static`: passes (tags, refs, names, ruff, release, pronouns,
-  machine, times, reads, starts).
-- `moxi-dev check --only lint`: usage's import rules and deptry pass; the run as a
-  whole exits 1 on one finding outside this stage, `packages/moxi-dev/tests/test_kit.py:960`
-  `DEP001 '_wmi' imported but missing` (a Windows-only module seen from Linux). That
-  file is unchanged since the base, so it reads the same at the base; it was not run
-  there and is not mended here.
-- No test added here waits on time, a process or a socket, so no fivefold repeat is
-  owed.
-
-## The done-when line, against the tests
-
-- "gives a repo's two ranges from its newest 40 complete landed groups or says it has
-  under 20": `test_a_repo_with_under_20_complete_openings_has_no_range`,
-  `test_a_repos_ranges_run_from_the_10th_to_the_90th_percentile`,
-  `test_the_ranges_take_the_newest_40_and_count_the_landed_from_the_oldest_used`.
-- "saves a guess and a result once for each opening of a group":
-  `test_a_guess_is_saved_once_and_never_changed`,
-  `test_a_result_is_saved_once_after_the_close`,
-  `test_a_group_opened_with_its_guess_keeps_the_ranges_as_they_stood`.
-- "says for a complete build with a guess whether its result fell inside and for an
-  incomplete one above or not known": `test_only_a_complete_result_with_a_range_is_judged`.
-- "the record command lists them with the share that held over the last 40 judged and
-  how many were left out": the four `test_points_record_*` / `test_the_*` record tests.
-
-## Decisions the design left open
-
-Each with its weight and whether it forecloses anything. None forecloses a later stage.
-
-1. **Names** (the design's were working names), by CONTRIBUTING.md. Weight: low.
-   - Module `moxi_usage.usual`; the columns above, `guess_` and `result_` prefixed in
-     the one table; JSON text for the parts and accounts.
-   - `save_guess`, `save_result` (verbs that write), `guess_group`, `group_records`,
-     `repo_records`, `usual_ranges`, `held`, `week_rates`, `week_figures`,
-     `range_figures`, `usage_record`; types `GroupGuess`, `GroupResult`,
-     `GroupRecord`, `UsualRange`, `UsualRanges`, `Held`, `WeekRate`, `WeekFigure`,
-     `RecordEntry`, `UsageRecord`; bools `is_known`, `is_judged`, `is_complete`.
-   - States `inside`, `above`, `below`, `not known`, `no guess`, `no range`, `dropped`,
-     `no result`.
-   - Command `moxi usage points record REPO`, a child of `points` beside `points
-     group`: the design calls it "the record", and it shows points.
-2. **The second range is of a part the caller names** (`part=`), not a fixed
-   `builder`: usage reads no meaning into labels (B1's rule). Weight: medium. B3 passes
-   its building part's name to `guess_group`; the part's name is saved with the guess.
-3. **The repo is saved on the opening**, given with the guess or with the result (the
-   one pass over 90 days has results and no guesses), and a second, different repo is
-   refused. Weight: medium.
-4. **The result is a separate call after `close_group`** (`save_result`), not part of
-   B1's `close_group`. Both are safe to repeat, so "a close that failed is made again"
-   holds for both. Weight: medium; B3 calls `close_group` and then `save_result` with
-   the count of cloud checks.
-5. **A guess made while the repo has under 20 is still saved, with no range**; it
-   reads `no range`, is not judged, and is counted with "no guess" in the record's left
-   out. Weight: low.
-6. **Ranges are kept unrounded in the size**, low end never under 0; rounding outward
-   is done where they are shown, to a tenth of a point (low down, high up), and a low
-   end under a tenth reads `under 0.1`. Weight: low.
-7. **A complete opening with no run of the part** counts 0 in the part's range. Weight:
-   low.
-8. **Inside includes both ends** of the saved range, compared in size. Weight: low.
-9. **What the ranges and the record rest on**: `landed` counts the finished openings
-   from the oldest one used on, so "from 40 of the last 93 landed"; the record's left
-   out counts the landed openings from the oldest of the 40 judged on, a landed one
-   with no result saved counted as incomplete, a dropped one in neither. Weight: low.
-10. **The steady-rate rule** is conservative rate > 3 × optimistic rate of the window
-    (an optimistic rate of 0 is never steady). In `points group` it is applied in
-    `_shown_group`, the caller of `_window_costs`, as the lead asked; `points jobs` and
-    `points` itself are not changed. Weight: medium.
-11. **Which accounts get a figure**: those the opening's counted runs ran on (saved
-    with the result), or for a range those the used openings ran on, that have a rate
-    on a weekly window; an account with no weekly rate gets no line. Figures use today's
-    typical rate for the guess and the result alike (section 7.1). Weight: low.
-12. **The record lists every closed opening of the repo**, dropped ones included,
-    oldest first. Weight: low.
-13. **No setting and no switch** was added. Nothing to record as a switch.
-
-A new restriction or lost capability the design did not ask for: none shipped.
-
-**Without the module-shaping skill** (not here), the public surface was shaped by
-CONTRIBUTING.md and by B1's way: new names on a new interface number (24), keyword-only
-options, result types with `as_dict()` that name what is unknown and hold no size, one
-new module beside `groups.py`, the steady rule next to the rates in `points.py`.
-
-## For the lead
-
-- **rounds' line.** `moxi_rounds/usual_time.py` needs one comment line beside `NEWEST`,
-  `NEEDED` and `CUTS` (not mine to change): "usage's usual ranges use the same numbers
-  (`moxi_usage.usual`: `NEWEST`, `NEEDED`, `CUTS`); keep the two the same."
-- **Deploy step.** The readings store (`STATE/usage/readings.db`) moves to step 12 the
-  first time the new usage opens it; an older usage then refuses that store as too new.
-  Like step 11: the install needs the restart list.
-- **For B3.** `guess_group(group, repo, opened_at=..., part=<building part>)` at
-  commission; at landing `close_group(...)` then `save_result(group, repo=repo,
-  cloud_checks=N)`; at a drop `close_group(..., outcome=GROUP_DROPPED)` (a result may be
-  saved too; it enters no range). Load usage with `interface=24`.
-- **For B4 and B6.** `usual_ranges` + `week_rates` + `range_figures` for a stage not
-  yet commissioned; `group_records` + `held` + `week_figures` for a commissioned or
-  landed build; `WeekFigure.reason` is `rate not steady yet` where no figure is shown.
+New tip: the fix commit `3164c449f`, then this report's commit on top.
 
 ## The cloud session
 
-**The notes copy.** At `/home/user/moxi-notes`, beside the checkout at `/home/user/moxi`:
-746M (`du -sh`), 35,919 files outside `.git`. How long its clone took can't be told from
-here: its files were written between 00:06:07 and 00:06:08 UTC, before my first command
-(00:06:14). Nothing in it was changed.
-
-Read, all in `notes/designs/build-usual-usage`: `cloud-prompt-b5.md`,
-`brief-b5-build-1.md`, `base-b5-1.md` (it holds the commission block only),
-`note-b5.md`, `slices-b5.txt`, `design.md` (sections 1 to 10 and the data block),
-`b1-build.md` (its decisions), `lead-notes.md` (the lines for B5), and the "What to
-check" part of `queue-buu-b5-vb1.md`.
-
-Sent to and not there:
-- the module-shaping skill (the commission's checklist): not in this place; I went on
-  without it (see the decisions).
-- the commit skill and `moxi repo rules`: not here; commits follow the repo's own
-  style with `[skip ci]` as the last line, as the cloud prompt says.
-- `reports/2026-12-29-usage-store-step-11.md` (named in `lead-notes.md`): not needed
-  for this stage; not looked for.
-- No picture was named.
-
-**What this session could not do** that a builder on the lead's computer does:
-- the rounds commands (claim, next, check, merge-target, finish, switch): no round
-  store here; no switch was needed.
-- Windows (mini-2) and macOS (mac-1) runs: none made, owed below.
-- Firefox and WebKit browser runs, the render set, a look at a render picture.
-- the commit step with `moxi repo rules` and its Commit-Check trailer.
-- the module-shaping and commit skills.
-
-**What I had to install or work around.**
-- uv's `native-tls` in `/etc/uv/uv.toml`, the `checker` user, uv and the CA bundle
-  copied, tini from apt: about 1 minute together.
-- Chromium: Playwright asks for revision 1248; the preinstalled one is 1243, linked
-  under `/home/checker/.cache/ms-playwright/chromium-1248` (and the headless shell):
-  under a minute; the browser suite ran with it.
-- The harness moved several foreground test runs past 2 minutes to the background by
-  itself; each was waited on to its end before the next.
-- The ref `ci/queue-4deba3e786c7-1119` was gone; the commit fetch by its id worked.
-
-**Times (UTC, 2026-12-30).** First command 00:06:14; last push the report's, about 00:55. Test and check
-runs took about 27 minutes of the wall time (the browser suite 10, the static and lint
-checks 4, the usage suites and the names checks the rest).
-
-**Tokens** (this session's transcript, `/root/.claude/projects/-home-user/<session>.jsonl`,
-each assistant message counted once by its id, taken at 00:53:51 UTC, before the report's
-commit): input 222, cache read 18,818,503, cache write 213,888, output 78,587, over 116
-requests.
+- **The notes copy** is the moxi-notes clone beside the moxi checkout: 752M and 36242
+  files. I can't tell from here how long the clone took. I read
+  `notes/designs/build-usual-usage/cloud-prompt-buu-b5-f1-fix.md` and
+  `cloud-brief-buu-b5-f1-fix.md` whole, and `verify-b5-buu-b5-vb1.md` whole. From
+  `lead-notes.md` I read the b5-part-names section, and from `b5-build.md` its headings
+  and "Decisions the design left open". Every file I was sent to was in the copy.
+- **What this session could not do:**
+  - The moxi rounds commands (claim, next, check, merge-target, finish, switch): there
+    is no round store here.
+  - The runs on mini-2, mac-1, mini-1 and mac1-vm, and the moxi remote runs.
+  - The commit step's `moxi repo rules` and its Commit-Check trailer. I committed with
+  a plain message ending in `[skip ci]`.
+  - No skill was here. For names I followed CONTRIBUTING.md: `parts` for the set
+    of names, and `part_names` for the read that normalises them.
+  - The real report goes to b5-build.md. Here it is this file.
+- **What I installed or worked around:**
+  - uv's native-tls in /etc/uv/uv.toml, the checker user, uv and the CA bundle copied,
+    the checkout handed to checker, and tini from apt: about a minute in all.
+  - Chromium 1243 linked under the name 1248 that the repo's Playwright asks for: about
+    a minute.
+  - A first browser run collected nothing because `--trace off` is pytest's own `--trace`
+    flag followed by a path. It cost about two minutes. The parts ran without it.
+  - `moxi-dev check` refuses `--package` with `--only`, so the names and lint checks took
+    the package path instead.
+- **Times (UTC, 2026-12-30):** first command 04:31:01, last push about 04:58:59 (this
+  report's push). About 20 minutes of the wall time was test and check runs.
+- **Tokens:** this session's transcript, summed once per message id at 04:58:59 UTC:
+  input_tokens 115, cache_read_input_tokens 7,483,367, cache_creation_input_tokens
+  129,758, output_tokens 32,060, requests 61.
 
 ## Hand-in
 
 state: done
 left: none
-owed: Windows run of the usage suite on mini-2: `uv run --locked python -m pytest packages/usage -n 2` (in a job folder under `$HOME\moxi-work\<job id>`)
-owed: macOS run of the usage suite on mac-1: `uv run --locked python -m pytest packages/usage -n 2`
-owed: Firefox and WebKit runs of usage's browser tests: `uv run --locked python -m pytest packages/usage -m browser -n 2 --browser firefox` and `--browser webkit`
-owed: the scoped check in the cloud by the lead or the queue: `moxi rounds check moxi/build-usual-usage B5 --wait`
-owed: rounds' comment line in `packages/rounds/src/moxi_rounds/usual_time.py` that names usage's copy of the numbers (see For the lead)
+owed: the Windows run on mini-2 of `moxi remote run mini-2 -- uv run --locked python -m pytest packages/usage/tests/test_usual.py packages/usage/tests/test_contract.py`
+owed: the macOS run on mac-1 of `moxi remote run mac-1 -- uv run --locked python -m pytest packages/usage/tests/test_usual.py packages/usage/tests/test_contract.py`
+owed: usage's browser tests in Firefox and WebKit on the lead's machines, `uv run --locked python -m pytest packages/usage/tests -m browser --browser firefox --browser webkit`
+owed: a render set at the tip and a look at the pictures usage's render tests write, on the lead's computer, by its render step (no command for it is in this checkout)
+owed: the scoped cloud check, `moxi rounds check moxi/build-usual-usage B5 --wait`, queued by the lead
+owed: the re-check of L1, L2 and L3 at the new tip
 
-All four slices are built, in commits 42321a0f8 (S1), 60299a05a (S2), 2bdd85d82 (S3)
-and dc73f0e7a (S4) on `claude/cloud-build-buu-b5`, each pushed with the usage suite
-green. Nothing of the stage is in the tree uncommitted. The brief has the builder
-finish; I hand in instead, and the lead queues the finish. The deploy step (store step
-12) is under For the lead.
+The fix pass is whole and committed: L1 and L3 are fixed with tests, and L2 is fixed by
+the lead's ruling, except for its command-line line, which has no option in B5 to apply
+to (see L2 above). Nothing is left uncommitted.
