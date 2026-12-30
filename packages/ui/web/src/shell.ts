@@ -8,9 +8,10 @@
 // top line stay. Everything is built with DOM calls and text nodes, never HTML strings. On
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
 // links to the gateway's sign-in page. There the band holds only the pages the phone
-// reads, each module's row saying so (`has_phone_page`), and an installed module's page
-// that isn't one is not placed: the panel holds the desk line, which says it opens at the
-// desk, and a link to Home. Every move off the panel runs through the gate
+// reads, each module's row saying so (`has_phone_page`), and ends with its foot: `This
+// phone is <name>`, the name read once from `/gw/phone`, and `Sign out`. An installed
+// module's page that isn't one is not placed: the panel holds the desk line, which says it
+// opens at the desk, and a link to Home. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
 // At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
@@ -126,6 +127,8 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** On the phone, the device's name from `GET /gw/phone`; null when it gave none. */
+  phoneName(): Promise<string | null>;
   /** The install choices due for review (`GET /m/ui/api/settings/review`); null when the read
    * gave nothing the shell can use. */
   review(): Promise<Review | null>;
@@ -225,6 +228,20 @@ export function bandEntries(modules: PanelModule[], phone = false): BandEntry[] 
   return [...home, ...of("daily"), ...of("setup"), ...own];
 }
 
+/** The band's foot's first line on the phone, for the device name `/gw/phone` gave; null
+ * when it gave none, and the foot is `Sign out` alone. */
+export function phoneFoot(name: string | null): string | null {
+  return name === null ? null : `This phone is ${name}`;
+}
+
+/** The device name in a `/gw/phone` answer: the `name` of a 200, trimmed; null for any
+ * other answer, an unmarked 403 for a device that is gone among them, or an empty name. */
+export function phoneNameOf(status: number, data: unknown): string | null {
+  if (status !== 200 || typeof data !== "object" || data === null) return null;
+  const { name } = data as { name?: unknown };
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : null;
+}
+
 /** The desk line's words, for a page at `title` the phone doesn't read. */
 export function deskLine(title: string): string {
   return `${title} opens at the desk, on the computer's Moxi page.`;
@@ -302,8 +319,9 @@ export type TabMove = "first" | "last" | "button" | "settings" | "close" | null;
 
 /**
  * Keeps Tab with the band opened at a phone's width in the order it is seen, the band's
- * `names` names between the page-name button and `Settings` (`back` for Shift+Tab). From
- * the band's last name Tab goes to `Settings`, or with `Settings` hidden closes the band;
+ * `names` stops between the page-name button and `Settings` (`back` for Shift+Tab): its
+ * names, and on the phone its foot's `Sign out` last. From
+ * the band's last stop Tab goes to `Settings`, or with `Settings` hidden closes the band;
  * from `Settings` it closes the band. Either close lets the browser's Tab go on into the
  * page past the hidden names.
  */
@@ -1284,6 +1302,25 @@ export function boot(deps: ShellDeps): void {
     if (load !== null && "error" in load) say(load.error.title, ...load.error.lines);
   };
 
+  // On the phone the band ends with its foot: the phone's name, read once at boot, and
+  // `Sign out`, the band's last stop.
+  let phoneName: string | null = null;
+  const signOut = el("button", "Sign out");
+  signOut.type = "button";
+  signOut.className = "moxi-signout";
+  const foot = (): HTMLElement => {
+    const box = el("div");
+    box.className = "moxi-pages-foot";
+    const line = phoneFoot(phoneName);
+    if (line !== null) {
+      const named = el("p", line);
+      named.dataset.line = "phone";
+      box.append(named);
+    }
+    box.append(signOut);
+    return box;
+  };
+
   const renderBand = (): void => {
     const at = where(location.pathname);
     const entries = bandEntries(deps.modules(), deps.gateway);
@@ -1304,7 +1341,7 @@ export function boot(deps: ShellDeps): void {
         }));
         return box;
       });
-    band.replaceChildren(...groups);
+    band.replaceChildren(...groups, ...(deps.gateway ? [foot()] : []));
     // On the Settings page and in the window form the top line's `Settings` is hidden,
     // and Tab skips it.
     settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
@@ -1446,9 +1483,9 @@ export function boot(deps: ShellDeps): void {
     // Option-Tab is how Safari on macOS walks links, so the band takes it as Tab; Alt+Tab
     // elsewhere is the system's window switch and never reaches the page.
     if (event.key !== "Tab" || event.ctrlKey || event.metaKey) return;
-    const names = [...band.querySelectorAll<HTMLAnchorElement>("a")];
+    const names = [...band.querySelectorAll<HTMLElement>("a, button")];
     const on = document.activeElement;
-    const at = names.indexOf(on as HTMLAnchorElement);
+    const at = names.indexOf(on as HTMLElement);
     const from: TabFrom = on === button ? "button" : on === settings ? "settings" : at >= 0 ? at : null;
     const move = bandTab(from, names.length, event.shiftKey, !settings.hidden);
     if (move === null) return;
@@ -1498,6 +1535,13 @@ export function boot(deps: ShellDeps): void {
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();
   renderBand();
+  if (deps.gateway) {
+    void deps.phoneName().then((named) => {
+      if (named === null) return;
+      phoneName = named;
+      renderBand();
+    });
+  }
   void showReview();
   renderPanel();
   sides.seat();

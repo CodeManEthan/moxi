@@ -71,7 +71,7 @@ import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
 import { defineToggle } from "./toggle.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
-import { boot, where } from "./shell.ts";
+import { boot, phoneNameOf, where } from "./shell.ts";
 import { panels as sidePanels } from "./panels.ts";
 import { reviewOf } from "./review-model.ts";
 import { panelBlocks, pinKinds } from "./views.ts";
@@ -1722,6 +1722,13 @@ if (document.getElementById("moxi-shell") !== null) {
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
     gate,
+    phoneName: async () => {
+      const value = key();
+      if (!value) return null;
+      const answer = await fetched("/gw/phone", { headers: { "X-Moxi-Key": value, Accept: "application/json" },
+                                                  credentials: "same-origin", cache: "no-store" });
+      return phoneNameOf(answer.status, answer.data);
+    },
     review: async () => {
       const answer = await api("ui", "api/settings/review");
       return reviewOf(answer.status, answer.data);

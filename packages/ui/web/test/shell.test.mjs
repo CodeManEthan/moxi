@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, settingsShown, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, phoneFoot, phoneNameOf, settingsShown, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -340,4 +340,25 @@ test("a band with no names leaves Tab alone", () => {
     assert.equal(bandTab(from, 0, false, true), null);
     assert.equal(bandTab(from, 0, true, true), null);
   }
+});
+
+test("the phone's foot names the phone when /gw/phone gave a name, and is Sign out alone without one", () => {
+  assert.equal(phoneFoot("Pixel"), "This phone is Pixel");
+  assert.equal(phoneFoot(null), null);
+  assert.equal(phoneNameOf(200, { name: "Pixel" }), "Pixel");
+  assert.equal(phoneNameOf(200, { name: "  Pixel 9  " }), "Pixel 9");
+  for (const [status, data] of [[403, null], [200, { name: "" }], [200, { name: " " }], [200, { name: 7 }],
+                                [200, null], [200, ["Pixel"]], [0, null], [503, { name: "Pixel" }]]) {
+    assert.equal(phoneNameOf(status, data), null, JSON.stringify([status, data]));
+  }
+});
+
+test("on the phone Sign out is the band's last stop, and Tab from it closes the band", () => {
+  // Home, Sessions, Services, Modules, then Sign out: five stops, Settings hidden.
+  assert.equal(bandTab("button", 5, false, false), "first");
+  assert.equal(bandTab(3, 5, false, false), null);
+  assert.equal(bandTab(4, 5, false, false), "close");
+  assert.equal(bandTab("button", 5, true, false), null);
+  // A small install's band: Home, Modules, Sign out.
+  assert.equal(bandTab(2, 3, false, false), "close");
 });

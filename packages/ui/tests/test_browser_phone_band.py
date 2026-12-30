@@ -265,6 +265,85 @@ def test_the_desk_keeps_its_side_panels_on_home(desk_shell, ui_contexts):
     expect(page.locator(".moxi-panel-toggle").first).to_be_visible()
 
 
+# --- the foot ---------------------------------------------------------------------------
+
+#: The phone's name as `/gw/phone` gives it, read in the page with its key.
+_NAME_READ = """async () => {
+  const answer = await fetch("/gw/phone", { headers: { "X-Moxi-Key": localStorage.getItem("moxi-ui-key"),
+                                                     Accept: "application/json" }, cache: "no-store" });
+  return [answer.status, await answer.json()];
+}"""
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_phones_band_ends_with_its_name_and_sign_out(full_gw, phones, ui_width_check, width):
+    page, errors = phones(full_gw, width)
+    home_on(page)
+    status, data = page.evaluate(_NAME_READ)
+    assert status == 200 and data["name"]
+    band = open_band(page)
+    foot = band.locator(".moxi-pages-foot")
+    expect(foot.locator("[data-line=phone]")).to_have_text(f"This phone is {data['name']}")
+    expect(foot.locator("button")).to_have_text("Sign out")
+    # The foot is the band's last child, after every group.
+    assert band.evaluate("(band) => band.lastElementChild.className") == "moxi-pages-foot"
+    expect(band.locator("a")).to_have_text(FULL_BAND)
+    ui_width_check(page)
+    assert policy_errors(errors) == []
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_small_installs_foot_names_the_phone_too(small_gw, phones, width):
+    page, errors = phones(small_gw, width)
+    home_on(page)
+    band = open_band(page)
+    expect(band.locator(".moxi-pages-foot [data-line=phone]")).to_have_text(re.compile(r"^This phone is \S"))
+    expect(band.locator(".moxi-pages-foot button")).to_have_text("Sign out")
+    assert policy_errors(errors) == []
+
+
+def test_tab_walks_the_band_to_sign_out_and_from_it_closes_the_band(full_gw, phones):
+    page, _ = phones(full_gw, 360)
+    home_on(page)
+    band = open_band(page)
+    page.locator("#moxi-pages-button").focus()
+    for title in FULL_BAND:
+        page.keyboard.press("Tab")
+        expect(band.get_by_role("link", name=title, exact=True)).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(band.get_by_role("button", name="Sign out")).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(band.get_by_role("link", name="Modules", exact=True)).to_be_focused()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    expect(band).to_be_hidden()
+
+
+def test_with_no_name_from_the_gateway_the_foot_is_sign_out_alone(desk_shell, ui_contexts, on_page):
+    # The gateway answers a device that is gone with an unmarked 403: no name. A desk shell
+    # marked as the gateway's has no worker, so the route answers it.
+    on_page.extend([as_phone, lambda page: page.route(re.compile(r"^https?://[^/]+/gw/phone$"),
+                                                      lambda route: route.fulfill(status=403, body=""))])
+    page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if request.url.endswith("/gw/phone") else None)
+    page.goto(desk_shell.url + "/m/ui/")
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_visible()
+    band = open_band(page)
+    expect(band.locator(".moxi-pages-foot button")).to_have_text("Sign out")
+    expect(band.locator(".moxi-pages-foot [data-line=phone]")).to_have_count(0)
+    assert len(asked) == 1
+
+
+def test_the_desks_band_has_no_foot(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    band = page.locator("#moxi-pages")
+    expect(band.locator("a").first).to_be_visible()
+    expect(band.locator(".moxi-pages-foot")).to_have_count(0)
+    expect(page.get_by_role("button", name="Sign out")).to_have_count(0)
+
+
 # --- render tests: a desk shell marked as the gateway's ---------------------------------
 
 def as_phone(page) -> None:
@@ -330,3 +409,24 @@ def test_the_desk_line_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_p
     page.goto(desk_shell.url + "/m/usage/")
     expect(page.locator("#moxi-panel [data-line=desk]")).to_have_text(USAGE_LINE)
     ui_render(page, module="usage")
+
+
+def phone_named(name: str):
+    """What `on_page` does so the page's `/gw/phone` answers `name`, as the gateway would."""
+    def act(page) -> None:
+        page.route(re.compile(r"^https?://[^/]+/gw/phone$"),
+                   lambda route: route.fulfill(status=200, content_type="application/json",
+                                               body='{"name": "%s"}' % name))
+    return act
+
+
+@pytest.mark.render
+def test_the_phones_band_with_its_foot_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_page):
+    on_page.extend([as_phone, phone_named("Pixel 7 of the kitchen table")])
+    page = ui_contexts(desk_shell, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    band = open_band(page)
+    expect(band.locator(".moxi-pages-foot [data-line=phone]")).to_have_text(
+        "This phone is Pixel 7 of the kitchen table")
+    expect(band.locator(".moxi-pages-foot button")).to_have_text("Sign out")
+    ui_render(page, module="ui")

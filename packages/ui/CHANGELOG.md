@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On the phone the band ends with `This phone is <name>`, the name the phone was paired
+  under, and `Sign out`, its last stop for Tab.
 - On the phone the shell mounts no side panel at any width, and Home counts what needs you
   for itself there.
 - On the phone the band holds only the pages a paired phone reads (with the full install,
