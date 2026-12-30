@@ -158,7 +158,9 @@ never ends it, however late your phone delivers it. A change that arrives
 late but in time is told with how late it came, and one that arrives after
 the ask ran out is not told. The message holds only the change that was asked
 about, and it stays in comms' history, where anyone who reads that history
-sees it. comms tries it for 24 hours. `notify list --ended` shows each ask that
+sees it. comms tries it for 24 hours. An ask whose last hour was more than 24
+hours past before a check could tell it, while notifications were off, say,
+is ended but told to no one. `notify list --ended` shows each ask that
 ended in the last 30 days, what ended it and how its telling came out.
 
 Every report that comes in runs this check. With `notify.enabled` on, the core

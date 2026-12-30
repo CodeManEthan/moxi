@@ -10,8 +10,10 @@ arrived by that last hour; else when its hours run out. The end is written into 
 store with the ask once, under the store's write lock, before anything is sent. Telling:
 each ended ask not yet handed over is told to its agent through comms' teller, under
 the tracker's reserved send-only name, keyed by the ask, so two passes side by side
-tell it once. The teller tries it for `TELL_BOUND_S`. Every report that comes in runs
-the pass, and so does the timer behind `notify.enabled`.
+tell it once. The teller tries it for `TELL_BOUND_S`. An ask whose last hour is more
+than `TELL_BOUND_S` past by the time a pass could tell it (the switch was off, say, or
+comms was missing) is ended all the same but told to no one. Every report that comes in
+runs the pass, and so does the timer behind `notify.enabled`.
 """
 
 from __future__ import annotations
@@ -207,7 +209,7 @@ def run_pass(*, now: float | None = None) -> list[Ask]:
                         (now, *end, ask.ask_id))
         untold = [Ask(*row) for row in conn.execute(
             f"SELECT {_COLUMNS} FROM asks WHERE ended IS NOT NULL AND told IS NULL "
-            "ORDER BY id")]
+            "AND until >= ? ORDER BY id", (now - TELL_BOUND_S,))]
     teller.retry_told(MODULE)
     for ask in untold:
         teller.tell(MODULE, SENDER, key=key(ask), to=ask.agent, text=message(ask, now=now),
@@ -231,8 +233,11 @@ def after_report(prog: str) -> None:
 _TOLD_WORDS = {"sent": "told", "trying": "being told", "would-send": "being told"}
 
 
-def telling(teller, ask: Ask) -> dict:
+def telling(teller, ask: Ask, *, now: float) -> dict:
     """How an ended ask's telling came out, from the teller's record."""
+    if ask.told is None and now > ask.until + TELL_BOUND_S:
+        return {"state": "too-old",
+                "words": "not told: it ran out more than 24 hours before it could be told"}
     if ask.told is None:
         return {"state": "untold", "words": "not told yet"}
     found = teller.told_records(MODULE, key=key(ask))

@@ -400,7 +400,7 @@ def _notify(args: argparse.Namespace, caller: access.Caller) -> int:
     now = time.time()
     with store.reading() as conn:
         asks = notify.read(conn, ended=args.ended, now=now)
-    rows = [views.ask_view(ask, told=notify.telling(teller, ask) if args.ended else None)
+    rows = [views.ask_view(ask, told=notify.telling(teller, ask, now=now) if args.ended else None)
             for ask in asks]
     lines = [views.ask_line(row) for row in rows] if not args.json else []
     empty = (f"No asks ended in the last {notify.ENDED_DAYS} days" if args.ended
