@@ -1,0 +1,24 @@
+{
+  "tip": "dddc33180f9e34486607d4bcb20e25de366c89da",
+  "base": "bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "command": "uv run --locked moxi-dev check --base bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_reconnect_mail.py::test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text[opencode]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 76,
+    "services": 1
+  },
+  "duration_s": 1505,
+  "failure_text": {
+    "tests/test_reconnect_mail.py::test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text[opencode]": "        assert wait_until(lambda: \"LOW-HELD\" in (shown()[\"digest\"] or \"\"), LIVE_S), \\\n            \"explain shows the text that went in\"\nE       AssertionError: explain shows the text that went in\nE       assert False\nE        +  where False = wait_until(<function test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text.<locals>.<lambda> at 0x7f2915ac9c60>, 30.0)\n\ntests/test_reconnect_mail.py:1380: AssertionError\n------------------------------ Captured log call -------------------------------\nWARNING  comms.opencode.hosted:harness.py:164 comms offline: the delivery daemon is unreachable. Messages are not flowing; they wait in the record and arrive when it is back.\nWARNING  comms.opencode.hosted:harness.py:477 daemon reconnect failed: comms offline: /var/tmp/mx-_m9k6g/0/g/cmxo1vq98wj/comms/daemon.sock: nothing is serving at /var/tmp/mx-_m9k6g/0/g/cmxo1vq98wj/comms/daemon.sock: No such file or directory\nWARNING  comms.opencode.hosted:harness.py:164 comms online: reconnected to the delivery daemon."
+  },
+  "notes": "All static steps and both suites ran to their end; the check exited 1 only for one comms test, which passed when rerun alone (flaky). git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248; memory not capped (no systemd user manager)."
+}
