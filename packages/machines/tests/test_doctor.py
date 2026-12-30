@@ -124,6 +124,21 @@ def test_the_ssh_client_row(tmp_path):
         "moxi machines set NAME --ssh PATH", None)
 
 
+def test_several_machines_that_share_one_missing_client_name_one_client(tmp_path):
+    gone = json.dumps([str(tmp_path / "no-such-ssh")])
+    write_record(f'[machines.win-b]\nos = "windows"\nssh = {gone}\n'
+                 f'[machines.mac-d]\nos = "macos"\nssh = {gone}\n')
+    row = by_name()["ssh client"]
+    assert row.state == "warn" and "win-b" in row.detail and "mac-d" in row.detail
+    install = (doctor.INSTALL_WINDOWS if sys.platform == "win32"
+               else doctor.INSTALL_ELSEWHERE)
+    assert said(row) == (
+        "The ssh client that some recorded machines are reached with is not found on "
+        "this computer",
+        f"{install}, or point each machine the detail names at a client that is here with "
+        "moxi machines set NAME --ssh PATH", None)
+
+
 @pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
 def test_the_ssh_client_words_are_this_systems_as_moxi_machines_check_gives_them(
         monkeypatch, platform):

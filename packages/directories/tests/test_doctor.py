@@ -69,9 +69,10 @@ def test_a_hand_edited_clash_fails_the_kinds_row():
     assert row.state == "fail"
     assert "is the home folder or holds it" in row.detail
     assert said(row) == (
-        "The directory kinds file holds a clash that setting a kind would have refused",
-        "For the clash, move the root, or unset one of the two settings, with moxi config "
-        f"set directories or in the kinds file at {kinds.path()}", None)
+        "The directory kinds file holds a value that moxi config set directories would "
+        "have refused",
+        "Change the setting the detail names, with moxi config set directories or in the "
+        f"kinds file at {kinds.path()}", None)
     write_kinds('[media]\nroot = "~/media"\n[datasets]\nroot = "~/media/data"\n')
     row = rows()["kinds"]
     assert row.state == "fail" and "nests with kind media's root" in row.detail
@@ -80,9 +81,56 @@ def test_a_hand_edited_clash_fails_the_kinds_row():
     row = rows()["kinds"]
     assert row.detail.count("nests with") == 2
     assert said(row) == (
-        "The directory kinds file holds clashes that setting a kind would have refused",
-        "For each clash, move the root, or unset one of the two settings, with moxi config "
-        f"set directories or in the kinds file at {kinds.path()}", None)
+        "The directory kinds file holds values that moxi config set directories would "
+        "have refused",
+        "Change each setting the detail names, with moxi config set directories or in the "
+        f"kinds file at {kinds.path()}", None)
+
+
+def test_a_bad_path_value_fails_the_kinds_and_held_rows_with_no_word_of_a_clash():
+    write_kinds('[media]\nroot = "relative/path"\n')
+    found = rows()
+    row = found["kinds"]
+    assert row.state == "fail" and "is not an absolute path" in row.detail
+    assert said(row) == (
+        "The directory kinds file holds a value that moxi config set directories would "
+        "have refused",
+        "Change the setting the detail names, with moxi config set directories or in the "
+        f"kinds file at {kinds.path()}", None)
+    held = found["media: held"]
+    assert held.state == "fail" and held.detail == row.detail
+    assert said(held) == (
+        "This directory kind is not used, because the detail names a setting that cannot "
+        "stand as it is",
+        f"Change that setting with moxi config set directories, or in the kinds file at "
+        f"{kinds.path()}", None)
+    for text in (row.problem, row.fix_words, held.problem, held.fix_words):
+        assert "clash" not in text and "move the root" not in text
+        assert "two settings" not in text
+
+
+def test_the_kinds_row_says_to_unset_one_of_two_settings_only_for_a_kind_with_both():
+    write_kinds(f"[media]\nbackup = {recorder()}\nbacked_up_elsewhere = true\n")
+    assert said(rows()["kinds"]) == (
+        "The directory kinds file holds a value that moxi config set directories would "
+        "have refused",
+        "Unset one of the two settings, with moxi config set directories or in the kinds "
+        f"file at {kinds.path()}", None)
+    write_kinds(f"[media]\nbackup = {recorder()}\nbacked_up_elsewhere = true\n"
+                f"[photos]\nbackup = {recorder()}\nbacked_up_elsewhere = true\n")
+    assert said(rows()["kinds"])[1] == (
+        "Unset one of the two settings of each kind the detail names, with moxi config "
+        f"set directories or in the kinds file at {kinds.path()}")
+    write_kinds(f'[media]\nroot = "relative/path"\nbackup = {recorder()}\n'
+                "backed_up_elsewhere = true\n")
+    row = rows()["kinds"]
+    assert row.detail.count("; kind media") == 1
+    assert said(row) == (
+        "The directory kinds file holds values that moxi config set directories would "
+        "have refused",
+        "Change each setting the detail names, and for a kind that holds both, unset one "
+        "of the two, with moxi config set directories or in the kinds file at "
+        f"{kinds.path()}", None)
 
 
 def test_a_hand_edited_kind_with_both_fails_the_kinds_row_and_runs_no_command():

@@ -191,9 +191,11 @@ def test_a_hand_edited_archive_of_home_holds_the_kind(tmp_path):
     assert held.state == "fail"
     assert len(media.hold) > 1
     assert (held.problem, held.fix_words, held.fix_command) == (
-        "This directory kind is not used, because of clashes in its settings",
-        "Mend each clash with moxi config set directories, or in the kinds file at "
-        f"{kinds.path()}", None)
+        "This directory kind is not used, because the detail names settings that cannot "
+        "stand as they are",
+        "Change each of those settings with moxi config set directories, or in the kinds "
+        f"file at {kinds.path()}", None)
+    assert "clash" not in held.problem + held.fix_words
     assert "media: root" not in found and "media: archives" not in found
     session = home() / "code" / "alpha"
     assert listener.start(listener_event(session)) is None
@@ -202,8 +204,9 @@ def test_a_hand_edited_archive_of_home_holds_the_kind(tmp_path):
     assert len(kinds.get("media").hold) == 1
     held = rows()["media: held"]
     assert (held.problem, held.fix_words, held.fix_command) == (
-        "This directory kind is not used, because of a clash in its settings",
-        "Mend the clash with moxi config set directories, or in the kinds file at "
+        "This directory kind is not used, because the detail names a setting that cannot "
+        "stand as it is",
+        "Change that setting with moxi config set directories, or in the kinds file at "
         f"{kinds.path()}", None)
 
 
