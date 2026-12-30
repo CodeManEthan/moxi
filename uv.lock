@@ -2107,6 +2107,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+comms = [
+    { name = "moxi-comms" },
+]
 launcher = [
     { name = "moxi-launcher" },
 ]
@@ -2127,11 +2130,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
-provides-extras = ["launcher", "tunnel", "turns"]
+provides-extras = ["comms", "launcher", "tunnel", "turns"]
 
 [package.metadata.requires-dev]
 dev = [

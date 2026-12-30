@@ -4,6 +4,7 @@
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage limits [--harness H] [--usage-account ID] [--no-pull] [--json]
     moxi usage points group GROUP [--json]
+    moxi usage points record REPO [--json]
     moxi usage room HARNESS [--usage-account ID] [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
@@ -38,7 +39,19 @@ of which reset. It exits 0 whatever the states.
 first: when it opened and closed, whether it is complete and why not, then the whole
 and each part with its runs counted and not counted and its cost on each account's
 window that has a figure, `at least` where the figure is a lower bound, and each run
-not counted with its reason. It exits 1 when the group has no opening on record.
+not counted with its reason. A window whose conservative rate is more than three times
+its optimistic one shows no figure: `rate not steady yet`. It exits 1 when the group
+has no opening on record.
+
+`points record REPO` prints the record of a repo's builds, the openings of its groups
+that saved a guess or a result: first the share that held, over the newest 40 judged
+(a complete build with a saved range), and how many landed builds were left out as
+incomplete, how many of those were already above their range, and how many had no
+guess; then each closed build, oldest first, with how it held and, on each account its
+runs ran on that has a weekly rate, its result and the range it was given in points of
+that account's week, as if all of it had run there. A build whose total is a lower
+bound reads `at least`; an account whose rate is not steady shows no figure. It exits
+1 when the repo has no closed build on record.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -546,6 +559,11 @@ def _points_parser(verbs: Any) -> None:
         "group", help="print what each opening of a group of labelled runs used, by part")
     group.add_argument("group", metavar="GROUP", help="the group's label")
     group.add_argument("--json", action="store_true", help="print one JSON object")
+    record = children.add_parser(
+        "record", help="print a repo's builds with the usual range each was given, what "
+                       "it used and whether that held")
+    record.add_argument("repo", metavar="REPO", help="the repo the builds were made in")
+    record.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _points(args: argparse.Namespace, prog: str) -> int:
@@ -557,6 +575,8 @@ def _points(args: argparse.Namespace, prog: str) -> int:
     try:
         if args.points_verb == "group":
             return _points_group(args)
+        if args.points_verb == "record":
+            return _points_record(args)
         if args.points_verb == "jobs":
             since = _point_since(args.since) if args.since else None
             result = points.usage_point_jobs(work=args.work, since=since)
@@ -597,6 +617,79 @@ def _points_group(args: argparse.Namespace) -> int:
         for line in point_group_lines(results):
             print(line)
     return codes.OK if results else codes.ERROR
+
+
+def _points_record(args: argparse.Namespace) -> int:
+    from . import groups, usual
+
+    repo = groups._text(args.repo, "repo")
+    result = usual.usage_record(repo)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    elif not result.entries:
+        print(f"{repo}: no closed build on record")
+    else:
+        for line in point_record_lines(result):
+            print(line)
+    return codes.OK if result.entries else codes.ERROR
+
+
+#: How each state of a build reads in `points record`.
+_HELD_WORDS = {
+    "inside": "inside its usual range",
+    "above": "above its usual range",
+    "below": "below its usual range",
+    "not known": "not known",
+    "no guess": "no guess was saved",
+    "no range": "no usual range was known when it was guessed",
+    "dropped": "dropped",
+    "no result": "no result was saved",
+}
+
+
+def point_record_lines(result: Any) -> list[str]:
+    """The text of ``moxi usage points record``: the share that held and what was left
+    out, then a line per closed build."""
+    if result.judged:
+        head = (f"{result.repo}: inside its usual range {result.inside} of the last "
+                f"{result.judged} judged ({result.share:.0%})")
+    else:
+        head = f"{result.repo}: no build judged yet"
+    left = [f"{result.incomplete} incomplete"]
+    if result.incomplete_above:
+        left[0] += f" ({result.incomplete_above} of them already above)"
+    left.append(f"{result.no_guess} with no guess")
+    lines = [f"{head}; left out: {', '.join(left)}"]
+    lines.extend("  " + _record_line(item) for item in result.entries)
+    return lines
+
+
+def _record_line(entry: Any) -> str:
+    """One closed build of a record: when it closed, how it held, its figures."""
+    record = entry.record
+    opening = record.opening
+    words = _HELD_WORDS.get(entry.held.state, entry.held.state)
+    result = record.result
+    is_bound = result is not None and not result.is_complete
+    if is_bound and entry.held.state != "not known":
+        words += ", incomplete"
+    shown = []
+    for item in entry.figures:
+        if item.reason is not None:
+            shown.append(f"{item.account_name}: {item.reason}")
+            continue
+        text = "?" if item.used is None else (
+            _point_lower_bound_text(item.used) if is_bound else _points_text(item.used))
+        if item.low is not None and item.high is not None:
+            low = "under 0.1" if item.low < 0.1 else _points_text(item.low)
+            text += f" (usual {low} to {_points_text(item.high)})"
+        shown.append(f"{item.account_name}'s week: {text} of 100")
+    line = f"{opening.group}: closed {times.moment(opening.closed_at)}: {words}"
+    if shown:
+        line += "; " + "; ".join(shown)
+    if result is not None and result.cloud_checks:
+        line += "; cloud checks not counted"
+    return line
 
 
 def point_group_lines(results: Sequence[Any]) -> list[str]:

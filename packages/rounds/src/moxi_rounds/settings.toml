@@ -395,6 +395,23 @@ label = "Fix passes the driver queues for a build"
 line = "At least 0. Past it the lead is told and routes the next pass."
 unit = "passes"
 
+[defaults.drive_load_line]
+type = "string"
+default = ""
+doc = "The load line of the machine the driver's queue jobs run on, as one line of text: which tests a worker there runs and with how many workers, such as no browser tests and at most 2 test workers. Each fix and check brief the driver writes carries it in a section of its own, after the repo's lines for the role, saying it holds over any other line on tests and workers. Set it in this machine's own config, never in shipped code. Empty, the briefs carry no load line."
+read = "use"
+label = "The load line the driver's briefs carry"
+line = "One line: the tests and workers a job on this machine may run. Empty carries none."
+
+[defaults.drive_rounds]
+type = "list"
+items = "str"
+default = []
+doc = "The rounds drive is kept to, each by its slug or as <project>/<slug>: with any named, the driver runs the steps drive turns on only for these rounds of the project, and every other round is left to hand as with drive off. Empty, drive holds for every round of the project. It turns nothing on: drive must be on too."
+read = "use"
+label = "The rounds the driver is kept to"
+line = "Slugs or <project>/<slug>; with any named, drive runs only for them. [] is every round."
+
 [defaults.hurry_words]
 type = "list"
 items = "str"
@@ -483,10 +500,10 @@ line = "Off, every sweep is a dry run: moxi rounds drop --leftovers shows what i
 [sweep.at_start]
 type = "bool"
 default = true
-doc = "With turns installed and the sweep armed, sweep leftover folders at each session's start. Set it to false to run the sweep only by hand."
+doc = "With the sweep armed, sweep leftover folders by itself: every hour by the sweep timer (moxi-rounds-sweep), and with turns installed at each session's start too. Set it to false to run the sweep only by hand."
 read = "use"
-label = "Sweep at each session's start"
-line = "With turns installed and the sweep armed. Off, the sweep runs only by hand."
+label = "Sweep by itself, hourly and at each session's start"
+line = "With the sweep armed: the hourly timer, and with turns each session's start. Off, the sweep runs only by hand."
 
 [sweep.grace_hours]
 type = "int"

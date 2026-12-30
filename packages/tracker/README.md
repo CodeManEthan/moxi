@@ -128,7 +128,46 @@ agent's model provider can also see what it reads.
 
 Run `moxi config tracker` to see the settings. With Launcher installed, Moxi
 asks for your approval when an agent tries to change a setting you control.
-`door.port` is not among them. Notifications are unavailable in this version.
+`door.port` is not among them.
+
+## Told once, on a change
+
+A switched-on agent can ask to be told once when you leave a place, arrive at
+one, start driving or wake up. Tracker arranges nothing itself; the agent
+decides what to do with what it is told.
+
+```sh
+moxi config set tracker notify.enabled true
+moxi tracker notify add leaves:Work --within-hours 8
+moxi tracker notify list
+moxi tracker notify list --ended
+moxi tracker notify remove 3
+```
+
+`notify add` takes `leaves:NAME`, `arrives:NAME`, `driving` or `awake`, and
+waits 24 hours unless `--within-hours` says otherwise, at most 72. It answers
+with the fact as it stands, so an agent that asks for `leaves:Work` while you
+are elsewhere knows it waits for the next leaving. Only a switched-on agent
+with a comms name adds an ask. You can list and remove asks from your own
+terminal or scripts.
+
+An ask ends once: at the first such change whose own time is after the ask
+was made, or when its hours run out. The change's time is that of the report
+that completed it, not when the report arrived. A change from before the ask
+never ends it, however late your phone delivers it. A change that arrives
+late but in time is told with how late it came, and one that arrives after
+the ask ran out is not told. The message holds only the change that was asked
+about, and it stays in comms' history, where anyone who reads that history
+sees it. comms tries it for 24 hours. An ask whose last hour was more than 24
+hours past before a check could tell it, while notifications were off, say,
+is ended but told to no one. `notify list --ended` shows each ask that
+ended in the last 30 days, what ended it and how its telling came out.
+
+Every report that comes in runs this check. With `notify.enabled` on, the core
+also installs a timer that runs it every 5 minutes, so an ask runs out, up to
+5 minutes late, and an unsent message is tried again while your phone is off.
+`notify.enabled` is off as shipped and only you change it. Without comms,
+`moxi tracker notify` says comms isn't installed and does nothing else.
 
 ## The start line
 

@@ -980,17 +980,22 @@ def test_gateway_page_borders(ui_contexts, mode, colour_set):
     # drops the scheme the landing page took when the page moves to it.
     page.emulate_media(color_scheme=mode)
     expect(page.locator("main")).to_be_visible()
-    # Add an input and a button inside main to inspect the adopted gateway stylesheet's rules.
+    # Add an input, a plain button and the accent's button inside main to inspect the adopted
+    # gateway stylesheet's rules.
     page.evaluate("""() => {
       const main = document.querySelector("main");
       const fld = document.createElement("input");
       fld.id = "gw-input";
       const btn = document.createElement("button");
       btn.id = "gw-button";
-      btn.textContent = "Continue";
-      main.append(fld, btn);
+      btn.textContent = "Try again";
+      const go = document.createElement("button");
+      go.id = "gw-go";
+      go.className = "go";
+      go.textContent = "Continue";
+      main.append(fld, btn, go);
     }""")
-    want_border = _hex_rgb(TOKENS["border"]["$extensions"]["moxi"]["sets"][colour_set])
+    want_border = _hex_rgb(TOKENS["border-strong"]["$extensions"]["moxi"]["sets"][colour_set])
     want_accent = _hex_rgb(TOKENS["accent"]["$extensions"]["moxi"]["sets"][colour_set])
     for width in WIDTHS:
         page.set_viewport_size({"width": width, "height": 900})
@@ -1004,4 +1009,9 @@ def test_gateway_page_borders(ui_contexts, mode, colour_set):
                 "(el, s) => ({w: getComputedStyle(el)[`border-${s}-width`],"
                 " st: getComputedStyle(el)[`border-${s}-style`],"
                 " c: getComputedStyle(el)[`border-${s}-color`]})", side)
-            assert btn_cs == {"w": "1px", "st": "solid", "c": want_accent}, (colour_set, width, side, btn_cs)
+            assert btn_cs == {"w": "1px", "st": "solid", "c": want_border}, (colour_set, width, side, btn_cs)
+            go_cs = page.locator("#gw-go").evaluate(
+                "(el, s) => ({w: getComputedStyle(el)[`border-${s}-width`],"
+                " st: getComputedStyle(el)[`border-${s}-style`],"
+                " c: getComputedStyle(el)[`border-${s}-color`]})", side)
+            assert go_cs == {"w": "1px", "st": "solid", "c": want_accent}, (colour_set, width, side, go_cs)

@@ -500,14 +500,106 @@ def test_the_doctors_open_row_names_a_guard_that_is_off(account_places, all_read
     assert doctor.check_open(account_places, on).state == "ok"
 
 
-def test_the_doctors_network_row(run, account_places, added):
+def _record_words(name: str) -> str:
+    from moxi.terminal import pasted_line
+
+    line = pasted_line(["moxi", "browsers", "record-network", name, "--label", "LABEL"])
+    return (f"this computer's network with {line}, giving it a name in place of LABEL. "
+            f"For this command, {doctor.PERSON_RUNS}")
+
+
+NO_ROUTER_WORDS = ("If a full-tunnel VPN or exit node is supplying the route without a "
+                   "router, switch to a route with a router you can record")
+NETWORK_REFUSAL = "agents may be refused when opening profiles with sites off this computer"
+MISSING_NETWORK = ("A profile has no recorded match for this computer's network, so an agent "
+                   "can't open it if it has any sites off this computer")
+
+
+def test_the_doctors_network_row(run, account_places, added, make_store, monkeypatch):
+    from moxi.terminal import pasted_line
+
+    def parts():
+        row = doctor.check_network(account_places, settings.read_at(account_places))
+        return row.state, row.problem, row.fix_words, row.fix_command
+
     policy = settings.read_at(account_places)
     row = doctor.check_network(account_places, policy)
     assert row.state == "warn" and "no recorded network" in row.detail
+    record_work = f"Record {_record_words('work')}"
+    assert parts() == ("warn", MISSING_NETWORK, record_work, None)
     assert run("record-network", "work", "--label", "home")[0] == 0
     row = doctor.check_network(account_places, settings.read_at(account_places))
     assert row.state == "ok" and row.detail.startswith("work on home")
+    run.readers["now"] = at(OFFICE)
+    assert parts() == ("warn", MISSING_NETWORK, record_work, None)
     run.readers["now"] = Fake({"ipv4": [(7, "")]})
     row = doctor.check_network(account_places, settings.read_at(account_places))
     assert row.state == "warn" and "can't be recorded" in row.detail
-    assert "VPN" in row.fix
+    assert parts() == ("warn", f"A default route has no router, so {NETWORK_REFUSAL}",
+                       NO_ROUTER_WORDS, None)
+
+    from dataclasses import replace
+
+    work = settings.read_at(account_places).profile("work")
+    mixed_sites = replace(work, sites=("localhost", "example.com"))
+    local = replace(work, sites=("localhost",), networks=())
+    reader = Fake({"ipv4": [(2, "192.168.1.1")]},
+                  after_nudge={"192.168.1.1": (HOME, network.FRESH)})
+    run.readers["now"] = reader
+    assert parts() == (
+        "warn", f"A router's link address is missing, so {NETWORK_REFUSAL}",
+        "Check that the router is reachable. An agent's open asks the router again if its "
+        "link address is missing", None)
+    assert reader.nudged == []
+    assert network.problem(mixed_sites, "http://localhost", reader=reader) == ""
+    assert reader.nudged == ["192.168.1.1"]
+    assert network.problem(local, "http://localhost", reader=Fake({})) == ""
+    assert "is checked for an open at localhost too" in network.problem(
+        mixed_sites, "http://localhost", reader=Fake({}))
+
+    run.readers["now"] = Fake({})
+    assert parts() == (
+        "warn", "The check found no default route, which agents need to open profiles with "
+        "sites off this computer", "Restore a default route through a router you can "
+        "reach, then check again", None)
+    run.readers["now"] = Fake({"ipv4": OSError("refused")})
+    assert parts() == (
+        "warn", "The check couldn't read this computer's network, so agents may be refused "
+        "when opening profiles with sites off this computer", None, None)
+    run.readers["now"] = at(HOME)
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId("f" * 32))
+    machine_line = pasted_line(["moxi", "browsers", "show", "work", "--machine-id"])
+    assert parts() == ("warn", "A profile doesn't list this computer among its machines, so "
+                       "agents can't open it here", "Print this computer's id, then add it to "
+                       "the machines of work in browsers' config", machine_line)
+    assert run("show", "work", "--machine-id", agent=True)[1].strip() == "f" * 32
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId("", "no id file"))
+    assert parts() == ("warn", "This computer's id can't be read, so agents can't open a "
+                       "profile here", f"Make this computer's id readable, then print it with "
+                       f"{machine_line} and add it to the machines of work in browsers' "
+                       "config", None)
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId(MACHINE_ID))
+    other = make_store(account_places.home / "stores" / "other", {"Default": ["222"]})
+    assert run("add", "other", "--dir", other, "--engine", "chrome", "--site",
+               "example.com")[0] == 0
+    run.readers["now"] = Fake({"ipv4": [(7, "")]})
+    assert parts() == (
+        "warn", "Some profiles have no recorded match for this computer's network and "
+        "a default route has no router", f"{NO_ROUTER_WORDS}. Once "
+        f"the network can be identified, record {_record_words('other')}", None)
+    run.readers["now"] = at(HOME)
+    assert parts() == ("warn", MISSING_NETWORK, f"Record {_record_words('other')}", None)
+    monkeypatch.setattr(machine, "granted", lambda profile, found: profile.name != "work")
+    assert parts() == (
+        "warn", "Some profiles omit this computer from their machines and some profiles "
+        "have no recorded match for this computer's network", f"Print this computer's id "
+        f"with {machine_line}, then add it to the machines of work in browsers' config. "
+        f"Record {_record_words('other')}", None)
+    assert run("show", "work", "--machine-id", agent=True)[1].strip() == MACHINE_ID
+    assert run("record-network", "other", "--label", "home")[0] == 0
+    monkeypatch.setattr(machine, "granted", lambda profile, found: False)
+    assert parts() == (
+        "warn", "Some profiles don't list this computer among their machines, so agents "
+        f"can't open them here", f"Print this computer's id with {machine_line}, then add it "
+        "to the machines of work and other in browsers' config", None)
+    assert run("show", "work", "--machine-id", agent=True)[1].strip() == MACHINE_ID
