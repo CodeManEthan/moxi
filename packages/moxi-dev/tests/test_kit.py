@@ -338,11 +338,15 @@ def test_a_part_names_the_tests_of_a_tier_left_out_the_same_in_each_part(pyteste
     assert found[0]["selected"] + found[1]["selected"] == 3
 
 
-def test_a_run_cut_in_the_middle_has_already_said_what_it_collected(pytester, monkeypatch):
-    """The cut: the entry is written at the cut, before the first test runs."""
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_run_cut_in_the_middle_has_already_said_what_it_collected(pytester, monkeypatch,
+                                                                    workers):
+    """The cut: the entry is written at the cut, before the first test runs, by a run
+    alone and by each xdist worker."""
     seen = pytester.path / "seen.json"
     where = pytester.path / "durations.json"
-    # Read once collection is done and before the first test runs, outside the fence.
+    # Read once collection is done and before the first test runs, outside the fence; under
+    # xdist in a worker, since the controller collects nothing.
     pytester.makeconftest(
         "import pathlib\n"
         "import pytest\n"
@@ -350,15 +354,56 @@ def test_a_run_cut_in_the_middle_has_already_said_what_it_collected(pytester, mo
         "\n"
         "@pytest.hookimpl(wrapper=True)\n"
         "def pytest_runtestloop(session):\n"
-        f"    pathlib.Path({str(seen)!r}).write_text(pathlib.Path({str(where)!r}).read_text())\n"
+        "    if not session.config.pluginmanager.has_plugin('dsession'):\n"
+        f"        pathlib.Path({str(seen)!r}).write_text(\n"
+        f"            pathlib.Path({str(where)!r}).read_text())\n"
         "    return (yield)\n")
     pytester.makepyfile(test_it="def test_one(): pass\ndef test_other(): pass\n")
-    result, body = _part_run(pytester, monkeypatch, "1/2", durations=where)
+    extra = ["-n", workers] if workers else []
+    result, body = _part_run(pytester, monkeypatch, "1/2", *extra, durations=where)
     assert result.ret == pytest.ExitCode.OK
     early = json.loads(seen.read_text())
     assert early["part"]["ran"] is None and early["part"]["selected"] == 1
     assert early["part"]["digest"] == body["part"]["digest"]
     assert "tests" not in early and body["part"]["ran"] == 1
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_an_early_write_the_system_refuses_ends_no_collection(pytester, monkeypatch,
+                                                              workers):
+    """Windows can refuse xdist's workers replacing the same file at once: the refused
+    write at the cut passes, and the run's end writes the entry whole."""
+    where = pytester.path / "durations.json"
+    pytester.makeconftest(
+        "import os\n"
+        "import pytest\n"
+        'pytest_plugins = ["moxi_dev.testing"]\n'
+        "real = os.replace\n"
+        "refusing = False\n"
+        "\n"
+        "def replace(src, dst, **kw):\n"
+        "    if refusing:\n"
+        "        raise PermissionError(13, 'Access is denied', str(dst))\n"
+        "    return real(src, dst, **kw)\n"
+        "\n"
+        "os.replace = replace\n"
+        "\n"
+        "@pytest.hookimpl(wrapper=True)\n"
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    global refusing\n"
+        "    refusing = True\n"
+        "    try:\n"
+        "        return (yield)\n"
+        "    finally:\n"
+        "        refusing = False\n")
+    pytester.makepyfile(test_it="def test_one(): pass\ndef test_other(): pass\n"
+                                "def test_third(): pass\n")
+    extra = ["-n", workers] if workers else []
+    result, body = _part_run(pytester, monkeypatch, "1/2", *extra, durations=where)
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str()
+    assert body["part"]["selected"] == body["part"]["ran"] == 2
+    assert body["part"]["agree"] is True and body["part"]["collected"] == 3
+    assert not [path.name for path in pytester.path.iterdir() if path.suffix == ".part"]
 
 
 def test_workers_whose_collections_differ_do_not_agree(pytester):

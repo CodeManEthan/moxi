@@ -4216,6 +4216,49 @@ def test_a_check_stopped_before_its_sessions_leaves_no_session_list(repo, tmp_pa
     assert found["steps"]["lock"] == "fail" and found["steps"]["sync"] == "not run"
 
 
+EARLIER = {"format": 1, "complete": True, "tip": "earlier", "sessions": []}
+
+
+@pytest.mark.parametrize("kw, said", [
+    ({"base": "no-such-revision-xyz"}, "no merge base of no-such-revision-xyz"),
+    ({"named": ["no-such-package"]}, "names no workspace package: no-such-package"),
+])
+def test_a_check_that_fails_before_its_pick_leaves_no_earlier_receipt(repo, tmp_path,
+                                                                       capsys, kw, said):
+    """A receipt an earlier run left never reads complete for a run that stopped before
+    its sessions: a bad base, and another error before the pick."""
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    receipt.write_text(json.dumps(EARLIER))
+    runs = Parted({"turns": _ids("turns", 2)})
+    assert part_check(repo, runs, receipt, **kw).code == 2
+    assert said in capsys.readouterr().err
+    assert not receipt.exists()
+    assert not [cmd for cmd, cwd, env in runs.calls if "pytest" in cmd]
+
+
+def test_an_earlier_receipt_that_cannot_be_removed_stops_the_check_before_anything_runs(
+        repo, tmp_path, monkeypatch, capsys):
+    commit_file(repo, "packages/turns/src/moxi_turns/x.py")
+    receipt = tmp_path / "r.json"
+    receipt.write_text(json.dumps(EARLIER))
+    real = Path.unlink
+
+    def unlink(self, *args, **kw):
+        if self == receipt:
+            raise PermissionError(13, "in use", str(self))
+        real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    runs = Parted({"turns": _ids("turns", 2)})
+    result = part_check(repo, runs, receipt)
+    assert result.code == 2 and result.packages is None
+    assert "could not remove the earlier receipt" in capsys.readouterr().err
+    assert runs.calls == []
+    # The file stands as it was, and nothing wrote it again.
+    assert json.loads(receipt.read_text()) == EARLIER
+
+
 def test_a_session_that_says_nothing_of_its_collection_leaves_the_receipt_incomplete(
         repo, tmp_path):
     commit_file(repo, "packages/turns/src/moxi_turns/x.py")

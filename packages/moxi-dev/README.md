@@ -141,8 +141,11 @@ stops the check with exit 2 and the reason, before anything runs.
 
 The receipt is a JSON file with `format` 1, `tip`, `base` (the commit `--base`, else
 `main`, names), `part`, `packages`, `steps` (the lock's, each whole-tree step's, the
-stamps', the web's, the sync's and the lint's results), `complete` and `sessions`. The
-check writes it once the packages are picked, again with every session of its plan
+stamps', the web's, the sync's and the lint's results), `complete` and `sessions`.
+Before it reads anything else, a part removes what an earlier run left at PATH, so a
+check that stops before the pick (a bad `--base`, a git or workspace error) leaves no
+receipt at all; when that file can't be removed, the check stops with exit 2 before
+anything runs. The check writes it once the packages are picked, again with every session of its plan
 before the first one runs, again as each session ends and once more at its end. Each
 write replaces the file whole, so a kill in the middle of one leaves the last write.
 Each session names its `package`, its `role` (`suite`, or `readers` for dependent
