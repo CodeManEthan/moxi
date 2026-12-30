@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_loadout import hook_runner, muse_calls
+from moxi_loadout import hook_files, hook_runner, muse_calls, stores
 from moxi_loadout.hook_reach import reach
 
 UUID = "0b6f3e52-9a1c-4f7e-8d2a-3c4b5a6d7e8f"
@@ -504,6 +504,71 @@ def test_the_runner_starts_a_guard_in_a_workdir_with_a_long_path_prefix(runner):
 def test_mcp_names_try_both_spellings():
     assert muse_calls.mcp_names("mcp__two_b__ping") == ("mcp__two_b__ping", "mcp__two-b__ping")
     assert muse_calls.mcp_names("mcp__two_b__ping", {"two_b": "two-b"}) == ("mcp__two-b__ping",)
+
+
+def test_post_tool_use_keeps_context_from_all_edit_parts(runner):
+    start, cwd = runner
+    raw = {"path": "one.md", "edits": [{"find": "first", "replace": "A"},
+                                       {"find": "second", "replace": "B"}]}
+    event = "PostToolUse"
+    command = _python("""
+import json, sys
+part = json.load(sys.stdin)['tool_input']['old_string']
+print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse',
+                                         'additionalContext': part}}))
+""")
+    proc, out, _ = start(muse_call("edit_file", raw, cwd, event=event), command=command, event=event)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["additionalContext"] == "first\nsecond"
+
+
+_CMD_DIRS = [
+    "two  spaces",
+    "a & b&c",
+    "Program Files (x86)",
+    "50% off",
+    "x %PATH% y",
+    "x %NOSUCH% y",
+    "hey! you!x!",
+    "O'Brien d'x",
+    "é ü 漢字 ñ",
+    "q" * 85,
+    "a^b ^c",
+    "a,b;c=d e",
+    "[a] {b} @c #d $e ~f `g +h",
+    "-a .b",
+    "a&b",
+    "a & (x86) 50% !é! ^t",
+]
+
+
+@pytest.mark.parametrize(("shell", "dirname"),
+                         [("cmd.exe", name) for name in _CMD_DIRS] if os.name == "nt"
+                         else [(name, "héne O'Brien") for name in ("sh", "bash", "zsh", "fish")])
+def test_muses_settings_command_starts_the_runner(runner, tmp_path, monkeypatch, shell, dirname):
+    program_shell = shutil.which(shell)
+    if program_shell is None:
+        pytest.skip(f"{shell} is not installed")
+    _, cwd = runner
+    table = tmp_path / "tëst O'Brien.json"
+    seen = tmp_path / "placed-guard.jsonl"
+    line = {"event": "PreToolUse", "command": guard(seen, code=2, stderr="no"),
+            "matcher": "Bash", "timeout": 8}
+    table.write_text(json.dumps({"muse": {"guard": line}}), encoding="utf-8")
+    monkeypatch.setattr(stores, "hooks_path", lambda: table)
+    name = hook_files.SCRIPT + (".exe" if os.name == "nt" else "")
+    runner_dir = tmp_path / dirname
+    runner_dir.mkdir()
+    program = Path(shutil.copy2(Path(sysconfig.get_path("scripts"), name), runner_dir / name))
+    command = hook_files.muse_command(program, "guard", windows=os.name == "nt")
+    body = json.dumps(muse_call(SHELL, {"command": "echo ignored"}, cwd), ensure_ascii=False)
+    argv = (subprocess.list2cmdline([program_shell, "/d", "/c"]) + " " + command
+            if os.name == "nt" else [program_shell, "-c", command])
+    proc = subprocess.run(argv, input=body.encode(), capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    [call] = seen.read_text(encoding="utf-8").splitlines()
+    assert Path(json.loads(call)["_dir"]).samefile(cwd)
 
 
 def test_a_muse_call_loads_only_muses_table(tmp_path):

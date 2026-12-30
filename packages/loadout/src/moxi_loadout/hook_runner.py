@@ -627,7 +627,7 @@ def _muse_event_input(event: str, payload: dict) -> dict:
 
 def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
                  matchers: list[str], timeout_s: float, servers: dict) -> dict:
-    """The guard's answer to one of Muse's calls, in Claude's form."""
+    """The guard's combined answer to one of Muse's calls."""
     import re
     import time
     from subprocess import SubprocessError, TimeoutExpired
@@ -675,11 +675,13 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         part = _answer(event, *result, None)
         if part.get("decision") == "block" or part.get("continue") is False:
             return part
+        specific = part.get("hookSpecificOutput")
+        specific = specific if isinstance(specific, dict) else {}
+        if isinstance(context := specific.get("additionalContext"), str) and context:
+            contexts.append(context)
         if event != "PreToolUse":
             last = part or last
             continue
-        specific = part.get("hookSpecificOutput")
-        specific = specific if isinstance(specific, dict) else {}
         decision = specific.get("permissionDecision")
         if decision == "deny":
             return part
@@ -689,8 +691,6 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
             asked = specific.get("permissionDecisionReason") or ""
         if decision == "allow" and allowed is None:
             allowed = specific.get("permissionDecisionReason") or ""
-        if isinstance(context := specific.get("additionalContext"), str) and context:
-            contexts.append(context)
         if "updatedInput" in specific:
             new = specific["updatedInput"]
             if not isinstance(new, dict):
@@ -698,6 +698,8 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
             if tool is not None and (moved := tool.changes(new)):
                 changed[tool.part] = moved
     if event != "PreToolUse":
+        if contexts:
+            last.setdefault("hookSpecificOutput", {})["additionalContext"] = "\n".join(contexts)
         return last
     specific = {"hookEventName": event}
     if asked is not None:
