@@ -146,8 +146,13 @@ reads: 1.x as above, 2.x through OpenCode 2's own server (`opencode serve`) and 
 (`opencode --server URL --session ID`). A 2.x it hasn't been tried on runs. Any other
 major, and a version it can't read, is refused before a server starts, with what was read
 and how to install a 2.x; a server that exits before it listens is reported with its last
-lines, the host's password masked; a session whose major version changed since its start
-ends with a sentence that says so. The doctor's binary row reads `ok` for 1.x and 2.x
+lines, the host's password and the token of its Basic header masked; a session whose
+major version changed since its start ends with a sentence that says so. The server never
+outlives its host, by any death, on Linux, macOS and Windows: it is tied to the host by
+`moxi.proc.tie` (a watchdog that knows the server and its descendants on Linux and
+macOS, a job that ends with the host on Windows), a stop ends what it started also when
+its first process, a wrapper perhaps, is gone already, and a restart starts the next
+server once the last one is gone. A server that can't be tied is not started. The doctor's binary row reads `ok` for 1.x and 2.x
 and says when a 2.x is newer than the newest turns was tried on (2.7.0). On 2.x:
 
 - Once the server listens the host reads its `/openapi.json`. It refuses a server that
