@@ -105,9 +105,14 @@ def test_the_renewed_bound_still_ends_a_child_that_never_reports(pair, clock):  
     parent, _, child = pair
     ep, _ = child()
     tick(parent, clock, 100)
+    told = told_renewals(ep)
     ep.steer("a new question", by="launcher", restart_limit=True)
     renewed = clock.now + LIFE_S
-    assert until(lambda: life_by(parent) == renewed)
+    # The child tells the parent as the steer is admitted and again as the harness takes
+    # it. Only once both words are told does the clock move past the bound: a word that
+    # came after the move would count the bound again from the moved clock.
+    assert until(lambda: told() == 2 and not renewing())
+    assert life_by(parent) == renewed
     tick(parent, clock, LIFE_S)
     assert until(lambda: parent.invocations.state("i1")["end"] == "capped")
     assert "counted again" in parent.invocations.get("i1").reason
@@ -150,6 +155,21 @@ def test_with_a_parent_that_cannot_take_the_word_the_child_runs_as_before(
 def renewing():
     """The threads now telling a parent that a time limit started again."""
     return [t for t in threading.enumerate() if t.name == "turns-endpoint-renew"]
+
+
+def told_renewals(ep):
+    """Count the times `ep` is asked to tell its parent that a steer started its time
+    limit again; the count so far, called. Each ask has started the thread that tells, or
+    left it one more word to send, by the time it is counted."""
+    asks = []
+    real = ep._renew_at_parent
+
+    def counted(d):
+        real(d)
+        asks.append(d.id)
+
+    ep._renew_at_parent = counted
+    return lambda: len(asks)
 
 
 def told(ep):
