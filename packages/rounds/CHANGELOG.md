@@ -2,13 +2,31 @@
 
 ## Unreleased
 
-- `moxi rounds render --at base` shoots a page whose render test the build itself added:
-  where the base lacks the test the tip's set names for a page, or holds its file without
-  that test, the tip's test file is written over the base's detached worktree before the
-  render command runs, and the run says which files it laid. A finding marked `before`
-  on such a page can then be answered at the base. A file whose place in the base's
-  worktree is a link, or whose folder there leads out of it by a link, is not laid, and
-  the run says so.
+- `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
+  base, and compares the two picture by picture. For a project with a `render.command`
+  a run takes about twice as long. Both halves run in a worktree kept in the build's
+  scratch folder, so the build's own worktree may hold uncommitted work while it runs.
+  `compare.json` reads each picture `same`, `differs`, `new` or `gone` by the bytes of
+  its tiles, and is copied to the round's folder. A set whose every picture is the same
+  needs no judge; else the judge looks only at the pictures that differ, are new or are
+  gone, each beside its base picture, and at the page of each open render finding. A set
+  keeps serving later tips while no commit since it owes pictures, and the verb shoots
+  nothing while one does. A render finding marked `before = true` now names its
+  `picture` and its `base`, and `verdict` refuses it unless `base` is the base picture
+  of the same key; the judge sets such an old fault `no-action` with a `[[wait]]` in the
+  report that raises it. `--at base` is refused, naming the plain command; a base run
+  already on record still answers the finding an older report marked `before`.
+  Each half is shot from a checkout cleaned of everything git does not track, ignored
+  build output included, so a project's environment is built again for each half; a
+  path the clean leaves fails the half. A set that leaves a page, a width or the index's
+  clipped reads unseen goes to the judge whole. A finding on a file two pictures share
+  names the picture's `id`. One run of a build at a time, and a published set stays
+  until its replacement is recorded.
+- The base half of `moxi rounds render` can shoot a page whose test the build added.
+  If the base lacks a test the tip's index names, the base half uses the tip's whole
+  test file and includes the resulting base pictures in the compare. The run names
+  the files it lays and those it refuses because the destination is a link or leads
+  out of the worktree.
 - When main turns green after a red spell whose owner has no running session, the
   director's notice says main is green, the spell is over and nothing is owed. It no
   longer names who likely owns the fix, asks to bring that lead back or to commission a

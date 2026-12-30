@@ -31,7 +31,7 @@
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
                       [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
-    moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
+    moxi rounds render [ROUND STAGE] [--max-pages N] [--no-wait] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
@@ -329,14 +329,16 @@ tickets of its own level and rank.
 `line --hold REPO --name NAME -- COMMAND...` waits for one place of that line, runs the
 command in it and exits with its exit code: for work as heavy as a check that rounds does
 not start itself.
-`render` runs the project's `render.command` for a build at its tip, in its worktree,
-under a place of the machine's check lock, and records the run as `render.ran`. With
+`render` runs the project's `render.command` for a build at its tip and at its merge
+base, in a worktree of its own in the build's scratch folder, under a place of the
+machine's check lock, compares the two halves picture by picture, and records the run
+as `render.ran`. With
 `render.memory_mib` set it may start beside running checks, as a check may; without it,
 it runs only alone. The screenshots of the pages the build changes go to rounds' `shots`
 store with an `index.json`, which it checks (the rounds README's "The render index") and
 copies into the round's folder. It runs only while the build owes the render step; open
-findings don't refuse it. `--at base` shoots the pages of the open render findings
-marked `before` at the build's merge base instead. It keeps the build's two newest sets;
+findings don't refuse it, and nothing is shot while a set serves the tip. `--at base`
+is refused with the plain command. It keeps the build's two newest sets;
 finish and drop remove them all.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
@@ -3198,9 +3200,11 @@ def _declare_render(verbs) -> None:
             "worktree, to take a set of screenshots of the pages it changes for the "
             "render judge, then check the set's index.json and record the run. Refused, "
             "with nothing run, unless the build owes the render step at its tip, the "
-            "project sets render.command, and the worktree is on the build's branch with "
-            "nothing uncommitted. Its output goes to render-<n>.log in the build's "
-            "scratch folder. It keeps the build's two newest sets; the build's finish or "
+            "project sets render.command, and the build's worktree is on this machine. "
+            "It shoots the tip and then the merge base in a worktree of its own in the "
+            "build's scratch folder, leaving the build's worktree as it is, and "
+            "compares the two by the bytes of each picture. Each half's output goes to "
+            "a render-<n>.log of its own in the build's scratch folder. It keeps the build's two newest sets; the build's finish or "
             "drop removes them all, and the round's folder keeps each set's index copy. "
             "It holds a place of the machine's check lock, beside running checks where "
             "the project's render.memory_mib lets it, else alone. "
@@ -3215,10 +3219,9 @@ def _declare_render(verbs) -> None:
     parser.add_argument("--max-pages", metavar="N", type=int, dest="max_pages",
                         help="shoot at most N pages this run, in place of the recorded "
                              "render.max_pages")
-    parser.add_argument("--at", choices=("base",), dest="at_base",
-                        help="base: shoot the pages of the open render findings marked "
-                             "before at the build's merge base with its target, to tell "
-                             "a defect the page already had from a new one")
+    parser.add_argument("--at", metavar="WHERE", dest="shot_where",
+                        help="refused: every run shoots the tip and the merge base, so "
+                             "--at base is no longer needed")
     parser.add_argument("--no-wait", action="store_true", dest="no_wait",
                         help="refuse at once when no place of this machine's check "
                              "lock can be taken now, in place of waiting in line")
@@ -3229,6 +3232,12 @@ def _render(args, out) -> int:
     from . import render_step
 
     name, stage = args.round, args.stage
+    if args.shot_where is not None:
+        plain = (f"moxi rounds render {name} {stage}" if name and stage
+                 else "moxi rounds render ROUND B<n>")
+        raise BadArgument(f"--at {args.shot_where} is refused: every run shoots both the tip and "
+                          "the merge base, so there is no separate run at the base",
+                          plain)
     if name is None:
         from . import by_branch
 
@@ -3238,11 +3247,10 @@ def _render(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a set is of one build",
                           f"moxi rounds render {name} B<n>, or moxi rounds render in the "
                           "build's worktree")
-    ran = render_step.render(name, stage, by=_actor(args), at_base=args.at_base == "base",
-                             max_pages=args.max_pages, wait=not args.no_wait,
+    ran = render_step.render(name, stage, by=_actor(args), max_pages=args.max_pages,
+                             wait=not args.no_wait,
                              say=lambda line: print(line, file=sys.stderr, flush=True))
-    where = f"{ran.name} {ran.stage} at {ran.head[:12]}" + (
-        f" (the base of {ran.tip[:12]})" if ran.shot_at == render_step.AT_BASE else "")
+    where = f"{ran.name} {ran.stage} at {ran.head[:12]}"
     code = ran.exit_code
     if ran.empty:
         print(f"render {where}: nothing to shoot at {ran.tip[:12]}, in "
@@ -3265,6 +3273,19 @@ def _render(args, out) -> int:
         print(f"set: {ran.shots_dir}", file=out)
         print(f"index: {ran.shots_dir / render_step.INDEX_FILE}", file=out)
         print(f"copy: {ran.copy}", file=out)
+        if ran.compare is not None:
+            print("compare: " + ", ".join(f"{count} {word}" for word, count in
+                                          ran.compare.items()) + f" ({ran.compare_copy})",
+                  file=out)
+            if render_step.is_equal_set(ran.event):
+                print("read: every picture is the same as at the merge base, so no judge "
+                      "looks unless a render finding is open", file=out)
+        elif ran.base_half is not None:
+            from . import places
+
+            print(f"base: no set at {str(ran.merge_base)[:12]} (exit "
+                  f"{ran.base_half.get('exit_code')}), so no compare: see "
+                  f"{places.expand_home(str(ran.base_half.get('output')))}", file=out)
         for one in ran.missing:
             print(f"missing: {one.get('page')} ({one.get('why')})", file=out)
     elif ran.problems:
