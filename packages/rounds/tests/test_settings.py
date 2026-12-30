@@ -131,6 +131,7 @@ DEFAULTS = {
     "watched_paths_guard.enabled": False,
     "projects": {},
     "asking.held_max": 0,
+    "asking.set_aside": False,
 }
 
 TYPES = {
@@ -191,7 +192,7 @@ TYPES = {
     "check_lock.pass": "bool",
     "check_lock.pass_max_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
-    "asking.held_max": "int",
+    "asking.held_max": "int", "asking.set_aside": "bool",
 }
 
 FLOWS = """\

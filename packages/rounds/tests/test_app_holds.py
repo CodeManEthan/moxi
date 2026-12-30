@@ -391,6 +391,17 @@ def test_a_call_in_flight_holds_quiet_off(switched):
     assert list(holds()) == [(f"{ROUND}:Q1", APP)]
 
 
+def test_a_call_whose_process_died_holds_quiet_off_no_longer(switched):
+    sent("6035", asks=[f"{ROUND}:Q1"], on=ROUND)
+    chat = Chat()
+    chat.hand("6035", 1)
+    # comms reads a call whose process ended in it as ended when it started.
+    chat.call(2, 2)
+    chat.minute = 2 + QUIET
+
+    assert refs(passed(chat)) == [[f"{ROUND}:Q1"]]
+
+
 def test_a_spell_lets_go_once_though_passes_overlap_or_run_again(switched):
     sent("6040", asks=[f"{ROUND}:Q1"], on=ROUND)
     chat = Chat()
@@ -532,3 +543,239 @@ def test_the_counts_take_no_number_below_0(rounds, write_config):
         write_config(key)
         with pytest.raises(ConfigError):
             own.load()
+
+
+# -- setting aside -----------------------------------------------------------------------
+
+def test_set_aside_ends_every_hold_of_the_question_and_leaves_it_open(switched):
+    sent("6200", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent", to=APPS)
+    sent("6201", asks=[f"{ROUND}:Q1"], on=ROUND, by="second-agent")
+    sent("6202", asks=[f"{ROUND}:Q2"], on=ROUND, by="second-agent")
+    before = len(log.read(log.round_log(folders.home(PROJECT).round_dir("billing-export"))))
+
+    done = app_holds.set_aside([(ROUND, "Q1", "skip that one"),
+                                (ROUND, "Q2", "and that"),
+                                (ROUND, "Q3", "this too")], record="page:connector/a-1@x")
+
+    (row,) = done.rows
+    assert done.ignored == (f"{ROUND} Q3",)
+    assert (row["reason"], row["identity"], row["record"]) == (app_holds.SET_ASIDE, None,
+                                                               "page:connector/a-1@x")
+    assert row["said"] == {f"{ROUND}:Q1": "skip that one", f"{ROUND}:Q2": "and that"}
+    assert row["putters"] == {"first-agent": [f"{ROUND}:Q1"],
+                              "second-agent": [f"{ROUND}:Q1", f"{ROUND}:Q2"]}
+    assert holds() == {}
+    # Nothing is written to the round's log: no park and no answer.
+    path = log.round_log(folders.home(PROJECT).round_dir("billing-export"))
+    assert len(log.read(path)) == before
+    for item in ("Q1", "Q2"):
+        found = states.fold(log.read(path))
+        question = next(one for one in found.questions if one.id == item)
+        assert question.state == "open" and question.answered is None
+
+
+def test_set_aside_needs_no_comms(switched, monkeypatch):
+    sent("6210", asks=[f"{ROUND}:Q1"], on=ROUND)
+    monkeypatch.setattr(app_holds, "comms_api", lambda: None)
+
+    assert len(app_holds.set_aside([(ROUND, "Q1", "skip")], record="r").rows) == 1
+    assert holds() == {}
+
+
+# -- the message -------------------------------------------------------------------------
+
+class Teller(Chat):
+    """comms as the message reads it: the chat's record, where this process stands, and a
+    teller that keeps each key once, runs the recheck before each try and records the
+    text it would send."""
+
+    def __init__(self, place=None, **kwargs):
+        super().__init__(**kwargs)
+        self.place = place
+        self.deferred = False
+        self.told: dict[tuple, dict] = {}
+        self.posted: list[tuple[tuple, str, str]] = []
+
+    class Fresh:
+        def __init__(self, text):
+            self.text = text
+
+    def session_place(self):
+        return self.place
+
+    def _try(self, key):
+        one = self.told[key]
+        if one["state"] != "owed" or self.place is not None or self.deferred:
+            return
+        got = one["recheck"](None, one["fields"])
+        if isinstance(got, str):
+            one["state"] = "unsent"
+            return
+        text = got.text if isinstance(got, self.Fresh) else one["text"]
+        one["state"] = "posted"
+        self.posted.append((key, one["to"][0], text))
+
+    def tell(self, module, name, key, to, text, **kwargs):
+        from types import SimpleNamespace
+
+        key = tuple(key)
+        if key not in self.told:
+            self.told[key] = {"module": module, "name": name, "to": list(to), "text": text,
+                              "kwargs": kwargs, "fields": kwargs.get("fields"),
+                              "recheck": kwargs.get("recheck"), "state": "owed"}
+        self._try(key)
+        return SimpleNamespace(state=self.told[key]["state"], key=key)
+
+    def retry_told(self, module, *, prefix=None, recheck=None, hold_s=0.0):
+        for key in list(self.told):
+            if prefix is None or key[:len(prefix)] == tuple(prefix):
+                self._try(key)
+        return ()
+
+
+def released(teller, *items) -> None:
+    """Release `items` of the kit's round by quiet: handed over at 1, quiet since."""
+    for message_id, item, by in items:
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND, by=by)
+        teller.hand(message_id, 1)
+    teller.minute = 1 + QUIET
+    assert passed(teller)
+
+
+def test_each_putter_is_told_once_as_held_mail_that_asks_nothing(switched):
+    teller = Teller()
+    released(teller, ("6300", "Q1", "first-agent"), ("6301", "Q2", "second-agent"),
+             ("6302", "Q3", "first-agent"))
+
+    rows = app_holds.send_owed(comms=teller)
+
+    assert sorted(row["putter"] for row in rows) == ["first-agent", "second-agent"]
+    assert sorted((to, text.count(ROUND)) for _key, to, text in teller.posted) == [
+        ("first-agent", 2), ("second-agent", 1)]
+    for key, entry in teller.told.items():
+        assert key[0] == app_holds.TELL_KEY and entry["module"] == entry["name"] == "rounds"
+        kwargs = entry["kwargs"]
+        assert kwargs["held"] is True and kwargs["steer"] is False
+        assert kwargs["retry_reserved"] is True
+        assert not {"replies_until", "heads_up", "expires"} & set(kwargs)
+    text = next(text for _key, to, text in teller.posted if to == "second-agent")
+    assert f"{ROUND}:Q2" in text and "still open" in text and "quiet for 45 minutes" in text
+    assert "?" not in text and "takes no reply" in text
+    assert app_holds.send_owed(comms=teller) == []
+    assert len(teller.posted) == 2
+
+
+def test_two_putters_of_one_question_each_get_it_once(switched):
+    teller = Teller()
+    sent("6310", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    sent("6311", asks=[f"{ROUND}:Q1"], on=ROUND, by="second-agent")
+    teller.hand("6310", 1)
+    teller.minute = 1 + QUIET
+    passed(teller)
+
+    app_holds.send_owed(comms=teller)
+
+    assert sorted((to, text.count(f"{ROUND}:Q1")) for _key, to, text in teller.posted) == [
+        ("first-agent", 1), ("second-agent", 1)]
+
+
+@pytest.mark.parametrize("place", ["inside", "unplaced"])
+def test_inside_a_session_nothing_is_tried_and_the_message_stays_owed(switched, place):
+    teller = Teller(place=place)
+    released(teller, ("6320", "Q1", "first-agent"))
+
+    assert app_holds.send_owed(comms=teller) == []
+    assert teller.told == {} and len(app_holds.owed(app_holds.read_journal())) == 1
+
+    teller.place = None
+    assert len(app_holds.send_owed(comms=teller)) == 1
+    assert [to for _key, to, _text in teller.posted] == ["first-agent"]
+
+
+def test_a_release_at_a_put_inside_the_session_is_sent_later_once(counted, monkeypatch):
+    teller = Teller(place="inside")
+    monkeypatch.setattr(app_holds, "comms_api", lambda: teller)
+    for message_id, item in (("6330", "Q1"), ("6331", "Q2")):
+        sent(message_id, asks=[f"{ROUND}:{item}"], on=ROUND)
+        teller.hand(message_id, int(message_id) - 6329)
+    teller.call(5, 6)
+    sent("6332", asks=[f"{ROUND}:Q3"], on=ROUND)
+
+    assert [row["reason"] for row in app_holds.read_journal()] == [app_holds.COUNT]
+    assert teller.told == {}
+    teller.place = None
+    call = {"identity": APP, "tool": "agents", "request": "r7", "start": 420.0,
+            "end": 480.0, "seq": 8}
+    asks.PROVIDER.completed(call)
+    asks.PROVIDER.completed(call)
+    assert [to for _key, to, _text in teller.posted] == [SENDER]
+
+
+def test_the_message_is_read_afresh_and_an_empty_one_is_never_sent(switched):
+    teller = Teller(place="inside")
+    released(teller, ("6340", "Q1", "first-agent"), ("6341", "Q2", "first-agent"),
+             ("6342", "Q3", "second-agent"))
+    answering.mark_answered(ROUND, "Q1", record="comms:55", by="comms", comms=None)
+    ruling.rule(ROUND, item="Q3", text="Never.", said="the operator's words",
+                record="comms:56", by="atlas-lead")
+    teller.place = None
+
+    rows = app_holds.send_owed(comms=teller)
+
+    states_by_putter = {row["putter"]: row["state"] for row in rows}
+    assert states_by_putter == {"first-agent": "posted", "second-agent": "nothing-left"}
+    ((_key, to, text),) = teller.posted
+    assert to == "first-agent" and f"{ROUND}:Q2" in text and f"{ROUND}:Q1" not in text
+
+
+def test_a_question_put_again_since_is_left_out_of_the_try(switched):
+    teller = Teller(place="inside")
+    released(teller, ("6350", "Q1", "first-agent"), ("6351", "Q2", "first-agent"))
+    teller.place = None
+    teller.deferred = True
+    app_holds.send_owed(comms=teller)
+    assert teller.posted == []
+    sent("6352", asks=[f"{ROUND}:Q1"], on=ROUND, by="other-agent")
+
+    teller.deferred = False
+    teller.retry_told("rounds", prefix=(app_holds.TELL_KEY,))
+
+    ((_key, _to, text),) = teller.posted
+    assert f"{ROUND}:Q2" in text and f"{ROUND}:Q1" not in text
+
+
+def test_with_every_switch_off_nothing_is_sent(rounds, write_config):
+    switch(write_config)
+    teller = Teller(place="inside")
+    released(teller, ("6360", "Q1", "first-agent"))
+    write_config("")
+    teller.place = None
+
+    assert app_holds.send_owed(comms=teller) == []
+    assert teller.told == {}
+
+
+def test_an_older_comms_sends_nothing_and_keeps_it_owed(switched):
+    teller = Teller(place="inside")
+    released(teller, ("6370", "Q1", "first-agent"))
+
+    from types import SimpleNamespace
+
+    older = SimpleNamespace(tell=teller.tell, retry_told=teller.retry_told)
+    assert app_holds.send_owed(comms=older) == []
+    assert app_holds.send_owed(comms=None) == []
+    assert len(app_holds.owed(app_holds.read_journal())) == 1
+
+
+def test_a_set_aside_tells_each_putter_once_for_the_call(rounds, write_config):
+    write_config("[asking]\nset_aside = true\n")
+    teller = Teller()
+    sent("6380", asks=[f"{ROUND}:Q1"], on=ROUND, by="first-agent")
+    sent("6381", asks=[f"{ROUND}:Q2"], on=ROUND, by="first-agent")
+
+    app_holds.set_aside([(ROUND, "Q1", "skip"), (ROUND, "Q2", "skip")], record="r")
+    app_holds.send_owed(comms=teller)
+
+    ((_key, to, text),) = teller.posted
+    assert to == "first-agent" and "the operator set them aside" in text
+    assert f"{ROUND}:Q1" in text and f"{ROUND}:Q2" in text

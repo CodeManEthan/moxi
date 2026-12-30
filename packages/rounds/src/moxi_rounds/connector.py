@@ -30,7 +30,10 @@ list by its project.
 only the operator does, and `mark` for an answered-off install question whose mark is
 the operator's). `answer` takes `on` and `off` for a switch, recorded as the
 ruling `N<n>=on|off` through the page's act engine, as `accept` and `reject` are for a
-decision. `open_questions` gives each question its references (`see`), each a
+decision. With `asking.set_aside` on it takes `set-aside`, before the page's kinds are
+checked: the operator's exact words in `said`, one entry per question, all of a call's
+set-asides in one release of the chat app's holds (`app_holds.set_aside`); each question
+stays open, and one no chat app holds gets an `ignored` receipt. `open_questions` gives each question its references (`see`), each a
 `pointer` with a
 `note`, and the origin's `from_note`. A note is the path notes' `read_note` takes for a
 `file:` pointer of a round's question: the file in the round's folder, made relative to
@@ -67,7 +70,7 @@ from typing import Any
 
 from moxi import modules, times
 
-from . import (answering, corrections, decisions, folders, index, listing, log,
+from . import (answering, app_holds, corrections, decisions, folders, index, listing, log,
                pageacts, places, pointers, questions, ruling, showing, steps, waits)
 from . import settings as own_settings
 from . import telling
@@ -128,10 +131,18 @@ ANSWER_DESCRIPTION = (
     "Call it only with what the user said in this chat. Supported kinds are pick "
     "with choice; accept, reject, park, unpark and done; on and off for a switch; "
     "answered-by with ruling; "
-    "and words, correct and explain with words. An answered-by is not recorded here: "
+    "and words, correct and explain with words; set-aside, where it is on, when the user "
+    "sets a question aside, with the user's exact words in said: it goes back on the "
+    "user's list, still open. An answered-by is not recorded here: "
     "when a lead can be told, it is sent with the user's words to the item's lead, "
     "who records it, and the item stays listed until then. Each receipt says whether "
     "the words were sent; tell the user when they were not.")
+#: What an `answer` receipt says of a set-aside: taken, or left as it was since no chat
+#: app held it.
+SET_ASIDE_DONE = "set aside; back on your list, still open"
+SET_ASIDE_IGNORED = "not held by the chat, so nothing changed; it is still on your list"
+#: The state of a receipt that changed nothing.
+IGNORED = "ignored"
 ANSWER_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
                       "idempotentHint": False, "openWorldHint": False}
 ANSWER_MIN = 1
@@ -154,6 +165,7 @@ ANSWER_INPUT = {
                     "kind": {"type": "string", "enum": [
                         "pick", "accept", "reject", "on", "off", "park", "unpark",
                         "done",
+                        "set-aside",
                         "answered-by", "words", "correct", "explain"],
                         "description": "What to do with the item."},
                     "choice": {"type": "string",
@@ -2049,6 +2061,48 @@ class Questions:
                     "words are not kept, and it is still on your list")
         return f"{where}: refused: {receipt.get('reason') or state or 'refused'}"
 
+    def _set_aside_check(self, entry: Mapping[str, Any]) -> str | None:
+        """Why a set-aside entry can't be taken, or None."""
+        if not app_holds.set_aside_on(self._settings()):
+            return f"answer doesn't take {app_holds.SET_ASIDE}"
+        if not str(entry.get("said") or "").strip():
+            return "say what the user said; a set-aside keeps the user's exact words"
+        return None
+
+    def _set_aside(self, named: list[tuple[dict, str, str, str]], at: str) -> list[dict]:
+        """Set aside the questions of one call together (`app_holds.set_aside`), so each
+        putter is owed one message for the call, then send what is owed; a receipt for
+        each. The call's pointer is the first entry's act through the connector."""
+        record = pageacts.pointer(named[0][0]["act"], at, pageacts.CONNECTOR)
+        try:
+            done = app_holds.set_aside([(holder, item, said)
+                                        for _base, holder, item, said in named],
+                                       record=record, settings=self._settings(),
+                                       env=self.env)
+        except UnfencedTest:
+            raise
+        except (OSError, RoundsError) as exc:
+            why = getattr(exc, "reason", None) or str(exc)
+            return [{**base, "state": pageacts.REFUSED,
+                     "line": f"{holder} {item}: refused: {why}", "reason": why}
+                    for base, holder, item, _said in named]
+        try:
+            app_holds.send_owed(settings=self._settings(), env=self.env)
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 - the notice pass sends what is still owed
+            pass
+        ignored = set(done.ignored)
+        found = []
+        for base, holder, item, _said in named:
+            where = f"{holder} {item}"
+            if where in ignored:
+                found.append({**base, "state": IGNORED, "line": f"{where}: {SET_ASIDE_IGNORED}"})
+            else:
+                found.append({**base, "state": pageacts.RECORDED, "set_aside": True,
+                              "line": f"{where}: {SET_ASIDE_DONE}"})
+        return found
+
     def _answer(self, args: Mapping[str, Any], *, deadline: float | None = None):
         deadline = time.monotonic() + self.limit.call_s if deadline is None else deadline
 
@@ -2087,6 +2141,7 @@ class Questions:
         drafts: list[pageacts.Draft] = []
         chains: dict[str, list[str]] = {}
         order: dict[str, int] = {}
+        set_asides: list[tuple[dict, str, str, str]] = []
         for index, (entry, holder, item) in enumerate(parsed):
             kind = str(entry.get("kind") or "")
             digest = self._digest(entry, holder, item)
@@ -2102,6 +2157,15 @@ class Questions:
                 receipts.append({**base, "state": pageacts.REFUSED,
                                  "line": f"{holder} {item}: refused: answer doesn't take read-back",
                                  "reason": "answer doesn't take read-back"})
+                continue
+            if kind == app_holds.SET_ASIDE:
+                why = self._set_aside_check(entry)
+                if why is not None:
+                    receipts.append({**base, "state": pageacts.REFUSED,
+                                     "line": f"{holder} {item}: refused: {why}",
+                                     "reason": why})
+                else:
+                    set_asides.append((base, holder, item, str(entry.get("said"))))
                 continue
             if kind not in pageacts.KINDS:
                 receipts.append({**base, "state": pageacts.REFUSED,
@@ -2151,6 +2215,8 @@ class Questions:
                     receipts.append(receipt)
             except UnfencedTest:
                 raise
+        if set_asides:
+            receipts += self._set_aside(set_asides, at)
         receipts.sort(key=lambda one: order.get(str(one.get("act")), 0))
         try:
             value = {"shown_at": redact(_source_time(now)),

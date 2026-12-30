@@ -1601,10 +1601,12 @@ def _group_small_fixes(*, settings, env, comms, now: float) -> None:
 
 def _app_holds(*, settings, env, comms) -> None:
     """The questions a chat app holds: let go of those whose quiet spell or count has
-    come (`app_holds.release`). Runs whatever `notices.tell_stalls` says."""
+    come (`app_holds.release`), then send each putter the message it is owed
+    (`app_holds.send_owed`). Runs whatever `notices.tell_stalls` says."""
     from . import app_holds
 
     app_holds.release(at=app_holds.AT_PASS, settings=settings, env=env, comms=comms)
+    app_holds.send_owed(settings=settings, env=env, comms=comms)
 
 
 def _close_installed(*, settings, opened=None) -> None:

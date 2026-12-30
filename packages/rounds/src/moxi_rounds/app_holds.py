@@ -37,10 +37,10 @@ import secrets
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi import files
+from moxi import files, times
 
 from . import folders, log, paths, pointers, questions
 from . import state as states
@@ -52,10 +52,12 @@ JOURNAL = "app-holds.jsonl"
 CACHE = "app-holds-cache.json"
 #: The cache's format; a cache of another is read as none.
 CACHE_VERSION = 1
-#: A row of the record that lets holds go.
+#: A row of the record that lets holds go, and one that says a putter's message for a
+#: release was handed to comms' teller.
 RELEASE = "release"
+TOLD = "told"
 #: The reasons a hold is let go: the app's quiet spell, the count past the most held,
-#: and the operator's word to set the question aside.
+#: and the operator's word to set the question aside (also the `answer` kind).
 QUIET = "quiet"
 COUNT = "count"
 SET_ASIDE = "set-aside"
@@ -281,11 +283,17 @@ def summaries(*, settings=None, env=None) -> list[dict]:
 
 @dataclass(frozen=True)
 class Read:
-    """The held set as one read found it: each hold, keyed by `(ref, identity)`, and
-    what each question's current record says (`open`, by ref)."""
+    """The held set as one read found it: each hold, keyed by `(ref, identity)`, what
+    each question's record says (`open`, by ref: whether it can be held), and the
+    record each moved one became (`moves`)."""
 
     holds: Mapping[tuple[str, str], Hold]
     open: Mapping[str, bool]
+    moves: Mapping[str, str] = field(default_factory=dict)
+
+    def current(self, ref: str) -> str:
+        """The record `ref` is now, following its moves."""
+        return _current(ref, self.moves)
 
 
 def _current(ref: str, moves: Mapping[str, str]) -> str:
@@ -298,11 +306,12 @@ def _current(ref: str, moves: Mapping[str, str]) -> str:
     return ref
 
 
-def read(identities: Iterable[str], *, settings=None, env=None,
+def read(identities: Iterable[str] | None, *, settings=None, env=None,
          journal: list[dict] | None = None) -> Read:
-    """The questions `identities` hold now (see the module's text). `journal` is the
-    record as already read; read now when left out."""
-    wanted = {str(one) for one in identities}
+    """The questions `identities` hold now (see the module's text); None reads every
+    name a put names. `journal` is the record as already read; read now when left
+    out."""
+    wanted = None if identities is None else {str(one) for one in identities}
     logs = summaries(settings=settings, env=env)
     moves: dict[str, str] = {}
     status: dict[str, bool] = {}
@@ -323,12 +332,13 @@ def read(identities: Iterable[str], *, settings=None, env=None,
             if not status.get(ref, False):
                 continue
             for identity in dict.fromkeys(put.to):
-                if identity in wanted and (put.key, identity) not in gone:
+                if (wanted is None or identity in wanted) and (
+                        (put.key, identity) not in gone):
                     grouped.setdefault((ref, identity), []).append(put)
     holds = {key: Hold(ref=key[0], identity=key[1],
                        puts=tuple(sorted(puts, key=lambda put: (put.at, put.holder, put.n))))
              for key, puts in grouped.items()}
-    return Read(holds=holds, open=status)
+    return Read(holds=holds, open=status, moves=moves)
 
 
 def held(identities: Iterable[str], *, settings=None, env=None) -> list[Hold]:
@@ -535,8 +545,179 @@ def release(*, at: str, settings=None, env=None, comms=LOAD) -> list[dict]:
     return append(rows, env=env, wanted=_still_wanted)
 
 
+
+# -- setting aside ----------------------------------------------------------------------
+
+def set_aside_on(settings) -> bool:
+    """`asking.set_aside`: whether the `answer` tool takes `set-aside`."""
+    return bool(_setting(settings, "asking.set_aside"))
+
+
+@dataclass(frozen=True)
+class SetAside:
+    """What one call's set-asides did: the rows written, and the named questions that
+    were held by nobody (`ignored`, as `<holder> <id>`)."""
+
+    rows: tuple[dict, ...]
+    ignored: tuple[str, ...]
+
+
+def set_aside(named: Iterable[tuple[str, str, str]], *, record: str, settings=None,
+              env=None) -> SetAside:
+    """End every current hold of each named question, `(holder, id, said)`, whoever holds
+    it, in one row for the call: the operator's exact words `said` for each, and the
+    call's pointer `record`. Each question stays open on the list: nothing is parked or
+    answered. A question held by nobody is ignored. Sends nothing. Needs no comms: every
+    name a put names is read, since this call acts as no chat identity."""
+    named = list(named)
+    found = read(None, settings=settings, env=env)
+    chosen: list[Hold] = []
+    said: dict[str, str] = {}
+    ignored: list[str] = []
+    for holder, item, words in named:
+        ref = found.current(f"{holder}:{item}")
+        mine = [hold for hold in found.holds.values() if hold.ref == ref]
+        if not mine:
+            ignored.append(f"{holder} {item}")
+            continue
+        chosen += [hold for hold in mine if hold not in chosen]
+        said[ref] = words
+    if not chosen:
+        return SetAside(rows=(), ignored=tuple(ignored))
+    row = _row(SET_ASIDE, None, chosen, said=said, record=record)
+    written = append([row], env=env, wanted=_still_wanted)
+    if not written:
+        ignored += [f"{holder} {item}" for holder, item, _words in named
+                    if found.current(f"{holder}:{item}") in said]
+    return SetAside(rows=tuple(written), ignored=tuple(ignored))
+
+
+# -- the message ------------------------------------------------------------------------
+
+#: The first segment of the teller key of each putter's message: `(TELL_KEY, batch,
+#: putter)`.
+TELL_KEY = "app-holds"
+#: What each reason says in the message.
+_WHY = {QUIET: "the chat app was quiet for {quiet} minutes after it was handed them",
+        COUNT: "the chat app held more than {most} questions",
+        SET_ASIDE: "the operator set them aside"}
+
+
+def owed(journal: Iterable[Mapping]) -> list[tuple[dict, str]]:
+    """Each `(release row, putter)` whose message the teller was never handed."""
+    journal = list(journal)
+    told = {(row.get("batch"), row.get("putter")) for row in journal
+            if row.get("event") == TOLD}
+    found = []
+    for row in journal:
+        if row.get("event") != RELEASE:
+            continue
+        for putter in row.get("putters") or {}:
+            if (row.get("batch"), putter) not in told:
+                found.append((dict(row), str(putter)))
+    return found
+
+
+def _left(refs: Iterable[str], released_at: str, *, settings, env) -> list[str]:
+    """The refs of `refs` still to name, read afresh: open, not answered, ruled, parked,
+    withdrawn or ended, and not put to the app again since `released_at`."""
+    found = read(None, settings=settings, env=env)
+    again = {hold.ref for hold in found.holds.values()
+             if any(put.at >= released_at for put in hold.puts)}
+    return [ref for ref in refs if found.open.get(found.current(ref)) and
+            found.current(ref) not in again]
+
+
+def words(refs: list[str], *, reason: str, released_at: str, settings) -> str:
+    """The message a putter gets: the questions, why and when they went back, and that
+    they are open on the operator's list. It asks nothing."""
+    why = _WHY.get(reason, reason).format(quiet=quiet_minutes(settings),
+                                          most=held_max(settings))
+    count = len(refs)
+    which = "question" if count == 1 else "questions"
+    return (f"{count} {which} you put to the operator through the chat app went back on "
+            f"the operator's list at {times.moment(released_at)}, because {why}: "
+            f"{', '.join(refs)}. {'It is' if count == 1 else 'They are'} still open there. "
+            "Nothing is asked of you, and this message takes no reply.")
+
+
+def _recheck(settings, env, api):
+    """The teller's recheck for a held message: read the questions afresh before every
+    try; give the text with those left, or why nothing is left to tell."""
+    def recheck(_told, fields):
+        refs = [str(one) for one in (fields or {}).get("refs") or ()]
+        released_at = str((fields or {}).get("released_at") or "")
+        left = _left(refs, released_at, settings=settings, env=env)
+        if not left:
+            return "every question it named is answered, closed or put again"
+        return api.Fresh(words(left, reason=str(fields.get("reason") or ""),
+                               released_at=released_at, settings=settings))
+
+    return recheck
+
+
+def _outside(api) -> bool:
+    """Whether this process stands outside every session, where held mail is sent."""
+    place = getattr(api, "session_place", None)
+    if place is None:
+        return False
+    return place() is None
+
+
+def send_owed(*, settings=None, env=None, comms=LOAD) -> list[dict]:
+    """Send the message each putter is owed, from a process outside every session, and
+    return the told rows written. Each goes once, as held mail under rounds' send-only
+    name, keyed `(TELL_KEY, batch, putter)`: it wakes no cold session, asks nothing and
+    takes no reply, and its text is read afresh before every try. Inside a session, or
+    where comms can't tell, with comms older than `INTERFACE` or none, nothing is tried
+    and each stays owed. With `notices.chat_quiet_minutes`, `asking.held_max` and
+    `asking.set_aside` all off, nothing is sent. No lock is held while it sends."""
+    from . import settings as own
+    from . import telling
+
+    settings = own.load() if settings is None else settings
+    if quiet_minutes(settings) <= 0 and held_max(settings) <= 0 and not set_aside_on(settings):
+        return []
+    api = _comms(comms)
+    if api is None or getattr(api, "Fresh", None) is None or not _outside(api):
+        return []
+    pending = owed(read_journal(env=env))
+    written: list[dict] = []
+    recheck = _recheck(settings, env, api)
+    for row, putter in pending:
+        refs = list(row["putters"][putter])
+        fields = {"batch": row["batch"], "putter": putter, "refs": refs,
+                  "reason": row.get("reason"), "released_at": row.get("at")}
+        left = _left(refs, str(row.get("at") or ""), settings=settings, env=env)
+        if not left:
+            written += append([{"event": TOLD, "batch": row["batch"], "putter": putter,
+                                "state": "nothing-left"}], env=env)
+            continue
+        try:
+            told = api.tell(telling.MODULE, telling.SENDER, (TELL_KEY, row["batch"], putter),
+                            [putter], words(left, reason=str(row.get("reason") or ""),
+                                            released_at=str(row.get("at") or ""),
+                                            settings=settings),
+                            held=True, steer=False, retry_reserved=True, recheck=recheck,
+                            fields=fields)
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 - not recorded: the next pass or call tries again
+            continue
+        written += append([{"event": TOLD, "batch": row["batch"], "putter": putter,
+                            "state": str(getattr(told, "state", "") or "")}], env=env)
+    try:
+        api.retry_told(telling.MODULE, prefix=(TELL_KEY,), recheck=recheck)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - the teller's keys are tried again at the next pass
+        pass
+    return written
+
+
 __all__ = ["AT_CALL", "AT_PASS", "AT_PUT", "CACHE", "CACHE_VERSION", "COUNT", "INTERFACE",
-           "JOURNAL", "LOAD", "LOCK_S", "QUIET", "REASONS", "RELEASE", "SET_ASIDE", "Hold",
-           "Put", "Read", "append", "cache_file", "comms_api", "ended", "held", "held_max",
-           "journal_file", "quiet_minutes", "read", "read_journal", "release", "spell",
-           "summaries", "timer_on"]
+           "JOURNAL", "LOAD", "LOCK_S", "QUIET", "REASONS", "RELEASE", "SET_ASIDE",
+           "TELL_KEY", "TOLD", "Hold", "Put", "Read", "SetAside", "append", "cache_file",
+           "comms_api", "ended", "held", "held_max", "journal_file", "owed",
+           "quiet_minutes", "read", "read_journal", "release", "send_owed", "set_aside",
+           "set_aside_on", "spell", "summaries", "timer_on", "words"]

@@ -778,3 +778,11 @@ read = "use"
 label = "Most questions a chat app holds"
 line = "0 lets nothing go by count."
 unit = "questions"
+
+[asking.set_aside]
+type = "bool"
+default = false
+doc = "Whether the answer tool of the Moxi connector takes the kind set-aside: with the operator's exact words in said, one entry per question, it ends every chat app's hold of each named question, which stays open on the operator's list for any agent to put again; it parks and answers nothing. Each agent that put one is told once, in one message for the call. A question no chat app holds is left as it is. Off, the kind is refused."
+read = "use"
+label = "Let the operator set questions aside"
+line = "Off, the answer tool refuses set-aside."
