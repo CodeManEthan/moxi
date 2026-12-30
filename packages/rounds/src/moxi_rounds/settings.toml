@@ -109,13 +109,22 @@ read = "use"
 label = "Build worktrees folder"
 line = "Each as <repo>/<branch> under it. Not set: rounds' data directory."
 
+[tracked_projects]
+type = "list"
+items = "str"
+default = []
+doc = "The keys of the projects tracked with rounds, matched in any case: a round opened in one of them with no flow named follows the flow track, unless the project's own table sets flow. In a project whose small_fixes is grouped, track has no design step, so a round there opens only by a group or with --broken and --proof, as at fix, and an opening that marks a checklist item steps the round up as at fix. moxi config set rounds tracked_projects --add KEY adds one; projects' add asks, and a removed project's key goes."
+read = "use"
+label = "Projects tracked with rounds"
+line = "A round opened in one of these follows the flow track unless the project sets another."
+
 [defaults.flow]
 type = "string"
 default = "full"
-doc = "The flow a round opens with when none is named."
+doc = "The flow a round opens with when none is named, the project's own table sets none and the project is not in tracked_projects."
 read = "use"
 label = "A new round's flow"
-line = "When none is named."
+line = "When none is named, the project sets none and isn't tracked."
 
 [defaults.dir]
 type = "string"

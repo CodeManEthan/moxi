@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new setting, `tracked_projects`, lists the projects tracked with rounds, empty as
+  shipped: `moxi config set rounds tracked_projects --add KEY` adds one. A round opened
+  with no `--flow` takes the project's own `flow`, else `track` while the project is in
+  the list, else `defaults.flow`.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's

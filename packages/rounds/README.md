@@ -418,6 +418,23 @@ that only has it with `build`: a move to a flow of your own whose `build` entry 
 out `ratify` is not refused as a move that loses a step, though that round's decisions
 are then no longer put to the operator.
 
+**A project tracked with rounds.** `tracked_projects` lists the keys of the projects
+whose work rounds keeps track of, matched in any case; it ships empty. A round opened
+with no `--flow` takes the project's own `flow` if its `[projects.<key>]` table sets one,
+else `track` while the project is in the list, else `defaults.flow`. So a project steps
+up by setting its own `flow`, and nothing has to be taken off the list. A round whose
+opening names its flow keeps it. Add or take off a project with:
+
+```
+moxi config set rounds tracked_projects --add KEY
+moxi config set rounds tracked_projects --remove KEY
+```
+
+`track` has no design step, so in a project whose `small_fixes` is `"grouped"` its
+rounds meet what one at `fix` meets (see Small fixes): an opening is refused unless a
+group makes it, or `--broken` and `--proof` open it, and one whose checklist marks step
+it up opens at the flow with a design.
+
 A round that builds nothing follows a flow of your own with no `build` step:
 
 ```toml
@@ -4809,7 +4826,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | Key | Default | What it does |
 |---|---|---|
 | `defaults.dir` | `"rounds"` | a project's rounds folder: absolute, or relative to the project's notes folder |
-| `defaults.flow` | `"full"` | the flow a round opens with when `--flow` names none |
+| `defaults.flow` | `"full"` | the flow a round opens with when `--flow` names none, the project's table sets no `flow` and `tracked_projects` doesn't hold it |
+| `tracked_projects` | `[]` | the keys of the projects tracked with rounds, matched in any case: a round opened in one with no `--flow` follows `track` unless the project sets its own `flow` (see Flows and steps) |
 | `flows` | `{}` | your own flows by name, each a list of steps; one named like a built-in flow replaces it |
 | `tiers` | `["track", "fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
