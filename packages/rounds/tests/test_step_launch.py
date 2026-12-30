@@ -28,9 +28,15 @@ CHECK_OK = [sys.executable, "-c", "pass"]
 @pytest.fixture
 def project_env(git_repo, tmp_path, write_config, capsys):
     """`proj-a` rooted at `git_repo` with models configured (table + single string) and a
-    passing repo check. Returns `(git_repo, notes_dir)`."""
+    passing repo check. Returns `(git_repo, notes_dir)`.
+
+    The repo's own config turns git's auto-maintenance and auto-gc off, so no commit,
+    here or in a worktree of it, starts background git work that writes under `.git`
+    while a test compares the folder before and after."""
     from moxi import cli
 
+    git_repo.git("config", "maintenance.auto", "false")
+    git_repo.git("config", "gc.auto", "0")
     assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
     notes_dir = tmp_path / "notes"
     assert cli.main(["projects", "set", "proj-a", "--notes-root", str(notes_dir)]) == 0
@@ -76,6 +82,13 @@ def snapshot(tmp_path: Path) -> dict:
             for root_dir in {tmp_path, Path.home(), paths.data_dir(), paths.state_dir()}
             if root_dir.exists()
             for p in sorted(root_dir.rglob("*")) if p.is_file()}
+
+
+def test_the_project_s_repo_turns_git_s_background_work_off(project_env):
+    git_repo, _notes_dir = project_env
+
+    assert git_repo.git("config", "--local", "--get", "maintenance.auto") == "false"
+    assert git_repo.git("config", "--local", "--get", "gc.auto") == "0"
 
 
 # -- module interface --------------------------------------------------------------------
