@@ -9,9 +9,10 @@
   Neither, each cut with a row that shows the rest, and one search over all of them. An
   agent picked puts on what All agents' Start would, a seat or a project preset with its
   place, each preset under a name its own row; a running agent has `Open`, also to a
-  session the launcher did not start where comms names it. The arrow keys, Enter,
-  Shift+Enter and Esc work it with no mouse. The line above the box keeps `From last
-  launch` and the preset lists.
+  session the launcher did not start where comms names it. Pick an agent known only from
+  the launch log to open the card for its newest launch that can run again. The arrow
+  keys, Enter, Shift+Enter and Esc work it with no mouse. The line above the box keeps
+  `From last launch` and the preset lists.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

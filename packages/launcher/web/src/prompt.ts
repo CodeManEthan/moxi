@@ -1971,10 +1971,13 @@ export class LauncherPrompt extends LitElement {
     document.addEventListener("visibilitychange", this.#shown);
     window.addEventListener("resize", this.#clampMenu);
     // Every launch through the launcher writes the log, and may take or free a slot.
+    let launchesRead = false;
     this.#stops.push(subscribe("launcher", "launches", () => {
       void this.#readTargets();
       this.#readRecents(this.#lastQuery ?? null);
-      if (this.#address?.state === "again") void this.#readAgain();
+      // The first value is the log snapshot. Opening an again address reads its own card.
+      if (launchesRead) void this.#readAgain();
+      launchesRead = true;
       // A name holding the number among live launches takes the next free one.
       this.#nameKey = null;
       this.requestUpdate();
@@ -1983,6 +1986,8 @@ export class LauncherPrompt extends LitElement {
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
     this.#address = boxAddress(location.pathname);
+    this.againCard = null;
+    this.#againPast = null;
     // A project address sets the place before the read returns. The project's filled name
     // can then apply its seat. A name address takes the place from the read or its seat.
     if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
@@ -2039,12 +2044,7 @@ export class LauncherPrompt extends LitElement {
    * of `Send it too` once another preset is applied. */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("preset")) this.sendFor = sendForAt(this.sendFor, this.preset);
-    // An earlier launch's address reads what it runs for the button's default, and again
-    // whenever that default changes.
-    if (changed.has("targets") && this.#address?.state === "again" && this.targets !== null
-        && (this.#againFor === null || !sameDefault(this.#againFor, this.targets.default))) {
-      void this.#readAgain();
-    }
+    if (changed.has("targets")) this.#readAgainAtDefault();
     // The rows answer for the place the button launches in: built again once it is another.
     if (this.#form !== null && this.#rowsFor !== this.#target) this.#refill();
     const query = lastQuery(this.preset, this.pick);
@@ -2726,10 +2726,10 @@ export class LauncherPrompt extends LitElement {
     this.pick = where.pick;
   }
 
-  /** Reads the past-sessions entry of the launch an `again` address names, for the line at
-   * the top of the box, and puts the line above it on that launch's place. Nothing is sent
-   * until the button is pressed. */
+  /** Reads the entry for the line at the top of an `again` box and the card for what will
+   * run. If the targets are still out, their answer starts the card read. */
   async #takeAgain(mine: number): Promise<void> {
+    this.#readAgainAtDefault();
     const id = this.#address?.id ?? "";
     const answer = await api("launcher", launchRead(id));
     if (mine !== this.#opened) return;
@@ -2750,17 +2750,26 @@ export class LauncherPrompt extends LitElement {
     else if (this.#againPast !== null) this.pick = resumePlace(this.#againPast, this.#withProjects);
   }
 
+  /** The address and the targets can arrive in either order. Read once for their default,
+   * then again if the default changes. */
+  #readAgainAtDefault(): void {
+    if (this.#address?.state !== "again" || this.targets === null) return;
+    if (this.#againFor === null || !sameDefault(this.#againFor, this.targets.default)) void this.#readAgain();
+  }
+
   /** Reads `/api/recent` for the launch an `again` address names, with the button's default
-   * now. Only the latest read's answer is drawn; each read's is returned. Null when there is
-   * no listing to take the default from. */
+   * now. Only the latest read's answer is drawn. A read for a box since left returns null,
+   * as does a read with no targets listing. */
   async #readAgain(): Promise<Card | null> {
-    if (this.targets === null || this.#address?.state !== "again") return null;
-    const id = this.#address.id;
+    const address = this.#address;
+    if (this.targets === null || address?.state !== "again") return null;
+    const id = address.id;
     const asked = (this.#againAsked += 1);
     const run = this.targets.default;
     this.#againFor = run;
     const at = Date.now();
     const answer = await api("launcher", `api/recent?${recentQuery(id, run)}`);
+    if (!this.isConnected || this.#address !== address) return null;
     const why = answer.status === 0 ? "no answer from the shell"
       : `the launcher's page server answered ${answer.status}`;
     const card: Card = { id, answer: parseRecent(answer.status === 200 ? answer.data : null, why), run, at };
@@ -2776,10 +2785,12 @@ export class LauncherPrompt extends LitElement {
    * what is drawn is drawn and not launched, so the next press runs what the box shows. */
   async #pressAgain(drawn: Card): Promise<void> {
     if (inFlight(this.flight) || this.targets === null || this.#again) return;
+    const address = this.#address;
     this.#again = true;
     let held = drawn;
     try {
       await this.#readTargets();
+      if (!this.isConnected || this.#address !== address) return;
       const run = (this.targets as Targets).default;
       if (Date.now() - held.at > CARD_FRESH_MS || !sameDefault(held.run, run)) {
         const read = await this.#readAgain();
@@ -2789,7 +2800,7 @@ export class LauncherPrompt extends LitElement {
     } finally {
       this.#again = false;
     }
-    if (!this.isConnected || inFlight(this.flight) || held.answer.refused !== null
+    if (!this.isConnected || this.#address !== address || inFlight(this.flight) || held.answer.refused !== null
         || held.answer.resolution === undefined) return;
     const mine = (this.#pressed += 1);
     this.#stopFollow();

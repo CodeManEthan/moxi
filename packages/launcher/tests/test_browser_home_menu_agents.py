@@ -11,22 +11,28 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from moxi import paths
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import presets
 
-pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+settled = _browser.settled
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="the place menu is checked in a browser on Linux")]
 
 PREVIEW = "/m/launcher/api/preview"
+RECENT = "/m/launcher/api/recent?request="
+AGAIN = "/m/ui/box/again/"
 
 #: Two seats under `planner`, two project presets under `crew`, and a seat beside a project
 #: preset under `scout`.
@@ -116,7 +122,19 @@ def logged_shell(make_shell):
     kit.seed(shell, "archivist-resumed", identity="archivist", resume_of="archivist-latest", **launch,
              values={"sources": {"cwd": "typed"}})
     kit.seed(shell, "visitor-old-launch", identity="visitor", **launch)
-    return shell
+    # Resolving Run again checks that the saved comms identity is free.
+    socket = Path(paths.socket_path("comms", "daemon", env=shell.env))
+    with subprocess.Popen([str(Path(sys.executable).parent / "moxi-comms-daemon")], env=shell.env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as daemon:
+        try:
+            wait_for(socket.exists, PROC_WAIT_S, what="comms' daemon socket")
+            yield shell
+        finally:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=PROC_WAIT_S)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
 
 
 @pytest.fixture
@@ -206,6 +224,52 @@ def test_a_logged_agent_opens_the_newest_launch_it_can_run_again_without_posting
     expect(piece.locator("[data-again] [data-runs]")).to_have_text("claude · sonnet")
     expect(piece.get_by_role("button", name=re.compile(r"^Run again"))).to_be_enabled()
     assert posted == []
+
+
+def test_a_fresh_run_again_address_reads_its_card_once(logged_shell, ui_contexts):
+    page = ui_contexts(logged_shell).pages[0]
+    reads: list[str] = []
+    card_url = RECENT + "archivist-latest&"
+    page.on("request", lambda request: reads.append(request.url) if card_url in request.url else None)
+
+    page.goto(AGAIN + "archivist-latest")
+    piece = kit.home_prompt(page)
+    expect(piece.locator("[data-again] [data-runs]")).to_have_text("claude · sonnet")
+    expect(piece.get_by_role("button", name=re.compile(r"^Run again"))).to_be_enabled()
+    settled(page)
+    assert len(reads) == 1, reads
+
+
+def test_a_run_again_address_replaces_the_card_of_the_address_left(logged_shell, ui_contexts):
+    page = ui_contexts(logged_shell).pages[0]
+    page.goto(AGAIN + "archivist-first")
+    piece = kit.home_prompt(page)
+    runs = piece.locator("[data-again] [data-runs]")
+    expect(runs).to_have_text("claude · opus")
+    settled(page)
+
+    pending = []
+    page.route("**" + RECENT + "archivist-*&*", pending.append)
+    first_url = RECENT + "archivist-first&"
+    latest_url = RECENT + "archivist-latest&"
+    with page.expect_request(lambda request: first_url in request.url):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    with page.expect_request(lambda request: latest_url in request.url):
+        page.evaluate("""async (route) => {
+          const { navigate } = await import("/m/ui/client.js");
+          navigate("ui", route);
+        }""", "box/again/archivist-latest")
+
+    expect(page).to_have_url(re.compile(AGAIN + "archivist-latest$"))
+    expect(piece.get_by_role("button", name="Run again", exact=True)).to_be_disabled()
+    expect(runs).to_have_count(0)
+    first, latest = pending
+    latest.continue_()
+    expect(runs).to_have_text("claude · sonnet")
+    with page.expect_response(lambda response: first_url in response.url):
+        first.continue_()
+    settled(page)
+    expect(runs).to_have_text("claude · sonnet")
 
 
 def test_a_logged_agent_with_no_preset_takes_the_previous_seat_off(logged_shell, ui_contexts):
