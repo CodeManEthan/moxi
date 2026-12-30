@@ -209,7 +209,10 @@ def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_i
     path.write_text('[theme]\nmode = "light"\npalette = "midnight-neon"\n')
     _status, _headers, body = document(Mount(mounted=True, reason=None))
     assert b'<html lang="en" data-theme="light" data-theme-name="midnight-neon"' + times + b' data-gateway="on"' in body
-    path.write_text("this is not toml = = =\n")
+    # Each text is of a length of its own, Windows line ends counted: the core's reader
+    # takes a file of the same size, time and inode as unchanged, and two writes within
+    # one tick of a coarse clock can share a time.
+    path.write_text("this is not toml at all = = =\n")
     _status, _headers, body = document(Mount(mounted=True, reason=None))
     assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + times + b' data-gateway="on"' in body
     # The phone's document carries the panel keys as the settings stand when it is served.
