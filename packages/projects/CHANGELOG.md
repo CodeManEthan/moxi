@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Home's Add project form has, under More settings, which packages the new project's
+  agents are told about at a start: one tick box per package that has a text there, with
+  the words ui's page shows for it, every one ticked at first. A package that asks its own
+  question on the form isn't repeated in the list. An add from a page opened at your own
+  terminal writes the boxes left unticked into `packages.left_out_by_project`, with
+  `rounds` when rounds' question is answered no; a list it can't write leaves the project
+  and says so.
 - Home's Add project form opens on `A new folder`: the parent, filled from
   `projects_dir` and changed for one project or saved with `Make this my default`, and
   one `Name` that is the folder's and the project's. It says when the parent will be made

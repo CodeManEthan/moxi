@@ -1,0 +1,330 @@
+"""The packages list in a browser: which packages a project's agents are told about, under
+More settings on Home's add form and in Edit on the Projects page.
+
+The shell's site holds stand-in packages, each with a text at an agent's start by the
+site's stand-in start plan (`start.json`): `boxes`, whose long summary is all it has,
+`recall`, with a short summary, `lyre`, installed but in no plan until a test puts it
+there, and a `rounds` whose link with projects asks its own question at an add. The
+person mark of the shell's page servers is a stand-in too, taken away while `unmarked`
+is in the site, and `refuse-set` makes the list's write refused.
+
+The tests verify:
+- each package stands in the form's list with the words ui's page shows for it, rounds,
+  which asks its own question, is not repeated there, and More settings' line names it;
+- an unticked box at the add writes the project's list after its row; an add with all
+  ticked leaves no entry; an unticked rounds box writes `rounds` into it and a ticked one
+  doesn't; a page without the mark draws the boxes off with the note and writes nothing,
+  rounds included; a list that can't be written leaves the project and says so;
+- a package installed later is ticked;
+- the longest summary stands whole at 390 px, under the name and over the whole width.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import textwrap
+import tomllib
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+import projects_page_kit as kit
+from moxi import paths
+from test_browser_home_projects import _add_dialog, _desk_options, _git_name, _seed_timed
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="projects' packages list is checked in a browser on "
+                                        "Linux; the Windows and macOS runs are owed")]
+
+PHONE_PX = 390
+#: The stand-in packages: name, summary, short summary.
+LONG = ("A record of your machines: how to reach each over ssh, its system and what it is "
+        "for, checked over ssh and shown to every session at its start")
+STAND_INS = (
+    ("boxes", LONG, None),
+    ("recall", "Search past sessions: a stemmed keyword index of every transcript.",
+     "searches your past sessions"),
+    ("lyre", "Audio for sessions: a voice in and a voice out.", None),
+)
+ROUNDS_QUESTION = "Keep track of this project's work with rounds?"
+
+_MODULE = '''INTERFACES = frozenset()
+SUMMARY = {summary!r}
+{short}COMPONENTS = {{}}
+'''
+
+_ROUNDS_LINK = '''"""A stand-in rounds link: it asks one question at an add, yes or no."""
+
+INTERFACE = 3
+
+
+def questions(fields):
+    if "changed" in fields:
+        return []
+    return [{{"key": "track", "text": {question!r}, "choices": ["yes", "no"],
+              "suggested": "yes", "later": "moxi config set rounds tracked_projects --add KEY"}}]
+
+
+def answer(project, key, value):
+    return None
+'''
+
+#: Appended to the kit's `sitecustomize.py`: the person mark, the start plan and a list
+#: write that is refused, each set by a file in this directory.
+_STAND_INS = '''
+
+import importlib.abc as _abc
+import importlib.util as _util
+import json as _json
+import os as _os
+import sys as _sys
+
+_HERE = _os.path.dirname(_os.path.abspath(__file__))
+
+
+def _marked():
+    return not _os.path.exists(_os.path.join(_HERE, "unmarked"))
+
+
+def _plan():
+    try:
+        with open(_os.path.join(_HERE, "start.json"), encoding="utf-8") as fh:
+            return sorted(_json.load(fh))
+    except FileNotFoundError:
+        return []
+
+
+class _Patch(_abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name not in ("moxi_projects.pagehandlers", "moxi_ui.api"):
+            return None
+        _sys.meta_path.remove(self)
+        try:
+            spec = _util.find_spec(name)
+        finally:
+            _sys.meta_path.insert(0, self)
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            if name == "moxi_ui.api":
+                module.person = _marked
+                return
+            module.start_packages = _plan
+            write = module.set_left_out
+
+            def set_left_out(call):
+                if _os.path.exists(_os.path.join(_HERE, "refuse-set")):
+                    raise module.lb.Refused("the config file is locked; fix: try again")
+                return write(call)
+
+            module.set_left_out = set_left_out
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+_sys.meta_path.insert(0, _Patch())
+'''
+
+
+def _install(site: Path, name: str, module: str, *, link: str | None = None,
+             dist: str | None = None) -> None:
+    package = site / f"standin_{name}"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "module.py").write_text(module, encoding="utf-8")
+    points = f"[moxi.modules]\n{name} = standin_{name}.module\n"
+    if link is not None:
+        (package / "projects_link.py").write_text(link, encoding="utf-8")
+        points += f"\n[moxi.projects]\n{name} = standin_{name}.projects_link\n"
+    dist = dist or f"moxi-{name}"
+    info = site / f"{dist.replace('-', '_')}-0.1.0.dist-info"
+    info.mkdir(exist_ok=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist}\nVersion: 0.1.0\n",
+                                   encoding="utf-8")
+    (info / "entry_points.txt").write_text(points, encoding="utf-8")
+
+
+def _options(site: Path) -> dict:
+    opts = _desk_options(site)
+    for name, summary, short in STAND_INS:
+        _install(site, name, _MODULE.format(
+            summary=summary, short=f"SHORT_SUMMARY = {short!r}\n" if short else ""))
+    # The environment's own rounds stays hidden; the stand-in, under another
+    # distribution's name, is found.
+    _install(site, "rounds", _MODULE.format(summary="A piece of work tracked from design to "
+                                                    "landing.", short="SHORT_SUMMARY = 'work tracked'\n"),
+             link=_ROUNDS_LINK.format(question=ROUNDS_QUESTION), dist="moxi-rounds-standin")
+    opts["leave_out"] = [name for name in opts["leave_out"] if name != "rounds"]
+    hide = site / "sitecustomize.py"
+    hide.write_text(hide.read_text(encoding="utf-8") + _STAND_INS, encoding="utf-8")
+    plan(site, "boxes", "recall", "rounds")
+    return opts
+
+
+def plan(site: Path, *names: str) -> None:
+    """From the next read on, the packages that have a text at an agent's start."""
+    (site / "start.json").write_text(json.dumps(list(names)), encoding="utf-8")
+
+
+def flag(site: Path, name: str, *, enabled: bool) -> None:
+    path = site / name
+    if enabled:
+        path.write_text("", encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def kept(shell) -> dict[str, list[str]]:
+    """projects' `packages.left_out_by_project` as the shell's config holds it."""
+    path = paths.Layout("projects").config_dir(shell.env) / "config.toml"
+    if not path.exists():
+        return {}
+    return tomllib.loads(path.read_text(encoding="utf-8")).get("packages", {}).get(
+        "left_out_by_project", {})
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory) -> Path:
+    return tmp_path_factory.mktemp("packages-site")
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, site):
+    shell = ui_shells(**_options(site))
+    kit.record_terminal(shell)
+    _git_name(shell)
+    _seed_timed(shell)
+    (kit.home(shell) / "code").mkdir(parents=True, exist_ok=True)
+    return shell
+
+
+@pytest.fixture
+def page(shell, site, ui_contexts):
+    plan(site, "boxes", "recall", "rounds")
+    for name in ("unmarked", "refuse-set"):
+        flag(site, name, enabled=False)
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    return page
+
+
+def _open_more(page, name: str):
+    """The add dialog on a new folder `name` in ~/code, More settings open, rounds'
+    question shown."""
+    dialog, add = _add_dialog(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    add.get_by_label("Name", exact=True).fill(name)
+    expect(add.get_by_label(ROUNDS_QUESTION)).to_be_checked()
+    add.get_by_role("button", name="More settings").click()
+    expect(add.locator('[data-part="packages"]')).to_be_visible()
+    return dialog, add
+
+
+def _rows(add) -> list[list[str]]:
+    return add.locator('[data-part="packages"] label.pkg').evaluate_all(
+        "rows => rows.map(row => [row.dataset.package, row.querySelector('[data-line=words]').textContent])")
+
+
+def test_each_package_shows_ui_pages_words_and_rounds_is_not_repeated(shell, page):
+    _dialog, add = _open_more(page, "words-here")
+    assert _rows(add) == [["boxes", LONG], ["recall", "searches your past sessions"]]
+    expect(add.locator('[data-part="packages"]')).to_contain_text("What its agents are told about")
+    expect(add.locator('[data-part="packages"]')).to_contain_text(
+        "Each of these adds a few lines when an agent starts here.")
+    expect(add.get_by_role("checkbox", name=re.compile(r"^boxes"))).to_be_checked()
+    expect(add.get_by_role("checkbox", name=re.compile(r"^recall"))).to_be_checked()
+    expect(add.locator('[data-part="packages"] [data-package="rounds"]')).to_have_count(0)
+    expect(add.locator('button[data-action="more"]')).to_contain_text(
+        "Kind, a different name, what its agents are told about")
+    # Edit's own lines are not the form's.
+    expect(add.locator('[data-line="next-start"]')).to_have_count(0)
+
+
+def test_an_unticked_box_at_the_add_writes_the_projects_list(shell, page):
+    dialog, add = _open_more(page, "unticked")
+    add.get_by_role("checkbox", name=re.compile(r"^boxes")).uncheck()
+    with page.expect_request(lambda asked: asked.url.endswith("/api/packages-set")) as sent:
+        add.get_by_role("button", name="Add project", exact=True).click()
+    assert sent.value.post_data_json == {"key": "unticked", "left_out": ["boxes"]}
+    expect(dialog).to_have_count(0)
+    assert kept(shell)["unticked"] == ["boxes"]
+
+
+def test_an_add_with_all_ticked_leaves_no_entry(shell, page):
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    dialog, add = _open_more(page, "all-ticked")
+    add.get_by_role("button", name="Add project", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert "all-ticked" not in kept(shell)
+    assert not [url for url in asked if url.endswith("/api/packages-set")]
+
+
+@pytest.mark.parametrize(("tick", "written"), [(False, ["rounds"]), (True, None)],
+                         ids=["unticked", "ticked"])
+def test_the_rounds_box_writes_rounds_into_the_list_only_when_unticked(shell, page, tick, written):
+    name = f"rounds-{'yes' if tick else 'no'}"
+    dialog, add = _open_more(page, name)
+    add.get_by_label(ROUNDS_QUESTION).set_checked(tick)
+    add.get_by_role("button", name="Add project", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert kept(shell).get(name) == written
+
+
+def test_a_page_without_the_mark_draws_the_boxes_off_and_writes_nothing(shell, site, page):
+    flag(site, "unmarked", enabled=True)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    dialog, add = _open_more(page, "no-mark")
+    for name in ("boxes", "recall"):
+        expect(add.get_by_role("checkbox", name=re.compile(f"^{name}"))).to_be_disabled()
+    expect(add.locator('[data-line="packages-note"]')).to_contain_text("moxi ui open")
+    add.get_by_label(ROUNDS_QUESTION).uncheck()
+    add.get_by_role("button", name="Add project", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert "no-mark" not in kept(shell)
+    assert not [url for url in asked if url.endswith("/api/packages-set")]
+
+
+def test_a_list_that_cant_be_written_leaves_the_project_and_says_so(shell, site, page):
+    flag(site, "refuse-set", enabled=True)
+    dialog, add = _open_more(page, "list-refused")
+    add.get_by_role("checkbox", name=re.compile(r"^recall")).uncheck()
+    add.get_by_role("button", name="Add project", exact=True).click()
+    warning = add.locator('[data-line="warning"]')
+    expect(warning).to_contain_text(
+        "list-refused was added, but which packages its agents are told about wasn't saved.")
+    expect(warning).to_contain_text("the config file is locked; fix: try again")
+    expect(warning).to_contain_text("Change it in Edit on the Projects page.")
+    expect(dialog).to_be_visible()
+    expect(add.locator('[data-line="said"]')).to_contain_text("Added list-refused at")
+    assert "list-refused" not in kept(shell)
+
+
+def test_a_package_installed_later_is_ticked(shell, site, page):
+    plan(site, "boxes", "lyre", "recall", "rounds")
+    _dialog, add = _open_more(page, "later-one")
+    assert [name for name, _words in _rows(add)] == ["boxes", "lyre", "recall"]
+    expect(add.get_by_role("checkbox", name=re.compile(r"^lyre"))).to_be_checked()
+
+
+def test_the_longest_summary_stands_whole_at_390_px_under_the_name(shell, page, ui_clip_check):
+    page.set_viewport_size({"width": PHONE_PX, "height": 844})
+    _dialog, add = _open_more(page, "phone-words")
+    row = add.locator('[data-package="boxes"]')
+    words = row.locator('[data-line="words"]')
+    expect(words).to_have_text(LONG)
+    box, tick, name = (part.bounding_box() for part in (
+        words, row.locator("input"), row.locator(".pkn")))
+    assert box["y"] >= name["y"] + name["height"] - 1
+    assert abs(box["x"] - tick["x"]) <= 1
+    assert box["x"] + box["width"] <= PHONE_PX
+    assert box["height"] > name["height"] * 1.5
+    assert words.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+    ui_clip_check(page, widths=(PHONE_PX,), height=844, toggle_band=False)
