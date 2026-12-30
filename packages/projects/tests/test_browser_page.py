@@ -258,7 +258,7 @@ def test_the_page_keeps_the_contract(seeded, ui_page, ui_component_check):
 
 
 def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line(
-        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory):
+        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory, ui_press):
     shell = ui_shells(**ui_shell_options)
     moved = str(tmp_path_factory.mktemp("terminal-data"))
     record_terminal(shell, MOXI_PROJECTS_DATA_HOME=moved)
@@ -280,7 +280,8 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
     where_to = root(shell, "pagerow")
     fill_root(aside, where_to)
     expect(aside.get_by_label("Name", exact=True)).to_have_value("pagerow")
-    aside.get_by_role("button", name="Add project").click()
+    # Once the questions an installed module puts are drawn, which move the button.
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text(line)
@@ -373,7 +374,7 @@ def test_an_add_with_create_makes_a_git_repository_that_the_list_then_shows(
 
 
 def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     panel = open_panel(ui_page)
     reads = reads_of(ui_page, "api/projects")
 
@@ -386,7 +387,7 @@ def test_a_lost_add_answer_reads_the_list_again_and_says_it_may_have_been_added(
     where = root(ui_shell, "lost-made")
     Path(where).mkdir(parents=True)
     fill_root(aside, where)
-    aside.get_by_role("button", name="Add project").click()
+    ui_press(aside.get_by_role("button", name="Add project"))
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "unknown")
     expect(said).to_have_text("It may have been added.")
