@@ -517,7 +517,14 @@ def test_the_shell_mounts_a_new_module_without_a_restart_and_serves_its_own_rout
         assert _get(port, "/m/ui/api/servers", browser)[0] == 403
         with files.lock(Layout("ui").runtime_dir() / "page.lock", timeout_s=0):
             found = health.probe(wait=2)
-        assert found.state == "running" and health.shell_row(found).state in ("ok", "warn")
+        row = health.shell_row(found)
+        assert found.state == "running" and row.state in ("ok", "warn")
+        assert row.problem in (
+            None, "The browser shell refuses localhost",
+            "The browser shell is using more resources than its limit",
+            "The browser shell is over its resource limit and refuses localhost",
+        )
+        assert row.fix_command is None
         status, _ = call(info, "POST", "/m/ui/api/stop", {})
         assert status == 200
         thread.join(15)
@@ -678,7 +685,10 @@ def test_a_held_lock_with_no_file_is_starting_never_another_program(site, monkey
                                          state="active", detail="", backend="systemd")])
     with files.lock(Layout("ui").runtime_dir() / "page.lock", timeout_s=0):
         found = health.probe(wait=0.3)
-    assert found.state == "starting" and health.shell_row(found).state == "warn" and seen == []
+    row = health.shell_row(found)
+    assert found.state == "starting" and row.state == "warn" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "The browser shell did not answer and may still be starting or stopping", None)
 
 
 def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_connected(site, monkeypatch):
@@ -693,14 +703,22 @@ def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_c
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="socket",
                                          state="failed", detail="moxi-ui-shell.socket",
                                          backend="systemd")])
-    assert health.shell_row(health.probe()).state == "fail" and seen == []
+    row = health.shell_row(health.probe())
+    assert row.state == "fail" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "The browser socket is not listening as expected", "moxi install ui")
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="daemon",
                                          state="unknown", detail="read failed", backend="systemd")])
-    assert health.shell_row(health.probe()).state == "warn" and seen == []
+    row = health.shell_row(health.probe())
+    assert row.state == "warn" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not read the service status for the browser shell", None)
     _units(monkeypatch, [])
     assert health.probe().state == "down" and seen == [8460]
     monkeypatch.setattr(health, "_accepts", lambda port: True)
-    assert health.shell_row(health.probe()).state == "fail"
+    row = health.shell_row(health.probe())
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", "Another program is using the browser shell's port", None)
 
 
 
@@ -768,16 +786,18 @@ def test_the_look_is_every_2_s_over_site_packages_and_the_childrens_pythonpath(t
         snap.touch()
     assert asked == [102.0], "the change is seen at the first look 2 s after the last"
 
-@pytest.mark.parametrize("task, state", [
-    (None, "warn"),
-    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn"),
-    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn"),
-    (SimpleNamespace(state="inactive", enabled=True, last=None), "off"),
+@pytest.mark.parametrize("task, state, problem, command", [
+    (None, "warn", "No Windows logon task is available to start the browser shell", "moxi install ui"),
+    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn",
+     "The Windows logon task that starts the browser shell is disabled", "moxi install ui"),
+    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn",
+     "The browser shell's last run ended with an error", "moxi ui open"),
+    (SimpleNamespace(state="inactive", enabled=True, last=None), "off", None, None),
 ])
-def test_the_windows_task_states_give_the_shell_row(monkeypatch, task, state):
+def test_the_windows_task_states_give_the_shell_row(monkeypatch, task, state, problem, command):
     monkeypatch.setattr(health, "_platform", lambda: "win32")
     row = health.shell_row(health.Probe("down", task=task))
-    assert row.state == state and (state != "warn" or task is None or row.fix)
+    assert (row.state, row.problem, row.fix_command) == (state, problem, command)
 
 
 def test_a_sample_over_the_budget_is_named():
@@ -797,11 +817,21 @@ def test_handles_in_a_windows_sample_are_never_compared_with_the_fds_budget():
 
 
 def test_the_announcement_declares_the_shell_its_page_and_components():
+    from moxi import units
+
     found = modules.load("ui")
     assert found.state == modules.PRESENT, found.reason
-    assert found.interfaces == frozenset({1, 2, 3, 4}) and found.page == "moxi_ui.page:PAGE"
+    assert found.interfaces == frozenset({1, 2, 3, 4, 5}) and found.page == "moxi_ui.page:PAGE"
     shell = found.daemons["shell"]
     assert "win32" in shell["platforms"] and shell["socket"]["setting"] == "port"
+    assert found.announces == 6
+    assert (shell["title"], shell["purpose"], shell["needed_by"]) == (
+        "Moxi browser shell", "Serves Moxi's pages in your browser.",
+        "Moxi's pages are unavailable while the shell cannot start.",
+    )
+    plain = {key: value for key, value in shell.items()
+             if key not in ("title", "purpose", "needed_by")}
+    assert units.digest(shell) == units.digest(plain)
     assert found.health == {"shell": "moxi_ui.health:check"} and not found.budgets
     placed, refused = check_components("ui", found.components, has_page=True,
                                        assets=["page.js", "servers.js", "health.js"])
@@ -818,6 +848,7 @@ def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket(monkeypa
 
     from moxi import units
     from moxi.paths import HOME_ENV
+    from moxi_ui import module
 
     # Units are written only from an installed release, and the suite runs ui from its
     # source under the fence's module homes: the module's own locators are unset and its
@@ -843,6 +874,17 @@ def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket(monkeypa
     assert [(c.kind, c.action) for c in changes] == [("daemon", "add")], changes[0].reason
     assert "<LogonTrigger>" in changes[0].text
     assert "moxi-ui-shell" in changes[0].text and "--restart" in changes[0].text
+    plain = {key: value for key, value in module.DAEMONS["shell"].items()
+             if key not in ("title", "purpose", "needed_by")}
+    try:
+        with monkeypatch.context() as stripped:
+            stripped.setattr(module, "DAEMONS", {"shell": plain})
+            modules.reset()
+            (before,) = units.plan("ui")
+    finally:
+        modules.reset()
+    assert before.action == "add"
+    assert (before.paths, before.texts) == (changes[0].paths, changes[0].texts)
 
 
 def test_the_modules_value_holds_only_declared_keys():

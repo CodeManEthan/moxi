@@ -99,7 +99,13 @@ with a two-word code, names the ways to approve that work here, and exits 3. Onc
 operator has approved it, the same command goes through. A row has one request at a time;
 asking again shows the same code until the row changes. A timer of a module turned on
 with `moxi services enable` whose unit is not written yet gets one more line, naming
-`moxi install <module> --units-only`, which writes it. It is a fence,
+`moxi install <module> --units-only`, which writes it. A module's timer with no switch
+has no on and off, and `enable` of it is refused, but while its unit is not written as
+declared `enable` is the write of that unit, which `moxi install <module> --units-only`
+keeps for the person at the keyboard: at your own terminal it writes at once, and from
+any other run it takes the same request, block, code and ways to approve (the launcher's
+door aside). Such an approval covers that one timer as declared, is used by one write
+and ends with it, and turns no switch. It is a fence,
 not a lock: a program that clears its environment and runs outside the agent's process
 tree is not caught.
 
@@ -625,7 +631,9 @@ first while one fails, and its `Services` link opens this page filtered to the p
   says so. Adding and removing a row stay at the desk, and the phone doesn't see the
   projects list. Every text that carries the supervisor's or a command's words is
   redacted on the way out, and a store that can't be read is named on the phone without
-  its path.
+  its path. The page's announcement says it is a page for the phone with `phone_needs`, the
+  other modules its phone screen is made of: an empty list, since that screen reads and
+  acts through services' own routes.
 - **Approving on the page.** An opened timer's or daemon's row shows its approval, in
   its `Approval` line: waiting, approved, running without approval, declined, changed or
   ended. A page opened with `moxi ui open` at your own terminal carries your person mark.

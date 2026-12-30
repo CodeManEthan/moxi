@@ -369,7 +369,14 @@ return async (share) => {
       const clamped = (cut.style.webkitLineClamp ?? "none") !== "none" && cut.y > 0 && cut.x === 0;
       if (ellipsis || clamped) {
         const hidden = ellipsis ? cut.x / (atBox.right - atBox.left) : cut.y / (atBox.bottom - atBox.top);
-        if (hidden <= share) continue;
+        if (hidden <= share) {
+          // Outer boxes see the element's box once its own ellipsis or clamp hides text.
+          if (box === element) {
+            rect = element.getBoundingClientRect();
+            bounds = rect;
+          }
+          continue;
+        }
         say(element, `hides ${Math.round(hidden * 100)}% of "${short(text)}" under ${ellipsis ? "an ellipsis" : "a line clamp"} of ${name(box)}`);
         return;
       }
@@ -777,8 +784,9 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
 
     An ellipsis (`text-overflow: ellipsis`) or a line clamp (`-webkit-line-clamp`) that
     hides `ellipsis_share` of its text or less (a quarter by default) is allowed; one that
-    hides more counts. A box a pixel or less across hides what it holds on purpose, as a
-    visually hidden label does, and counts nothing. So does an element not shown.
+    hides more counts. When the element itself hides an allowed share, outer boxes are
+    checked against its box. A box a pixel or less across hides what it holds on purpose,
+    as a visually hidden label does, and counts nothing. So does an element not shown.
 
     Cutting is read from the layout, never from what is drawn on top, so a deliberate
     overlay covering content is no cut: an open dropdown, menu, popover, dialog, sheet or
@@ -872,8 +880,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     them, across every call for one page: a shot equal to one already kept writes no file
     and names that file as `same_as`.
 
-    Returns the shots, each with `width`, `band` (`shown`, `hidden` or `again`), `theme`,
-    `cut` and either `files` or `same_as`; and the elements `read_clipped` found cut off
+    Each returned shot has `width`, `band` (`shown`, `hidden` or `again`), `theme`,
+    `cut` and either `files` or `same_as`. A shot that needed more than two takes also
+    has `takes`. The second result lists the elements `read_clipped` found cut off
     at each shot, each with `width`, `band`, `theme` and its `text`.
     """
     from moxi.files import atomic_write
@@ -892,8 +901,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
             _flip_band(page, show=show)
         settled(page)
         tiles, cut = _tiles(page, width, height)
+        takes = 1
         if require_stable:
-            for _ in range(_SHOT_TAKES - 1):
+            for takes in range(2, _SHOT_TAKES + 1):
                 settled(page)
                 next_tiles, cut = _tiles(page, width, height)
                 if tiles == next_tiles:
@@ -904,6 +914,8 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
                     f"{stem} ({page.url}) at {width} px, band {band}, {theme}: "
                     f"no two consecutive takes matched in {_SHOT_TAKES} takes")
         shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
+        if takes > 2:
+            shot["takes"] = takes
         digest = hashlib.sha256()
         for tile in tiles:
             digest.update(hashlib.sha256(tile).digest())

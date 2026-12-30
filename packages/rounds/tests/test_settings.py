@@ -45,7 +45,7 @@ DEFAULTS = {
     "flows": {},
     "levels": SHIPPED_LEVELS,
     "kinds": SHIPPED_KINDS,
-    "tiers": ["fix", "small", "full"],
+    "tiers": ["track", "fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
     "defaults.flow": "full",
@@ -95,9 +95,10 @@ DEFAULTS = {
     "defaults.let_finish_minutes": 10,
     "defaults.brief": [],
     "defaults.role_brief": {},
-    "sweep.armed": False,
-    "sweep.at_start": False,
+    "sweep.armed": True,
+    "sweep.at_start": True,
     "sweep.grace_hours": 2,
+    "sweep.refs_armed": False,
     "start_lines.max": 8,
     "start_lines.rounds": 5,
     "notices.timer": False,
@@ -165,6 +166,7 @@ TYPES = {
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
     "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.refs_armed": "bool",
     "start_lines.max": "int", "start_lines.rounds": "int", "notices.timer": "bool",
     "notices.tell_stalls": "bool",
     "drive.per_tick": "int", "drive.sweep_minutes": "int",
@@ -255,7 +257,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
     text = _run(["config", "rounds"])
     assert text.splitlines()[0] == (f"# {config_file}  (no file: every key at its "
                                     "default)")
-    for line in ('tiers = ["fix", "small", "full"]    [default]',
+    for line in ('tiers = ["track", "fix", "small", "full"]    [default]',
                  "worktree_dir = (none)    [default]",
                  'defaults.flow = "full"    [default]',
                  'defaults.dir = "rounds"    [default]',

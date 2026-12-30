@@ -399,11 +399,12 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
     # By module then name, the rows switched off last.
-    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"], r["name"]))
+    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off",
+                                       r["module"], r["title"] or r["name"]))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
-        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["name"])
+        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["title"] or r["name"])
         expect(drawn.locator(".c-what")).to_have_text(re.compile(rf"^{re.escape(r['module'])}\b"))
     # No row of the operator's is in it; services' own timer is a module row, not theirs.
     his = {r["id"] for r in listed if r["form"] != "module"}
@@ -496,7 +497,7 @@ def test_a_moxi_row_opened_links_its_module_and_settings(seeded, ui_shell, ui_pa
     listed = get(ui_shell, "api/rows")["rows"]
     mod = next(r for r in listed if r["form"] == "module")
     panel = panel_of(ui_page)
-    part = opened(panel, mod["id"], mod["name"])
+    part = opened(panel, mod["id"], mod["title"] or mod["name"])
     expect(label(part, "State")).to_have_count(1)
     expect(label(part, "Command")).to_have_count(0)
     links = part.locator('[data-part="links"] a')
@@ -1057,7 +1058,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_so_and_does_not_rise(seeded, ui_she
     assert "cache/watch" in listed, sorted(listed)
     panel = panel_of(ui_page)
     item = row(panel, "cache/watch")
-    part = opened(panel, "cache/watch", listed["cache/watch"]["name"])
+    part = opened(panel, "cache/watch",
+                  listed["cache/watch"]["title"] or listed["cache/watch"]["name"])
     foot = part.locator('[data-part="foot"] button')
     expect(foot).to_have_text(["Restart", "Stop"])
     expect(part.locator('[data-line="stop-lasts"]')).to_have_count(0)
@@ -1138,7 +1140,8 @@ def confirm_of(part):
 
 
 def name_of(shell, ident: str) -> str:
-    return {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]
+    return listed["title"] or listed["name"]
 
 
 def done_after(page, press) -> dict:

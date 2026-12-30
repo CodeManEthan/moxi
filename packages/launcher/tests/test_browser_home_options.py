@@ -62,8 +62,7 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    """Use the launcher desk without the rounds and comms sections that open Home's
-    right side. `toy` has both."""
+    """Use the launcher desk with the launcher's own sections on both sides."""
     return {**module_fake.options(), "leave_out": ["rounds", "comms"]}
 
 
@@ -168,7 +167,8 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     kit.close_home_left(ui_page)
     width = 1400 + STRIP
     piece = home_at(ui_page, width)
-    centred = STRIP + (width - STRIP - COLUMN) // 2
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    centred = STRIP + (width - 2 * STRIP - COLUMN) // 2
     expect_box_at(piece, centred)
     word = piece.get_by_role("button", name="Options", exact=True)
     expect(word).to_have_attribute("aria-expanded", "false")
@@ -290,8 +290,10 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     access.click()
     expect(access).to_have_attribute("aria-expanded", "true")
     subs = panel.locator('[data-body="access"] button[data-sub]')
-    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach", "access/Tool limit", "access/Usage commands"]
-    assert subs.locator(".sum").all_inner_texts() == ["defaults"] * 4
+    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == [
+        "access/Mode", "access/Reach", "access/Tool limit", "access/Tracker", "access/Usage commands",
+    ]
+    assert subs.locator(".sum").all_inner_texts() == ["defaults"] * 5
     # The body sits between its group's line and the next group's.
     body = panel.locator('[data-body="access"]').bounding_box()
     assert access.bounding_box()["y"] < body["y"] < group(panel, "tools").bounding_box()["y"], body

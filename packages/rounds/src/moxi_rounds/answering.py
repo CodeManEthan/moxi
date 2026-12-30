@@ -11,8 +11,11 @@ them (`said (typed): ...`) apart from words copied from a message (`said: ...`).
 ask and answer are read from its record, never stored as words.
 
 An answer the operator gives outside rounds (a reply in comms, words on the page) is in
-the operator's words, which an agent words and records with `rule`. Until then the
-question carries a mark, and both marks leave the question open, holding what it held:
+the operator's words, which an agent words and records with `rule`. A reply in comms
+reaches a question only when comms marks it as the person's own or it carries the
+operator's words that count (`asks.replied`); any other reply marks nothing. Until the
+answer is recorded the question carries a mark, and both marks leave the question open,
+holding what it held:
 
 - **answered** (`ANSWERED`, one `question.answered` event): the answer is paired with
   this question. It holds the pointer to the operator's words, the words themselves when

@@ -20,6 +20,10 @@
 // launch does not use. A harness the user picks by hand lets go of every filled value and
 // fills the comms identity for that harness, unless the user set the identity here.
 //
+// A project added on the page (`PROJECT_ADDED_EVENT`) goes on the line with its lead first:
+// the lead fills as the comms identity in place of the one `/api/last` gives (`leadFirst`),
+// which for a key that was a project before is the last agent launched there.
+//
 // A filled comms identity comms refuses a launch under shows the refusal beside it, and one
 // whose name a live session holds in a project scope shows a note naming that binding.
 //
@@ -131,6 +135,38 @@ export function identityFor(last: Last, harness: string): LastIdentity | null {
  * supplies it. */
 export function lastFor<T extends Last>(last: T, presetKind: string): T {
   return presetKind === "project" ? { ...last, identities: [] } : last;
+}
+
+/** The event projects' add form sends, bubbling out of it to the page, once an add succeeds.
+ * Its `detail.project` is the row added. The name is written here since neither package
+ * imports the other. */
+export const PROJECT_ADDED_EVENT = "moxi-projects-added";
+
+/** A project an add made known: its key, and its lead's comms name, null for one with none. */
+export interface AddedProject {
+  key: string;
+  lead: string | null;
+}
+
+/** The project an event's `detail` names as added; null for a detail that can't be read:
+ * no table, no `project` in it, a key that is no text or is empty, or a lead that is
+ * neither text nor null. An empty lead is none. */
+export function addedProject(detail: unknown): AddedProject | null {
+  if (!isTable(detail) || !isTable(detail.project)) return null;
+  const { key, lead } = detail.project;
+  if (typeof key !== "string" || key === "" || (typeof lead !== "string" && lead !== null)) return null;
+  return { key, lead: lead === "" ? null : lead };
+}
+
+/** `last` with `lead` as the comms identity of each harness it gives one: the lead of a
+ * project added just now goes before the name an earlier project of the same key last
+ * launched under. An identity that is the lead already stays as read, with its time and
+ * what comms says of it; another becomes the lead as a default (no time), with no refusal
+ * and no note, as comms was not asked about it. A harness `last` gives no identity gets
+ * none. */
+export function leadFirst<T extends Last>(last: T, lead: string): T {
+  return { ...last, identities: last.identities.map((row) => (row.identity === lead ? row
+    : { harness: row.harness, identity: lead, at: null, refused: null, note: null })) };
 }
 
 /** Which key a query of `/api/last` names: the first given of `seat`, `project`, `cwd`. */

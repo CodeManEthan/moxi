@@ -1,0 +1,519 @@
+"""Run a manifest hook on Grok input, using the Claude Code hook contract."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+from moxi_loadout import grok_calls
+
+_GIT_BASH_ENV = "CLAUDE_CODE_GIT_BASH_PATH"
+_GROK_HOOK_PREFIX = "GROK_HOOK_"
+_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
+_WINDOWS = sys.platform == "win32"
+
+_EXIT_BLOCKS = ("PostToolUse", "PreCompact", "Stop", "SubagentStop", "UserPromptSubmit")
+_PATH_FIELDS = ("cwd", "file_path", "notebook_path")
+_PATCH_HEADERS = {"Add": "Write", "Delete": "Edit", "Update": "Edit"}
+
+
+class Refuse(ValueError):
+    """A limitation must become a refusal because it cannot be carried over."""
+
+
+def default_timeout_s(event: str) -> float:
+    """Claude's default command budget in seconds for this event."""
+    return {"SessionEnd": 1.5, "UserPromptSubmit": 30}.get(event, 600)
+
+
+def _absolute(path: str, cwd: str) -> str:
+    return os.path.abspath(os.path.join(cwd, os.path.expanduser(path)))
+
+
+def _rename(fields: dict, names: dict) -> dict:
+    return {names.get(key, key): value for key, value in fields.items()}
+
+
+def _questions(fields: dict, names: dict, originals: list | None = None) -> dict:
+    questions = fields.get("questions")
+    if not names or not isinstance(questions, list):
+        return fields
+    items = []
+    for position, question in enumerate(questions):
+        if not isinstance(question, dict):
+            items.append(question)
+            continue
+        renamed = _rename(question, names)
+        if originals and position < len(originals) and isinstance(originals[position], dict):
+            original = originals[position]
+            if "id" in original:
+                renamed.setdefault("id", original["id"])
+        items.append(renamed)
+    return dict(fields, questions=items)
+
+
+def _agent_type(fields: dict, names: dict) -> dict:
+    value = fields.get("subagent_type")
+    if isinstance(value, str) and value in names:
+        return dict(fields, subagent_type=names[value])
+    return fields
+
+
+def _row(name: str, fields: dict) -> grok_calls.Call:
+    choices = grok_calls.CALLS.get(name)
+    if not choices:
+        return grok_calls.Call()
+    return next((row for row in choices if row.fields.keys() & fields.keys()), choices[0])
+
+
+def _mcp(name: str, fields: dict) -> tuple[str, dict, str] | None:
+    if isinstance(fields.get("arguments"), dict):
+        server, tool = fields.get("server"), fields.get("toolName")
+        if isinstance(server, str) and isinstance(tool, str):
+            return f"mcp__{server}__{tool}", fields["arguments"], "arguments"
+    if isinstance(fields.get("tool_input"), dict):
+        tool = fields.get("tool_name", name)
+        if isinstance(tool, str) and "__" in tool:
+            return _mcp_name(tool), fields["tool_input"], "tool_input"
+    return None
+
+
+def _mcp_name(own: str) -> str:
+    return own if own.startswith("mcp__") else f"mcp__{own}"
+
+
+class ToolInput:
+    """A call handed to a guard, with the information needed to write its answer back."""
+
+    def __init__(self, name: str, fields: dict, *, row: grok_calls.Call | None = None,
+                 raw: dict | None = None, mcp_key: str = "", patch: bool = False):
+        self.name = name
+        self.fields = fields
+        self.row = row
+        self.raw = raw
+        self.mcp_key = mcp_key
+        self.patch = patch
+
+    def rewrite(self, changed: dict) -> dict:
+        if self.patch:
+            if changed != self.fields:
+                raise Refuse("A hook changed one file of an apply_patch call")
+            return self.raw
+        if self.mcp_key:
+            return dict(self.raw, **{self.mcp_key: changed})
+        if self.row is None:
+            return changed
+        fields = _rename(changed, {claude: own for own, claude in self.row.fields.items()})
+        fields = _questions(fields, {claude: own for own, claude in self.row.question_fields.items()},
+                            self.raw.get("questions"))
+        if "Agent" in self.row.names:
+            fields = _agent_type(fields, {claude: own for own, claude in
+                                          grok_calls.EVENT_RENAMES["SubagentStart"].items()})
+        if self.row is grok_calls.CALLS["hashline_edit"][0] and "new_string" in fields:
+            edits = self.raw.get("edits")
+            if not isinstance(edits, list) or len(edits) != 1 or not isinstance(edits[0], dict):
+                raise Refuse("The changed input does not identify a single hashline edit")
+            fields["edits"] = [dict(edits[0], content=fields.pop("new_string"))]
+        for key in self.row.required:
+            if key in self.raw:
+                fields.setdefault(key, self.raw[key])
+        for key in self.row.native_fields:
+            if key in self.raw:
+                fields.setdefault(key, self.raw[key])
+        return fields
+
+
+def _patch_files(text: str, cwd: str):
+    """Yield the Claude input for each file named by an apply_patch operation."""
+    lines = text.strip("\r\n").splitlines()
+    if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
+        raise Refuse("A hook could not read the apply_patch call")
+    position = 1
+    while position < len(lines) - 1:
+        header, separator, path = lines[position].partition(" File: ")
+        action = header.removeprefix("*** ")
+        if not header.startswith("*** ") or not separator or not path or action not in _PATCH_HEADERS:
+            raise Refuse("A hook could not read a file header in the apply_patch call")
+        position += 1
+        destination = ""
+        if action == "Update" and lines[position].startswith("*** Move to: "):
+            destination = lines[position].removeprefix("*** Move to: ")
+            if not destination:
+                raise Refuse("A hook could not read the move in the apply_patch call")
+            position += 1
+        fields = {"file_path": _absolute(path, cwd)}
+        if action == "Add":
+            content = []
+            while lines[position].startswith("+"):
+                content.append(lines[position][1:] + "\n")
+                position += 1
+            fields["content"] = "".join(content)
+        elif action == "Update":
+            while lines[position].startswith(("@@", " ", "+", "-")) or (
+                    lines[position] == "*** End of File"):
+                position += 1
+        yield _PATCH_HEADERS[action], fields
+        if destination:
+            yield "Edit", {"file_path": _absolute(destination, cwd)}
+
+
+def _tool_inputs(payload: dict, finders: list, cwd: str):
+    own, raw = payload.get("tool_name"), payload.get("tool_input")
+    if not isinstance(own, str) or not isinstance(raw, dict):
+        raise ValueError("expected a tool name and an input object")
+    row = _row(own, raw)
+    if own == "apply_patch":
+        if not any(row.matching(own, finds) for finds in finders):
+            return
+        patch = raw.get("patch")
+        if not isinstance(patch, str):
+            raise Refuse("A hook could not read the apply_patch call")
+        seen = set()
+        for name, fields in _patch_files(patch, cwd):
+            choices = (name, "MultiEdit", own) if name == "Edit" else (name, own)
+            named = next((choice for finds in finders for choice in choices if finds(choice)), None)
+            identity = (name, fields["file_path"])
+            if named and identity not in seen:
+                seen.add(identity)
+                yield ToolInput(named, fields, raw=raw, patch=True)
+        return
+    if grok_calls.MCP in row.names or "__" in own:
+        mcp = _mcp(own, raw)
+        if mcp is not None:
+            name, fields, key = mcp
+            if any(finds(name) for finds in finders):
+                yield ToolInput(name, fields, raw=raw, mcp_key=key)
+            return
+        if grok_calls.MCP in row.names:
+            raise ValueError("expected an MCP tool name and an arguments object")
+    for finds in finders:
+        if names := row.matching(own, finds, windows=_WINDOWS):
+            break
+    else:
+        return
+    if (payload["hook_event_name"] == "PostToolUse" and "Bash" in row.names
+            and isinstance(response := payload.get("tool_response"), dict)
+            and response.get("exit_code") not in (None, 0)):
+        return
+    fields = _questions(_rename(raw, row.fields), row.question_fields)
+    if "Agent" in row.names:
+        fields = _agent_type(fields, grok_calls.EVENT_RENAMES["SubagentStart"])
+    if own == "hashline_edit":
+        fields = {"file_path": raw["file_path"]}
+        edits = raw.get("edits")
+        if isinstance(edits, list) and len(edits) == 1 and isinstance(edits[0], dict):
+            if isinstance(content := edits[0].get("content"), str):
+                fields["new_string"] = content
+    for key in _PATH_FIELDS:
+        if isinstance(path := fields.get(key), str):
+            fields[key] = _absolute(path, cwd)
+    yield ToolInput(names[0], fields, row=row, raw=raw)
+
+
+def _event_input(event: str, payload: dict) -> dict:
+    field = grok_calls.EVENT_FIELDS.get(event)
+    if field is None:
+        return payload
+    value = payload.get("source" if field == "trigger" else field)
+    if isinstance(value, str):
+        return dict(payload, **{field: grok_calls.EVENT_RENAMES.get(event, {}).get(value, value)})
+    return payload
+
+
+def _matcher(matcher: str):
+    if matcher in ("", "*"):
+        return lambda name: True
+    if (names := grok_calls.matcher_names(matcher)) is not None:
+        return names.__contains__
+    from moxi_loadout import patterns
+
+    try:
+        return patterns.Pattern(matcher).found_in
+    except patterns.Unsure as exc:
+        raise Refuse(f"Loadout could not translate the hook matcher {matcher}") from exc
+
+
+def _denied(event: str, reason: str) -> dict:
+    if event == "PreToolUse":
+        return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny",
+                                       "permissionDecisionReason": reason}}
+    return {"decision": "block", "reason": reason}
+
+
+def _answer(event: str, code: int, stdout: bytes, stderr: bytes, tool: ToolInput | None) -> dict:
+    if code == 2:
+        try:
+            reason = stderr.decode("utf-8", errors="surrogatepass")
+        except UnicodeDecodeError:
+            reason = stderr.decode("utf-8", errors="replace")
+        reason = reason.rstrip("\r\n")
+        if event == "PreToolUse" or event in _EXIT_BLOCKS:
+            return _denied(event, reason)
+        if event == "PostToolUseFailure" and reason:
+            return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": reason}}
+        return {}
+    if code or not stdout:
+        return {}
+    try:
+        answer = json.loads(stdout)
+    except (ValueError, UnicodeError):
+        return {}
+    if not isinstance(answer, dict):
+        return {}
+    if event in ("Notification", "PostCompact", "SessionEnd"):
+        return {}
+    if event == "PreToolUse":
+        return _pre_answer(answer, tool)
+    return answer
+
+
+def _pre_answer(answer: dict, tool: ToolInput) -> dict:
+    specific = answer.get("hookSpecificOutput")
+    if not isinstance(specific, dict):
+        return answer
+    decision = specific.get("permissionDecision")
+    if decision == "defer":
+        raise Refuse("The hook deferred its decision and Grok would let the call proceed")
+    if "updatedInput" in specific and decision != "deny" and answer.get("decision") != "block":
+        changed = specific["updatedInput"]
+        if not isinstance(changed, dict):
+            raise Refuse("The hook returned an updatedInput that is not an object")
+        rewritten = tool.rewrite(changed)
+        try:
+            json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise Refuse("The hook returned an updatedInput with an incomplete Unicode character") from exc
+        if tool.patch:
+            # An identical projection needs no replacement of the patch.
+            specific.pop("updatedInput")
+        else:
+            specific["updatedInput"] = rewritten
+    return answer
+
+
+def _permission(answer: dict) -> str | None:
+    specific = answer.get("hookSpecificOutput")
+    return specific.get("permissionDecision") if isinstance(specific, dict) else None
+
+
+def _shell(command: str, env: dict) -> list[str]:
+    if not _WINDOWS:
+        return ["/bin/sh", "-c", command]
+    import base64
+    import shutil
+
+    bash = env.get(_GIT_BASH_ENV)
+    if bash and os.path.basename(bash).lower() in ("bash.exe", "sh.exe") and os.path.isfile(bash):
+        return [bash, "-c", command]
+    git = shutil.which("git.exe", path=env.get("PATH"))
+    if git:
+        bin_dir = os.path.dirname(git)
+        git_dir = os.path.dirname(bin_dir)
+        if os.path.basename(git_dir).lower() in ("mingw32", "mingw64"):
+            git_dir = os.path.dirname(git_dir)
+        bash = os.path.join(git_dir, "bin", "bash.exe")
+        if os.path.isfile(bash):
+            return [bash, "-c", command]
+    encoding = ("[Console]::InputEncoding = [Console]::OutputEncoding = "
+                "$OutputEncoding = [Text.UTF8Encoding]::new($false); ")
+    encoded = base64.b64encode((encoding + command).encode("utf-16-le")).decode("ascii")
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+
+
+def _run_command(argv: list[str], body: bytes, cwd: str, env: dict, timeout_s: float):
+    import subprocess
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    if _WINDOWS:
+        from moxi_loadout.hook_windows import windows_process
+
+        with windows_process(argv, cwd=cwd, env=env, **pipes) as proc:
+            return _collect(proc, body, deadline, timeout_s)
+    else:
+        import signal
+
+        with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, **pipes) as proc:
+            try:
+                return _collect(proc, body, deadline, timeout_s)
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    if proc.poll() is None:
+                        proc.kill()
+
+
+def _collect(proc, body: bytes, deadline: float, timeout_s: float) -> tuple[int, bytes, bytes]:
+    """Take the shell's result, including output already read from still-open pipes."""
+    import threading
+    import time
+
+    stdout, stderr = bytearray(), bytearray()
+
+    def send():
+        try:
+            with proc.stdin as fh:
+                pending = memoryview(body)
+                while pending:
+                    pending = pending[fh.write(pending):]
+        except (OSError, ValueError):
+            pass  # A guard can exit without reading stdin.
+
+    def receive(fh, output):
+        try:
+            while chunk := fh.read(65536):
+                output.extend(chunk)
+        except (OSError, ValueError):
+            pass  # The runner closes the pipe if a descendant keeps it open.
+
+    sender = threading.Thread(target=send, daemon=True)
+    readers = [threading.Thread(target=receive, args=(fh, output), daemon=True)
+               for fh, output in ((proc.stdout, stdout), (proc.stderr, stderr))]
+    for thread in (*readers, sender):
+        thread.start()
+    code = proc.wait(timeout=min(timeout_s, max(0, deadline - time.monotonic())))
+    drain_until = min(deadline, time.monotonic() + 1)
+    for thread in readers:
+        thread.join(timeout=max(0, drain_until - time.monotonic()))
+    return code, bytes(stdout), bytes(stderr)
+
+
+def hook_values(hook: dict) -> tuple[str, str, str, float]:
+    """Read a table entry using the same defaults and checks as a live call."""
+    event, command = hook["event"], hook["command"]
+    matcher = hook.get("matcher") or ""
+    timeout_s = hook.get("timeout")
+    if timeout_s is None:
+        timeout_s = default_timeout_s(event)
+    if (not all(isinstance(value, str) for value in (event, command, matcher))
+            or event not in grok_calls.EVENTS or not command or type(timeout_s) not in (int, float)
+            or not 0 < timeout_s < float("inf")):
+        raise ValueError("expected a command, event, matcher and positive timeout")
+    return event, command, matcher, timeout_s
+
+
+def hook_selectors(hook: dict) -> list[tuple[str, str]]:
+    """Read the current selector and any selectors needed during a file update."""
+    event, _, matcher, _ = hook_values(hook)
+    selectors = [(event, matcher)]
+    for previous in hook.get("previous", []):
+        old_event, old_matcher = previous
+        if old_event not in grok_calls.EVENTS or not isinstance(old_matcher, str):
+            raise ValueError("expected a previous event and matcher")
+        selectors.append((old_event, old_matcher))
+    return selectors
+
+
+def _run(table: str, hook: str, body: bytes) -> int:
+    with open(table, encoding="utf-8") as fh:
+        data = json.load(fh)["hooks"][hook]
+    _, command, _, timeout_s = hook_values(data)
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("expected a JSON object on stdin")
+    event = payload["hook_event_name"]
+    current, *previous = hook_selectors(data)
+    # During a write, keep the tool name seen by the guard for already-covered calls.
+    matchers = [matcher for selected, matcher in (*previous, current) if selected == event]
+    if not matchers:
+        return 0
+    cwd = payload["cwd"]
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise ValueError("expected an absolute cwd")
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(_GROK_HOOK_PREFIX)}
+    project_dir = payload.get("workspaceRoot") or env.get(_PROJECT_DIR_ENV) or cwd
+    env[_PROJECT_DIR_ENV] = project_dir
+    argv = _shell(command, env)
+    if not any(key in payload for key in ("hookEventName", "sessionId", "workspaceRoot")):
+        code, stdout, stderr = _run_command(argv, body, cwd, env, timeout_s)
+        sys.stdout.buffer.write(stdout)
+        sys.stderr.buffer.write(stderr)
+        return code
+
+    try:
+        answer = _grok_answer(event, payload, cwd, env, argv, matchers, timeout_s)
+    except Refuse as exc:
+        answer = _denied(event, str(exc))
+    _write_answer(answer)
+    return 0
+
+
+def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
+                 matchers: list[str], timeout_s: float) -> dict:
+    from subprocess import SubprocessError, TimeoutExpired
+    import time
+
+    if event == "Stop" and payload.get("reason") in ("shutdown", "channel_closed"):
+        return {}
+    if event == "PreToolUse" and payload.get("toolInputTruncated") is True:
+        raise Refuse("Grok cut the tool input at 128 KiB. Send the input in smaller pieces.")
+    payload = _event_input(event, payload)
+    finders = [_matcher(matcher) for matcher in
+               ([""] if event in grok_calls.NO_MATCHER else matchers)]
+
+    deadline = time.monotonic() + timeout_s
+    if event in grok_calls.TOOL_EVENTS:
+        inputs = _tool_inputs(payload, finders, cwd)
+    else:
+        value = payload.get(grok_calls.EVENT_FIELDS.get(event), "")
+        if not any(finds(value if isinstance(value, str) else "") for finds in finders):
+            return {}
+        inputs = (None,)
+
+    answer = {}
+    # Consume every patch header before running a guard so malformed patches cannot
+    # leave an unchecked file after a valid one.
+    for tool in list(inputs):
+        call, call_dir = payload, cwd
+        if tool is not None:
+            call = dict(payload, tool_name=tool.name, tool_input=tool.fields)
+            if payload.get("tool_name") == "Shell":
+                if isinstance(work_dir := tool.fields.get("cwd"), str) and work_dir:
+                    call_dir = work_dir
+                    call = dict(call, cwd=call_dir)
+        remaining_s = deadline - time.monotonic()
+        try:
+            if remaining_s <= 0:
+                raise TimeoutExpired(argv, timeout_s)
+            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env, remaining_s)
+        except (OSError, SubprocessError):
+            if _permission(answer) == "ask":
+                return answer
+            raise
+        part = _answer(event, *result, tool)
+        if (part.get("continue") is False or part.get("decision") == "block"
+                or _permission(part) == "deny"):
+            return part
+        if part and (_permission(answer) != "ask" or _permission(part) == "ask"):
+            answer = part
+    return answer
+
+
+def _write_answer(answer: dict) -> None:
+    if answer:
+        text = json.dumps(answer, ensure_ascii=False)
+        try:
+            body = text.encode("utf-8")
+        except UnicodeEncodeError:
+            import re
+
+            body = re.sub(r"[\ud800-\udfff]", "\ufffd", text).encode("utf-8")
+        sys.stdout.buffer.write(body + b"\n")
+
+
+def main() -> int:
+    """Read one hook call from stdin and give its answer to the harness."""
+    from subprocess import SubprocessError
+
+    try:
+        if len(sys.argv) != 4 or sys.argv[1] != "grok":
+            raise ValueError("usage: moxi-loadout-hook grok <table> <hook name>")
+        return _run(sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
+    except (KeyError, OSError, SubprocessError, TypeError, ValueError) as exc:
+        line = " ".join(str(exc).splitlines())
+        sys.stderr.buffer.write(f"moxi-loadout-hook: {line}\n".encode("utf-8", errors="replace"))
+        return 1

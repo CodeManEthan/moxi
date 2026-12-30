@@ -72,6 +72,37 @@ def test_links_submodules_excludes_and_big_files_are_left_out_and_counted(tmp_pa
     assert marker(clone)["left_out"] == len(done.left_out)
 
 
+def test_a_file_over_the_rows_limit_is_left_out_with_its_own_rule_and_counted(tmp_path):
+    mib = 1024 * 1024
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                   "work/api/at.md": "x" * mib,
+                                   "work/api/over.md": "x" * (mib + 1),
+                                   "work/api/huge.md": "x" * (3 * mib)})
+    configure(max_mib=2)
+    done = export.write(row("api"))
+    assert done.left_out == [("huge.md", "notes/too-large")]
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=1)
+    done = export.write(row("api"))
+    assert done.left_out == [("huge.md", "notes/too-large"), ("over.md", export.OVER_LIMIT)]
+    assert export.OVER_LIMIT == "notes/over-limit"
+    assert exported(clone) == {"notes/plan.md", "notes/at.md", "moxi-notes-export.json"}
+    assert (marker(clone)["files"], marker(clone)["left_out"]) == (2, 2)
+
+
+def test_the_module_key_limits_every_row_that_does_not_say(tmp_path):
+    mib = 1024 * 1024
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                   "work/api/over.md": "x" * (mib + 1)})
+    configure(export__max_file_mib=1)
+    done = export.write(row("api"))
+    assert done.left_out == [("over.md", export.OVER_LIMIT)]
+    assert "notes/over.md" not in exported(clone)
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=0)
+    done = export.write(row("api"))
+    assert done.left_out == [] and "notes/over.md" in exported(clone)
+    assert marker(clone)["left_out"] == 0
+
+
 def test_binaries_stay_out_unless_the_row_takes_them(tmp_path):
     root, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n"})
     (root / "work" / "api" / "shot.png").write_bytes(b"\x89PNG\0\0data")

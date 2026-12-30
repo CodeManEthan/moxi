@@ -726,6 +726,39 @@ def test_read_runs_names_runs_with_no_url():
     assert [one["databaseId"] for one in runs] == [7, 8]
 
 
+def test_a_batch_reads_its_own_push_even_when_the_same_commit_has_newer_runs():
+    ref = "ci/queue-abcd-1"
+    found = whole_runs(
+        run(databaseId=9, headBranch="ci/queue-abcd-2", event="push"),
+        run(databaseId=8, headBranch=ref, event="workflow_dispatch"),
+        run(databaseId=7, headBranch="ci/main", event="push"),
+        run(databaseId=6, headBranch=ref, event="push",
+            status="in_progress", conclusion=""),
+    )
+    checked = queue_ci.QueueCi(found, local_log=Path("local.log"))
+
+    batch = checked.read_batch(None, TIP, ref)
+    assert batch.runs == batch.going == ("6",)
+    assert "6" not in checked.read_full(None, TIP).runs
+
+
+def test_a_custom_status_command_can_leave_the_run_source_to_github(monkeypatch):
+    ref = "ci/queue-abcd-1"
+    found = whole_runs(run(databaseId=7), run(databaseId=6))
+    output = ci._output
+
+    def answer(argv, **options):
+        if argv[:3] != ("gh", "run", "view"):
+            return output(argv, **options)
+        branch = "ci/main" if argv[3] == "7" else ref
+        return json.dumps({"headBranch": branch, "event": "push"}).encode()
+
+    monkeypatch.setattr(ci, "_output", answer)
+
+    batch = queue_ci.QueueCi(found, local_log=Path("local.log")).read_batch(None, TIP, ref)
+    assert batch.runs == ("6",)
+
+
 @pytest.mark.parametrize("second", [
     {"conclusion": "cancelled"},
     {"conclusion": "failure"},
@@ -817,6 +850,11 @@ CHECK = 'check = { command = "make check" }\n'
     (CHECK + 'ci = { local = "none" }\n', "ci.workflows", "is missing"),
     (CHECK + 'ci = { workflows = [], local = "none" }\n', "ci.workflows",
      "names no workflow"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = true }\n', "ci.cancel_landed_runs",
+     "needs a workflow marked reads_candidates"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = "true" }\n', "ci.cancel_landed_runs", "not a boolean"),
     (CHECK + 'ci = { workflows = ["/abs/ci.yml"], local = "none" }\n', "ci.workflows",
      "not a path inside the repo"),
     (CHECK + 'ci = { workflows = ["../ci.yml"], local = "none" }\n', "ci.workflows",

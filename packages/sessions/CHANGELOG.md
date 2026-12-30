@@ -6,6 +6,27 @@
   turns start, on a `position:` line and as `position` in `--json`, and
   `--before-position POSITION` reads the turns before it. `--json` also says the
   position a read was asked for, as `before_position`.
+- A cloud session made under a Claude Code account that is not the default one of the
+  core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
+  default first, keeps the account that held the session for later pulls, and counts "no
+  such session" once when every account gave it. The same spending stop applies to every
+  account. If a try uses a model, it leaves the stop in place and Moxi asks no account
+  until the stop is cleared.
+- The doctor gives both remedies when Cowork or Codex has two faults, names the path
+  when a sessions folder is a file, and advises updating Moxi when an older sessions
+  index was written by a newer version.
+- The doctor now explains every Sessions problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Sessions' short line, and the timer that pulls cloud sessions has a name and
+  says what it is for.
+- A paired phone's Sessions page replaces the no-agent line when the latest request read
+  fails and shows the failure in heavier text.
+- On a paired phone, the Sessions page that names no session says `No agent is waiting on
+  you.` once turns has answered that no request is open, and `Can't read what is waiting
+  on you right now.` when that read fails; before an answer it says nothing, and the desk
+  is unchanged. The page announces `phone_needs`, `["turns"]`: it is a page a paired phone
+  reads, and its phone screen is made of turns' reads and acts. A browser UI shell that
+  doesn't read the field shows the page as before.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

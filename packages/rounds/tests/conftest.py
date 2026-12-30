@@ -475,11 +475,14 @@ def operator_words(number, said=None, asked=None, *, author=RELAY, tier="standin
 
 
 class FakeComms:
-    """comms' API as `heard.of_message` reads it, answering from `answers` (a message's
-    number to what `operator_words` gives) and every other message with no words from
-    a counted sender; `raises`, when set, is raised by the next read instead. `read`
-    holds the numbers asked, in order, and `on_read`, when set, is called with each
-    before it is answered."""
+    """comms' API as `heard.of_message` and a reply's test read it, answering from
+    `answers` (a message's number to what `operator_words` gives) and every other message
+    with no words from a counted sender; `raises`, when set, is raised by the next read
+    instead. `attributed` gives a message with the person mark when its number is in
+    `persons`, and with no `person` key at all when `keeps_mark` is false, as an older
+    daemon does. `read` holds the numbers `operator_words` was asked, in order, and
+    `calls` each read as `(function, number)`; `on_read`, when set, is called with each
+    number `operator_words` is asked before it is answered."""
 
     class DaemonOffline(Exception):
         pass
@@ -489,18 +492,40 @@ class FakeComms:
 
     def __init__(self):
         self.answers: dict[int, SimpleNamespace] = {}
+        self.persons: set[int] = set()
+        self.keeps_mark = True
         self.read: list[int] = []
+        self.calls: list[tuple[str, int]] = []
         self.raises: Exception | None = None
         self.on_read = None
+
+    def _raise(self) -> None:
+        if self.raises is not None:
+            raised, self.raises = self.raises, None
+            raise raised
+
+    def attributed(self, message_id):
+        number = int(message_id)
+        self.calls.append(("attributed", number))
+        self._raise()
+        got = self.answers.get(number) or operator_words(number)
+        if not got.found:
+            return None
+        message = {"message_id": number,
+                   "author": {"name": got.author, "tier": got.tier,
+                              "attribution": got.attribution},
+                   "text": "", "timestamp": got.timestamp}
+        if self.keeps_mark:
+            message["person"] = number in self.persons
+        return message
 
     def operator_words(self, message_id):
         number = int(message_id)
         self.read.append(number)
+        self.calls.append(("operator_words", number))
         if self.on_read is not None:
             self.on_read(number)
-        if self.raises is not None:
-            raised, self.raises = self.raises, None
-            raise raised
+        self._raise()
         return self.answers.get(number) or operator_words(number)
 
 

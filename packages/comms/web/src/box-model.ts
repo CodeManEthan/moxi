@@ -52,7 +52,7 @@ export type Post = (path: string, body: object) => Promise<ApiResult>;
 /** What `check` and `send` answer, or null when it isn't that. */
 export function parseSendAnswer(data: unknown): SendAnswer | null {
   if (typeof data !== "object" || data === null) return null;
-  const { outcome, message_id, recipients, refusal } = data as Record<string, unknown>;
+  const { outcome, message_id, recipients, refusal, reply_notes } = data as Record<string, unknown>;
   if (typeof outcome !== "string" || !Array.isArray(recipients)) return null;
   if (message_id !== null && (typeof message_id !== "string" || !/^\d+$/.test(message_id))) return null;
   const kept: Recipient[] = [];
@@ -68,7 +68,11 @@ export function parseSendAnswer(data: unknown): SendAnswer | null {
   }
   const code = parseRefusal(refusal);
   if (code === undefined) return null;
-  return { outcome, message_id, recipients: kept, refusal: code };
+  // `reply_notes` is read only as a list, and only its strings; anything else, its absence
+  // from an older page server's answer included, is left out and reads as none.
+  if (!Array.isArray(reply_notes)) return { outcome, message_id, recipients: kept, refusal: code };
+  const notes = reply_notes.filter((note): note is string => typeof note === "string");
+  return { outcome, message_id, recipients: kept, refusal: code, reply_notes: notes };
 }
 
 /** A refusal: `{code}`, null, or undefined when it is neither. */

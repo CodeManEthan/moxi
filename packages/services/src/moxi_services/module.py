@@ -17,6 +17,7 @@ API = None
 #: What `moxi services` runs, in process, as `main(argv, prog="moxi services")`.
 CLI = "moxi_services.cli:main"
 SUMMARY = "Moxi's services: one list of every daemon and timer on the machine, with start, stop, enable, disable, add, remove and watch."
+SHORT_SUMMARY = "every daemon and timer on the machine"
 OPTIONAL = {
     "comms": "The alert pass tells the queue owner when a doctor row or a timer's run "
              "starts failing, reminds daily and says when it clears, under services' "
@@ -58,7 +59,10 @@ RESERVED_NAMES = ["services"]
 TIMERS = {"alerts": {"command": "moxi-services-alerts", "args": [], "every": "15m",
                      "switch": "alerts.enabled",
                      "doc": "tell the queue owner when a doctor row or a timer's run "
-                            "starts failing"}}
+                            "starts failing",
+                     "title": "Services alerts",
+                     "purpose": "Tells the queue owner when a check or a timer's run "
+                                "starts failing, reminds daily and says when it clears."}}
 #: The config schema: the alert pass's switch, and one on/off switch per adopted Linux
 #: timer, by its row's name.
 SETTINGS = "settings.toml"
@@ -69,7 +73,9 @@ SETUP = "moxi_services.lifecycle:setup"
 #: user added still has its unit here, and gives every adopted Linux timer back as it was.
 TEARDOWN = "moxi_services.lifecycle:teardown"
 SEGMENT = None
-ANNOUNCES = 1
+#: The announcement schema services speaks: 6 adds its timers' words for a person
+#: (`title` and `purpose` in `TIMERS` and in the approval watch's run-time declaration).
+ANNOUNCES = 6
 #: The user's written rows, and the approval watch while it is needed, as run-time
 #: declarations the core's writer makes units from.
 UNITS_FROM = "moxi_services.units:declared"
@@ -96,9 +102,12 @@ PAGE = "moxi_services.page:PAGE"
 #: The page; the block the shell's home places: how many rows are ok, warn, fail and
 #: off, linking to the page; and the facts the Projects page places, which report each
 #: project's failed services and warnings and the opened project's `Services` row.
+#: The page's `phone_needs` says it is a page for a paired phone, and lists the other
+#: modules its phone screen is made of: none, since that screen reads and acts through
+#: services' own routes alone.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Services", "contract": 1, "place": "page",
-             "group": "setup", "order": 30,
+             "group": "setup", "order": 30, "phone_needs": [],
              "doc": "Every daemon and timer on the machine, grouped by project, with "
                     "its verdict, the acts on it, and add"},
     "summary": {"script": "summary.js", "title": "Services", "contract": 1,

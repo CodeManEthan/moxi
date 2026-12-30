@@ -10,10 +10,16 @@
 // name the answer left out while `more` is above 0 makes one more read with a `limit` that
 // takes in the rest, as far as the server's most, kept for later reads unless the server
 // refuses it, once for each set of pins and one at a time; an answer to a read sent before
-// the one shown is dropped. A tile has no pin.
-// A tile shows its tool's mark, the name, where it works, its state and Open (a running
-// agent, to its newest launch on Home's Launches list) or Start. Start opens Home's box on the name: a seat's name opens the seat
-// with its preset, any other name fills the box's comms name. An agent whose folder is gone
+// the one shown is dropped. A tile has no pin. `All N agents` always stands, `All agents`
+// with no number while there is no agent to count: before the first answer, with none, and
+// when the agents could not be read.
+// A tile shows its tool's mark, the name, where it works, its state and its acts, each a
+// link to an address under Home that opens in a new tab too: Open (a running agent, to its
+// newest launch on Home's Launches list), or Start, which opens Home's box with the preset
+// the agent's settings come from, a project preset under the agent's own name; a name only
+// the launch log knows has Run again, the box on its newest launch that can run again, or
+// with none Start, the box with the name alone. Edit opens that preset's side sheet. An
+// agent whose folder is gone
 // says `folder missing` and offers Edit, not Start. The state of a running agent is worded
 // as the tool boxes word its session's line: the words Home's facts hold under its name
 // (`@<name>`, such as `waiting on you`) first, then those they give its newest session
@@ -21,13 +27,23 @@
 // that session otherwise, else `running`.
 //
 // All agents lists every agent with search, the filters All, Running, Own folder and In a
-// project, where each works, its state and when it last started, Start or Open, and Edit on
-// a seat; a row with a twin says where its settings come from. Each agent's row has
+// project, where each works, its state and when it last started, and the tile's acts. A
+// name several presets start has a line under it for each, with that preset's own Start and
+// Edit, Edit alone while the name runs; a row with a twin says where its settings come
+// from. No name, word or line is cut. Each agent's row has
 // `<moxi-ui-pin own>` beside its name, shown while the row is hovered or holds the focus;
 // the table keeps its own order. The 200 names only the launch log knows that were last
-// started come first, then `Show more`. The helpers (child
-// presets) are listed at its foot. `#agents` opens it, and `#agents?project=<key>` opens
-// it filtered to one project.
+// started come first, then `Show more`. `New project preset` stands under its heading.
+// Helpers (child presets) are at its foot, read from `/api/presets` as it opens and, at
+// most once in `READ_MS`, when the pointer or the focus comes into it: each with where it
+// comes from and how many presets attach it, Edit on the user's own, Copy and Edit on a
+// shipped one, none on a name two modules ship, and `New helper`. It opens in every state
+// of the row: with no agent it says so in place of the search, the filters and the list,
+// and so it does when the agents could not be read; when the helpers could not be read the
+// foot says that, and both New links stand. `#agents` opens it, and
+// `#agents?project=<key>` opens it filtered to one project. A press on one of its acts
+// puts Home on a box address, which draws the row anew: All agents is then open as it was
+// left (`kept`), and stays where the page is. Any other address opens Home with it closed.
 //
 // New agent asks for a name and where it works, and says in plain words what that means.
 // It reads `/api/places` and `/api/agents-dir` as it opens, and offers the choices once both
@@ -60,10 +76,11 @@ import type { Pin } from "/m/ui/client.js";
 
 import { parseAgentsAddress, worksInProject } from "./agents-address.ts";
 import {
-  actOf, allLabel, bounded, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords,
-  markOf, nameProblem, newAgentOutcome, newAgentPost, newAgentStart, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
-  pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
-  WHERE_LABELS, whereChoices, whereLine, widerRead,
+  ACT_WORDS, actOf, AGENTS_UNREAD, allLabel, bounded, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem,
+  helperActs, HELPERS_UNREAD, helpersOf, helperWords, lateWords, markOf, nameProblem, NEW_HELPER, NEW_PROJECT_PRESET,
+  newAgentOutcome, newAgentPost, newAgentStart, NO_AGENTS, NO_HELPERS, ordered, parseAgents, parseAgentsDir, PIN_IT,
+  PIN_KIND, pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord,
+  twinLines, WHERE_LABELS, whereChoices, whereLine, widerRead,
 } from "./agents-model.ts";
 import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice, Where } from "./agents-model.ts";
 import { go } from "./go.ts";
@@ -83,6 +100,10 @@ const GAP = 8;
 const PAGE = 200;
 /** How long after the row's own read its first tiles wait for the pins, at most. */
 const PINS_WAIT_MS = 500;
+
+/** All agents as this document's row last had it: open, on one project or on all, or null
+ * for closed. A row placed on a box address opens it so again. */
+let kept: { project: string | null } | null = null;
 
 /** Home's facts as the row takes them: by claim, a mark, words and `yours`. */
 function factsOf(value: unknown): Record<string, Fact> {
@@ -159,10 +180,17 @@ export class LauncherAgents extends LitElement {
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th { text-align: left; font-weight: 600; color: var(--moxi-text-dim); padding: 4px 8px 4px 0; }
     td { padding: 5px 8px 5px 0; border-top: 1px solid var(--moxi-border); vertical-align: top; }
-    td .dim { white-space: normal; }
+    td .dim, td.dim { white-space: normal; overflow: visible; text-overflow: clip; }
     /* A long name wraps in its row, breaking inside a word where it must; a tile keeps one line. */
     td .name { white-space: normal; overflow-wrap: anywhere; }
     td .acts { margin: 0; white-space: nowrap; }
+    /* A preset's line under a name: its words, which wrap whole, then its own acts. */
+    .line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+    .line .dim { min-width: 0; overflow-wrap: anywhere; }
+    .line .acts { flex: none; }
+    .news { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: 13px; }
+    .helpers td { overflow-wrap: anywhere; }
+    .helpers td.do { width: 1%; }
     /* A row's Pin shows while the row is hovered or holds the focus. */
     .agents tr:hover, .agents tr:focus-within { --moxi-pin-shown: 1; }
     /* Room for the pin's focus ring clear of the name. */
@@ -194,6 +222,7 @@ export class LauncherAgents extends LitElement {
     folder: { state: true },
     placesRead: { state: true },
     helpers: { state: true },
+    helpersFailed: { state: true },
     said: { state: true },
     pinned: { state: true },
     drawn: { state: true },
@@ -215,7 +244,10 @@ export class LauncherAgents extends LitElement {
   folder: AgentsDir | null = null;
   /** Whether `/api/places` has answered since New agent opened. */
   placesRead = false;
-  helpers: Helper[] = [];
+  /** The helpers `/api/presets` last listed, or null until it has. */
+  helpers: Helper[] | null = null;
+  /** Whether the last read of `/api/presets` failed. */
+  helpersFailed = false;
   said = "";
   /** The agents' pins as the shell last gave them, or null until it has. */
   pinned: Pin[] | null = null;
@@ -241,6 +273,9 @@ export class LauncherAgents extends LitElement {
   /** Which opening of New agent the reads under way belong to. */
   #opened = 0;
   #last = 0;
+  /** When `/api/presets` was last asked for the helpers. */
+  #helpersAt = 0;
+  #helpersLater: ReturnType<typeof setTimeout> | undefined;
   #later: ReturnType<typeof setTimeout> | undefined;
   #stop: (() => void) | null = null;
   #sized: ResizeObserver | null = null;
@@ -253,6 +288,12 @@ export class LauncherAgents extends LitElement {
     this.project = address.project;
     this.#openAll();
   };
+  /** Opens All agents as it was left when the row is placed on a box address. */
+  #reopen(): void {
+    if (kept === null || this.all || !/\/box\//.test(location.pathname)) return;
+    this.project = kept.project;
+    this.#openAll({ scroll: false });
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -275,6 +316,7 @@ export class LauncherAgents extends LitElement {
     this.#sized.observe(this);
     this.#soon();
     this.#addressed();
+    this.#reopen();
   }
 
   disconnectedCallback(): void {
@@ -287,6 +329,8 @@ export class LauncherAgents extends LitElement {
     this.#later = undefined;
     clearTimeout(this.#drawLater);
     this.#drawLater = undefined;
+    clearTimeout(this.#helpersLater);
+    this.#helpersLater = undefined;
     this.#sized?.disconnect();
     this.#sized = null;
     document.removeEventListener("visibilitychange", this.#shown);
@@ -383,11 +427,38 @@ export class LauncherAgents extends LitElement {
     }));
   }
 
-  #openAll(): void {
-    this.all = true;
+  /** Reads the helpers; the last list stays while a later read fails. */
+  #readHelpers(): void {
+    clearTimeout(this.#helpersLater);
+    this.#helpersLater = undefined;
+    this.#helpersAt = Date.now();
     void api("launcher", "api/presets").then((answer) => {
-      if (answer.status === 200 && this.isConnected) this.helpers = helpersOf(answer.data);
+      if (!this.isConnected) return;
+      const helpers = answer.status === 200 ? helpersOf(answer.data) : null;
+      this.helpersFailed = helpers === null;
+      if (helpers !== null) this.helpers = helpers;
     });
+  }
+
+  /** Reads the agents and the helpers again when the pointer or the focus comes into All
+   * agents from outside it, each now or once `READ_MS` has passed since its last read: a
+   * preset or a helper saved in the box's side sheet then shows here. */
+  #cameIn(event: Event): void {
+    const from = (event as FocusEvent).relatedTarget;
+    if (from instanceof Node && (event.currentTarget as Node).contains(from)) return;
+    this.#soon();
+    if (this.#helpersLater !== undefined) return;
+    this.#helpersLater = setTimeout(() => {
+      this.#helpersLater = undefined;
+      this.#readHelpers();
+    }, Math.max(0, this.#helpersAt + READ_MS - Date.now()));
+  }
+
+  #openAll({ scroll = true }: { scroll?: boolean } = {}): void {
+    this.all = true;
+    kept = { project: this.project };
+    this.#readHelpers();
+    if (!scroll) return;
     void this.updateComplete.then(() => {
       (this.renderRoot as ShadowRoot).querySelector(".all")?.scrollIntoView({ block: "start" });
     });
@@ -397,6 +468,7 @@ export class LauncherAgents extends LitElement {
     if (this.all) {
       this.all = false;
       this.project = null;
+      kept = null;
     } else {
       this.project = null;
       this.#openAll();
@@ -481,18 +553,18 @@ export class LauncherAgents extends LitElement {
     else navigate("ui", act.route);
   }
 
-  #actLink(act: Act, name: string) {
-    const word = act.kind === "open" ? "Open" : act.kind === "edit" ? "Edit" : "Start";
+  /** An act as a link, showing its word, or `words` for one that says more. */
+  #actLink(act: Act, words: string = ACT_WORDS[act.kind]) {
     const href = act.kind === "open" ? `/m/ui/${act.hash}` : `/m/ui/${act.route}`;
-    const title = act.kind === "start" ? act.title : null;
-    return html`<a href=${href} aria-label=${`${word} ${name}`} title=${title ?? nothing}
-      @click=${(event: MouseEvent) => this.#press(event, act)}>${word}</a>`;
+    const title = act.kind === "open" ? null : act.title;
+    return html`<a href=${href} data-act=${act.kind} aria-label=${act.label} title=${title ?? nothing}
+      @click=${(event: MouseEvent) => this.#press(event, act)}>${words}</a>`;
   }
 
   #acts(agent: Agent) {
     const act = actOf(agent);
-    const edit = act?.kind !== "edit" && editable(agent) ? this.#actLink(editOf(agent), agent.name) : nothing;
-    return html`${act === null ? nothing : this.#actLink(act, agent.name)}${edit}`;
+    const edit = act?.kind === "edit" ? null : editOf(agent);
+    return html`${act === null ? nothing : this.#actLink(act)}${edit === null ? nothing : this.#actLink(edit)}`;
   }
 
   #tile(agent: Agent, facts: Record<string, Fact>) {
@@ -518,21 +590,20 @@ export class LauncherAgents extends LitElement {
     const shown = row.slice(0, fitting(this.width, TILE, GAP, this.tail || 200));
     return html`
       <h2>Agents</h2>
-      ${value === null && this.failed ? html`<p class="quiet">The agents could not be read.</p>` : nothing}
+      ${value === null && this.failed ? html`<p class="quiet">${AGENTS_UNREAD}</p>` : nothing}
       <div class="row">
         ${repeat(shown, (agent) => agent.name, (agent) => this.#tile(agent, facts))}
-        ${value !== null && this.drawn && agents.length === 0 ? html`<p class="quiet">No agents yet.</p>` : nothing}
+        ${value !== null && this.drawn && agents.length === 0 ? html`<p class="quiet">${NO_AGENTS}</p>` : nothing}
         <div class="tail">
-          ${value !== null && value.total > 0 ? html`<button type="button" class="linky" data-all
-            aria-expanded=${this.all ? "true" : "false"} @click=${() => this.#toggleAll()}>${allLabel(value.total)}</button>`
-            : nothing}
+          <button type="button" class="linky" data-all aria-expanded=${this.all ? "true" : "false"}
+            @click=${() => this.#toggleAll()}>${allLabel(value === null ? 0 : value.total)}</button>
           <button type="button" class="linky" data-new @click=${() => this.#openNew()}>New agent</button>
         </div>
       </div>
       ${value !== null && value.unread ? html`<p class="quiet">${value.unread}</p>` : nothing}
       ${this.said ? html`<p class="quiet" data-save-status role="status">${this.said}</p>` : nothing}
       ${this.form === null ? nothing : keyed(this.#opened, this.#newForm(this.form))}
-      ${this.all && value !== null ? this.#allView(value, agents, facts) : nothing}`;
+      ${this.all ? this.#allView(value, agents, facts) : nothing}`;
   }
 
   #openSettings(event: MouseEvent): void {
@@ -580,13 +651,15 @@ export class LauncherAgents extends LitElement {
     </form>`;
   }
 
-  #allView(value: Agents, agents: Agent[], facts: Record<string, Fact>) {
+  /** All agents' search, filters and list, or what it says in their place: that the agents
+   * could not be read, that there are none yet, or nothing while the first read is out. */
+  #list(value: Agents | null, agents: Agent[], facts: Record<string, Fact>) {
+    if (value === null) return this.failed ? html`<p class="quiet" data-agents-unread>${AGENTS_UNREAD}</p>` : nothing;
+    if (agents.length === 0) return html`<p class="quiet" data-no-agents>${NO_AGENTS}</p>`;
     const scoped = this.project === null ? agents
       : agents.filter((agent) => worksInProject(agent, this.project as string));
     const rows = filtered(scoped, this.filter, this.query);
-    return html`<section class="all" aria-label="All agents">
-      <h3>All agents</h3>
-      <div class="tools">
+    return html`<div class="tools">
         <input type="search" aria-label="Search agents" placeholder="Search" .value=${this.query}
           @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>
         <span class="filters" role="group" aria-label="Show">${FILTERS.map((one) => html`<button type="button" class="bt"
@@ -594,24 +667,46 @@ export class LauncherAgents extends LitElement {
           @click=${() => { this.filter = one.key; }}>${one.label}</button>`)}</span>
         ${this.project === null ? nothing : html`<span class="scope" data-project-filter=${this.project}>In ${this.project}
           <button type="button" class="linky" data-clear-project
-            @click=${() => { this.project = null; }}>Show all</button></span>`}
+            @click=${() => { this.project = null; kept = { project: null }; }}>Show all</button></span>`}
       </div>
       ${rows.length === 0 ? html`<p class="quiet">No agent matches.</p>` : html`<table class="agents" role="table">
         <thead><tr><th>Name</th><th>Works in</th><th>Now</th><th>Last started</th><th></th></tr></thead>
         <tbody>${repeat(rows, (agent) => agent.name, (agent) => html`<tr role="row" data-agent=${agent.name}>
           <td role="cell" class="who"><span class="name">${agent.name}</span> <moxi-ui-pin own kind=${PIN_KIND}
-            key=${agent.name} label=${agent.name}></moxi-ui-pin>${twinLines(agent).map((line) => html`<div class="dim"
-            data-twin>${line}</div>`)}</td>
+            key=${agent.name} label=${agent.name}></moxi-ui-pin>${twinLines(agent).map((line) => html`<div class="line"
+            data-line><span class="dim" data-twin>${line.words}</span>${line.acts.length === 0 ? nothing
+              : html`<span class="acts">${line.acts.map((act) => this.#actLink(act))}</span>`}</div>`)}</td>
           <td role="cell" data-label="Works in" title=${agent.cwd ?? ""}>${placeWords(agent)}</td>
           <td role="cell" data-label="Now">${stateWord(agent, facts)}</td>
           <td role="cell" data-label="Last started">${agent.last_started === null ? "never" : times.moment(agent.last_started)}</td>
           <td role="cell" class="do"><div class="acts">${this.#acts(agent)}</div></td></tr>`)}</tbody></table>`}
       ${value.more > 0 ? html`<div class="foot"><button type="button" class="linky" data-more
         @click=${() => this.#more()}>Show more</button> <span class="dim">${value.more} more started only by name</span></div>`
-        : nothing}
-      ${this.helpers.length ? html`<h3>Helpers</h3><table><tbody>${this.helpers.map((one) => html`<tr data-helper=${one.name}>
-        <td>${one.name}</td><td class="dim">${one.attachments ? `attached to ${one.attachments}` : "not attached"}</td>
-        </tr>`)}</tbody></table>` : nothing}
+        : nothing}`;
+  }
+
+  /** The foot of All agents: the helpers with their acts, or that they could not be read
+   * or that there are none, under a heading that always stands with `New helper`. */
+  #helpers() {
+    const helpers = this.helpers;
+    return html`<h3>Helpers</h3>
+      <p class="news">${this.#actLink(NEW_HELPER, NEW_HELPER.label)}</p>
+      ${this.helpersFailed ? html`<p class="quiet" data-helpers-unread>${HELPERS_UNREAD}</p>` : nothing}
+      ${helpers === null || this.helpersFailed && helpers.length === 0 ? nothing
+        : helpers.length === 0 ? html`<p class="quiet" data-no-helpers>${NO_HELPERS}</p>`
+        : html`<table class="helpers"><tbody>${helpers.map((one) => html`<tr data-helper=${one.name}>
+          <td>${one.name}</td><td class="dim">${helperWords(one).join(" · ")}</td>
+          <td class="do"><div class="acts">${helperActs(one).map((act) => this.#actLink(act))}</div></td>
+          </tr>`)}</tbody></table>`}`;
+  }
+
+  #allView(value: Agents | null, agents: Agent[], facts: Record<string, Fact>) {
+    return html`<section class="all" aria-label="All agents" @pointerenter=${(event: Event) => this.#cameIn(event)}
+      @focusin=${(event: Event) => this.#cameIn(event)}>
+      <h3>All agents</h3>
+      <p class="news">${this.#actLink(NEW_PROJECT_PRESET, NEW_PROJECT_PRESET.label)}</p>
+      ${this.#list(value, agents, facts)}
+      ${this.#helpers()}
     </section>`;
   }
 }

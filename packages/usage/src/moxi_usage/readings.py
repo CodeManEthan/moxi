@@ -66,7 +66,9 @@ both readings' times and percents, and the reset time passed over. A reading wit
 percent, or an earlier one with no reset time, decides nothing, and so does an
 unattributed reading. Readings already stored are never checked again. The rows are
 pruned with the readings, and `unattribute_span` removes those observed inside the span
-it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them.
+it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them. A fall that
+stops above `RESET_TO_PERCENT` is no reset and gets no row here: `limits` tells a large
+one of a Claude window from the readings themselves.
 
 Claude Code's direct limits answers live in `claude_answers`. They update the
 displayed limits and room, and do not enter the session readings or their write path.
@@ -329,6 +331,23 @@ STEPS: Sequence[str] = (
       resets_at REAL,
       fetched_at REAL NOT NULL,
       PRIMARY KEY (usage_account_id, window_minutes));
+    """,
+    # a run's label, the group it was made for and its part in it, and each time a
+    # group was opened
+    """
+    ALTER TABLE usage_jobs ADD COLUMN label_group TEXT;
+    ALTER TABLE usage_jobs ADD COLUMN label_part TEXT;
+    CREATE INDEX usage_jobs_label ON usage_jobs(label_group, started_at)
+      WHERE label_group IS NOT NULL;
+    CREATE TABLE usage_group_openings (
+      label_group TEXT NOT NULL,
+      opened_at REAL NOT NULL,
+      closed_at REAL,
+      outcome TEXT,
+      missing_runs INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (label_group, opened_at)) WITHOUT ROWID;
+    CREATE UNIQUE INDEX usage_group_openings_open
+      ON usage_group_openings(label_group) WHERE closed_at IS NULL;
     """,
 )
 

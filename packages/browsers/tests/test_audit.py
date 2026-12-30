@@ -184,13 +184,43 @@ def doctor_policy(tmp_path, *names):
     return settings.read(path=path, env={})
 
 
-def test_the_doctors_rows_read_the_audit_holds_and_locks(account_places, tmp_path):
+def _no_request(monkeypatch, *, ready: bool = False) -> None:
+    from moxi_browsers import requests
+
+    monkeypatch.setattr(requests, "reach", lambda: (ready, "why"))
+
+
+def _parts(row) -> tuple:
+    return row.state, row.problem, row.fix_words, row.fix_command
+
+
+def test_the_doctors_rows_read_the_audit_holds_and_locks(account_places, tmp_path,
+                                                        monkeypatch, doctor_terminal):
+    from moxi.terminal import pasted_line
+
     from moxi_browsers import doctor
 
+    _no_request(monkeypatch)
+    runs, asks, shut = doctor.PERSON_RUNS, doctor.AGENT_ASKS, doctor.NO_TERMINAL
+    repair = pasted_line(doctor.REPAIR)
+    assert repair == audit.REPAIR_COMMAND
     policy = doctor_policy(tmp_path, "work")
     assert doctor.check_audit(account_places, doctor_policy(tmp_path)).state == "off"
-    row = doctor.check_audit(account_places, policy)
-    assert row.state == "fail" and "repair-audit" in row.fix
+    missing = "Browsers' audit is missing though profiles are registered, so they stay shut"
+    rebuild = ("Repair closes every agent's open browser. Rebuilding the audit puts every "
+               "registered profile on hold for review. Review and clear each hold before "
+               "reopening its profile")
+    damaged_hold = ("Repair closes every agent's open browser. Repair puts profiles with "
+                    "damaged hold files on hold for review if the audit is whole. A rebuilt "
+                    "audit puts every registered profile on hold for review. Review and "
+                    "clear each hold before reopening its profile")
+    for ready, by, after in ((False, runs, f"; {shut}"), (True, f"{runs}; {asks}", "")):
+        _no_request(monkeypatch, ready=ready)
+        row = doctor.check_audit(account_places, policy)
+        expect = f"Repair the audit with {repair}: {by}. {rebuild}{after}"
+        assert _parts(row) == ("fail", missing, expect, None)
+        assert doctor_terminal(row).endswith(f"  fix: {expect}")
+    _no_request(monkeypatch)
     register(account_places, "work")
     assert doctor.check_audit(account_places, policy).state == "ok"
     assert doctor.check_holds(account_places, policy).state == "ok"
@@ -198,19 +228,95 @@ def test_the_doctors_rows_read_the_audit_holds_and_locks(account_places, tmp_pat
     holds.hold(account_places, "work", "a captcha", AGENT)
     row = doctor.check_holds(account_places, policy)
     assert row.state == "warn" and "a captcha" in row.detail
-    assert "moxi browsers clear work" in row.fix and "own terminal" in row.fix
+    held = "A profile is held, so it opens for no one until the person clears it"
+    clear = pasted_line(["moxi", "browsers", "clear", "work"])
+    assert _parts(row) == ("warn", held, f"See why it is held, then clear it with {clear}: "
+                           f"{runs}", pasted_line(["moxi", "browsers", "show", "work"]))
+    _no_request(monkeypatch, ready=True)
+    assert _parts(doctor.check_holds(account_places, policy)) == (
+        "warn", held, f"See why it is held, then clear it with {clear}: {runs}; {asks}",
+        pasted_line(["moxi", "browsers", "show", "work"]))
+    _no_request(monkeypatch)
+    both = doctor_policy(tmp_path, "home", "work")
+    register(account_places, "home")
+    holds.hold(account_places, "home", "a new account", AGENT)
+    order = [one.name for one in both.profiles]
+    pairs = "; ".join(f"for {name}, {pasted_line(['moxi', 'browsers', 'show', name])}, then "
+                      f"{pasted_line(['moxi', 'browsers', 'clear', name])}" for name in order)
+    each = f"ee why each is held, then clear it: {pairs}; each clear: {runs}"
+    assert _parts(doctor.check_holds(account_places, both)) == (
+        "warn", "Some profiles are held, so they open for no one until the person clears "
+        "them", "S" + each, None)
     path = holds.holds_path(account_places, "work")
     path.write_text("[", encoding="utf-8")
-    for check in (doctor.check_holds, doctor.check_audit):
-        row = check(account_places, policy)
-        assert row.state == "fail" and "work's hold file" in row.detail
-        assert "moxi browsers repair-audit" in row.fix and "own terminal" in row.fix
+    unread = "A profile's hold file can't be read, so that profile stays shut"
+    show_home = pasted_line(["moxi", "browsers", "show", "home"])
+    clear_home = pasted_line(["moxi", "browsers", "clear", "home"])
+    for ready, by, after in ((False, runs, f"; {shut}"), (True, f"{runs}; {asks}", "")):
+        _no_request(monkeypatch, ready=ready)
+        expect = f"Repair the audit with {repair}: {by}. {damaged_hold}{after}"
+        for check in (doctor.check_holds, doctor.check_audit):
+            row = check(account_places, policy)
+            assert "work's hold file" in row.detail
+            assert _parts(row) == ("fail", unread, expect, None)
+            assert doctor_terminal(row).endswith(f"  fix: {expect}")
+        row = doctor.check_holds(account_places, both)
+        mixed = (f"{expect}. After the repair, see why home is held with {show_home}, "
+                 f"then clear it with {clear_home}: {by}")
+        assert _parts(row) == (
+            "fail", "A profile's hold file can't be read and other profiles are held, so "
+            "none of them opens", mixed, None)
+        assert doctor_terminal(row).endswith(f"  fix: {mixed}")
+
+    _no_request(monkeypatch)
+    denied = holds.HoldFileDamaged(account_places, "home", PermissionError(13, "denied"))
+    assert denied.fix.startswith("restore this account's access to ")
+    with monkeypatch.context() as patch:
+        bad_file = holds.HoldFileDamaged(account_places, "work", ValueError("no hold file"))
+        patch.setattr(holds, "damage", lambda found, name: denied if name == "home" else bad_file)
+        row = doctor.check_holds(account_places, both)
+        assert _parts(row) == (
+            "fail", "Some profiles' hold files can't be read, so those profiles stay shut",
+            "Restore this account's access to each hold file that can't be opened, then "
+            f"repair the audit with {repair}: {runs}. {damaged_hold}; {shut}", None)
+        row = doctor.check_audit(account_places, doctor_policy(tmp_path, "home"))
+        assert _parts(row) == (
+            "fail", unread, f"Restore this account's access to "
+            f"{holds.holds_path(account_places, 'home')}, then repair the audit with "
+            f"{repair}: {runs}. {damaged_hold}; {shut}", None)
     path.unlink()
-    assert doctor.check_audit(account_places, policy).state == "warn"
+    show = pasted_line(["moxi", "browsers", "show", "work"])
+    assert _parts(doctor.check_audit(account_places, policy)) == (
+        "warn", "A profile's hold file doesn't match what the audit holds",
+        f"Check which holds still stand with {show}. It reads the audit and the hold file",
+        None)
+    remedy = f"Repair the audit with {repair}: {runs}. {rebuild}; {shut}"
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "read_repair", lambda found: audit.RepairRecord("needed", "x", ""))
+        assert _parts(doctor.check_audit(account_places, policy)) == (
+            "fail", "A repair of browsers' audit is owed or didn't finish, so the profiles "
+            "stay shut", remedy, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor.files, "writable", lambda path: False)
+        access = (f"Restore this account's access to {account_places.state_dir}, then check "
+                  f"again. If the audit still needs repair, r{remedy[1:]}")
+        assert _parts(doctor.check_audit(account_places, policy)) == (
+            "fail", "Browsers' state folder can't be written, so its audit can't take new "
+            "lines", access, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "read_history", lambda found: audit.History(
+            audit.UNREADABLE, problem="denied"))
+        patch.setattr(doctor.files, "writable", lambda path: True)
+        assert _parts(doctor.check_audit(account_places, policy)) == (
+            "fail", "Browsers' audit can't be read, so the profiles stay shut",
+            f"Restore this account's access to {audit.audit_path(account_places)}, then "
+            f"check again. If the audit still needs repair, r{remedy[1:]}", None)
     with audit.audit_path(account_places).open("a", encoding="utf-8") as fh:
         fh.write("garbage\n")
     row = doctor.check_audit(account_places, policy)
-    assert row.state == "fail" and "line" in row.detail
+    assert "line" in row.detail
+    assert _parts(row) == ("fail", "Browsers' audit is damaged, so the profiles stay shut",
+                           remedy, None)
     assert [name for name, _ in doctor.CHECKS] == ["profiles", "stores", "holds", "locks",
                                                  "audit", "requests", "display", "guard",
                                                  "open", "accounts", "network", "shim",

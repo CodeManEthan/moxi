@@ -155,7 +155,7 @@ def test_stored_readings_are_not_replayed_and_a_step_eight_store_opens_at_nine()
     put(codex(2, base + 2 * HOUR, base + 7 * DAY), now=base + 2 * HOUR)
     conn = readings.open_store()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(readings.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(readings.STEPS)
         assert conn.execute("SELECT * FROM readings ORDER BY id").fetchall()[:2] == rows_before
     finally:
         conn.close()
@@ -177,7 +177,7 @@ def test_the_direct_answer_table_migrates_a_version_nine_store_without_replaying
 
     conn = readings.open_store()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         assert conn.execute("SELECT * FROM readings ORDER BY id").fetchall() == before_readings
         assert conn.execute("SELECT * FROM unscheduled_resets").fetchall() == before_resets
         assert conn.execute("SELECT * FROM claude_answers").fetchall() == []
@@ -514,3 +514,77 @@ def test_a_reset_of_an_earlier_period_is_not_shown(tmp_path):
     result = limits.limits(harness="claude", now=later + 60, pull=False)
     assert all(row.unscheduled_reset is None for row in result.rows)
     assert not any("reset early" in line for line in cli.limits_lines(result))
+
+
+# --- a large fall that is no reset -----------------------------------------------------
+
+@pytest.fixture
+def claude_account(tmp_path):
+    core_accounts(tmp_path)
+
+
+def fallen(now, *later, before=68, after=19):
+    """The weekly row after a reading of `before` percent, one of `after` 55 seconds
+    on, and `later` ones, all of one period; `now` is 20 minutes past the second."""
+    reset = now + 3 * DAY
+    put(claude(40, now - 5 * HOUR, reset), claude(before, now - 1255, reset),
+        claude(after, now - 1200, reset, session="t"), *(
+            claude(used, now - ago, reset, session="t") for used, ago in later), now=now)
+    result = limits.limits(harness="claude", now=now, pull=False)
+    (row,) = [row for row in result.rows if row.window_minutes == WEEK]
+    return result, row, reset
+
+
+def test_a_large_fall_of_a_claude_window_before_its_reset_is_told_on_the_line(claude_account):
+    time_settings("America/Chicago", "12-hour")
+    now = utc("2026-12-29T01:21:20")
+    result, row, reset = fallen(now, (21, 300))
+    assert resets() == [] and row.unscheduled_reset is None
+    assert row.used_percent == 21
+    assert row.fall == limits.Fall(now - 1255, 68.0, now - 1200, 19.0, reset)
+    shown = row.as_dict()["fall"]
+    assert shown == {"observed_at": limits.iso(now - 1200), "used_percent": 19.0,
+                     "before_observed_at": limits.iso(now - 1255), "before_percent": 68.0,
+                     "scheduled_reset_at": limits.iso(reset)}
+    assert [r.fall for r in result.rows if r.window_minutes != WEEK] == [None]
+    lines = cli.limits_lines(result)
+    assert lines[-1].strip() == ("7d fell to 19% used at today 7:01 PM, 68% used "
+                                 "before, ahead of its reset at Thu Dec 31 7:21 PM")
+    assert not any("reset early" in line for line in lines)
+
+
+def test_a_fall_is_not_told_while_the_row_still_shows_the_higher_reading(claude_account):
+    now = utc("2026-12-29T01:21:20")
+    reset = now + 3 * DAY
+    put(claude(68, now - 65, reset), claude(19, now - 10, reset, session="t"), now=now)
+    result = limits.limits(harness="claude", now=now, pull=False)
+    (row,) = [row for row in result.rows if row.window_minutes == WEEK]
+    assert (row.used_percent, row.fall) == (68, None)
+    assert not any("fell" in line for line in cli.limits_lines(result))
+
+
+@pytest.mark.parametrize(("before", "after", "later"), [
+    (68, 49, ()),             # under the points a fall takes
+    (68, 1, ()),              # to near zero: the unscheduled reset's, told as that
+    (68, 19, ((69, 900),)),   # a session lagging another's reports, which come back
+])
+def test_what_is_no_fall(claude_account, before, after, later):
+    now = utc("2026-12-29T01:21:20")
+    result, row, _reset = fallen(now, *later, before=before, after=after)
+    assert row.fall is None and row.as_dict()["fall"] is None
+    assert not any("fell" in line for line in cli.limits_lines(result))
+    assert (resets() != []) == (after == 1)
+
+
+def test_a_fall_that_stood_is_kept_when_the_window_climbs_back_later(claude_account):
+    now = utc("2026-12-29T01:21:20")
+    _result, row, _reset = fallen(now, (30, 290), (60, 10))
+    assert (row.used_percent, row.fall.used_percent) == (60, 19.0)
+
+
+def test_a_codex_window_tells_no_fall():
+    now = utc("2026-12-29T01:21:20")
+    reset = now + 3 * DAY
+    put(codex(68, now - 1255, reset), codex(19, now - 1200, reset), now=now)
+    result = limits.limits(harness="codex", now=now, pull=False)
+    assert [row.fall for row in result.rows] == [None, None]

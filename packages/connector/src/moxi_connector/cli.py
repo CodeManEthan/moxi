@@ -321,7 +321,10 @@ def _check(args, out: TextIO, *, fetch: probe.Fetch | None = None) -> int:
         calllog.CallLog().write({"at": calllog.now(), "kind": "check", "url": found.url,
                                  "passed": passed, "failed": failed,
                                  "steps": {s.name: s.passed for s in steps
-                                           if s.name != "note"}},
+                                           if s.name != "note"},
+                                 "unsigned_status": next(
+                                     (s.status for s in steps if s.name == "unsigned"),
+                                     None)},
                                 durable=True, collapse=None)
     except Exception as exc:  # noqa: BLE001 - the check's answer stands without its row
         print(f"The check's result couldn't be written to the call log: {exc}",

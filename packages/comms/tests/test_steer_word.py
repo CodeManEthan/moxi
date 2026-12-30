@@ -15,10 +15,11 @@ import asyncio
 import inspect
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
-from conftest import wait_until
+from conftest import no_cold_at, wait_until
 from test_mcp_tools import serving  # noqa: F401 -- a fixture, found by name
 from test_page_acts import body as page_body
 from test_page_acts import post_raw
@@ -69,7 +70,7 @@ def test_each_spelling_sends_the_same_line_notes_and_code(rig, spelling):
     assert machine_line.INTERRUPT_TOKEN in zero and "[steered]" not in zero
     base_code, base = rig.send(to, "look", "--steer", sender=HERALD)
     assert (code, masked(out)) == (base_code, masked(base))
-    assert line_zero(rig, base) == zero
+    assert no_cold_at(line_zero(rig, base)) == no_cold_at(zero)
     no_promise(out)
 
 
@@ -276,7 +277,7 @@ def test_each_tool_spelling_sends_the_same_and_answers_both(rig, mcp_planner, ke
     assert {k: v for k, v in s.items() if k not in drop} == {
         k: v for k, v in b.items() if k not in drop}
     assert masked(got.content[0].text) == masked(base.content[0].text)
-    assert tool_line(rig, got) == tool_line(rig, base)
+    assert no_cold_at(tool_line(rig, got)) == no_cold_at(tool_line(rig, base))
     assert machine_line.INTERRUPT_TOKEN in tool_line(rig, got)
     fits(s, mcp_tools.OUTPUTS["send"])
     fits(s, EARLIER_SENT)
@@ -445,7 +446,7 @@ def test_steer_and_interrupt_post_the_same_and_neither_posts_no_mark(senders, se
         return
     assert all(zeros.values()), zeros
     strip = re.compile(r" \[expires:\d+\]")
-    marked = {strip.sub("", zeros[k]) for k in ("steer", "interrupt", "both")}
+    marked = {no_cold_at(strip.sub("", zeros[k])) for k in ("steer", "interrupt", "both")}
     assert len(marked) == 1, zeros
     assert machine_line.INTERRUPT_TOKEN in marked.pop()
     assert machine_line.INTERRUPT_TOKEN not in zeros["neither"]
@@ -607,11 +608,21 @@ def test_steer_beside_held_is_refused_and_posts_nothing(page_rig, path):
 def test_a_check_that_asks_to_steer_answers_what_it_answers_without(page_rig):
     rig = page_rig
     four(rig)
+    started = time.monotonic()
     plain = page_act("/api/check", to=CODER)
     asked = page_act("/api/check", to=CODER, steer=True)
+    took_s = time.monotonic() - started
     drop = lambda answer: {**answer, "recipients": [  # noqa: E731 -- one comparison
-        {k: v for k, v in r.items() if k != "steers"} for r in answer["recipients"]]}
+        {k: v for k, v in r.items() if k not in {"steers", "cold_at"}}
+        for r in answer["recipients"]]}
     assert drop(plain) == drop(asked)
+    # The cold-at is the floor of the verb's clock less the daemon's age, read a moment
+    # later, plus the lifetime: two checks can floor it a second apart, and further only
+    # by as long as they took between them.
+    colds = [(r["cold_at"], s["cold_at"])
+             for r, s in zip(plain["recipients"], asked["recipients"], strict=True)]
+    assert colds and all(a is not None and b is not None for a, b in colds), colds
+    assert all(abs(a - b) <= took_s + 1 for a, b in colds), (colds, took_s)
 
 
 # =========================================================================== the words

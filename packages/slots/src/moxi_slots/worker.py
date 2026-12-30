@@ -6,7 +6,8 @@ one random endpoint through `moxi.ipc.address("slots", <endpoint>)`. It accepts 
 only when the registry row's slot/job, server id and run token match, resolves `argv[0]`
 against the launch's cwd and environment, enforces the batch-file rule (`batch-argv`),
 applies the Windows terminal-names rule, and spawns one child at a time under
-`moxi.proc.spawn(..., lifeline="watch")`.
+`moxi.proc.spawn(..., lifeline="watch")`. A slot's child gets a job with the pane's
+memory limit when configured.
 """
 
 from __future__ import annotations
@@ -26,10 +27,28 @@ from moxi import aio, exit as codes, ipc, log, paths, proc
 
 from . import (answer, launch, places, registry, runs, settings, shell, slots, trampoline,
                watcher, wezterm)
-from .errors import Refused, RegistryError, TmuxError, TryAgain, UsageError
+from .errors import PaneCapError, Refused, RegistryError, TmuxError, TryAgain, UsageError
 from .model import (ENDED, FAILED, FREE, MISSING, STARTED, UNCONFIRMED, Ended, Hold, Job,
-                    Last, PaneUse, Placed, RunEnd)
+                    Last, PaneScope, PaneUse, Placed, RunEnd)
 from .registry import BackendRow, JobRecord, ProcRef, Row as SlotRow
+
+
+def _job_cap_failed(exc: OSError) -> bool:
+    """Recognize a cap refusal or an error from the core's Windows job setup."""
+    if isinstance(exc, proc.CapError):
+        return True
+    # The core's job setup adds the operation to the native error text.
+    # A CreateProcess error carries only the system's error text.
+    return getattr(exc, "winerror", None) is not None and (exc.strerror or "").startswith((
+        "CreateFileMappingW failed:",
+        "CreateIoCompletionPort failed:",
+        "CreateJobObjectW failed:",
+        "MapViewOfFile failed:",
+        "SetInformationJobObject failed:",
+        "opening process ",
+        "putting process ",
+    ))
+
 
 #: Windows batch file endings run through `cmd.exe`, equal to
 #: `moxi_launcher.targets.BATCH_ENDINGS`.
@@ -174,10 +193,7 @@ class RunWorker:
                 else wezterm.CLI_TIMEOUT_S))
             if watcher_call_fn is None else watcher_call_fn
         )
-        self._spawn = (
-            (lambda argv, cwd, env: proc.spawn(argv, lifeline="watch", cwd=cwd, env=env))
-            if spawn_fn is None else spawn_fn
-        )
+        self._spawn = proc.spawn if spawn_fn is None else spawn_fn
         self._kill_pane = (
             (lambda pid: wezterm.cli("kill-pane", "--pane-id", pid, check=False))
             if kill_pane_fn is None else kill_pane_fn
@@ -291,7 +307,7 @@ class RunWorker:
         try:
             code = _wait_ignoring_interrupt(child)
         finally:
-            _close_lifeline(child)
+            _close_child_jobs(child)
             with self._lock:
                 if self._active_child is child:
                     self._active_child = None
@@ -304,7 +320,7 @@ class RunWorker:
         try:
             _wait_ignoring_interrupt(child)
         finally:
-            _close_lifeline(child)
+            _close_child_jobs(child)
             with self._lock:
                 if self._active_child is child:
                     self._active_child = None
@@ -328,6 +344,26 @@ class RunWorker:
             self._finish_job_record(token)
             self._signal_stop()
 
+    def _spawn_slot(self, argv: list[str], cwd: str,
+                    env: dict[str, str]) -> tuple[subprocess.Popen, PaneScope | None]:
+        cap, required, swap_mib = shell.windows_pane_cap()
+        if cap is not None:
+            try:
+                child = self._spawn(argv, lifeline="watch", cwd=cwd, env=env, cap=cap)
+            except OSError as exc:
+                if not _job_cap_failed(exc):
+                    raise
+                why = f"no memory limit could be made here: {exc}"
+                if required:
+                    raise PaneCapError(f"{shell.REQUIRED}, and {why}") from None
+                print(f"{wezterm.RUN_SCRIPT}: {why}", file=sys.stderr, flush=True)
+            else:
+                return child, PaneScope("", None, child.pid, cap.max_mib, cap.swap_max_mib)
+        elif swap_mib:
+            print(f"{wezterm.RUN_SCRIPT}: Windows slot runs ignore {shell.SWAP_KEY}. "
+                  f"Set {shell.MAX_KEY} to limit this slot's memory.", file=sys.stderr, flush=True)
+        return self._spawn(argv, lifeline="watch", cwd=cwd, env=env), None
+
     def _commit_child(self, token: str, child_argv: list[str], cwd: str,
                       child_env: dict[str, str]) -> tuple[subprocess.Popen, float] | None:
         """Spawn the child and record it in the registry under one hold of the module
@@ -350,7 +386,11 @@ class RunWorker:
                 jrec = reg.jobs.get(self.job_name)
                 if jrec is None or jrec.worker_token != token:
                     return None
-            child = self._spawn(child_argv, cwd, child_env)
+            if row is not None:
+                child, scope = self._spawn_slot(child_argv, cwd, child_env)
+                row.last = dataclasses.replace(row.last, scope=scope)
+            else:
+                child = self._spawn(child_argv, lifeline="watch", cwd=cwd, env=child_env)
             with self._lock:
                 self._active_child = child
             ident = proc.identity(child.pid)
@@ -406,6 +446,9 @@ class RunWorker:
         child_env = trampoline.windows_child_env(launch_env, self.pane_env)
         try:
             committed = self._commit_child(token, [resolved, *argv[1:]], cwd, child_env)
+        except PaneCapError as exc:
+            self._end_unstarted(token, "pane-cap")
+            return {"status": "cap-error", "words": str(exc)}
         except Exception as exc:  # noqa: BLE001 -- any spawn failure ends the run as failed
             self._end_unstarted(token, "spawn-failed")
             return {"status": "failed", "line": f"failed: {exc}"}
@@ -484,13 +527,14 @@ def _wait_ignoring_interrupt(child: subprocess.Popen) -> int:
             continue
 
 
-def _close_lifeline(child: subprocess.Popen) -> None:
-    lifeline = getattr(child, "lifeline", None)
-    if lifeline is not None:
-        try:
-            lifeline.close()
-        except OSError:
-            pass
+def _close_child_jobs(child: subprocess.Popen) -> None:
+    """Release the memory job's watch and the child's lifeline when its run ends."""
+    for job in (getattr(child, "cap_job", None), getattr(child, "lifeline", None)):
+        if job is not None:
+            try:
+                job.close()
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -742,10 +786,12 @@ def _place_wezterm(claim: _Claim, *, argv: list[str], env: dict[str, str], cwd: 
         outcome, line, child = _settle_unanswered(claim)
     else:
         status = ans.get("status")
-        if status == "refused":
+        if status in ("refused", "cap-error"):
             if spawned is not None:
                 _cli_quiet("kill-pane", "--pane-id", spawned.pane_id)
             _release_claim(claim)
+            if status == "cap-error":
+                raise PaneCapError(str(ans["words"]))
             raise Refused(str(ans.get("reason") or "batch-argv"),
                           str(ans.get("words") or "launch refused"))
         if status == "started":
@@ -764,9 +810,9 @@ def _place_wezterm(claim: _Claim, *, argv: list[str], env: dict[str, str], cwd: 
 
 
 def _pane_argv(argv: list[str], env: dict[str, str], cwd: str) -> list[str]:
-    """`shell.pane_argv` for a launch in a WezTerm tab, where no cap holds above the pane.
+    """`shell.pane_argv` for a detached job tab, where no cap holds above the pane.
     A command not found is left alone: the worker says so. Raises `PaneCapError` while
-    the pane cap is on, since none is made here, and while the core's
+    the pane cap is on, since none is made for the tab, and while the core's
     `memory_cap.required` is on with the pane cap off."""
     if resolve_command(argv[0], cwd, env) is None:
         return list(argv)
@@ -777,7 +823,6 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
               argv: list[str], *, env: dict[str, str], cwd: str, label: str,
               meta: dict | None, hold: str | None, create: bool,
               status_trusted: bool) -> Placed:
-    argv = _pane_argv(argv, env, cwd)
     backend_obj.ensure()
     server_id = _live_server_id()
     made_new = False
@@ -826,7 +871,6 @@ def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
 def respawn_run(backend_obj: wezterm.WezTermBackend, slot: int | str,
                 argv: list[str], *, env: dict[str, str], cwd: str, label: str,
                 meta: dict | None, hold: str | None, status_trusted: bool) -> Placed:
-    argv = _pane_argv(argv, env, cwd)
     backend_obj.ensure()
     server_id = _live_server_id()
     with registry.locked():

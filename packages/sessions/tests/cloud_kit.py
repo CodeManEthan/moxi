@@ -17,7 +17,8 @@ all text made up, and printing the JSON answer with the three numbers a pull is 
 - `no_cwd`, a transcript whose lines name no folder; `is_killed`, an end by a signal;
 - `sleep_before_s`, `sleep_after_s` and `child`, a hang and a process of its own.
 
-`sessions` holds changes for one session's key. Each call it saw (its argv, environment,
+`sessions` holds changes for one session's key, and `homes` changes for the runs whose
+`CLAUDE_CONFIG_DIR` is a folder of that name, an account's. Each call it saw (its argv, environment,
 working folder, that folder's names and `origin`, and whether its stdin was closed) is
 appended to `calls.jsonl`. No test teleports and no test runs a model.
 """
@@ -39,7 +40,7 @@ from pathlib import Path
 import pytest
 from moxi import terminal
 
-from moxi_sessions import cloud, cloudmerge, cloudpull
+from moxi_sessions import cli, cloud, cloudcli, cloudmerge, cloudpull, cloudstop
 
 WINDOWS = sys.platform == "win32"
 #: `cloud.pull_wait_s` for a test: small, and the fakes end well within it.
@@ -231,7 +232,8 @@ def made_up():
 def scenario(key=None):
     path = HERE / "scenario.json"
     doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {**doc, **doc.get("sessions", {}).get(key or "", {})}
+    return {**doc, **doc.get("sessions", {}).get(key or "", {}),
+            **doc.get("homes", {}).get(config_dir().name, {})}
 
 
 def config_dir():
@@ -487,6 +489,23 @@ def pull(key: str = KEY, *, wait_s: float = WAIT_S, add: bool = True) -> cloudpu
     if add:
         cloud.cloud_add(key, source="hand")
     return cloudpull.pull(key, wait_s=wait_s)
+
+
+def assert_nothing_starts(fake) -> dict:
+    """Every way to a pull starts no `claude`, not even a purge; returns the stop."""
+    before = len(fake.calls())
+    with pytest.raises(cloudstop.Stopped):
+        cloudpull.cloud_pull(KEY_B)
+    with pytest.raises(cloudstop.Stopped):
+        cloudpull.cloud_pull()
+    with pytest.raises(cloudstop.Stopped):
+        cloudpull.pull(KEY_B, wait_s=SHORT_WAIT_S)
+    assert cli.main(["cloud", "pull", KEY_B]) == 3
+    assert cloudcli.timer_main(["--due"]) == 0
+    assert len(fake.calls()) == before
+    stop = cloudstop.stopped()
+    assert stop is not None
+    return stop
 
 
 def alive(pid: int) -> bool:

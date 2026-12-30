@@ -32,6 +32,8 @@
                         the user opens on claude.ai, with the notes picked: cloud's
                         lines, then the link or cloud's refusal; nothing goes in the
                         launch log
+    GET  /api/ended     the count of sessions ended since an ISO time and the newest 100
+                        ends, one per session id and excluding sessions now running
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
@@ -311,7 +313,8 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 #: (its own agent project), `project`, `folder` or null, and `folder_missing` that its
 #: folder is gone. `running` is how many live launches carry the name, `open` the newest
 #: one's request id and `session` its claim, `<harness>/<session id>`; `last_started` and
-#: `last_request` are its newest launch's.
+#: `last_request` are its newest launch's, and `again` is the request id of the newest
+#: launch under the name that the reader may run again, or null.
 AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(nullable=True),
                seats=_texts(),
                presets=Out("list", items=_table(name=_text(), project=_text(nullable=True))),
@@ -319,7 +322,7 @@ AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(null
                works=_text(nullable=True), folder_missing=Out("bool"),
                harness=_text(nullable=True), running=Out("int"), open=_text(nullable=True),
                session=_text(nullable=True), last_started=_text(nullable=True),
-               last_request=_text(nullable=True))
+               last_request=_text(nullable=True), again=_text(nullable=True))
 #: The agents, running first: `total` counts every one, `more` the names only the launch
 #: log knows that `limit` left out; `projects` is whether projects was read, and `unread`
 #: says which source could not be read.
@@ -450,6 +453,11 @@ LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
             "refused": Out("table", items=REFUSAL.items, nullable=True),
             "why": _text(nullable=True, mark="redact"), "slot_made": Out("bool")}
 
+#: Ended sessions since the requested time, with the newest ends named for Home's feed.
+ENDED = {"count": Out("int"), "items": Out("list", items=_table(
+    at=_text(), harness=_text(), name=_text(), request_id=_text(), session_id=_text(),
+))}
+
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
 #: park entry keeps for the session, null when none does. `name` is what the launch is
@@ -480,10 +488,10 @@ _RUN_LINE_OR_NONE = Out("table", items=RUN_LINE.items, nullable=True)
 #: One direct tell to the operator about a session: `key` names what it was about, `copy`
 #: and `ring` say how its copy and its ring went, `why` says why one failed.
 OPERATOR_TELL = _table(key=_texts(), copy=_text(), ring=_text(), why=_text(nullable=True))
-#: A launched session's state: its relaunch, recycle and keep-warm, its direct tells to the
-#: operator, and whether it is red. When one launch's state could not be read, its entry
-#: names the launch, says why in `unreadable`, holds null for its relaunch, recycle and
-#: keep-warm and no tells; the others stand.
+#: A launched session's state: its relaunch, recycle, keep-warm and handoff prompt, its
+#: direct tells to the operator, and whether it is red. When one launch's state could not
+#: be read, its entry names the launch, says why in `unreadable`, holds null for its
+#: relaunch, recycle, keep-warm and handoff prompt and no tells; the others stand.
 SESSION_STATE = _table(
     session_id=_text(), request_id=_text(),
     relaunch=_table(state=_text(nullable=True), run=_RUN_LINE_OR_NONE,
@@ -493,6 +501,8 @@ SESSION_STATE = _table(
                    told_at=_text(nullable=True), mark=_text(nullable=True), nullable=True),
     keep_warm=_table(on=Out("bool"), holds=_texts(), nudges=Out("int"),
                      last=_RUN_LINE_OR_NONE, window=_text(nullable=True), nullable=True),
+    handoff_before_expiry=_table(on=Out("bool"), prompted_at=_text(nullable=True),
+                                 nullable=True),
     red=Out("bool"), operators=Out("list", items=OPERATOR_TELL),
     since=_text(nullable=True), why=_text(nullable=True),
     word=_text(nullable=True), run_id=_text(nullable=True),
@@ -1015,6 +1025,8 @@ PAGE = lb.Page(
                  returns=CLOUD_NOTES),
         lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
                  returns=CLOUD_STARTED),
+        lb.Route("/api/ended", "read", _target("read_ended"),
+                 query={"since": Field("string", max=QUERY_MAX)}, returns=ENDED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),

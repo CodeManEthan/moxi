@@ -209,7 +209,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1178,6 +1178,25 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
     return _up(launches=shown, refused=refused, why=why, slot_made=made)
 
 
+def read_ended(call: Any) -> dict[str, Any]:
+    """`GET /api/ended`: the count and newest session ends since an ISO time."""
+    try:
+        since = store.parse_time(call.query["since"]).astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise lb.Refused("since must be an ISO time, such as 2026-01-01T00:00:00Z") from None
+    with call.busy("read"):
+        try:
+            with closing(store.connect(read_only=True)) as conn:
+                count, rows = store.ended_sessions(conn, since=since)
+        except store.NoLaunchLog:
+            count, rows = 0, []
+    return {"count": count, "items": [
+        {"at": at, "harness": row.harness, "name": row.title or names.shown(row),
+         "request_id": row.request_id, "session_id": row.session_id}
+        for row, at in rows
+    ]}
+
+
 def read_launches(call: Any) -> dict[str, Any]:
     """`GET /api/launches`: the launch log, paged; with `request`, one launch."""
     query = call.query
@@ -1527,7 +1546,7 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "keep_warm": None, "handoff_before_expiry": None, "red": False, "operators": [], "since": None, "why": None,
             "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
@@ -3821,6 +3840,7 @@ __all__ = [
     "read_accounts",
     "read_catalog",
     "read_cloud_notes",
+    "read_ended",
     "read_form",
     "read_last",
     "read_launches",

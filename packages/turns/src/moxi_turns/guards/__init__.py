@@ -98,11 +98,13 @@ judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that ask
 command runs need not split shell text itself. `moxi_turns.guards.paths` reads the paths
 that text names (`shell_paths`, `glob_links`), for a judge that guards a folder.
 
-It also holds turns' own `GUARDS`, the six it ships (removal, kill, no-nested-agents and
-question mode, each off by default, and the tool-list and run-limit guards, each on only
-in a session whose launch stamped it), and `LISTENERS`, question mode's prompt reminder
+It also holds turns' own `GUARDS`, the seven it ships (removal, kill, no-nested-agents and
+question mode, each off by default; the tool-list and run-limit guards, each on only
+in a session whose launch stamped it; and own-pane-keys, on in every session unless its
+one setting turns it off), and `LISTENERS`, question mode's prompt reminder
 and the session id start line (`moxi_turns.startline`).
-Their judges live in `removal` and `question` beside it, imported only when asked.
+Their judges live in `removal`, `kill`, `question` and `own_pane` beside it, and in
+`moxi_turns.tool_list` and `moxi_turns.run_limit`, imported only when asked.
 """
 
 from __future__ import annotations
@@ -193,6 +195,12 @@ KILL_COMMAND_WORDS = (
     "tmux",
     "wmic",
     "xargs",
+)
+#: The programs whose commands the own-pane-keys judge reads. Its pre-filter builds its
+#: command-word expression from this same list.
+OWN_PANE_KEYS_COMMAND_WORDS = (
+    "tmux",
+    "wezterm",
 )
 
 _NAME = re.compile(r"[a-z0-9-]+")
@@ -1311,6 +1319,9 @@ def _kill_match(words: Iterable[str]) -> str:
 #: whatever quotes or escapes split it. It ignores shell shape: the judge parses the call
 #: and decides whether a matched word is a command.
 KILL_MATCH = _kill_match(KILL_COMMAND_WORDS)
+#: The own-pane-keys guard's pre-filter: a multiplexer's command word, read as the judge
+#: reads it. The judge decides whether the command types into a pane, and into which.
+OWN_PANE_KEYS_MATCH = _kill_match(OWN_PANE_KEYS_COMMAND_WORDS)
 #: The no-nested-agents guard's refusal.
 NO_NESTED_AGENTS_DENY = (
     "Subagents may not start subagents. Finish what you can, then end your turn with a "
@@ -1321,7 +1332,13 @@ NO_NESTED_AGENTS_DENY = (
 #: turns' shipped guards, each off until its switch or `guards.run` turns it on, except
 #: `tool-list` (admit and parent-refusal stamps) and `run-limit`, which their `sessions`
 #: functions turn on in stamped
-#: sessions. The group entry `turns = "moxi_turns.guards"` names this module. Codex
+#: sessions, and `own-pane-keys`, which its `sessions` function turns on in every session
+#: unless turns' setting `guards.own_pane_keys_allowed` reads true. `own-pane-keys` names
+#: Claude Code's and Pi's shell calls alone, since it is on with no setting: a call-step
+#: guard that is on and names Codex's `Bash` brings the plain-shell check to every Codex
+#: the launcher started, and one that names an OpenCode call has turns' ACP host refuse
+#: an OpenCode launch where turns' OpenCode plugin is not placed. The group entry
+#: `turns = "moxi_turns.guards"` names this module. Codex
 #: 0.153.0's hook names a subagent spawn `collaborationspawn_agent` (its namespace and
 #: name joined), and its own alias table names the spawn tool `spawn_agent`;
 #: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
@@ -1385,6 +1402,16 @@ GUARDS = (
           sessions="moxi_turns.run_limit:stamped",
           doc="Refuse further calls after a stamped turn reaches its seconds or tool-call "
               "limit."),
+    Guard(name="own-pane-keys",
+          calls={"claude": ("Bash", "Monitor", "PowerShell"),
+                 "pi": ("bash", "powershell")},
+          match={"command": OWN_PANE_KEYS_MATCH}, match_flags="i",
+          judge="moxi_turns.guards.own_pane:judge", on_error="allow", deadline_ms=2000,
+          sessions="moxi_turns.guards.own_pane:runs", cloud_carried=False,
+          doc="Refuse a shell command that sends keys or text to the session's own pane "
+              "(tmux send-keys and paste-buffer, WezTerm send-text), which would read as "
+              "typed by the person; on in every session unless "
+              "guards.own_pane_keys_allowed is true."),
 )
 
 #: The settings of turns that can move each guard's verdict, through its switch, its
@@ -1394,6 +1421,7 @@ GUARDS = (
 SETTING_KEYS = {
     "kill": ("kill_guard.enabled",),
     "no-nested-agents": ("guards.no_nested_agents",),
+    "own-pane-keys": ("guards.own_pane_keys_allowed",),
     "question-mode": ("guards.question_mode", "prompt.own_origins"),
     "removal": ("guards.removal",),
     "run-limit": ("run_limit.warn_percent", "run_limit.warning_text"),
@@ -1402,10 +1430,10 @@ SETTING_KEYS = {
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
 #: each prompt, and the session's own id at each start, which speaks only while `turns` is
-#: on `start.order`.
+#: on `start.order` (`listed_only`).
 LISTENERS = (
     (("prompt",), "moxi_turns.guards.question:on_prompt"),
-    (("start",), "moxi_turns.startline:answer"),
+    (("start",), "moxi_turns.startline:answer", {"listed_only": True}),
 )
 
 
@@ -1418,5 +1446,6 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
            "connected_tool", "read_only_command",
            "judge_of", "setting_keys", "is_log_only", "loads_first",
-           "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "REMOVAL_MATCH", "KILL_MATCH", "OWN_PANE_KEYS_COMMAND_WORDS",
+           "OWN_PANE_KEYS_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

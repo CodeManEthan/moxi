@@ -8,6 +8,10 @@ last, so a cut drops it first.
 
 It reads modules through `moxi.modules.installed` and `moxi.modules.announced`, which
 import a module's announcement and never its `API` module.
+
+`render` gives the whole list and the text of each module's row. At a start, turns
+uses those rows to remove summaries for package lines it places. `moxi fleet show`
+prints the whole list.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ HEADER = "Moxi here (`moxi help <module>` lists a module's verbs):"
 
 @dataclass(frozen=True)
 class Tool:
-    """One present module: its name, its `SUMMARY` and the names of its skills."""
+    """One present module's name, `SUMMARY` and skill names."""
 
     name: str
     summary: str
@@ -60,23 +64,32 @@ def read(env=None) -> Tools:
     return Tools(tuple(present), tuple(broken), tuple(missing))
 
 
-def lines(tools: Tools) -> str:
-    """The tool list's text: the Broken line, the header and one line per present module,
-    then the Not installed line. A part with nothing to say is left out."""
+def render(tools: Tools) -> tuple[str, dict[str, str]]:
+    """The whole tool list and each module's exact row, including its line break
+    when another line follows."""
     out: list[str] = []
     if tools.broken:
-        out.append(f"Broken: {', '.join(tools.broken)} (`moxi doctor`).")
+        out.append(f"Broken: {', '.join(tools.broken)} (`moxi doctor`).\n")
+    rows = {tool.name: _line(tool) + "\n" for tool in tools.present}
     if tools.present:
-        out.append(HEADER)
-        out.extend(_line(tool) for tool in tools.present)
+        out.append(HEADER + "\n")
+        out.extend(rows.values())
     if tools.missing:
         out.append(f"Not installed: {', '.join(tools.missing)} "
-                   f"(`moxi modules --available` says what each adds).")
-    return "\n".join(out)
+                   f"(`moxi modules --available` says what each adds).\n")
+    elif rows:
+        last = next(reversed(rows))
+        rows[last] = rows[last].removesuffix("\n")
+    return "".join(out).removesuffix("\n"), rows
+
+
+def lines(tools: Tools) -> str:
+    """The whole tool list's text."""
+    return render(tools)[0]
 
 
 def text(env=None) -> str:
-    """The tool list for this environment."""
+    """The whole tool list for this environment, every present module in it."""
     return lines(read(env))
 
 
@@ -109,4 +122,12 @@ def _skills(found) -> tuple[str, ...]:
     return tuple(found_names)
 
 
-__all__ = ["HEADER", "Tool", "Tools", "lines", "read", "text"]
+__all__ = [
+    "HEADER",
+    "Tool",
+    "Tools",
+    "lines",
+    "read",
+    "render",
+    "text",
+]

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The Python API exposes the message character cap, including the routing line.
+- When you reply to a message that put questions to you, the answer to your reply now
+  says what became of them wherever you sent it from. `moxi comms reply` prints the same
+  lines as before. Comms' `reply` and `send` tools also list them in `notes`. The chat's
+  `send` with `reply_to` and the Comms page's send box, which showed none of them, now
+  show which question was marked answered or give `not marked` and the reason.
+  In the chat and on the Comms page, "What was not marked is still open." follows the
+  reason. `SendResult` gains `reply_notes`, these lines without a command,
+  and `/api/send` answers them under that name. A module that plugs into
+  `moxi.comms.asks` is handed `cures` with each reply, the way it was sent (`cli`, `tool`
+  or `connector`); one that does not read it works as before.
+- Comms' entry in the right panel has an icon of its own, so its button in the collapsed
+  strip shows a glyph.
 - The doctor now explains every Comms problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Comms' short line, and the delivery daemon's entry names what it is for and

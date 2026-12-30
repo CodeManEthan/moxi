@@ -134,7 +134,7 @@ def rows() -> Iterator[Row]:
         yield _global(found, outcome)
         yield from _skipped(outcome)
         yield from _orphans(outcome)
-    yield _hooks(found, machine.source)
+    yield _hooks(found, machine.source, outcome)
     yield _projects(found, outcome)
     yield _git_hook(machine)
     yield _push()
@@ -345,9 +345,21 @@ def _orphans(outcome) -> Iterator[Row]:
               fix_command=["moxi", "loadout", "install"])
 
 
-def _hooks(found, source) -> Row:
+def _hooks(found, source, outcome) -> Row:
+    from moxi_loadout import hook_files
     from moxi_loadout.manifest import expand_command
 
+    missing = [r for r in (outcome.rows if outcome is not None else ())
+               if r.kind == "hook" and r.harness == "grok" and r.state == "missing"
+               and r.reason.startswith((hook_files.RUNNER_MISSING, "The Loadout hook table"))]
+    if missing:
+        runner_missing = any(r.reason == hook_files.RUNNER_MISSING for r in missing)
+        return Row(MODULE, "hooks", "warn", _listing(missing),
+                   problem="A Grok hook is missing its runner or table entry",
+                   fix_words=("Restore the hook runner in this Moxi installation, then run "
+                              "moxi loadout install" if runner_missing
+                              else "Rebuild the hook table from the manifest and ledger"),
+                   fix_command=None if runner_missing else ["moxi", "loadout", "install"])
     names = found.user.names("hook") if found.exists else []
     if not names:
         return Row(MODULE, "hooks", "off", "no hooks listed")

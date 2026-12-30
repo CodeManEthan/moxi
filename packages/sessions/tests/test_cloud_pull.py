@@ -21,6 +21,7 @@ from conftest import write_config
 from moxi import config as core_config
 from moxi import git as core_git
 from moxi import modules, proc, terminal
+from moxi import paths as core_paths
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_sessions import cli, cloud, cloudpull, cloudrepo, cloudstop
@@ -114,7 +115,11 @@ def test_the_pull_env_drops_moxi_and_session_names_and_takes_the_record(
     record = fake.record(CODEX_HOME=None, XDG_CACHE_HOME=None)
     assert pull().answer == cloud.OK
     env = fake.calls("start")[0]["env"]
-    assert {name for name in env if name.upper().startswith("MOXI_")} == {"MOXI_STARTED_BY"}
+    # The core's fence hands its real places to a child that carries MOXI_STARTED_BY when
+    # the test's process is a clean one (a wheel's run); that name is the core's, not a
+    # name the pull lets through.
+    assert {name for name in env if name.upper().startswith("MOXI_")
+            and name != core_paths.REAL_PLACES_ENV} == {"MOXI_STARTED_BY"}
     assert {name for name in env if name.upper().startswith("CLAUDE")} == {
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"}
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "made-up-token"

@@ -46,9 +46,10 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
-                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
+                 "keep_warm", "recycle_on_expiry", "handoff_before_expiry",
+                 "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
+                 "lead_fleet", "tool_limit", "tool_limit_list", "tracker_access", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
                  "start_text_off", "stop_at_commit", "writing_skill"}
 
@@ -80,11 +81,13 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "stee
                 "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
                 "handoff_to",
-                "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
+                "keep_warm", "recycle_on_expiry", "handoff_before_expiry",
+                "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
                 "hand_in_root", "stop_at_commit", "memory_snapshot_session"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
+            ("launcher", "tracker_access"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
 

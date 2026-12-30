@@ -5,8 +5,18 @@
 // wider read, works out how many tiles fit the row, filters and searches All agents, and words each agent's
 // place, state and where its settings come from, and works out New agent's choices of
 // where it works (its own folder, made through `/api/new-agent`, no set place, or one of
-// the projects), the lines under them and what a save came to. Every string here goes
-// into the page as text.
+// the projects), the lines under them and what a save came to.
+//
+// It also says what each row does. Every act is an address under Home that `boxRoute`
+// builds, with the name a screen reader says for it: a seat starts through `box/seat` and
+// is edited at `box/edit-seat`; a name only a project preset starts goes through
+// `box/preset/<preset>:<name>`, so the launch takes the row's name, and is edited at
+// `box/edit-preset`; a name only the launch log knows runs again its `again` launch at
+// `box/again`, and with none opens the box on the name alone, `box/name`, as an agent
+// project's name does. A name several presets start has a line for each (`twinLines`),
+// with that preset's own Start and Edit. A helper is edited at `box/edit-helper` and a
+// shipped one copied at `box/new/helper/<helper>`; `box/new/helper` and
+// `box/new/project-preset` make new ones. Every string here goes into the page as text.
 
 import { boxRoute } from "./address-model.ts";
 import { addressOf } from "./launch-address.ts";
@@ -42,6 +52,8 @@ export interface Agent {
   session: string | null;
   last_started: string | null;
   last_request: string | null;
+  /** The request id of the newest launch under the name that can run again, or null. */
+  again: string | null;
 }
 
 /** `/api/agents`' answer once read. */
@@ -101,6 +113,7 @@ function parseAgent(row: unknown): Agent | null {
     session: text(row.session),
     last_started: text(row.last_started),
     last_request: text(row.last_request),
+    again: text(row.again),
   };
 }
 
@@ -187,8 +200,9 @@ export function fitting(width: number, tile: number, gap: number, rest: number):
   return Math.max(0, Math.floor((width - rest + gap) / (tile + gap)));
 }
 
-/** The link to All agents: `All 14 agents`. */
+/** The link to All agents: `All 14 agents`, and `All agents` while there is none to count. */
 export function allLabel(total: number): string {
+  if (!(total > 0)) return "All agents";
   return `All ${total} ${total === 1 ? "agent" : "agents"}`;
 }
 
@@ -242,70 +256,142 @@ export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "wo
 }
 
 /** Where a row's settings come from, in words: the seat preset, the project preset, its
- * newest launch, or its agent project. */
+ * agent project, the launch Run again runs, or, with none of them, the box with the name
+ * alone. */
 export function settingsWords(agent: Agent): string {
-  if (agent.settings === "seat") return `seat preset ${agent.seat ?? agent.name}`;
-  if (agent.settings === "preset") {
-    const first = agent.presets[0];
-    return first === undefined ? "a project preset"
-      : `project preset ${first.name}${first.project ? ` in ${first.project}` : ""}`;
-  }
+  const own = ownPreset(agent);
+  if (own !== null) return presetWords(own);
+  if (agent.settings === "preset") return "a project preset";
   if (agent.settings === "agent") return `agent project ${agent.project_key ?? agent.name}`;
-  return "its last launch";
+  return agent.again === null ? "the box, with this name alone" : "its newest launch that can run again";
 }
 
-/** The seat presets under the name besides the one the box opens. */
-function otherSeats(agent: Agent): string[] {
-  return agent.seats.filter((seat) => seat !== agent.seat);
+/** A preset that starts a name: a seat preset, or a project preset with its project. */
+export type PresetOf =
+  | { kind: "seat"; name: string }
+  | { kind: "project"; name: string; project: string | null };
+
+/** Every seat preset under the name, the one the row's settings come from first. */
+function seatsOf(agent: Agent): string[] {
+  return agent.seat === null ? agent.seats : [agent.seat, ...agent.seats.filter((seat) => seat !== agent.seat)];
 }
 
-/** The lines a row with a twin carries: where its settings come from, each other seat
- * preset under the name, and each project preset that also starts the name when its
- * settings are a seat's. A row with no act, its folder gone, says where its settings come
- * from with no twin, so the reader sees what to mend. Empty for a name only one source and
- * one seat hold. */
-export function twinLines(agent: Agent): string[] {
-  const others = otherSeats(agent);
-  if (agent.sources.length < 2 && others.length === 0 && actOf(agent) !== null) return [];
-  const lines = [`settings from ${settingsWords(agent)}`];
-  for (const seat of others) lines.push(`also the seat preset ${seat}`);
-  if (agent.settings !== "preset") {
-    for (const preset of agent.presets) {
-      lines.push(preset.project ? `also a project preset in ${preset.project}` : `also the project preset ${preset.name}`);
-    }
-  }
-  return lines;
+/** The preset the row's settings come from: its seat, else the first project preset that
+ * starts the name; null for a name no preset starts. */
+export function ownPreset(agent: Agent): PresetOf | null {
+  if (agent.seat !== null) return { kind: "seat", name: agent.seat };
+  const first = agent.presets[0];
+  return first === undefined ? null : { kind: "project", name: first.name, project: first.project };
 }
 
-/** What a press on an agent does: Open its newest launch on Home's Launches list, Start it
- * through the box on its name (a seat's name opens the seat with its preset; any other name
- * fills only the box's comms name, which `title` says), or, with its folder gone, only Edit
- * on a seat. */
+/** A preset in words: `seat preset planner`, `project preset crew in proj-a`. */
+function presetWords(preset: PresetOf): string {
+  if (preset.kind === "seat") return `seat preset ${preset.name}`;
+  return `project preset ${preset.name}${preset.project ? ` in ${preset.project}` : ""}`;
+}
+
+/** A preset as an act's name says it, with no project: `seat preset planner`. */
+function presetName(preset: PresetOf): string {
+  return `${preset.kind === "seat" ? "seat" : "project"} preset ${preset.name}`;
+}
+
+/** What a press does. `open` goes to the agent's newest launch on Home's Launches list
+ * (`hash`); every other act is an address under Home (`route`): `start` opens the box with
+ * a preset or a name, `again` on an earlier launch, `edit` a side sheet, `copy` a new
+ * helper's sheet filled from a shipped one, and `new` an empty sheet. `label` is the act's
+ * name for a screen reader, which no other act of its row has; `title` says what a Start
+ * that applies no preset does. */
 export type Act =
-  | { kind: "open"; hash: string }
-  | { kind: "start"; route: string; title: string | null }
-  | { kind: "edit"; route: string };
+  | { kind: "open"; hash: string; label: string }
+  | { kind: "again" | "copy" | "edit" | "new" | "start"; route: string; label: string; title: string | null };
 
-/** What Start on a name that is no seat's says it does. */
+/** The word an act shows. */
+export const ACT_WORDS: Readonly<Record<Act["kind"], string>> = {
+  again: "Run again", copy: "Copy", edit: "Edit", new: "New", open: "Open", start: "Start",
+};
+
+/** What Start on a name no preset starts and no launch can run again says it does. */
 export const NAME_ONLY = "Opens the box with this name only: the launch takes the box's own settings.";
 
-/** The agent's main act; null for a row that is no seat whose folder is gone, which the
- * box can neither start nor edit. */
+/** What Start on an agent project's name says it does, with no preset and no launch to run
+ * again. */
+export const NAME_AND_PLACE = "Opens the box with this name and its own folder: the launch takes the box's other settings.";
+
+/** Start through `preset` under the agent's name: a seat by its own address, a project
+ * preset with the name, so the launch takes it and not the preset's next free one. */
+function startOf(agent: Agent, preset: PresetOf, label: string): Act {
+  const route = preset.kind === "seat" ? boxRoute("seat", preset.name) : boxRoute("preset", preset.name, agent.name);
+  return { kind: "start", route, label, title: null };
+}
+
+/** Edit of `preset`: its side sheet. */
+function editOfPreset(preset: PresetOf, label: string): Act {
+  return { kind: "edit", route: boxRoute(preset.kind === "seat" ? "edit-seat" : "edit-preset", preset.name), label, title: null };
+}
+
+/** The agent's main act. Running, Open, its newest launch. Its folder gone, Edit of the
+ * preset its settings come from and no Start. Else Start through that preset; with no
+ * preset, Run again on its `again` launch; with none, Start on the name alone, which
+ * `title` says. Null for a name no preset starts whose folder is gone, which the box can
+ * neither start nor edit. */
 export function actOf(agent: Agent): Act | null {
-  if (agent.running > 0 && agent.open !== null) return { kind: "open", hash: addressOf(agent.open) };
-  if (agent.folder_missing) return agent.seat === null ? null : editOf(agent);
-  return { kind: "start", route: boxRoute("name", agent.name), title: agent.seat === null ? NAME_ONLY : null };
+  if (agent.running > 0 && agent.open !== null) {
+    return { kind: "open", hash: addressOf(agent.open), label: `Open ${agent.name}` };
+  }
+  const own = ownPreset(agent);
+  if (agent.folder_missing) return own === null ? null : editOfPreset(own, `Edit ${agent.name}`);
+  if (own !== null) return startOf(agent, own, `Start ${agent.name}`);
+  if (agent.again !== null) {
+    return { kind: "again", route: boxRoute("again", agent.again), label: `Run again ${agent.name}`, title: null };
+  }
+  return { kind: "start", route: boxRoute("name", agent.name), label: `Start ${agent.name}`,
+           title: agent.sources.includes("agent") ? NAME_AND_PLACE : NAME_ONLY };
 }
 
-/** Edit: the box on the agent's name, whose side sheet is one press away. */
-export function editOf(agent: Agent): Act {
-  return { kind: "edit", route: boxRoute("name", agent.name) };
+/** Edit: the side sheet of the preset the agent's settings come from; null for a name no
+ * preset starts. */
+export function editOf(agent: Agent): Act | null {
+  const own = ownPreset(agent);
+  return own === null ? null : editOfPreset(own, `Edit ${agent.name}`);
 }
 
-/** Whether the agent offers Edit beside its main act: a seat's settings open in the box,
- * whose side sheet is one press away. */
+/** Whether the agent offers Edit: a preset starts it. */
 export function editable(agent: Agent): boolean {
-  return agent.seat !== null;
+  return ownPreset(agent) !== null;
+}
+
+/** One line under a row's name: its words, and the acts of the preset it names. */
+export interface PresetLine {
+  words: string;
+  acts: Act[];
+}
+
+/** The lines under a row's name. A name several presets start, seat or project, has a line
+ * for each, the one its settings come from first (`settings from seat preset planner`,
+ * then `also the seat preset planner-codex`, `also the project preset crew in proj-a`),
+ * each with that preset's own Edit and its own Start under the row's name. While the name
+ * runs a line has Edit alone, and so has the line of the row's own preset while its folder
+ * is gone. A name one preset or none starts has one line with no act, saying where its
+ * settings come from, when two sources hold the name or the row has no act; else none. */
+export function twinLines(agent: Agent): PresetLine[] {
+  const own = ownPreset(agent);
+  const others: PresetOf[] = [
+    ...seatsOf(agent).slice(agent.seat === null ? 0 : 1).map((name): PresetOf => ({ kind: "seat", name })),
+    ...agent.presets.slice(agent.seat === null ? 1 : 0)
+      .map((preset): PresetOf => ({ kind: "project", name: preset.name, project: preset.project })),
+  ];
+  if (own === null || others.length === 0) {
+    if (agent.sources.length < 2 && actOf(agent) !== null) return [];
+    return [{ words: `settings from ${settingsWords(agent)}`, acts: [] }];
+  }
+  const line = (preset: PresetOf, words: string, start: boolean): PresetLine => ({
+    words,
+    acts: [...(start ? [startOf(agent, preset, `Start ${agent.name} from ${presetName(preset)}`)] : []),
+           editOfPreset(preset, `Edit ${presetName(preset)}`)],
+  });
+  const live = agent.running > 0;
+  return [line(own, `settings from ${presetWords(own)}`, !live && !agent.folder_missing),
+          ...others.map((preset) => line(preset, `also the ${presetWords(preset)}`, !live))];
 }
 
 /** All agents' filters. */
@@ -545,17 +631,63 @@ export function bounded<T>(answer: Promise<T>, limitMs: number): Promise<T | nul
   });
 }
 
-/** A helper, a child preset, at All agents' foot. */
+/** A helper, a child preset, at All agents' foot, as `/api/presets` lists it: where it
+ * comes from (`user`, the module that ships it, or `conflict: a, b` for a name two modules
+ * ship), whether it is the user's own, the shipped origin the user's own replaces, the
+ * helper it starts from and how many presets attach it. */
 export interface Helper {
   name: string;
+  origin: string;
+  user: boolean;
+  shadows: string | null;
+  from: string | null;
   attachments: number;
 }
 
-/** The helpers `/api/presets` lists, by name; empty when there are none or it failed. */
-export function helpersOf(data: unknown): Helper[] {
-  if (!isTable(data) || !Array.isArray(data.children)) return [];
+/** The helpers `/api/presets` lists, by name; null when its answer is none, says the read
+ * failed or holds no list of helpers, so the foot says they could not be read. */
+export function helpersOf(data: unknown): Helper[] | null {
+  if (!isTable(data) || data.state === "error" || !Array.isArray(data.children)) return null;
   return data.children.filter(isTable).flatMap((row) => {
     const name = text(row.name);
-    return name === null ? [] : [{ name, attachments: count(row.attachments) }];
+    if (name === null) return [];
+    return [{ name, origin: text(row.origin) ?? "", user: row.user === true, shadows: text(row.shadows),
+              from: text(row.from), attachments: count(row.attachments) }];
   }).sort((one, two) => one.name.localeCompare(two.name));
 }
+
+/** The words before the shipped origin a user's own helper replaces, as the box's own list
+ * of helpers says them. */
+export const HELPER_SHADOWS = "replaces the shipped";
+
+/** A helper's words after its name: where it comes from, the shipped one it replaces, the
+ * helper it starts from, and how many presets attach it. */
+export function helperWords(helper: Helper): string[] {
+  return [helper.origin, helper.shadows === null ? "" : `${HELPER_SHADOWS} ${helper.shadows}`,
+          helper.from === null ? "" : `from ${helper.from}`,
+          helper.attachments ? `attached to ${helper.attachments}` : "not attached"].filter((word) => word !== "");
+}
+
+/** A helper's acts: Edit on the user's own; Copy, a new helper filled from it, and Edit on
+ * a shipped one; none on a name two modules ship, whose origin says why. */
+export function helperActs(helper: Helper): Act[] {
+  if (helper.origin.startsWith("conflict")) return [];
+  const edit: Act = { kind: "edit", route: boxRoute("edit-helper", helper.name), label: `Edit helper ${helper.name}`, title: null };
+  if (helper.user) return [edit];
+  return [{ kind: "copy", route: boxRoute("new", "helper", helper.name), label: `Copy helper ${helper.name}`, title: null }, edit];
+}
+
+/** New helper, at the foot of All agents: an empty helper's sheet. */
+export const NEW_HELPER: Act = { kind: "new", route: boxRoute("new", "helper"), label: "New helper", title: null };
+
+/** New project preset, in All agents: an empty project preset's sheet. */
+export const NEW_PROJECT_PRESET: Act = { kind: "new", route: boxRoute("new", "project-preset"), label: "New project preset",
+                                         title: null };
+
+/** What All agents says in place of its list. */
+export const AGENTS_UNREAD = "The agents could not be read.";
+export const NO_AGENTS = "No agents yet.";
+
+/** What the foot of All agents says in place of the helpers. */
+export const HELPERS_UNREAD = "The helpers could not be read.";
+export const NO_HELPERS = "No helpers yet.";

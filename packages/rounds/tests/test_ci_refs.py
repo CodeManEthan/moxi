@@ -5,14 +5,17 @@ gives."""
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from moxi_rounds import (builds, checking, ci, ci_refs, commissioning, dropping,
-                         listener, log, opening, queue_file, settings, verdicts)
+                         listener, log, opening, queue_file, settings, sweeping,
+                         verdicts)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 
@@ -20,7 +23,7 @@ ROUND = "proj-a/a-round"
 OTHER_ROUND = "proj-a/b-round"
 PY = sys.executable
 FLOW = ".github/workflows/ci.yml"
-ARMED = "[sweep]\narmed = true\n"
+ARMED = "[sweep]\narmed = true\nrefs_armed = true\n"
 
 
 @pytest.fixture
@@ -286,12 +289,27 @@ def test_the_account_keeps_owned_refs_and_names_the_rest(pushed, repo, bare, tmp
     assert main(["drop", "--leftovers", "--refs"]) == 0
 
     said = capsys.readouterr().out
-    assert "CI's own refs on the remotes (dry run: sweep.armed is false)" in said
+    assert "CI's own refs on the remotes (dry run: sweep.refs_armed is false)" in said
     assert f"ref kept origin ci/work: a build that has not ended pushed it: {ROUND} B1" in said
     assert "ref kept origin ci/main: it is the ref of the target main" in said
     assert "ref would go origin ci/stale" in said and "ref would go origin ci/a/b" in said
     assert " other" not in said
-    assert f"then: set armed = true under [sweep] in rounds' config, then: {ci_refs.REMOVE}" in said
+    assert f"then: set refs_armed = true under [sweep] in rounds' config, then: {ci_refs.REMOVE}" in said
+    assert len(remote_refs(repo, bare)) == 5
+
+
+def test_the_account_of_a_sweep_switched_off_names_both_keys(pushed, repo, bare, configure,
+                                                             capsys):
+    configure(extra="[sweep]\narmed = false\n")
+    stale_and_owned(repo)
+
+    assert main(["drop", "--leftovers", "--refs"]) == 0
+
+    said = capsys.readouterr().out
+    assert ("CI's own refs on the remotes (dry run: sweep.armed is false and "
+            "sweep.refs_armed is false)") in said
+    assert (f"then: set armed = true and refs_armed = true under [sweep] in rounds' "
+            f"config, then: {ci_refs.REMOVE}") in said
     assert len(remote_refs(repo, bare)) == 5
 
 
@@ -310,13 +328,88 @@ def test_an_armed_sweep_with_refs_removes_the_stale_ones(pushed, repo, bare, tmp
                                        "refs/heads/other"]
 
 
-def test_an_unarmed_sweep_with_refs_and_remove_removes_nothing(pushed, repo, bare,
-                                                               capsys):
+@pytest.fixture
+def leftover(pushed, repo, tmp_path, monkeypatch):
+    """Beside `pushed`: another round's B1 on `gone`, dropped by a drop that stopped
+    before it removed anything, with the sweep's clock three hours on so its folders are
+    quiet. Returns the two folders."""
+    path = open_with(OTHER_ROUND, tmp_path, {"B1": "gone"})
+    made = commissioning.commission(OTHER_ROUND, "B1", builder="coder", by="planner")
+    log.append(path, "build.dropped",
+               {"stage": "B1", "by": "lead", "record": "comms:1234567"}, by="planner")
+    monkeypatch.setattr(sweeping, "_now", lambda: time.time() + 3 * 3600)
+    return Path(made.worktree), Path(made.scratch)
+
+
+#: The settings under which `--refs --remove` is refused: what the file sets, the keys
+#: the refusal says are false, and whether it names the command that removes the
+#: folders alone.
+HELD = {
+    "nothing set": ("", ["sweep.refs_armed is false"], True),
+    "refs armed, the sweep switched off":
+        ("[sweep]\narmed = false\nrefs_armed = true\n", ["sweep.armed is false"], False),
+    "both off": ("[sweep]\narmed = false\n",
+                 ["sweep.armed is false and sweep.refs_armed is false"], False),
+}
+
+
+@pytest.mark.parametrize("case", list(HELD))
+def test_refs_with_remove_and_a_key_off_removes_no_dir_and_no_ref_and_names_the_key(
+        leftover, repo, bare, configure, capsys, case):
+    extra, off, dirs_alone = HELD[case]
+    configure(extra=extra)
     stale_and_owned(repo)
+    worktree, scratch = leftover
 
-    assert main(["drop", "--leftovers", "--refs", "--remove"]) != 0
+    assert main(["drop", "--leftovers", "--refs", "--remove"]) == 3
 
-    assert "ref would go origin ci/stale" in capsys.readouterr().out
+    said = capsys.readouterr()
+    assert worktree.is_dir() and scratch.is_dir()
+    assert len(remote_refs(repo, bare)) == 5
+    assert f"would go {worktree}" in said.out and f"would go {scratch}" in said.out
+    assert "ref would go origin ci/stale" in said.out
+    assert "sweep.armed and sweep.refs_armed both true" in said.err
+    assert all(words in said.err for words in off)
+    assert "no folder either" in said.err and ci_refs.REMOVE in said.err
+    assert (f"{sweeping.REMOVE}, without --refs, removes the folders alone"
+            in said.err) is dirs_alone
+    assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
+
+
+def test_refs_with_remove_and_a_key_off_says_so_in_json_and_removes_nothing(
+        leftover, repo, bare, capsys):
+    stale_and_owned(repo)
+    worktree, scratch = leftover
+
+    assert main(["drop", "--leftovers", "--refs", "--remove", "--json"]) == 3
+
+    found = json.loads(capsys.readouterr().out)
+    assert (found["armed"], found["removing"]) == (True, False)
+    assert {one["fate"] for one in found["leftovers"]} == {"would go"}
+    assert {one["fate"] for one in found["refs"]["refs"]} == {ci_refs.KEPT, ci_refs.WOULD_GO}
+    assert worktree.is_dir() and scratch.is_dir() and len(remote_refs(repo, bare)) == 5
+
+
+def test_with_both_keys_on_refs_with_remove_takes_the_dirs_and_the_refs(
+        leftover, repo, bare, configure, capsys):
+    configure(extra=ARMED)
+    stale_and_owned(repo)
+    worktree, scratch = leftover
+
+    assert main(["drop", "--leftovers", "--refs", "--remove"]) == 0
+
+    assert not os.path.lexists(worktree) and not os.path.lexists(scratch)
+    assert remote_refs(repo, bare) == ["refs/heads/ci/main", "refs/heads/ci/work",
+                                       "refs/heads/other"]
+
+
+def test_without_refs_the_dirs_go_with_refs_armed_left_off(leftover, repo, bare, capsys):
+    stale_and_owned(repo)
+    worktree, scratch = leftover
+
+    assert main(["drop", "--leftovers", "--remove"]) == 0
+
+    assert not os.path.lexists(worktree) and not os.path.lexists(scratch)
     assert len(remote_refs(repo, bare)) == 5
 
 

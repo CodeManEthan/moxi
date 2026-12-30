@@ -33,6 +33,7 @@ launched.
     moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
+    moxi launcher relaunch --self --dry-run [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
@@ -2004,7 +2005,9 @@ def _act_parsers(verbs) -> None:
                                "carries the seat's newest handoff written since its session "
                                "began")
     relaunch.add_argument("--dry-run", action="store_true",
-                          help="take the checks and write nothing")
+                          help="take the checks and write nothing; with --self and no "
+                               "--handoff, say only whether this session can relaunch "
+                               "itself and whether a run is open")
     relaunch.add_argument("--json", action="store_true", help="print one JSON object")
 
     exit_session = verbs.add_parser(
@@ -2491,8 +2494,9 @@ def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     if sum(forms) != 1:
         parser.error("relaunch takes one of --self --handoff FILE, a SESSION_ID or "
                      "IDENTITY, --status RUN, --stop RUN or --from-record RUN")
-    if args.self and not args.handoff:
-        parser.error("relaunch --self needs --handoff FILE")
+    if args.self and not args.handoff and not args.dry_run:
+        parser.error("relaunch --self needs --handoff FILE, or --dry-run to ask only whether "
+                     "this session can relaunch itself")
     if args.handoff and not (args.self or args.target is not None):
         parser.error("--handoff goes with --self or a SESSION_ID or IDENTITY")
     if args.dry_run and (args.status is not None or args.stop is not None

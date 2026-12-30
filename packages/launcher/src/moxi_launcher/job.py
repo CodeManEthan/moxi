@@ -47,6 +47,13 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    the job's own held code (`oldcode.Own`, made as a self run's job starts): unsettled
    the same way it holds `code-unsettled`, and `old` ends the run `stopped`, word
    `job-old`, untouched. A read that fails, or no `code`, says nothing.
+   At each read a self run also asks turns for its session's standing ask, the person's
+   `/relaunch` (`person_ask`): while one stands the run is asked for by the person, and
+   neither sign of the person holds it (a client's activity at the pane, a turn no
+   delivery opened within the window, and so an old session's longer window of either);
+   copy mode and every other hold stay. It records an `asked` event for each ask it reads,
+   and `ask-ended` when a later read finds none. An ask turns can't give (an older turns,
+   one unreachable, a read that fails) is no ask, and the run waits as it would without.
    Then, for every run, the model the relaunch comes back on (`pin.choose`), read on each
    pass, a `model` event when it changed.
 2. Hold the slot for the run (`slots.hold`, holder the run id) for 510 s. A hold left by
@@ -73,7 +80,9 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    answer, with no other read between. The pane check is the quiet read's person signs:
    copy mode, or a client active within the run's person window (`relaunch.person_s`, an
    old session's longer one); the pane's own output (the
-   dialog drawing itself) never holds. A failed check presses nothing: `exit-pending`. A
+   dialog drawing itself) never holds. A self run reads its session's ask again right
+   before the answer, after the pane: while it stands a client's activity does not hold,
+   copy mode still does; an ask that ended since the wait counts no more. A failed check presses nothing: `exit-pending`. A
    turns that answers `gone` at the dialog leaves the pane check alone, recorded
    `turns-gone`. The answer: `ended` goes on, `mismatch` or `not-ended` end the run
    `not-exited`, `gone` or `no-pane` end it `relaunch-failed`. No dialog and no end of the
@@ -196,6 +205,7 @@ from moxi import times
 
 from . import catalog, notices, parks, quiet, slots, store, stuck, targets
 from . import oldcode
+from .first import TURNS_ENV
 
 log = logging.getLogger("moxi.launcher.job")
 
@@ -216,6 +226,8 @@ TRANSIENT = ("busy-turn", "draft", "busy-agents", "stale-turn", "rate", "in-flig
 TERMINAL = ("not-allowed", "unsupported")
 #: turns' word for an endpoint that is gone or could not be reached.
 GONE = "gone"
+#: The turns interface that offers `Session.relaunch_ask`, the person's standing ask.
+ASK_INTERFACE = 22
 #: How often the wait re-reads the person's signs between the watch's events, seconds;
 #: a self run also waits this long after a refusal before it reads the session again.
 POLL_S = 2.0
@@ -454,6 +466,35 @@ def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.
     return None
 
 
+def person_ask(session: Any, session_id: str) -> float | None:
+    """The time, in epoch seconds, of the person's standing relaunch ask turns gives for
+    `session_id` (`Session.relaunch_ask`), or None: a turns older than `ASK_INTERFACE`, a
+    session that has no such read, or a read that fails or answers anything else, all
+    read as no ask."""
+    if not _ask_offered():
+        return None
+    read = getattr(session, "relaunch_ask", None)
+    if not callable(read):
+        return None
+    try:
+        at = read(session_id)
+    except Exception:  # noqa: BLE001  (an ask turns can't give is no ask)
+        return None
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    return float(at)
+
+
+def _ask_offered() -> bool:
+    """Whether the turns the launcher reads offers the ask: one stood in for through
+    `TURNS_ENV` says so by its sessions alone."""
+    from moxi import modules
+
+    if os.environ.get(TURNS_ENV):
+        return True
+    return modules.load("turns", interface=ASK_INTERFACE).ok
+
+
 # -- the runs ---------------------------------------------------------------------------
 
 
@@ -518,6 +559,8 @@ class RelaunchJob:
         self.person_turn_at: float | None = None
         #: The ids of the entries turns judged stale that the wait went past, recorded.
         self.passed: set[str] = set()
+        #: The time of the person's standing ask the last read found, else None.
+        self.ask_at: float | None = None
         self.holder = run_id
         self.held: str | None = None
         self.acting = False
@@ -873,7 +916,7 @@ class RelaunchJob:
                 continue
             elif set(reading.words) <= {"person"}:
                 self.read_code()
-                reading = watch.reread_person(reading, **self._read_args())
+                reading = self._asked(watch.reread_person(reading, **self._read_args()))
             else:
                 # A draft cleared, a subagent done or a read that failed again may come
                 # with no event: the whole read again.
@@ -883,9 +926,35 @@ class RelaunchJob:
         return dict(slot=self.slot, slots_api=self.slots_api, person_s=self.person_window())
 
     def _read_whole(self, watch: quiet.Watch) -> quiet.Reading:
-        """The session's `code`, then the whole quiet read by the run's person window."""
+        """The session's `code`, then the whole quiet read by the run's person window,
+        then the person's ask (`_asked`)."""
         self.read_code()
-        return watch.read(**self._read_args())
+        return self._asked(watch.read(**self._read_args()))
+
+    def _asked(self, reading: quiet.Reading) -> quiet.Reading:
+        """`reading`, judged again with no sign of the person (`quiet.asked`) when the
+        person's ask stands. The ask is read after the read, so a line of the person's
+        that the read saw has ended it."""
+        if not self.read_ask():
+            return reading
+        return quiet.asked(reading, person_s=self.person_window())
+
+    def read_ask(self) -> bool:
+        """Whether a self run is asked for by the person now: turns gives its session a
+        standing ask (`person_ask`). Records `asked` when it reads an ask other than the
+        last one it read, and `ask-ended` when the ask it last read is gone. Any other run
+        reads none."""
+        from . import relaunch
+
+        at = None
+        if self.run.mode == "self" and self.target is not None:
+            at = person_ask(self.target.session, self.run.session_id)
+        if at is not None and at != self.ask_at:
+            self.event(relaunch.ASKED, {"asked_at": at})
+        elif at is None and self.ask_at is not None:
+            self.event(relaunch.ASK_ENDED, {"asked_at": self.ask_at})
+        self.ask_at = at
+        return at is not None
 
     def read_code(self) -> None:
         """Read a self run's session's `code` (`oldcode.session_code`), until it reads
@@ -1278,9 +1347,12 @@ class RelaunchJob:
         except api.SlotsError as exc:
             self.end("exit-pending", "unreadable", f"the pane could not be read at the "
                                                    f"exit dialog: {_words(exc)}")
+        # The ask is read after the pane, right before the answer: one that ended since
+        # the wait counts no more.
         person = quiet.judge(None, None, pane, now=self.wall(),
                              person_s=self.person_window(),
-                             count_activity=self.count_activity).hold("person")
+                             count_activity=self.count_activity,
+                             person_asked=self.read_ask()).hold("person")
         if person is not None:
             self.end("exit-pending", "person", f"{person.detail}; the exit dialog was left "
                                                "for them")
@@ -1683,12 +1755,26 @@ class CompactJob(RelaunchJob):
 JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJob,
                                       "compact": CompactJob}
 #: The outcomes a job exits 0 with.
-DONE = ("relaunched", "cleared", "compacted", "nudged")
+DONE = (
+    "cleared",
+    "compacted",
+    "nudged",
+    "prompted",
+    "relaunched",
+)
 
 #: The classes an expiry or keep-warm ask's verdict falls in (`ask_class`).
 ACT, BLOCK, FAULT, QUIET = "act", "block", "fault", "quiet"
 #: The outcomes of an ask that acted, or tried to.
-ACT_OUTCOMES = ("nudged", "cleared", "compacted", "failed", "unconfirmed", "error")
+ACT_OUTCOMES = (
+    "cleared",
+    "compacted",
+    "error",
+    "failed",
+    "nudged",
+    "prompted",
+    "unconfirmed",
+)
 #: The words an ask with no outcome ends quietly with, each resting on reads that
 #: succeeded and say there is nothing to do now: the launch log and turns (no launch holds
 #: the session), the launch row (its act is off), turns (the session ended), the launch's
@@ -1728,8 +1814,7 @@ def ask_writes(verdict: Any, *, quiet_lines: Callable[[], bool]) -> bool:
 
 
 def ask_exit(verdict: Any) -> int:
-    """An ask's exit status: 0 for a quiet end and for `nudged`, `cleared` and
-    `compacted`; 1 for every other end, faults included."""
+    """An ask's exit status: 0 for a quiet end or a successful act, else 1."""
     return 0 if ask_class(verdict) == QUIET or verdict.outcome in DONE else 1
 
 
@@ -2050,8 +2135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.kind in ASKS:
         from . import keepwarm, recycle
 
-        asked = recycle.ask_expiry if args.kind == "expiry" else keepwarm.ask
-        verdict = asked(args.arg)
+        verdict = (recycle.ask_expiry(args.arg, from_timer=True) if args.kind == "expiry"
+                   else keepwarm.ask(args.arg))
         if ask_writes(verdict, quiet_lines=quiet_lines_on):
             print(f"session {args.arg}: {verdict.line}", flush=True)
         return ask_exit(verdict)
@@ -2072,7 +2157,7 @@ def _words(error: BaseException) -> str:
 
 
 __all__ = ["ACP_OFF_POSTURE_HINT", "ACT", "ACT_OUTCOMES", "ACTED", "ACTS",
-           "ASKS", "BLOCK", "DONE", "FAULT", "QUIET", "QUIET_LINES", "QUIET_WORDS",
+           "ASK_INTERFACE", "ASKS", "BLOCK", "DONE", "FAULT", "QUIET", "QUIET_LINES", "QUIET_WORDS",
            "ask_class", "ask_exit", "ask_writes", "quiet_lines_on",
            "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
@@ -2080,7 +2165,7 @@ __all__ = ["ACP_OFF_POSTURE_HINT", "ACT", "ACT_OUTCOMES", "ACTED", "ACTS",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",
            "LaunchCheckFailed", "NoPlace", "NotHere", "RelaunchJob", "RepairJob", "chain_of",
            "choose_slot", "gone", "job_name", "launch_check", "launch_request", "main",
-           "placed", "recorded_pin", "record_refused", "refused_detail", "repairable",
+           "person_ask", "placed", "recorded_pin", "record_refused", "refused_detail", "repairable",
            "replay_request", "resume_request", "root_run", "run", "run_request", "write_request"]
 
 if __name__ == "__main__":  # pragma: no cover

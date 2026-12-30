@@ -2828,6 +2828,10 @@ class WarnMark(Refused):
 STOP_AT = "stop_at"
 #: usage's interface that has the stop: its stamps' names and `cost_multiple`.
 STOP_USAGE_INTERFACE = 3
+#: The row that switches on Tracker for a launch.
+TRACKER_ACCESS = "tracker_access"
+#: The name Tracker publishes in its announcement, even when Tracker has no API.
+TRACKER_ACCESS_ENV = "MOXI_TRACKER_ACCESS"  # noqa: MX2 -- match Tracker's published stamp
 #: The row naming which usage commands a launched agent may run: off, own or all.
 USAGE_CLI = "usage_cli"
 #: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.

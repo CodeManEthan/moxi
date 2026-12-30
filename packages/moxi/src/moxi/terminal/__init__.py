@@ -28,6 +28,8 @@ The walk (`moxi.terminal._walk`):
 - `walk(view=None, run=None)` goes up a run's process tree and returns `Evidence` (Moxi or
   an agent started it), `Undecided` (it can't tell), or None (nothing of Moxi's or an
   agent's).
+- `walk_moxi(view=None, run=None)` looks for Moxi's signs through harness processes and
+  tool marks. It can also return `Blocked` when a harness hides part of the walk's view.
 - `agent(view=None, run=None)` is the agent test: the harness (`claude`, `codex` or
   `opencode`) whose session the run was started in, by the walk's agent signs, or None.
   Modules ask it to keep an act for the person at the keyboard.
@@ -63,7 +65,16 @@ from ._record import (FAILED, FORMAT, FOUND, NO_KEYBOARD, NO_PLACE, SAME, UNDECI
 #: The `Outcome` of this process's record step (the `moxi` command's); None when none ran.
 last: Outcome | None = None
 
-_WALK = ("walk", "agent", "Evidence", "Undecided", "Found", "Run")
+_WALK = (
+    "Blocked",
+    "Evidence",
+    "Found",
+    "Run",
+    "Undecided",
+    "agent",
+    "walk",
+    "walk_moxi",
+)
 _COMMANDS = ("RECORD_COMMAND", "DOCTOR_COMMAND")
 _PASTED = ("pasted_line",)
 
@@ -121,10 +132,46 @@ def _probe_desktop_keyring() -> int:
     return 10 if locked else 11
 
 
-__all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "pasted_line", "person", "Evidence", "Undecided", "Found", "Run",
-           "FORMAT", "in_set", "anchor_set", "of", "read", "write", "version", "keyboard",
-           "desktop_keyring_locked",
-           "secret_service_collection",
-           "Record", "NoRecord", "Unreadable", "NewerFormat", "Read", "Outcome", "step", "row",
-           "last", "SAME", "WRITTEN", "NO_KEYBOARD", "FOUND", "UNDECIDED", "NO_PLACE",
-           "FAILED", "RECORD_COMMAND", "DOCTOR_COMMAND"]
+__all__ = [
+    "DOCTOR_COMMAND",
+    "FAILED",
+    "FORMAT",
+    "FOUND",
+    "NO_KEYBOARD",
+    "NO_PLACE",
+    "RECORD_COMMAND",
+    "SAME",
+    "STARTED_BY_ENV",
+    "TEST_RUN_PID_ENV",
+    "UNDECIDED",
+    "WRITTEN",
+    "Blocked",
+    "Evidence",
+    "Found",
+    "NewerFormat",
+    "NoRecord",
+    "Outcome",
+    "Read",
+    "Record",
+    "Run",
+    "Undecided",
+    "Unreadable",
+    "agent",
+    "anchor_set",
+    "desktop_keyring_locked",
+    "in_set",
+    "keyboard",
+    "last",
+    "marked",
+    "of",
+    "pasted_line",
+    "person",
+    "read",
+    "row",
+    "secret_service_collection",
+    "step",
+    "version",
+    "walk",
+    "walk_moxi",
+    "write",
+]
