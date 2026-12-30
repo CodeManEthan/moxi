@@ -1046,21 +1046,21 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
         return Row(MODULE, "notices", "off", "limit notices are off")
     comms, kind, why = _optional_module("comms", interface=4)
     if not comms:
-        since = {_ABSENT: "comms is not installed", _OLD: "the installed comms is too old",
+        cause = {_ABSENT: "comms is not installed", _OLD: "the installed comms is too old",
                  _BROKEN: "comms cannot be loaded"}[kind]
         return Row(MODULE, "notices", "warn",
                    f"notice firings are recorded but not sent: comms {why}",
-                   problem=f"Limit notices are recorded but not sent, since {since}",
+                   problem=f"Limit notices are recorded but not sent, as {cause}",
                    **_module_fix("comms", kind, ["moxi", "install", "usage", "--with",
                                                  "comms"]))
     cache, kind, why = _optional_module("cache", interface=1)
     if not cache:
-        since = {_ABSENT: "cache is not installed", _OLD: "the installed cache is too old",
+        cause = {_ABSENT: "cache is not installed", _OLD: "the installed cache is too old",
                  _BROKEN: "cache cannot be loaded"}[kind]
         return Row(MODULE, "notices", "warn",
                    f"comms has no cache check ({why}); a notice may wake a cold session",
-                   problem=f"A notice may wake a session whose cache has gone cold, since "
-                           f"{since}",
+                   problem=f"A notice may wake a session whose cache has gone cold, as "
+                           f"{cause}",
                    **_module_fix("cache", kind, ["moxi", "install", "cache"]))
     try:
         record = notices.read_record(env)

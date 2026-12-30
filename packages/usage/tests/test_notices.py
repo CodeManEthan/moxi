@@ -627,20 +627,20 @@ CACHE_SAID = {
 def test_doctor_says_why_comms_cannot_send_and_what_to_do(monkeypatch, kind):
     write_config("[notices]\nenabled = true\n")
     found = doctor_row(monkeypatch, comms=False, kind=kind)
-    since, words, line = COMMS_SAID[kind]
+    cause, words, line = COMMS_SAID[kind]
     assert found.state == "warn" and "recorded but not sent" in found.detail
     assert (found.problem, found.fix_words, found.fix_command) == (
-        f"Limit notices are recorded but not sent, since {since}", words, line)
+        f"Limit notices are recorded but not sent, as {cause}", words, line)
 
 
 @pytest.mark.parametrize("kind", CACHE_SAID)
 def test_doctor_says_why_cache_cannot_check_and_what_to_do(monkeypatch, kind):
     write_config("[notices]\nenabled = true\n")
     found = doctor_row(monkeypatch, cache=False, kind=kind)
-    since, words, line = CACHE_SAID[kind]
+    cause, words, line = CACHE_SAID[kind]
     assert found.state == "warn" and "wake a cold session" in found.detail
     assert (found.problem, found.fix_words, found.fix_command) == (
-        f"A notice may wake a session whose cache has gone cold, since {since}", words,
+        f"A notice may wake a session whose cache has gone cold, as {cause}", words,
         line)
 
 
@@ -675,7 +675,7 @@ def test_doctor_says_comms_absent_means_recorded_not_sent(monkeypatch):
     found = doctor_row(monkeypatch, comms=False)
     assert found.state == "warn" and "recorded but not sent" in found.detail
     assert (found.problem, found.fix_words, found.fix_command) == (
-        "Limit notices are recorded but not sent, since comms is not installed",
+        "Limit notices are recorded but not sent, as comms is not installed",
         "Install comms", "moxi install usage --with comms")
 
 
