@@ -323,8 +323,15 @@ def test_a_running_process_keeps_its_file_and_its_calls_stay_live():
     assert _generation_files() == {mine}
 
 
+@pytest.mark.parametrize("removed", [
+    pytest.param("held", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows refuses to remove a file held open, so the removal under the "
+               "hold can't come about there; the 'let go' case runs in its place")),
+    "let go",
+])
 def test_a_generation_taken_by_another_or_removed_before_its_lock_takes_a_new_name(
-        monkeypatch):
+        monkeypatch, removed):
     names = iter(["aaaa", "bbbb", "cccc"])
     monkeypatch.setattr(activity._random, "token_hex", lambda _n: next(names))
     taken = activity.generation_path("aaaa")
@@ -335,10 +342,20 @@ def test_a_generation_taken_by_another_or_removed_before_its_lock_takes_a_new_na
 
     @contextlib.contextmanager
     def lock(path, **kw):
-        with real_lock(path, **kw):
-            if Path(path).stem == "bbbb":
+        if Path(path).stem != "bbbb":
+            with real_lock(path, **kw):
+                yield
+        elif removed == "held":
+            with real_lock(path, **kw):
                 # A write removed the file just made, as its maker took the lock.
                 Path(path).unlink()
+                yield
+        else:
+            # The same outcome where a held file can't be removed: the lock is taken
+            # and let go, the file is removed, and its maker finds it gone.
+            with real_lock(path, **kw):
+                pass
+            Path(path).unlink()
             yield
 
     try:
@@ -348,6 +365,7 @@ def test_a_generation_taken_by_another_or_removed_before_its_lock_takes_a_new_na
     finally:
         holder.communicate("", timeout=60)
     assert activity.is_alive("cccc") and not activity.is_alive("bbbb")
+    assert not activity.generation_path("bbbb").exists()
 
 
 # --------------------------------------------------------------------------- the ring
