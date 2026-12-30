@@ -554,7 +554,10 @@ _ABSENT = object()
 def _muse_long(path: str) -> str:
     from moxi_loadout.muse_calls import LONG_PATH
 
-    return path[len(LONG_PATH):] if path.startswith(LONG_PATH) else path
+    if not path.startswith(LONG_PATH):
+        return path
+    path = path[len(LONG_PATH):]
+    return "\\\\" + path[4:] if path[:4].upper() == "UNC\\" else path
 
 
 def _muse_inputs(payload: dict, finders: list, cwd: str, servers: dict):
@@ -648,14 +651,16 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
     if not inputs:
         return {}
 
+    session_dir = cwd if os.path.isdir(cwd) else os.getcwd()
     asked, allowed, contexts, changed, last = None, None, [], {}, {}
     for tool in inputs:
-        call, call_dir = payload, cwd
+        call, call_dir = payload, session_dir
         if tool is not None:
             call = dict(payload, tool_name=tool.name, tool_input=tool.fields)
             if tool.call_dir and tool.call_dir != cwd:
-                call_dir = tool.call_dir
-                call["cwd"] = call_dir
+                call["cwd"] = tool.call_dir
+                if os.path.isdir(tool.call_dir):
+                    call_dir = tool.call_dir
         remaining_s = deadline - time.monotonic()
         try:
             if remaining_s <= 0:
@@ -733,13 +738,22 @@ def _muse_limits(event: str, answer: dict, payload: dict) -> dict:
     reason = answer.get("stopReason") or "The hook stopped the session"
     if event == "UserPromptSubmit" and stopped and answer.get("decision") != "block":
         return {"decision": "block", "reason": reason}
+    specific = answer.get("hookSpecificOutput")
+    if event == "PermissionRequest" and isinstance(specific, dict):
+        decision = specific.get("decision")
+        if (isinstance(decision, dict) and decision.get("behavior") == "allow"
+                and "updatedInput" in decision):
+            return {}
     if event != "PreToolUse":
         return answer
     if stopped:
         return _denied(event, reason)
-    specific = answer.get("hookSpecificOutput")
+    if answer.get("decision") == "block":
+        return _denied(event, answer.get("reason") or "A hook refused the call")
     if not isinstance(specific, dict):
         return answer
+    if specific.get("permissionDecision") == "deny":
+        return _denied(event, specific.get("permissionDecisionReason") or "A hook refused the call")
     if specific.get("permissionDecision") == "ask" and payload.get("permission_mode") != "default":
         said = specific.get("permissionDecisionReason") or "The hook asks for approval"
         return _denied(event, f"{said.rstrip('.')}. Muse lets an asked call through while "

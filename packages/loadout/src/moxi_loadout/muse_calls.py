@@ -45,11 +45,11 @@ class MuseCall(Call):
 _PATH = {"path": "file_path"}
 _UNSHOWN = "Claude's {} fields have not been shown"
 _SHELL = dict(fields={"timeout_ms": "timeout"}, cwd_key="workdir",
-              claude_only=("run_in_background",), native=True)
+              claude_only=("run_in_background",))
 
 CALLS: dict[str, MuseCall] = {
     "add_memory": MuseCall(),
-    "bash": MuseCall("Bash", "PowerShell", hits=("Bash",), **_SHELL),
+    "bash": MuseCall("Bash", "PowerShell", hits=("Bash",), native=True, **_SHELL),
     "bash_input": MuseCall(),
     "create_goal": MuseCall(),
     "cron_create": MuseCall("CronCreate", gap=_UNSHOWN.format("CronCreate")),
@@ -61,9 +61,9 @@ CALLS: dict[str, MuseCall] = {
                           claude_only=("replace_all",)),
     "edit_memory": MuseCall(),
     "get_goal": MuseCall(),
-    "monitor": MuseCall("Monitor", gap=_UNSHOWN.format("Monitor"), **_SHELL),
+    "monitor": MuseCall("Bash", "Monitor", gap=_UNSHOWN.format("Monitor"), **_SHELL),
     "nothing_to_do": MuseCall(),
-    "powershell": MuseCall("Bash", "PowerShell", hits=("Bash", "PowerShell"), **_SHELL),
+    "powershell": MuseCall("Bash", "PowerShell", hits=("Bash", "PowerShell"), native=True, **_SHELL),
     "powershell_input": MuseCall(),
     "read_file": MuseCall("Read", fields=_PATH, hits=("Read",), native=True),
     "read_memory": MuseCall(),

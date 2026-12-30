@@ -36,7 +36,7 @@ TOOLS = {
     "subagent_spawn": ({"objective": "one", "task_name": "t", "subagent_type": "uk"}, "Agent",
                        {"objective": "one", "task_name": "t", "subagent_type": "uk"}),
     "monitor": ({"command": "tail -f log", "description": "d", "persistent": False,
-                 "timeout_ms": 9}, "Monitor",
+                 "timeout_ms": 9}, "Bash",
                 {"command": "tail -f log", "description": "d", "persistent": False,
                  "timeout": 9}),
     "read_skill": ({"name": "one"}, "Skill", {"name": "one"}),
@@ -142,10 +142,9 @@ def test_each_muse_tool_reaches_the_guard_in_claudes_terms(runner, own):
         assert seen["cwd"] == seen["_dir"] == str(cwd)
 
 
-@pytest.mark.parametrize("own", ["bash", "read_file", "write_file", "edit_file"])
+@pytest.mark.parametrize("own", ["read_file", "write_file", "edit_file"])
 def test_a_tool_whose_reach_is_ok_arrives_with_claudes_fields_alone(runner, own):
     start, cwd = runner
-    own = SHELL if own == "bash" else own
     raw, name, _ = TOOLS[own]
     found = reach("muse", {"event": "PreToolUse", "matcher": name}, platform="linux")
     assert not found.partly and not found.off
@@ -167,6 +166,56 @@ def test_every_ok_reach_is_one_the_runner_translates():
             continue
         assert call.names[0] in CLAUDE_FIELDS, own
         assert set(call.fields.values()) <= CLAUDE_FIELDS[call.names[0]], own
+
+
+@pytest.mark.parametrize("matcher", ["Bash", "Monitor"])
+def test_monitor_reaches_a_guard_under_the_name_it_matches(runner, matcher):
+    start, cwd = runner
+    raw, _, fields = TOOLS["monitor"]
+    proc, out, got = start(muse_call("monitor", raw, cwd), matcher=matcher, code=2, stderr="no")
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    [seen] = got
+    assert seen["tool_name"] == matcher
+    assert seen["tool_input"] == fields
+
+
+@pytest.mark.parametrize("position", range(3))
+def test_a_bash_guard_refuses_each_shell_call_or_its_reach_names_the_gap(runner, position):
+    start, cwd = runner
+    platform = "win32" if os.name == "nt" else sys.platform
+    own = muse_calls.SHELLS["win32" if os.name == "nt" else "posix"][position]
+    raw, name, fields = TOOLS[own]
+    body = muse_call(own, raw, cwd)
+    proc, out, got = start(body, matcher="Bash", code=2, stderr="no")
+    assert proc.returncode == 0, proc.stderr
+    if position != 2:
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+        [seen] = got
+        assert seen["tool_name"] == "Bash"
+        assert seen["tool_input"] == fields
+    else:
+        assert out == {} and got == []
+        found = reach("muse", {"event": "PreToolUse", "matcher": "Bash"}, platform=platform)
+        assert "Text typed into a shell that is already running doesn't reach it" in found.partly
+        _, _, [seen] = start(body)
+        assert seen["tool_name"] == name
+        assert seen["tool_input"] == fields
+
+
+@pytest.mark.parametrize("session_exists", [True, False])
+def test_a_guard_runs_when_the_requested_workdir_is_gone(runner, session_exists):
+    start, cwd = runner
+    session_dir = cwd if session_exists else cwd / "missing session"
+    work_dir = session_dir / "missing workdir"
+    body = muse_call(SHELL, {"command": "echo no", "workdir": str(work_dir)}, session_dir)
+    proc, out, got = start(body, matcher="Bash", code=2)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    [seen] = got
+    assert seen["cwd"] == str(work_dir)
+    assert seen["_project"] == str(session_dir)
+    assert Path(seen["_dir"]).samefile(cwd if session_exists else Path.cwd())
 
 
 @pytest.mark.parametrize("own, change, back", [
@@ -317,6 +366,33 @@ def test_allow_with_context_leaves_the_allow_out(runner):
                                           "additionalContext": "note"}}
 
 
+@pytest.mark.parametrize("answer, code, reason", [
+    (_pre("deny", permissionDecisionReason="no", updatedInput={"command": "echo yes"}), 0, "no"),
+    (json.dumps({"decision": "block", "reason": "old form"}), 0, "old form"),
+    ("", 2, "A hook refused the call"),
+])
+def test_a_pre_tool_refusal_has_only_muses_deny_fields(runner, answer, code, reason):
+    start, cwd = runner
+    proc, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd), answer=answer, code=code)
+    assert proc.returncode == 0, proc.stderr
+    assert out == {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                          "permissionDecision": "deny",
+                                          "permissionDecisionReason": reason}}
+
+
+@pytest.mark.parametrize("behavior, keep", [("allow", False), ("deny", True)])
+def test_a_permission_request_cannot_approve_changed_input(runner, behavior, keep):
+    start, cwd = runner
+    event = "PermissionRequest"
+    decision = {"behavior": behavior, "updatedInput": {"command": "echo changed"}}
+    answer = {"hookSpecificOutput": {"hookEventName": event, "decision": decision}}
+    proc, out, got = start(muse_call(SHELL, TOOLS[SHELL][0], cwd, event=event),
+                           event=event, answer=json.dumps(answer))
+    assert proc.returncode == 0, proc.stderr
+    assert len(got) == 1
+    assert out == (answer if keep else {})
+
+
 @pytest.mark.parametrize("event, answer, want", [
     ("UserPromptSubmit", {"continue": False, "stopReason": "stop"},
      {"decision": "block", "reason": "stop"}),
@@ -409,7 +485,20 @@ def test_a_failing_hook_lets_the_call_go_on_with_one_line(runner):
 
 def test_windows_long_path_prefix_is_taken_off():
     assert hook_runner._muse_long("\\\\?\\C:\\p\\sub") == "C:\\p\\sub"
+    assert hook_runner._muse_long(r"\\?\UNC\server\share\p") == r"\\server\share\p"
     assert hook_runner._muse_long("/p/sub") == "/p/sub"
+
+
+def test_the_runner_starts_a_guard_in_a_workdir_with_a_long_path_prefix(runner):
+    start, cwd = runner
+    work_dir = cwd / "SUB"
+    raw = {"command": "echo no", "workdir": muse_calls.LONG_PATH + str(work_dir)}
+    proc, out, got = start(muse_call(SHELL, raw, cwd), matcher="Bash", code=2)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    [seen] = got
+    assert seen["cwd"] == str(work_dir)
+    assert Path(seen["_dir"]).samefile(work_dir)
 
 
 def test_mcp_names_try_both_spellings():

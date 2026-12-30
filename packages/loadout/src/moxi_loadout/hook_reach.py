@@ -229,6 +229,8 @@ def _muse(row: takes.Takes, event: str, matcher: str, platform: str) -> Reach:
         return Reach(off=f"No known Muse call matches {matcher}")
     if windows and any("Bash" in call.names for _, call in tools):
         gaps.insert(0, "Muse sends PowerShell commands to the hook")
+    if means("Bash"):
+        gaps.append("Text typed into a shell that is already running doesn't reach it")
     if lost:
         gaps.append(f"Muse starts no hook for {_listed(lost)}")
     if mcp:

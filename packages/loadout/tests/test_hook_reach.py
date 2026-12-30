@@ -391,9 +391,17 @@ def muse(matcher: str | None = None, event: str = "PreToolUse", platform: str = 
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
-@pytest.mark.parametrize("matcher", ["Bash", "Read", "Write", "Edit", "Read|Write|Edit|Bash"])
-def test_muse_shell_and_file_tools_hold_before_a_call(matcher, platform):
+@pytest.mark.parametrize("matcher", ["Read", "Write", "Edit", "Read|Write|Edit"])
+def test_muse_file_tools_hold_before_a_call(matcher, platform):
     assert muse(matcher, platform=platform) == Reach()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("matcher", ["Bash", "Read|Write|Edit|Bash"])
+def test_muse_shell_does_not_send_typed_text_to_a_bash_hook(matcher, platform):
+    found = muse(matcher, platform=platform)
+    assert not found.off
+    assert "Text typed into a shell that is already running doesn't reach it" in found.partly
 
 
 @pytest.mark.parametrize("matcher, partly", [
@@ -406,7 +414,7 @@ def test_muse_shell_and_file_tools_hold_before_a_call(matcher, platform):
     ("Skill", "Claude's Skill fields have not been shown"),
     ("Monitor", "Claude's Monitor fields have not been shown"),
     ("Bash|TodoWrite", "Muse starts no hook for write_todos"),
-    ("", "Muse starts no hook for write_todos"),
+    ("", "Text typed into a shell that is already running"),
 ])
 def test_muse_tools_that_arrive_otherwise_read_partly(matcher, partly):
     found = muse(matcher)
@@ -418,7 +426,8 @@ def test_muse_todo_write_alone_is_off():
 
 
 def test_muse_shell_on_windows_is_powershell():
-    assert muse("Bash", platform="win32").partly == "Muse sends PowerShell commands to the hook"
+    assert muse("Bash", platform="win32").partly.startswith(
+        "Muse sends PowerShell commands to the hook.")
     assert muse("Read|Write|Edit", platform="win32") == Reach()
 
 
