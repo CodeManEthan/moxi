@@ -17,7 +17,11 @@ with a `steer` notice; the fork's own record names its source under `fork`, not
 `GET /api/session/:id/message` lists its messages (`user`, `synthetic`, `assistant`,
 `shell` and one `idle` message at each execution's end, carrying its `outcome`), oldest
 first or with `order=desc` newest first, `limit` at a time, the next page by `cursor`;
-`GET /api/shell`, `GET /api/plugin` and `GET /api/info` answer. The event stream (`GET
+`GET /api/shell`, `GET /api/plugin` and `GET /api/info` answer.
+`ask` and `form` open a permission ask (`permission.asked`) and a form (`form.created`)
+in a session; `GET /api/session/:id/permission` and `/form` list the open ones, a reply
+(`POST .../permission/:requestID/reply`) and a delete (`DELETE .../form/:formID`, its
+`message` in the query) settle one and answer 204, and `settled` keeps each answer. The event stream (`GET
 /api/event`) carries `server.connected`, `server.heartbeat` every `heartbeat` seconds,
 and the session events below, each `{id, created, type, durable, location, data}`.
 
@@ -43,7 +47,8 @@ An execution: `session.execution.started`, then for each delivered item a step
 `.interrupted` (with `reason`). With `auto` False an execution waits at its first step
 for `release`. A control call on the server itself drives the rest: `interrupt`,
 `fail_next`, `type_prompt` (the person's prompt, `steer` by default as 2.x's own),
-`child`, `shell`.
+`child`, `shell`. A stopped server, a killed one too, writes nothing more to the
+sessions it shares with the next.
 
 Every id here is synthetic.
 """
@@ -228,6 +233,7 @@ class FakeOpenCode2:
                          "features": {"server": True},
                          "state": {"status": "active"}}]
         self.shells: dict = {}             # id -> Shell.Info
+        self.settled: list = []            # (reason, ask id, answer) of each ask answered
         self.openapi_answer = None         # (status, raw) in place of the description
         self.hide_active = False           # the active list names no session
         self.mute = False                  # events are kept, not sent
@@ -428,6 +434,35 @@ class FakeOpenCode2:
                  "shellID": shell_id, "command": command, "status": status})
         return shell_id
 
+    # ------------------------------------------------------------- asks
+    def ask(self, sid: str, action: str = "bash", resources=("rm -rf build",)) -> str:
+        """A permission ask of the session's model (`Permission.Request`)."""
+        request = {"id": mint("per"), "sessionID": sid, "action": action,
+                   "resources": list(resources)}
+        with self.lock:
+            self.store[sid].setdefault("permissions", []).append(request)
+        self.emit("permission.asked", copy.deepcopy(request))
+        return request["id"]
+
+    def form(self, sid: str, title: str = "Which one?") -> str:
+        """A form the session's model opened, 2.x's question (`Form.Info`)."""
+        form = {"id": mint("frm"), "sessionID": sid, "title": title, "fields": []}
+        with self.lock:
+            self.store[sid].setdefault("forms", []).append(form)
+        self.emit("form.created", {"form": copy.deepcopy(form)})
+        return form["id"]
+
+    def _settle(self, sid: str, kind: str, ask_id: str, answer) -> bool:
+        """Settle an open ask: False when none of that id is open."""
+        with self.lock:
+            open_ = self.store[sid].setdefault(kind, [])
+            found = [a for a in open_ if a["id"] == ask_id]
+            if not found:
+                return False
+            open_.remove(found[0])
+            self.settled.append((kind, ask_id, answer))
+        return True
+
     # ------------------------------------------------------------- the inbox
     @staticmethod
     def _item(sid: str, item_id: str, kind: str, delivery: str, text: str) -> dict:
@@ -492,6 +527,8 @@ class FakeOpenCode2:
     def _take(self, sid: str) -> dict | None:
         """The next item to deliver: `steer` items before `queue` ones, in order."""
         with self.lock:
+            if self._stop.is_set():
+                return None
             session = self.store[sid]
             for want in ("steer", "queue"):
                 for item in session["inbox"]:
@@ -533,6 +570,8 @@ class FakeOpenCode2:
                 self._release.clear()
             else:
                 time.sleep(self.step_s)
+            if self._stop.is_set():
+                return                      # a killed server takes no turn up again
             with self.lock:
                 finish = self._finish_next.pop(sid, "stop")
                 if sid in self._interrupt:
@@ -681,9 +720,23 @@ class FakeOpenCode2:
             with self.lock:
                 session["inbox"].append(item)
             return self.reply(h, 200, {"data": item})
+        if rest in (["permission"], ["form"]) and method == "GET":
+            kind = "permissions" if rest == ["permission"] else "forms"
+            with self.lock:
+                found = copy.deepcopy(session.get(kind, []))
+            return self.reply(h, 200, {"data": found})
         if len(rest) == 3 and rest[0] == "permission" and rest[2] == "reply":
+            if not self._settle(sid, "permissions", rest[1], dict(body or {})):
+                return self.reply_raw(h, 404, json.dumps({
+                    "_tag": "PermissionNotFoundError", "requestID": rest[1],
+                    "message": "no such permission request"}), "application/json")
             return self.reply_raw(h, 204, "")
         if len(rest) == 2 and rest[0] == "form" and method == "DELETE":
+            message = (query.get("message") or [None])[0]
+            if not self._settle(sid, "forms", rest[1], {"message": message}):
+                return self.reply_raw(h, 404, json.dumps({
+                    "_tag": "FormNotFoundError", "id": rest[1],
+                    "message": "no such form"}), "application/json")
             return self.reply_raw(h, 204, "")
         return self.reply_raw(h, 404, "not found")
 

@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
+import sys
+import threading
 import time
 
 import pytest
 
+import fake_opencode
 from conftest import end_endpoint, opener
 from fake_opencode_2 import FakeOpenCode2, mint, openapi
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import opencode, opencode_plugin
 from moxi_turns.opencode_server import Http
-from moxi_turns.opencode_wire import check_openapi, is_marked, mint_marked_id
+from moxi_turns.opencode_host import OpenCodeWindow
+from moxi_turns.opencode_wire import Wire2, check_openapi, is_marked, mint_marked_id
 from moxi_turns.results import Agent, Lost, Started
 
 TRIED = "The newest version turns was tried on is 2.7.0: npm install -g @opencode/cli@2.7.0"
@@ -77,8 +82,8 @@ class World2:
         return self.servers[-1].fake
 
 
-def harness2(tmp_path, world, *, version="opencode v2.7.0", **kw):
-    return opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+def harness2(tmp_path, world, *, version="opencode v2.7.0", binary="/x/opencode", **kw):
+    return opencode.OpenCodeHarness(tmp_path, binary=binary,
                                     server_factory=world.factory,
                                     backoff_factory=lambda: itertools.repeat(0.05),
                                     version=lambda _binary: version, **kw)
@@ -670,3 +675,295 @@ def test_the_start_waits_for_the_guards_and_goes_on_when_they_fail(
         assert h.session_id
     finally:
         end_endpoint(h.endpoint)
+
+
+# -- the window, /new and a fork made in it ----------------------------------------------
+
+class Window:
+    """A window stand-in: the host follows the person's new session only while one is
+    open."""
+
+    def stop(self):
+        pass
+
+
+def test_after_new_mail_goes_to_the_new_session_and_the_old_inbox_is_swept_first(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    h.window = Window()
+    old = h.session_id
+    events = watching(s)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    new = world.fake.make_session()["id"]       # `/new`, then its first prompt
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "taken out of the old session's inbox" in lost.reason
+    assert deletes(world.fake) == [mid]
+    assert world.fake.inbox(old) == []
+    seen = [events.get(timeout=5) for _ in range(3)]
+    person, ended, ready = seen
+    assert opener(person) is None
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "aborted")
+    assert (ready.source, ready.session_id) == ("clear", new)
+    assert h.session_id == new
+    world.fake.auto = True
+    world.fake.release()
+    d2 = s.deliver("after new")
+    assert d2.wait_ended(5).outcome == "answer"
+    assert prompts(world.fake)[-1]["text"] == "after new"
+    assert [m["text"] for m in world.fake.messages(new) if m["type"] == "user"] == [
+        "after new"]
+    assert mid not in [m["id"] for m in world.fake.messages(old)]
+
+
+def test_a_new_session_with_no_window_is_not_followed(host2):
+    s, h, world = host2()
+    old = h.session_id
+    world.fake.make_session()
+    time.sleep(0.3)
+    assert h.session_id == old
+
+
+def test_a_fork_made_in_the_window_is_followed_and_takes_mail(host2):
+    s, h, world = host2()
+    h.window = Window()
+    source = h.session_id
+    fork = world.fake.make_session(forked_from=source)["id"]
+    assert until(lambda: h.session_id == fork)
+    d = s.deliver("to the fork", only_if_idle=True)
+    started = d.wait_started(5)
+    assert isinstance(started, Started)
+    assert started.turn_id == prompts(world.fake)[-1]["id"]
+    assert d.wait_ended(5).outcome == "answer"
+    texts = [m.get("text") for m in world.fake.messages(fork) if m["type"] != "assistant"
+             and m["type"] != "idle"]
+    assert texts == ["(the fork's notice)", "to the fork"]
+
+
+def test_a_fork_of_another_session_is_not_followed(host2):
+    s, h, world = host2()
+    h.window = Window()
+    old = h.session_id
+    other = world.fake.make_session()["id"]
+    assert until(lambda: h.session_id == other)
+    world.fake.make_session(forked_from=old)
+    time.sleep(0.3)
+    assert h.session_id == other
+
+
+def test_a_fork_at_the_start_takes_mail_after_its_notice_and_is_not_followed_twice(
+        turns_env, tmp_path):
+    world = World2()
+    seed = FakeOpenCode2(store=world.store)
+    source = seed.make_session()["id"]
+    h = harness2(tmp_path, world, fork=source)
+    s = opencode._run(h)
+    try:
+        fork = h.session_id
+        assert fork != source and world.store[fork]["fork"]["sessionID"] == source
+        assert deletes(world.fake) == []        # the notice is OpenCode's: it stays
+        h.window = Window()
+        boundary = world.store[fork]["fork"]["boundary"]
+        world.fake.emit("session.forked", {"sessionID": fork, "parentID": source,
+                                           "boundary": boundary})
+        d = s.deliver("first mail", only_if_idle=True)
+        started = d.wait_started(5)
+        assert isinstance(started, Started)
+        assert started.turn_id == prompts(world.fake)[0]["id"]
+        assert d.wait_ended(5).outcome == "answer"
+        assert h.session_id == fork
+    finally:
+        h.window = None
+        end_endpoint(h.endpoint)
+
+
+def test_a_resumed_session_takes_mail(turns_env, tmp_path):
+    world = World2()
+    seed = FakeOpenCode2(store=world.store)
+    sid = seed.make_session()["id"]
+    h = harness2(tmp_path, world, resume=sid)
+    s = opencode._run(h)
+    try:
+        assert h.session_id == sid
+        assert s.deliver("mail", only_if_idle=True).wait_ended(5).outcome == "answer"
+    finally:
+        end_endpoint(h.endpoint)
+
+
+LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                           reason="the window's tests use a pty")
+
+
+@pytest.fixture
+def windowed2(turns_env, tmp_path, monkeypatch):
+    """A host on in-process 2.x stand-ins, its window on a pty, run by the stub
+    `opencode` as OpenCode 2's window."""
+    records = tmp_path / "records"
+    records.mkdir()
+    monkeypatch.setenv("FAKE_OPENCODE_DIR", str(records))
+    binary = fake_opencode.install(tmp_path / "bin")
+    master, slave = os.openpty()
+
+    def drain():
+        while True:
+            try:
+                if not os.read(master, 4096):
+                    return
+            except OSError:
+                return
+
+    threading.Thread(target=drain, daemon=True).start()
+    world = World2()
+    made = []
+
+    def make():
+        h = harness2(tmp_path, world, binary=str(binary))
+        opencode._run(h, window=OpenCodeWindow(h, fd=slave, binary=str(binary)))
+        made.append(h)
+        return h, world, records
+
+    yield make
+    for h in made:
+        end_endpoint(h.endpoint)
+    os.close(slave)
+    os.close(master)
+
+
+def _windows(records):
+    return [e for e in fake_opencode.events(records) if e["event"] == "window"]
+
+
+@LINUX
+def test_the_window_on_2_opens_on_the_session_and_again_when_its_server_is_lost(
+        windowed2):
+    h, world, records = windowed2()
+    assert until(lambda: _windows(records))
+    [window] = _windows(records)
+    assert (window["wire"], window["session"], window["url"]) == (
+        2, h.session_id, world.fake.url)
+    assert window["password"] is True
+    first = world.fake.url
+    world.servers[-1].kill()                    # 2.x's window stays, reconnecting
+    assert until(lambda: len(_windows(records)) == 2)
+    second = _windows(records)[1]
+    assert second["url"] == world.fake.url != first
+    assert second["session"] == h.session_id
+    assert not h.endpoint.is_gone
+    (records / "quit-window").touch()
+    assert h.endpoint.wait_closed(PROC_WAIT_S)
+    assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
+
+
+def test_the_window_on_2_names_the_server_and_the_session():
+    assert Wire2.window_argv("/b/opencode", "http://h:1", "ses_1") == [
+        "/b/opencode", "--server", "http://h:1", "--session", "ses_1"]
+
+
+# -- asks with no window -----------------------------------------------------------------
+
+def test_a_refused_permission_carries_a_message_so_the_model_goes_on(host2):
+    s, h, world = host2(asks="reject")
+    request = world.fake.ask(h.session_id)
+    assert until(lambda: world.fake.settled) == [
+        ("permissions", request, {"decision": "reject", "message": opencode.NOBODY})]
+
+
+def test_a_permission_answered_once_carries_no_message(host2):
+    s, h, world = host2(asks="once")
+    request = world.fake.ask(h.session_id)
+    assert until(lambda: world.fake.settled) == [
+        ("permissions", request, {"decision": "once"})]
+
+
+def test_a_form_is_deleted_with_the_message(host2):
+    s, h, world = host2(asks="once")
+    form = world.fake.form(h.session_id)
+    assert until(lambda: world.fake.settled) == [
+        ("forms", form, {"message": opencode.NOBODY})]
+
+
+def test_a_childs_ask_is_answered_and_another_sessions_is_not(host2):
+    s, h, world = host2(asks="reject")
+    child = world.fake.child(h.session_id)
+    assert until(lambda: h.owns_session(child))
+    other = world.fake.make_session(parent="ses_other")["id"]
+    world.fake.ask(other)
+    request = world.fake.ask(child)
+    assert [a[1] for a in until(lambda: world.fake.settled)] == [request]
+    time.sleep(0.3)
+    assert len(world.fake.settled) == 1
+
+
+def test_asks_are_left_to_a_client_when_the_host_answers_none(host2):
+    s, h, world = host2()
+    world.fake.ask(h.session_id)
+    world.fake.form(h.session_id)
+    time.sleep(0.3)
+    assert world.fake.settled == []
+
+
+def test_an_open_ask_the_stream_missed_is_answered_at_the_reconcile(host2):
+    s, h, world = host2(asks="reject")
+    world.fake.mute = True
+    request = world.fake.ask(h.session_id)
+    form = world.fake.form(h.session_id)
+    time.sleep(0.2)
+    assert world.fake.settled == []
+    world.fake.mute = False
+    world.fake.drop_clients()
+    assert sorted(a[1] for a in until(lambda: len(world.fake.settled) == 2
+                                      and world.fake.settled)) == sorted([request, form])
+
+
+def test_an_ask_whose_answer_has_no_route_is_left_waiting(turns_env, tmp_path, caplog):
+    world = World2()
+    world.missing = ("POST /api/session/{sessionID}/permission/{requestID}/reply",)
+    h = harness2(tmp_path, world, asks="reject")
+    opencode._run(h)
+    try:
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.opencode"):
+            request = world.fake.ask(h.session_id)
+            assert until(lambda: request in caplog.text)
+        assert "has no route to answer it" in caplog.text
+        assert world.fake.settled == []
+    finally:
+        end_endpoint(h.endpoint)
+
+
+# -- a lost server -----------------------------------------------------------------------
+
+def test_a_post_the_lost_server_never_delivered_is_posted_again_and_answered_once(
+        host2, monkeypatch):
+    s, h, world = host2(auto=False)
+    events = watching(s)
+    d = mail_in_turn(s, h, world, monkeypatch)
+    mid = prompts(world.fake)[0]["id"]
+    first = world.fake
+    world.servers[-1].kill()
+    person, ended = events.get(timeout=5), events.get(timeout=5)
+    assert opener(person) is None
+    assert (ended.turn_id, ended.outcome) == (person.turn_id, "error")
+    assert until(lambda: len(world.servers) == 2 and prompts(world.fake))
+    assert [p["id"] for p in prompts(first)] == [mid]
+    assert [p["id"] for p in prompts(world.fake)] == [mid]
+    assert deletes(world.fake) == [mid]         # it waited in the inbox
+    world.fake.auto = True
+    world.fake.release()
+    started = d.wait_started(5)
+    assert isinstance(started, Started) and started.turn_id == mid
+    assert d.wait_ended(5).outcome == "answer"
+    assert [m["id"] for m in world.fake.messages(h.session_id)].count(mid) == 1
+
+
+def test_a_post_the_lost_server_had_delivered_unseen_reads_lost(host2):
+    s, h, world = host2(auto=False)
+    world.fake.mute = True
+    d = s.deliver("mail", only_if_idle=True)
+    assert until(lambda: prompts(world.fake))
+    mid = prompts(world.fake)[0]["id"]
+    assert until(lambda: mid in [m["id"] for m in world.fake.messages(h.session_id)])
+    world.servers[-1].kill()
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and "the opencode server exited" in lost.reason
+    assert until(lambda: len(world.servers) == 2)
+    assert prompts(world.fake) == []           # it went in once: never posted again
