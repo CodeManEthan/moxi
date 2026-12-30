@@ -490,7 +490,7 @@ def opus_table(monkeypatch):
     monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
 
 
-def listened(model, warn_at="2x"):
+def listened(model, tmp_path, warn_at="2x"):
     """A Claude session on `model`, settled at S and P, and a call to the listener; and
     the line the first call past the catch-up told the session."""
     transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
@@ -505,7 +505,8 @@ def listened(model, warn_at="2x"):
     def heard():
         return mark.on_tool(SimpleNamespace(
             event="after-tool", harness="claude", session_id=SESSION,
-            env={"MOXI_USAGE_WARN_AT": warn_at}, agent_id=None, tool="Bash",
+            env={"MOXI_HOME": str(tmp_path / "moxi"), "MOXI_USAGE_WARN_AT": warn_at},
+            agent_id=None, tool="Bash",
             tool_use_id="toolu_1", is_error=False, point="after",
             record_path=str(transcript.path), cwd="/work/project"))
 
@@ -517,9 +518,9 @@ def listened(model, warn_at="2x"):
     return context, heard, told
 
 
-def test_the_listener_warns_a_newer_opus_at_its_previous_versions_mark(opus_table):
+def test_the_listener_warns_a_newer_opus_at_its_previous_versions_mark(opus_table, tmp_path):
     at = math.ceil(thresholds.mark_exact(S, P, G, 1.0, 0.05, "2x"))
-    context, heard, told = listened("claude-opus-5-6")
+    context, heard, told = listened("claude-opus-5-6", tmp_path)
     assert told == (f"context marks for claude-opus-5-6 are estimated from claude-opus-5-5; "
                     f"{UPDATE}. They are capped at 90% of its 1,000,000-token window.")
     context(at - 1)
@@ -530,9 +531,9 @@ def test_the_listener_warns_a_newer_opus_at_its_previous_versions_mark(opus_tabl
                     f"(estimated from claude-opus-5-5; {UPDATE})")
 
 
-def test_the_listener_warns_an_unknown_family_by_180k_on_the_standing_ratios(opus_table):
+def test_the_listener_warns_an_unknown_family_by_180k_on_the_standing_ratios(opus_table, tmp_path):
     at = min(math.ceil(thresholds.mark_exact(S, P, G, 1.25, 0.1, "2x")), 180_000)
-    context, heard, told = listened("claude-nobody-9")
+    context, heard, told = listened("claude-nobody-9", tmp_path)
     assert told == (f"context marks for claude-nobody-9 are estimated from standing ratios; "
                     f"{UPDATE}. They are capped at 90% of an assumed 200,000-token window, "
                     "the stop mark aside.")
@@ -636,8 +637,8 @@ def test_with_the_fetch_on_the_words_add_that_moxi_fetches_once_a_day(launcher,
 
 # --- what a session was told ------------------------------------------------------------
 
-def test_session_estimates_reads_the_models_a_session_was_told(opus_table):
-    _context, _heard, told = listened("claude-opus-5-6")
+def test_session_estimates_reads_the_models_a_session_was_told(opus_table, tmp_path):
+    _context, _heard, told = listened("claude-opus-5-6", tmp_path)
     assert told is not None
     found = estimates.session_estimates(SESSION)
     assert found == estimates.session_estimates(SESSION, harness="claude")
