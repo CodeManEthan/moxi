@@ -1,190 +1,232 @@
-# B1 build report, third cloud builder: OpenCode 2 under turns' host
+# Fix pass (oc2-b1-f1)
 
-Branch `claude/cloud-build-oc2-b1-build-2-oc2-b1-build-3`, started at `8c102ecc3` (the
-second builder's tip, S1 to S4). This session's two slices are built in the brief's order,
-and each was committed and pushed with its tests green: S5 and S6. All runs were on the
-cloud sandbox (Linux, 4 cores, Python 3.12), at most `-n 2`, one pytest run at a time.
+Branch `claude/cloud-build-oc2-b1-build-2-oc2-b1-build-3-oc2-b1-f1`, started at
+`eaba3532f` (the first builder's B1 tip, the files of `622b205278`). Slice 1 of the
+repair, job oc2-b1-f1-fix: the stand-in first, then the delivery part, L26, L29, L30, L31,
+L32, L33, L34, L35, L37, L38 and L40, as the lead's terms (the seven points and
+"B1's repair") have them. Slice 2 (L36, L39, L41, L42, L27 and the three suspected
+points) is left alone. Package turns alone.
 
-## S5: the window on 2.x, `/new`, a fork made in it, resume and fork at the start, asks with no window, a lost server
+**The merge:** none. The brief says no merge of main, and this session fetched nothing
+but the start branch.
 
-Commit `31e57e458` "turns: answer OpenCode 2's asks and follow its window's sessions".
+**The commits:** `298b5bc3e` "turns: read every answer when OpenCode 2's inbox is swept and
+reconciled", one commit for the slice, since its points share the rewritten functions
+(`_sweep`, `_reconcile_2`, `_post_once`) and none stands alone; and `711a3d08f` "turns:
+post again a never-taken OpenCode 2 delivery once its session is idle", a gap in my own
+new reconcile found on reading it again while the suite ran: a delivery shown in neither
+place while the session runs was left out for good; now the reconcile stays wanted and
+posts it once the session is idle. It has no test of its own (it is new code's, not a
+finding's); the five repeats below ran with it. **New tip: `711a3d08f`.**
 
-What it built:
-- **Asks with no window** (`opencode.py`): `_on_event_2` answers `ask` facts now,
-  through `_ask_2_locked` (the session's own asks and those of children the stream
-  announced; never another session's; each ask only once; none while `asks` is None) and
-  `_ask_request_2`. A permission is answered at
-  `/api/session/ID/permission/REQ/reply` with `asks` as the decision. A `reject` always
-  carries the message `NOBODY` ("Nobody is at this session to answer; go on without
-  it."), and `once` carries none. A form is deleted at `/api/session/ID/form/FORM` with
-  the same message. A 409 on 2.x counts as "no longer open", like a 404. When the
-  `permissions` or `forms` feature is off (its route is missing from `/openapi.json`),
-  the ask is left waiting and the log says so. `_answer_open_asks_2` reads
-  `GET /api/session/ID/permission` and `/form` of the session and its announced children
-  at the end of each `_reconcile_2`, to catch an ask the stream missed.
-- **`opencode_wire.py`**: `ask_fact(reason, record)` is one reader for an ask's record,
-  both from the event (`permission.asked`'s data, `form.created`'s `form`) and from the
-  open lists (`Permission.Request`, `Form.Info`). `fact_of` uses it. `Wire2.open_asks(sid)`
-  names the two lists with their feature.
-- **`/new` and a fork made in the window** (moment four of the sweep): before the host
-  lets go of the old session, `_let_go` sweeps that session's inbox (`_sweep(sid=...)`).
-  `_follow_locked` has already released the post and the hold by then, so every marked
-  item in the old inbox is deleted. Then the delivery still out is looked for in the old
-  session's messages: if it is there, `Lost` "moved: it went into the old session";
-  otherwise `Lost` "moved: taken out of the old session's inbox".
-- **A fault of S4 mended, which S5 needed:** `_reconcile_2` ended any turn open at its
-  end, and that included a turn opened by a post of its own sweep after its reads. So a
-  delivery that a lost server never took was posted again and then ended at once as
-  `error`. Now it ends only the turn its reads saw open (`_turn_over(..., turn_id=)`).
-- **The stand-in** (`fake_opencode_2.py`): `ask` and `form` open a permission ask and a
-  form, with their events. The GET lists answer. A reply and a delete settle an ask and
-  answer 204, or 404 with 2.7.0's error shape for an id that isn't open. `settled` keeps
-  each answer. A stopped (killed) stand-in writes nothing more to the sessions it shares
-  with the next one; before, its execution thread went on delivering into the shared
-  store after the kill.
-- **The cut description** (`opencode_2_openapi.json`): it gains
-  `GET /api/session/{sessionID}/permission` and `GET /api/session/{sessionID}/form`, with
-  `Permission.Request` and `Form.Info` cut the way the existing rows are (`fields` and
-  `metadata` blanked, as in `Form.Info_1`). The cut now has 18 routes and 84 schemas.
-- **The stub binary** (`fake_opencode.py`): it also runs OpenCode 2's window
-  (`opencode --server URL --session ID`). That window records `wire: 2`, checks
-  `/api/info`, and stays open while its server is gone, as 2.x's window does while it
-  reconnects.
+## The stand-in (first, as the order of work asks)
 
-Tests added, all on the stand-in, with `off_description() == []` at each fixture's end.
-In `test_opencode_host_2.py` (+17):
-`test_after_new_mail_goes_to_the_new_session_and_the_old_inbox_is_swept_first`,
-`test_a_new_session_with_no_window_is_not_followed`,
-`test_a_fork_made_in_the_window_is_followed_and_takes_mail`,
-`test_a_fork_of_another_session_is_not_followed`,
-`test_a_fork_at_the_start_takes_mail_after_its_notice_and_is_not_followed_twice`,
-`test_a_resumed_session_takes_mail`,
-`test_the_window_on_2_opens_on_the_session_and_again_when_its_server_is_lost` (Linux, on a
-pty, with the stub's 2.x window),
-`test_the_window_on_2_names_the_server_and_the_session`,
-`test_a_refused_permission_carries_a_message_so_the_model_goes_on`,
-`test_a_permission_answered_once_carries_no_message`,
-`test_a_form_is_deleted_with_the_message`,
-`test_a_childs_ask_is_answered_and_another_sessions_is_not`,
-`test_asks_are_left_to_a_client_when_the_host_answers_none`,
-`test_an_open_ask_the_stream_missed_is_answered_at_the_reconcile`,
-`test_an_ask_whose_answer_has_no_route_is_left_waiting`,
-`test_a_post_the_lost_server_never_delivered_is_posted_again_and_answered_once`,
-`test_a_post_the_lost_server_had_delivered_unseen_reads_lost`.
-In `test_opencode_2_shapes.py`, two existing tests were extended: the "lacks nothing"
-test now checks the open-ask lists, and the shapes run now opens, lists, answers and
-deletes asks.
+`tests/fake_opencode_2.py` and its cut description `tests/opencode_2_openapi.json`:
+- A page after the first is asked for by its `cursor` alone. The cursor is opaque
+  (base64 of the order and the start, with characters a URL must quote) and holds the
+  order. A cursor together with `order` answers 400 `InvalidCursorError`, in 2.7.0's
+  shape. Like the live 2.7.0 (L31's note), any page that isn't empty gives a `next`, so
+  a short session also reads an empty second page.
+- A post under an id that another session, or another kind of item, holds answers 409
+  `ConflictError`.
+- `GET /api/shell` lists the running shells of `location[directory]`, the server's own
+  folder when none is named; exited shells are left out, as 2.7.0 does.
+- `fault(route, *kinds)`: a route's next requests answer 500, 409 or 429 with nothing
+  done; or are done and answered 500 (`take-500`); or are done and never answered
+  (`lose`, the connection closes); or wait for `let_go` (`hold`); `pass` is no fault.
+- The cut gains the 400 of the messages route and the 409 of the prompt route, with
+  `InvalidCursorErrorEncoded` and `ConflictErrorEncoded` taken from 2.7.0's description
+  (86 schemas). Every answer the new faults give in 2.7.0's shapes is held against it by
+  the fixture's `off_description() == []`.
 
-Runs at S5's commit: `test_opencode_host_2.py`, `test_opencode_2_shapes.py` and
-`test_opencode_wire.py` gave 112 passed (95 at the base). OpenCode 1's host, process,
-server, environ, doctor, console and plugin tests gave 349 passed and 7 skipped, the same
-as at the base. The names check passed and ruff was clean.
+## Each finding
 
-For whoever follows: the reconcile's fix above changes S4's code. The four rules of the
-stand-in still hold. A deliberate close of the window (`move`) is B2's, with clear.
+All in `packages/turns/src/moxi_turns/opencode.py` unless named. "Red at the base" means
+the test was run with the fix's source taken out (the stand-in and tests kept): `git stash`
+of `packages/turns/src`, one run of `test_opencode_host_2.py`, `test_opencode_2_shapes.py`
+and `test_opencode_wire.py` gave 24 failed, 114 passed.
 
-## S6: docs
+- **L26** (the repost's answer). `_repost` reads its answer: only a 2xx spends the one
+  repost (`_Post.spent`); a non-2xx, a lost server or no answer counts a try
+  (`_Post.tries`), sets `uncertain` and asks for a reconcile, which raises after it so
+  the supervisor's delay comes before the next try. At `REPOSTS` (3) tries without a
+  2xx the item is deleted and the delivery reads `Lost` with the server's last answer.
+  A 4xx the first post treats as fatal (not 404, 409 or 429) is fatal here too. The
+  reconcile's repost is the same function. `_reposted` is gone.
+  Tests: `test_a_repost_that_fails_is_tried_again_under_its_id_and_runs_once[409]` and
+  `[500]` red at the base; `[lose]` already right there (the item went in and ran);
+  `test_a_server_lost_between_the_delete_and_the_repost_runs_the_mail_once` red.
+- **L29** (the delete's answer). `_delete_2`: gone only on a 2xx or a 404; anything else
+  or no answer leaves the item counted as there, tells nothing, posts nothing, and asks
+  for a reconcile. An item the host gave up and couldn't delete goes on `_given_up`
+  (point 5), with its session; `_clean_given_up` deletes it at each sweep and reconcile,
+  the old session after `/new` included. While one may wait in the hosted session's
+  inbox, `_post_once` posts nothing there (`_blocked_locked`). After `REPOSTS` failed
+  deletes, a delivery of the old session reads `Lost` "moved: it could not be taken out
+  of the old session's inbox (...) and may still run there"; one of the hosted session
+  (an expiry) is dropped with a log line saying it may still run. `on_expired` and
+  `_let_go` both give up through `_give_up`, so `/new` tells `Lost` only once the item's
+  end is shown. Tests, all red at the base:
+  `test_a_delete_that_fails_once_leaves_the_item_and_the_next_reconcile_posts_it`,
+  `test_a_delete_that_always_fails_tells_nothing_and_the_mail_runs_with_the_next_prompt`,
+  `test_an_expiry_whose_delete_fails_holds_new_posts_until_the_item_is_out`,
+  `test_new_with_a_failing_sweep_tells_lost_once_the_item_is_out`,
+  `test_new_with_the_bound_of_deletes_spent_says_the_mail_may_still_run`.
+- **L30** ("couldn't look" read as "no"). `_in_messages` is gone; `_found_2` answers
+  True, False, or None when it can't be shown, and None tells nothing and leaves the
+  item to the next reconcile (`_Post.ending`). Lost is told only when the inbox was read
+  without the id and the messages were read far enough without it (point 4). Tests:
+  `test_mail_delivered_unseen_is_not_told_lost_while_the_messages_cant_be_read` red at
+  the base (it said "taken out of the old session's inbox" for mail that had run);
+  `test_messages_unreadable_after_the_last_delete_wait_and_then_read_lost_once` red.
+- **L31** (F1, cursor with order). `Wire2.messages` (`opencode_wire.py`) asks a later page
+  by its cursor alone, quoted with `urllib.parse.quote(..., safe="")`. Tests:
+  `test_a_later_page_of_messages_carries_its_cursor_alone_quoted`
+  (`test_opencode_wire.py`), `test_a_second_page_of_messages_is_asked_for_by_its_cursor_alone`
+  and `test_a_long_session_whose_server_is_lost_with_mail_in_the_inbox_answers_it_once`,
+  all red at the base. The existing
+  `test_a_post_the_lost_server_never_delivered_is_posted_again_and_answered_once` is red
+  at the base too under the new stand-in: with 2.7.0's `next` on every full page, the
+  base asked page 2 with `order` and ended the session.
+- **L32** (F2, a failed read counted as an answer). `_messages_2` raises `_SessionGone`
+  only for a 404 on the first page and `OpenCodeOffline` for any other failed read, which
+  the supervisor tries again. "Not in the messages" is shown only when the reading found
+  every wanted id, reached a message older than the post (`_Post.at`, taken before its
+  first post), or reached the session's first message; `MESSAGE_PAGES` pages short of that
+  shows nothing. Test: `test_one_failed_read_of_the_messages_at_a_reconcile_doesnt_end_the_session`
+  red at the base.
+- **L33** (F3, an old reading over the stream). `_reconcile_2` takes the session id, the
+  open turn and `_said` (a count of the stream's facts about the hosted session, and of
+  new sessions and forks) before its reads, and applies what can age only when all three
+  are unchanged under the lock; else it reads again, up to `RECONCILE_READS` (3). Past
+  that the stream's word stands for busy and the open turn, and only an id found in the
+  messages is taken (delivered; a held post that went in). `_connect_stream` numbers its
+  stream, and `_from_stream` drops an event of a replaced one. Tests:
+  `test_a_reading_overtaken_by_an_executions_end_leaves_the_session_idle` and
+  `test_a_reading_overtaken_by_a_turns_start_leaves_that_turn_open`, both red at the base,
+  both on the stand-in's held messages request.
+- **L34** (F4, a held post that is gone). A held post on 2.x is a `_Post` with no
+  delivery (`_hold_post`) and follows the delivery's rules: no answer or a 5xx is
+  "don't know"; a reconcile that shows it in neither the inbox nor the messages drops its
+  hold and ends the turn; a `cancelled` for it that the host didn't ask for does the same
+  (`_hold_ends`). Tests: `test_a_held_post_with_no_answer_that_never_went_in_drops_its_hold`,
+  `test_a_held_post_taken_out_in_the_window_ends_its_turn`, and for point 7
+  `test_a_held_post_whose_repost_fails_drops_its_hold_and_the_turn_ends`, all red at the
+  base. In the last the turn ends `error`, the outcome of the execution its held post
+  waited for, which failed.
+- **L35** (F5, a failed reconcile never run again). `reconcile` leaves itself wanted when
+  any step raises, on both wires (OpenCode 1's body is now `_reconcile_1`, unchanged). A
+  2.x reconcile that leaves an item unsettled (a delete that failed, a reading that
+  didn't show) also stays wanted and raises at its end, so the supervisor's delay comes
+  first. Tests: `test_a_reconcile_that_fails_after_the_stream_opened_is_run_again` red
+  at the base; `test_a_reconcile_that_fails_stays_wanted` (`test_opencode_host.py`, 1.x).
+- **L37** (F7, one id). `_submit_text` keeps the delivery's `_Post` in `kept` over every
+  `_post_once`: a 5xx is read as no answer (the id kept, the reconcile looks), a 429 is
+  posted again under the same id, and a new id comes only after a 409, once
+  `_found_2` and the inbox show the old one in neither place of the session it was posted
+  to. OpenCode 1 keeps its ids as before. Tests:
+  `test_a_post_answered_429_is_tried_again_under_the_same_id` red at the base;
+  `test_a_post_answered_500_after_it_went_in_runs_once_under_one_id` already right at
+  the base on the stand-in, which sends `delivered` before its 500 answer, so the base
+  tied the delivery before it gave up the post.
+- **L38** (F8, given up on the way). `_after_post` runs after every post, repost and held
+  post comes back: when the item was given up meanwhile or the host moved to another
+  session, it goes on `_given_up` and a sweep runs; a `_given_up` entry whose post is
+  still on its way (`_Post.sending`) waits for it. `_repost` checks that the item is still
+  wanted before it posts. `_post_once` checks under the lock where `_post` is set that
+  the session is the one it read; this holds for OpenCode 1 too. Test:
+  `test_mail_moved_while_its_post_is_on_the_way_is_told_where_it_went` red at the base.
+- **L40** (F10, mail tied to a turn about to end). In the reconcile, a turn the reading
+  shows ended is ended first (`_turn_over`), and only then are deliveries posted again;
+  `_execution_ended` does the same, the sweep handing the reposts of deliveries back
+  (`later`) to `_post_later` after the turn is settled. Test:
+  `test_a_turn_the_reading_shows_ended_takes_no_mail` red at the base. The person's turn
+  there ends `error`: it is ended from the reading, whose `idle` message carries the
+  outcome `interrupted` and no reason.
+- **Point 6** (`_cancelling`). The host adds an id before its own delete. A `cancelled`
+  for an id in the set is the host's own and takes it out. `enqueued` for the id takes it
+  out too: the stream's order puts the `cancelled` of the host's own delete before the
+  `enqueued` of its repost, so a later `cancelled` is the person's. A lost server empties
+  the set. This is in place of "emptied on the 2xx": the 2xx answer can come before the
+  late `cancelled` on the stream, and emptying the set then would read the host's own
+  delete as the person's. Test: `test_the_person_cancelling_a_reposted_item_loses_it_once`,
+  already right at the base on the stand-in.
 
-Commit `b6d20a70f` "turns: say that the OpenCode host runs OpenCode 2".
+**Citations moved:** none; no row of the round's citation list names a line here.
 
-- turns' `README.md` has a new paragraph under the OpenCode host. It covers the version
-  read and the refusals, the doctor row, the description check and the features it turns
-  off, one marked id per delivery and the inbox read at four moments, the turn's rule,
-  shells, asks with a message, `/new` and a fork followed, the window reopened, and what
-  2.x doesn't offer yet (clear, compact, `after`, the database and the agent's model).
-  The window sentence now says `opencode attach` is 1.x's, and the report reads are
-  marked as 1.x's.
-- turns' `CHANGELOG.md` has one entry, under Unreleased, for the whole stage (S1 to S5).
-- comms' `README.md` (the OpenCode bullet of the launch list) now says that `--name` runs
-  on OpenCode 1 and 2, and that the roster form needs OpenCode 1 for now.
+## Decisions
 
-Runs: the tests that read the READMEs (turns: `test_keep_sorted.py`,
-`test_plain_shell.py`, `test_acp_at_names.py`, `test_codex_user.py`, 476 passed and 3
-skipped; comms: `test_release.py`, `test_steer_word.py`, `test_keep_sorted.py`, 87
-passed). The names check on turns and comms passed.
+- On 2.x a reconcile that can't settle an item yet sets `_ready` and then raises, to
+  get the supervisor's backoff between tries; the supervisor's log line then says "not
+  reachable" with the reconcile's words.
+- A held post shown in neither place is dropped, not posted again (F4's fix and point 7);
+  a held post found in the inbox is still deleted and posted again once, as the design
+  has it.
+- An expiry's item that can't be deleted after the bound is dropped from `_given_up`
+  with a log line, so new mail isn't held for good behind it.
 
-## Checks before hand-in (at `b6d20a70f`)
+## Runs (this cloud sandbox, Linux, 4 cores, Python 3.12, at most -n 2)
 
-- The whole turns suite, `-n 2`: **8118 passed, 44 skipped**, 4 warnings (675 s).
-- turns' browser tests in Chromium (`-m browser`, `-n 2`): **86 passed** (146 s). No page
-  was changed. The Chromium preinstalled here (revision 1243) was linked under the name
-  Playwright asks for (1248).
-- Five repeats at `-n 2` of `test_opencode_host_2.py` and `test_opencode_2_shapes.py`,
-  which hold every test added here: 91 passed each time (21.6 to 22.7 s).
-- `moxi-dev check --static`: exit 0 (tags, refs, names, ruff, release, pronouns,
-  machine, times, reads and starts all pass).
-- `uv run --locked moxi-dev check --only lint packages/turns`: exit 0 (sync and lint
-  pass; deptry found nothing).
-
-## Decisions the design left open
-
-- **Asks are answered when `asks` is set, as on 1.x** (low; forecloses nothing). The
-  design says "with no window". The 1.x host answers whenever `asks` is set, and the
-  launch sets it only for a headless run, so the 2.x wire keeps that one rule instead
-  of adding a window check.
-- **Where the description and the design differ on a shape** (low): the design calls the
-  form's route a "delete", and the description agrees (`DELETE .../form/{formID}`, the
-  message as a query parameter). The description also gives a reply for a settled form
-  as 409 (`FormAlreadySettledError`), which the host reads as "no longer open". Nothing
-  else differs.
-- **A delivery lost when the window moves** (low): it reads `Lost` in both cases, as on
-  1.x. The reason says whether it went into the old session in that instant, which the
-  host learns from the old session's messages after the delete.
-- **The stand-in doesn't interrupt a turn for a refusal with no message** (low): the
-  design's table says 2.7.0 does, but the description doesn't show it, and the host
-  never sends one. Owed to the live proof below.
-- **The reconcile fix** (medium; forecloses nothing): S4's reconcile ended a turn that a
-  repost of its own sweep had just opened. I mended it where S5's lost-server test showed
-  it, as the brief allows.
-
-Where the fixes-turns-3 commit `56b309fd22` goes in: the harness sends the session's
-request (create, load or fork) in one place, `_load_session`, with method, path and body
-from `wire.session_request`. `Http.json` still takes `timeout`. Its wait for the first
-session while the server runs belongs around that one call. S5 didn't touch it.
-
-No switch was added, and no deploy step is needed.
+- At the start (`eaba3532f`): `test_opencode_host_2.py`, `test_opencode_2_shapes.py`,
+  `test_opencode_wire.py`, `test_opencode_host.py`, `test_opencode_server.py`: 253 passed.
+- The fix's source taken out, the new stand-in and tests kept: 24 failed, 114 passed
+  (the 24 are listed by finding above); `test_a_reconcile_that_fails_stays_wanted` at
+  the start's source: 1 failed.
+- At `298b5bc3e`, the whole plain turns suite: 8145 passed, 44 skipped, 4 warnings (the
+  ACP reader's "readline of closed file", in copilot and muse tests the fix doesn't touch),
+  707 s. `711a3d08f`'s one change was made while that run was going; the OpenCode 2 files
+  ran five times after it.
+- The OpenCode 2 files five times under -n 2, at `711a3d08f`'s source (every new test
+  waits on the stand-in's server and threads): 138 passed each time, 37 s each.
+- turns' browser tests (`-m browser`) in Chromium: 86 passed, 150 s.
+- `tests/test_contract.py`: 123 passed.
+- `moxi-dev check --static`: names, ruff, refs, release, pronouns, machine, times, reads,
+  starts pass; tags fail, and only on this file, `CLOUD-REPORT.md`, which names the
+  findings by id as the brief asks; the code and tests carry no tag. exit 1 for that.
+- `moxi-dev check --only lint packages/turns`: sync pass, lint pass, exit 0.
 
 ## The cloud session
 
-- The notes copy: `/home/user/moxi-notes`, beside the checkout. 766M, 36908 files. It
-  was cloned before the session started, so how long that took can't be told. Read:
-  `cloud-prompt-oc2-b1-build-3.md`, `cloud-brief-oc2-b1-build-3.md`, `b1-build.md` (the
-  second builder's report whole, the first's headings), `design.md` (whole),
-  `lead-notes.md` (head), and `openapi-2.7.0.json` by queries only. Nothing I was sent
-  to was missing.
-- Not done here that a builder on the lead's computer does:
-  - the rounds commands (claim, next, check, merge-target, finish, switch);
-  - runs on mini-2 (Windows) and mac-1 (macOS);
-  - the commit skill and `moxi repo rules` (the commits carry no Commit-Check trailer);
-  - the module-shaping skill. I followed CONTRIBUTING.md's ways instead: the names check,
-    `__all__` sorted (`ask_fact` added in order), and new test helpers kept in turns'
-    tests.
-- Installed or worked around:
-  - `/etc/uv/uv.toml` native-tls, the user `checker`, uv and the CA bundle copied, and
-    tini from apt: about a minute;
-  - a local branch `main` at the base `5af33e296` for the checks (never pushed): seconds;
-  - Chromium 1243 linked as Playwright's 1248 under `/home/checker/.cache/ms-playwright`:
-    a minute.
-- Times (UTC): first command 13:00:29; pushes at 13:02 (notes), 13:14 (S5), 13:18 (S6),
-  and this report at about 13:40. Test and check runs took about 25 minutes of the wall
-  time, most of it the whole suite (11 min), the static check (3 min) and the browser
-  tests (2.5 min).
-- Token count at 13:38:08 UTC, from this session's transcript, counted once per message
-  id: input 149, cache read 12,549,945, cache creation 196,514, output 49,981, 79
-  requests.
+- **The notes copy:** `/home/user/moxi-notes`, beside the moxi checkout; 768M, 37,010
+  files. Its clone time can't be told from here (it was there before the first command).
+  Read: `notes/designs/opencode-2-host/cloud-prompt-oc2-b1-f1-fix.md`,
+  `cloud-brief-oc2-b1-f1-fix.md`, `lead-finding-b1-l29.md`, `look-b1-oc2-b1-look-2.md`,
+  section 4 of `design.md`, and the routes and schemas the host uses in
+  `openapi-2.7.0.json`. The first builder's `b1-build.md` was not read beyond what the
+  start's own report and the brief quote of it; `lead-notes.md` was not read, since the
+  brief quotes its section b1-repair whole.
+- **Named and not here:** the comms messages the brief cites (4611686018427473916 and the
+  others) and the helper scripts under the lead's tmp folder; the brief's text of the seven
+  points and of b1-repair was enough to go on. Nothing the work needed was missing.
+- **Not done here that a builder on the lead's computer does:** the moxi rounds commands
+  (claim, next, check, merge-target, finish, switch; no round store here); runs on mini-2,
+  mac-1, mini-1 and mac1-vm (vm-suite.sh, vm-static.sh); the commit step's `moxi repo
+  rules` and its Commit-Check trailer (commits carry `[skip ci]` and no trailer); the
+  commit skill and others (CONTRIBUTING.md read instead; I took its naming rules from
+  `moxi-dev check --only names`, which caught two `folder` names in the stand-in); no
+  switch was added, so none is owed.
+- **Installed or worked around:** uv's `native-tls` in `/etc/uv/uv.toml`, a `checker`
+  user, uv and the CA bundle copied for it, tini from apt (about 2 minutes together);
+  Chromium 1243 linked as the 1248 Playwright asks for under `/home/checker/.cache/ms-playwright`
+  (1 minute). Long runs went detached with their logs under `/home/checker`.
+- **Times (UTC):** first command 14:11:14; last push 15:05 (this report's commit). Test and check runs took
+  about 30 minutes of the wall time, all of it while I read or wrote.
+- **Tokens** (this session's transcript, `/root/.claude/projects/-home-user/<session>.jsonl`,
+  each assistant message once by id, taken 15:05 UTC): input 216, cache read 22,466,063,
+  cache creation 247,378, output 112,037, requests 115.
 
 ## Hand-in
 
 state: done
 left: none
-owed: Windows run on mini-2 of the changed test files: `uv run --locked python -m pytest -n 2 packages/turns/tests/test_opencode_wire.py packages/turns/tests/test_opencode_host_2.py packages/turns/tests/test_opencode_2_shapes.py packages/turns/tests/test_opencode_host.py packages/turns/tests/test_opencode_host_process.py packages/turns/tests/test_opencode_server.py packages/turns/tests/test_environ.py`
-owed: the same run on mac-1 (macOS)
-owed: Firefox and WebKit runs of turns' browser tests, and the render set, on the lead's computer: `uv run --locked python -m pytest -n 2 -m browser packages/turns/tests` under each browser
-owed: the live proof (section 7) with a real 2.7.0, for what the description leaves open: what a prompt under an id already delivered answers; that a delete answers 204 for a delivered item; what a 409 to a prompt means; the plugin list's id and source for turns' plugin; the shape of `server.heartbeat`; whether `/api/shell` lists only the server's own sessions' shells; that a refused permission with no message and a form deleted without one interrupt the turn, and with the message go on
-owed: section 7's live proof on mini-1, mac-1 and mini-2 with that day's OpenCode 2, and steps 1 to 5 again with 1.19.6
+owed: the lead's check of the tip with `moxi rounds check moxi/opencode-2-host B1 --wait`, which runs what this place can't
+owed: Windows, the touched file and the stand-in's: `moxi remote run mini-2 -- uv run --locked python -m pytest packages/turns/tests/test_opencode_host_2.py packages/turns/tests/test_opencode_2_shapes.py packages/turns/tests/test_opencode_wire.py packages/turns/tests/test_opencode_host.py`
+owed: macOS, the same files: `moxi remote run mac-1 -- uv run --locked python -m pytest packages/turns/tests/test_opencode_host_2.py packages/turns/tests/test_opencode_2_shapes.py packages/turns/tests/test_opencode_wire.py packages/turns/tests/test_opencode_host.py`
+owed: turns' browser tests in Firefox and WebKit: `uv run --locked python -m pytest packages/turns/tests -m browser --browser firefox --browser webkit`
+owed: the live proof at the new tip against the real 2.7.0, as the lead's terms ask: a second page of messages with and without `order` (`limit=1` on a short session), and what a shell's record holds
 
-S1 to S3 are the first builder's (`27671f2a7`, `771c71d12`, `80095fa79`), S3b and S4 the
-second's (`41d938874`, `16835574a`), and S5 and S6 this session's (`31e57e458`,
-`b6d20a70f`). Nothing of the stage is left in the tree. The checks that the second
-builder's hand-in left (the whole suite, the static and lint checks, the five repeats)
-are done above at this tip. Its owed Chromium run is done too.
+Slice 1 is whole: the stand-in, then L26, L29, L30, L31, L32, L33, L34, L35, L37, L38 and
+L40, each with its tests, committed in `298b5bc3e` and `711a3d08f` and pushed. Nothing is
+uncommitted but this report. Slice 2 (L36, L39, L41, L42, L27, the three suspected
+points) is the next builder's; its shells-by-folder part of the stand-in is already in
+(`location[directory]`), with the host still reading the server's default folder.
