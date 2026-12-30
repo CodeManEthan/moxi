@@ -19,7 +19,7 @@ from test_self_start import (ON, body_file, comms, finished, planned,  # noqa: F
                              repo, start)
 
 from moxi_rounds import (build_place, cloud_send, commissioning, freezing, log, opening,
-                         paths, ruling, step_workers)
+                         paths, ruling, step_workers, write)
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -390,6 +390,31 @@ def test_here_and_cloud_are_refused_under_a_queued_mark_and_taken_after_it_is_of
 
     queue(rounds, "B1")
     assert len(placed(rounds[ROUND], "B1")) == 2, "the mark keeps the placing by hand"
+
+
+def test_taking_the_mark_off_keeps_a_later_queued_mark_s_place(
+        rounds, neighbours, write_config, monkeypatch):
+    configure(write_config, 'cloud_build = { start = "build", at_once = 1 }')
+    queue(rounds, "B1")
+    record = write.record
+
+    def requeue_after_write(*args, **kwargs):
+        written = record(*args, **kwargs)
+        # The mark is off and the round lock is free. Run the next mark before the
+        # caller of record can do any work after the write.
+        monkeypatch.setattr(write, "record", record)
+        queue(rounds, "B1")
+        return written
+
+    monkeypatch.setattr(write, "record", requeue_after_write)
+    assert main(["mark", ROUND, "B1", "--step", "build", "--worker", "coder"]) == 0
+
+    standing = build_place.placed_of(build_place_state(rounds), "B1")
+    assert standing is not None and standing["place"] == "cloud"
+    assert len(placed(rounds[ROUND], "B1")) == 2
+    queue(rounds, "B2")
+    assert placed(rounds[ROUND], "B2")[0]["why"] == build_place.NO_PLACE
+    assert build_place.count("proj-a").going() == (row_of("B1"),)
 
 
 def test_place_is_refused_while_a_claim_holds_the_build(rounds, neighbours, write_config,

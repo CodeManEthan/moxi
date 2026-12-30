@@ -24,7 +24,8 @@ read before the round's lock is taken, the week included, and in the mark's one 
 the lock the placing is decided again from the log and recorded as `build.placed`, before
 the mark. A placing that stands is kept, and one that fails places the build here: no
 failure of it stops the mark. Taking the mark off a build placed in the cloud (`--worker
-NAME`) gives its place back (`build_place.let_go`), and its next mark places it again.
+NAME`) gives its place back (`build_place.let_go`) after the mark is recorded, with the
+round's lock still held. Its next mark places it again.
 """
 
 from __future__ import annotations
@@ -477,8 +478,6 @@ def mark(target: str, step: str, *, stage: str | None = None,
 
     def make_events(view, _result):
         role = role_of(view.state.steps, step)
-        if step == steps.BUILD and not queued and stage is not None:
-            parsed["before"] = view.state
         entries: list[write.Entry] = []
         if briefless:
             fields = {"step": step, "stage": stage, "role": role, "worker": None,
@@ -510,11 +509,15 @@ def mark(target: str, step: str, *, stage: str | None = None,
         entries.append(write.Entry(EVENT, fields))
         return entries
 
+    def release_place(written: write.Written) -> None:
+        if step == steps.BUILD and not queued and stage is not None:
+            build_place.let_go(written.view.state, stage)
+
     where = write.Where(home.project, home.rounds_dir, slug)
     try:
         written = write.record(
             where, by=by, gates=[gates, self_start_clear], event=make_events,
-            with_project=self_start, wait_s=wait_s, at=at)
+            after_append=release_place, with_project=self_start, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
     except Refused as exc:
@@ -525,8 +528,6 @@ def mark(target: str, step: str, *, stage: str | None = None,
         if self_start and exc.file == where.project_log:
             raise SelfStartProjectUnreadable(exc) from None
         raise
-    if "before" in parsed:
-        build_place.let_go(parsed["before"], stage)
     one = written.events[-1]
     return MarkedStep(
         name=name, step=step, stage=stage, role=one.get("role"),
