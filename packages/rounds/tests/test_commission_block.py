@@ -69,7 +69,7 @@ def fold(round_dir, *rows):
 
 
 def commission(capsys) -> str:
-    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) == 0
+    assert main(["commission", "--finished-line", "quiet", ROUND, "B1", "--builder", "coder", "--kind", "work"]) == 0
     return capsys.readouterr().out
 
 
@@ -495,7 +495,7 @@ def fix_round(repo, tmp_path, capsys):
 
 
 def commission_fix(capsys) -> str:
-    assert main(["commission", "proj-a/a-fix", "--repo", "proj-a", "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", "proj-a/a-fix", "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
                  "--minutes", "30"]) == 0
     return capsys.readouterr().out

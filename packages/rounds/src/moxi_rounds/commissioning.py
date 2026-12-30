@@ -106,7 +106,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               fix_step, folders, freezing, index, kind_guards, level_asks, levels,
+               finished, fix_step, folders, freezing, index, kind_guards, level_asks, levels,
                on_hold, open_builds, paths, places, pointers, private_files, sizing,
                skips, small_fixes, stages, start_kinds, stepping, steps, tracing,
                versions, write)
@@ -363,7 +363,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                at: str | None = None, env=None,
                caller_: acts.Caller | None = None,
                self_start: bool = False, kind: str | None = None, rank=None,
-               unblocks: str | None = None, reason: str | None = None) -> Commissioned:
+               unblocks: str | None = None, reason: str | None = None,
+               finished_line: str | None = None) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -401,6 +402,11 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       and in a `build.level` line after it in the same append. A level that asks puts its
       question, or names the open one; under `unanswered` `wait` the commission makes
       nothing, writes the question alone where none is open, and is refused naming it.
+    - `finished_line`: the round's finished line, one sentence or `quiet`
+      (`finished.problem`), recorded with the build. Without it a round's first
+      commission records the design's `finished_line`, or that the sentence is
+      missing, and goes ahead: only the typed command refuses for want of one
+      (`finished.typed_unmet`).
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices, render pages or systems, for no stage without both a repo and a
@@ -426,6 +432,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                               "give it with --kind KIND")
     elif not isinstance(kind, str) or not kind.strip():
         raise BadArgument("the kind given is blank", "give --kind KIND, a configured kind")
+    if finished_line is not None:
+        finished_line = finished.checked(finished_line, f"give {finished.OPTION} TEXT, "
+                                         f"one line of at most {finished.MOST} "
+                                         f"characters, or {finished.QUIET}")
     settings = own.load() if settings is None else settings
     declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
                            render_pages=render_pages, systems=systems, settings=settings)
@@ -447,6 +457,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             *(word for system in declaring.systems for word in ("--system", system))])
     if existing:
         again += " --existing"
+    if finished_line is not None:
+        again += f" {finished.OPTION} {shlex.quote(finished_line)}"
     for flag, value in (("--kind", kind), ("--rank", rank), ("--unblocks", unblocks),
                         ("--reason", reason)):
         if value is not None:
@@ -651,10 +663,12 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         if hold is not None and hold.whose == on_hold.PROJECT:
             fields["project_hold"] = hold.record
         picked = chosen.get("picked")
+        told = finished.at_commission(view.state, given=finished_line, by=by,
+                                      self_start=self_start)
         if not level:
             if picked is not None and picked.passed_over:
                 fields["passed_over"] = [dict(one) for one in picked.passed_over]
-            return [*entries, write.Entry("build.commissioned", fields)]
+            return [*entries, write.Entry("build.commissioned", fields), *told]
         line = {**level["line"], "build": build_id}
         fields["kind"] = level["kind"]
         for key in ("level", "as_set", "rank", "unblocks", "reason"):
@@ -665,7 +679,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             if picked.passed_over:
                 fields["passed_over"] = [dict(one) for one in picked.passed_over]
         return [*entries, write.Entry("build.commissioned", fields),
-                write.Entry(levels.LEVEL, line)]
+                write.Entry(levels.LEVEL, line), *told]
 
     where = write.Where(home.project, home.rounds_dir, slug)
     try:

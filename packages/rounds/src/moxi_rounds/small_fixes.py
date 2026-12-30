@@ -939,7 +939,7 @@ def _finish(home: folders.Home, claim: Claim, listed: Listing, *, by: str, build
             settings, claimed: bool) -> Made:
     """Finish the claimed group from the first step not done: the opening, the note,
     the commission. A refusal stops there, and the claim stands."""
-    from . import acts, commissioning, opening
+    from . import acts, commissioning, finished, opening
 
     round_dir = home.round_dir(claim.slug)
     lines = []
@@ -992,7 +992,8 @@ def _finish(home: folders.Home, claim: Claim, listed: Listing, *, by: str, build
         try:
             made = commissioning.commission(
                 claim.round_name, builder=builder, by=by, repo=home.project,
-                branch=claim.branch, settings=settings, caller_=acts.NO_SESSION)
+                branch=claim.branch, settings=settings, caller_=acts.NO_SESSION,
+                finished_line=finished.QUIET)
         except RoundsError as exc:
             return stopped("the commission", exc)
         lines.append(f"commissioned {made.stage} of {claim.round_name}: branch {made.branch}, "

@@ -57,6 +57,15 @@ TYPES = _types(
     # own lead before, None when it had none (`was`). A lead is a record the leads
     # keep, not the operator's ruling, so it carries no pointer.
     EventType("lead.changed", ("lead", "was"), required=("lead",)),
+    # The round's finished line, the sentence that tells the operator what they can use
+    # once its work has landed and is installed: the `line` (none with `missing`), who
+    # gave it (`by`) and where from (`source`: commission, finished, design or
+    # backfill), the design `version` it was read from, and a backfill's `record`.
+    # `missing`, with `self_start` where the self-start commissioned, records a first
+    # commission that went ahead with none.
+    EventType("finished.line", ("line", "by", "source", "version", "record", "missing",
+                                "self_start"),
+              required=("by",)),
     # The round moved to another flow: the name it had, the new name and its steps, and
     # who moved it. The operator's move is a ruling, and that ruling's own event
     # holds the same three. `marked`, the checklist marks a round was opened with, says
