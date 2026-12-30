@@ -131,6 +131,37 @@ def test_browser_tests_and_asyncio_run_share_one_pytest_run(tmp_path, ui_browser
     assert "4 passed" in done.stdout, done.stdout
 
 
+@pytest.mark.browser
+def test_a_context_ui_times_opens_alone_runs_behind_another_tests_browser(
+        tmp_path, ui_browser, fixture_site):
+    # The second test names no browser fixture: ui_times opens its context while the test
+    # runs, on the browser the first test left up, which needs Playwright's loop.
+    browsers = _browsers_dir(ui_browser.browser_type.executable_path)
+    (tmp_path / "conftest.py").write_text(textwrap.dedent(f"""
+        import pytest
+
+        @pytest.fixture(scope="module")
+        def ui_shell_options():
+            return {{"site": [{str(fixture_site)!r}]}}
+    """))
+    (tmp_path / "test_late.py").write_text(textwrap.dedent("""
+        def test_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+
+        def test_a_context_through_ui_times(ui_shell, ui_times):
+            page = ui_times.context(ui_shell).pages[0]
+            assert page.evaluate("() => navigator.language") == ui_times.locale
+    """))
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 passed" in done.stdout, done.stdout
+
+
 def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell):
     session = ui_shell.session()
     status, view = session.get("/m/ui/api/modules")
