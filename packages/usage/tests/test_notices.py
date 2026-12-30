@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi import modules
 from moxi.config import ConfigError, check_text
 from moxi_usage import doctor, limits, notices, readings, settings
 from moxi_usage.readings import Reading
@@ -225,7 +226,10 @@ def test_timer_and_store_are_announced_and_the_script_is_installed():
 
     assert module.TIMERS["notice"] == {
         "command": "moxi-usage-notice", "args": [], "every": "5m",
-        "switch": "notices.enabled", "doc": "announce configured limit marks and resets"}
+        "switch": "notices.enabled", "title": "Usage limit notices",
+        "purpose": "Tells those each notice row names when a usage limit passes a "
+                   "configured mark or resets.",
+        "doc": "announce configured limit marks and resets"}
     assert module.STORES["notices"]["path"] == "notices.json"
     assert module.RESERVED_NAMES == ["usage"]
     assert "comms" in module.OPTIONAL
@@ -597,11 +601,68 @@ def test_time_words_follow_the_cores_non_utc_setting():
     assert "Sun 2026-11-01 10:20" in text and "04:50" not in text
 
 
-def doctor_row(monkeypatch, *, comms=True, cache=True):
+def doctor_row(monkeypatch, *, comms=True, cache=True, kind="absent"):
     states = {"comms": comms, "cache": cache}
     monkeypatch.setattr(doctor, "_optional_module",
-                        lambda name, **kw: (states[name], "is absent"))
+                        lambda name, **kw: (states[name], None if states[name] else kind,
+                                            "is absent"))
     return doctor.notices_row()
+
+
+#: What a notices row says of comms, and of cache, for each way it can't use them.
+COMMS_SAID = {
+    "absent": ("comms is not installed", "Install comms",
+               "moxi install usage --with comms"),
+    "old": ("the installed comms is too old", "Upgrade moxi-comms", None),
+    "broken": ("comms cannot be loaded", "See why comms does not load", "moxi doctor comms"),
+}
+CACHE_SAID = {
+    "absent": ("cache is not installed", "Install cache", "moxi install cache"),
+    "old": ("the installed cache is too old", "Upgrade moxi-cache", None),
+    "broken": ("cache cannot be loaded", "See why cache does not load", "moxi doctor cache"),
+}
+
+
+@pytest.mark.parametrize("kind", COMMS_SAID)
+def test_doctor_says_why_comms_cannot_send_and_what_to_do(monkeypatch, kind):
+    write_config("[notices]\nenabled = true\n")
+    found = doctor_row(monkeypatch, comms=False, kind=kind)
+    since, words, line = COMMS_SAID[kind]
+    assert found.state == "warn" and "recorded but not sent" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        f"Limit notices are recorded but not sent, since {since}", words, line)
+
+
+@pytest.mark.parametrize("kind", CACHE_SAID)
+def test_doctor_says_why_cache_cannot_check_and_what_to_do(monkeypatch, kind):
+    write_config("[notices]\nenabled = true\n")
+    found = doctor_row(monkeypatch, cache=False, kind=kind)
+    since, words, line = CACHE_SAID[kind]
+    assert found.state == "warn" and "wake a cold session" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        f"A notice may wake a session whose cache has gone cold, since {since}", words,
+        line)
+
+
+@pytest.mark.parametrize("kind", ["absent", "old", "broken"])
+def test_the_optional_module_says_which_way_it_cannot_be_used(monkeypatch, kind):
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name != "comms":
+            return real(name, interface=interface)
+        if kind == "absent":
+            return SimpleNamespace(ok=False, state=modules.ABSENT, reason=None, api=None)
+        if interface is None:
+            return SimpleNamespace(ok=kind != "broken", state=modules.PRESENT
+                                   if kind != "broken" else modules.BROKEN,
+                                   interfaces=frozenset({1, 2, 3}), reason=None, api=None)
+        return SimpleNamespace(ok=False, state=modules.BROKEN, reason="it broke", api=None)
+
+    monkeypatch.setattr(modules, "load", load)
+    api, found, _why = doctor._optional_module("comms", interface=4)
+    assert api is None
+    assert found == kind
 
 
 def test_doctor_says_notices_are_off(monkeypatch):
@@ -613,6 +674,9 @@ def test_doctor_says_comms_absent_means_recorded_not_sent(monkeypatch):
     write_config("[notices]\nenabled = true\n")
     found = doctor_row(monkeypatch, comms=False)
     assert found.state == "warn" and "recorded but not sent" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Limit notices are recorded but not sent, since comms is not installed",
+        "Install comms", "moxi install usage --with comms")
 
 
 def test_doctor_says_cache_absent_may_wake_a_cold_session(monkeypatch):
@@ -634,6 +698,14 @@ def test_doctor_names_a_refused_send(monkeypatch):
                              {"state": "refused", "outcomes": ["refused"]}]}})
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "refused" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Comms refused a limit notice, so it did not reach its recipient",
+        "See what comms' own checks find", "moxi doctor comms")
+    write_notice_record(*[{"harness": "claude", "window": "7d", "kind": "mark",
+                           "delivery": {"state": "incomplete", "reached": [], "sends": [
+                               {"state": "refused", "outcomes": ["refused"]}]}}] * 2)
+    assert doctor_row(monkeypatch).problem == (
+        "Comms refused some limit notices, so they did not reach their recipients")
 
 
 def test_doctor_names_a_firing_with_no_outcome(monkeypatch):
@@ -641,12 +713,34 @@ def test_doctor_names_a_firing_with_no_outcome(monkeypatch):
     write_notice_record({"harness": "codex", "window": "5h", "kind": "reset"})
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "no outcome" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "A limit notice has no outcome from comms, so whether it arrived is unknown",
+        "See what comms' own checks find", "moxi doctor comms")
+    write_notice_record({"harness": "codex", "window": "5h", "kind": "reset"},
+                        {"harness": "claude", "window": "7d", "kind": "reset"})
+    assert doctor_row(monkeypatch).problem == (
+        "Some limit notices have no outcome from comms, so whether they arrived is unknown")
+
+
+def test_doctor_says_an_unreadable_notice_record_leaves_what_was_sent_unknown(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    notices.path().parent.mkdir(parents=True, exist_ok=True)
+    notices.path().write_text("{not json")
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "not JSON" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command, found.fix) == (
+        "Usage's record of limit notices cannot be read, so which were sent is unknown",
+        None, None, None)
 
 
 def test_doctor_names_a_configured_window_the_reader_does_not_give(monkeypatch):
     configured(GOOD.replace('window = "7d"', 'window = "60m"'))
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "claude 60m" in found.detail
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "A notice row names a window its harness does not report, so it never fires",
+        "Correct the window of each notice row the detail names, in usage's settings",
+        "moxi config usage")
 
 
 def test_doctor_flags_a_trying_delivery_with_no_sends(monkeypatch):
@@ -657,6 +751,10 @@ def test_doctor_flags_a_trying_delivery_with_no_sends(monkeypatch):
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "no outcome" in found.detail
     assert "resolving the recipients" in found.detail
+    assert found.problem == ("A limit notice has no outcome from comms, so whether it "
+                             "arrived is unknown")
+    assert (found.fix_words, found.fix_command) == ("See what comms' own checks find",
+                                                    "moxi doctor comms")
 
 
 def test_doctor_flags_a_failed_recipient_lookup_with_no_sends(monkeypatch):
@@ -668,6 +766,10 @@ def test_doctor_flags_a_failed_recipient_lookup_with_no_sends(monkeypatch):
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "no outcome" in found.detail
     assert "recipient lookup broke" in found.detail
+    assert found.problem == ("A limit notice has no outcome from comms, so whether it "
+                             "arrived is unknown")
+    assert (found.fix_words, found.fix_command) == ("See what comms' own checks find",
+                                                    "moxi doctor comms")
 
 
 def test_doctor_does_not_flag_a_completed_nobody_delivery(monkeypatch):

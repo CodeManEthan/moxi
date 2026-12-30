@@ -91,12 +91,25 @@ ATTRIBUTED_MAX = 100_000
 #: How long each step of the notices' one comms read may wait, in seconds.
 NOTICE_STEERING_READ_S = 0.25
 
-_PRICES_UPDATE = "moxi usage prices update"
-_INDEX = "moxi usage index"
+#: The two usage commands a row's fix may name, which `_for_reader` words for a reader
+#: that would be refused them, and their text.
+_PRICES_COMMAND = ("moxi", "usage", "prices", "update")
+_INDEX_COMMAND = ("moxi", "usage", "index")
+_PRICES_UPDATE = " ".join(_PRICES_COMMAND)
+_INDEX = " ".join(_INDEX_COMMAND)
 #: The index row's words when there is no index yet.
 _NO_INDEX = ("no token index yet: `moxi usage index` builds it, and each report builds it "
              "first")
 _CONFIG = "moxi config usage"
+#: The fix of a row whose config can't be read: usage's settings shown, with the fault.
+_CONFIG_WORDS = "Show usage's settings to find what is wrong, then correct it"
+_CONFIG_COMMAND = ["moxi", "config", "usage"]
+#: The fix of a store written by a newer usage.
+_UPGRADE_WORDS = "Upgrade moxi-usage to the version that wrote it"
+#: The words of a fix that runs `moxi usage index`, and of one that runs `moxi usage prices
+#: update`.
+_INDEX_AGAIN = "Index the sessions again"
+_PRICES_AGAIN = "Fetch the newest price table"
 _DAY = 86400.0
 
 
@@ -110,13 +123,20 @@ def rows(*, now: float | None = None,
 
 
 def _for_reader(row: Row, env: Mapping[str, str] | None) -> Row:
-    """`row` as its reader may act on it: a `fix` that is a usage command, and the index
-    row's words on building the index, name the user at their own terminal when the
-    reader's process would be refused the command (`access.is_refused`)."""
+    """`row` as its reader may act on it: a `fix_command` that is a usage command, and the
+    index row's words on building the index, name the user at their own terminal when the
+    reader's process would be refused the command (`access.is_refused`). Such a row keeps
+    its words, told who runs the command, and carries no `fix_command`."""
+    from moxi.terminal import pasted_line
+
     from . import access
 
-    if row.fix in (_INDEX, _PRICES_UPDATE) and access.is_refused(row.fix, env):
-        row = row._replace(fix=f"the user runs {row.fix} at their own terminal")
+    for command in (_INDEX_COMMAND, _PRICES_COMMAND):
+        if (row.fix_command is not None and row.fix_command == pasted_line(command)
+                and access.is_refused(list(command), env)):
+            row = row._replace(fix_words=f"{row.fix_words}: the user runs "
+                                         f"{' '.join(command)} at their own terminal",
+                               fix_command=None)
     if row.name == "index" and row.detail == _NO_INDEX and access.is_refused(_INDEX, env):
         row = row._replace(detail="no token index yet: the user builds it with moxi usage "
                                   "index at their own terminal, and each report builds it "
@@ -157,7 +177,10 @@ def store_row(*, env: Mapping[str, str] | None = None) -> Row:
     if observed is not None and str(observed) != current:
         return Row(MODULE, "store", "warn",
                    f"usage resolves {current}, but launcher observed {observed}",
-                   "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
+                   problem="Usage and the launcher's queue keep usage's records in "
+                           "different folders",
+                   fix_words="Remove MOXI_USAGE_STATE_HOME from the launcher service's "
+                             "environment and from the relaunch environment")
     detail = (f"{current}; launcher has not recorded a queue tick yet"
               if observed is None else f"{current}; launcher agrees")
     return Row(MODULE, "store", "ok", detail)
@@ -175,7 +198,10 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
         statuses = signin.refresh_all(force=True, persist=False, env=env)
     except ConfigError as exc:
         return Row(MODULE, "accounts", "warn",
-                   f"the accounts can't be read: {exc}", _CONFIG)
+                   f"the accounts can't be read: {exc}",
+                   problem="Usage's settings cannot be read, so the accounts it counts "
+                           "are unknown",
+                   fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     listed = ", ".join(f"{account.id} ({account.harness})" for account in found
                        if account.configured)
     detail = (f"configured: {listed}" if listed
@@ -191,9 +217,10 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
                     or by_id[account.id].same_as is not None)]
     ways = " ".join((f"{account.name} ({account.id}): " if len(changed) > 1 else "")
                     + signin.fix(by_id[account.id], env=env) for account in changed)
+    problem = _signin_problem([by_id[account.id] for account in changed])
     if not unused:
         if changed:
-            return Row(MODULE, "accounts", "warn", detail, ways)
+            return Row(MODULE, "accounts", "warn", detail, ways, problem=problem)
         return Row(MODULE, "accounts", "ok", detail)
     rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
                      for number, ident, keys in unused)
@@ -201,7 +228,24 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     return Row(MODULE, "accounts", "warn" if changed else "ok",
                f"{detail}. Ignored, as the core accounts list gives them, and "
                f"removable: {rows}",
-               f"{ways} Also {remove}" if changed else remove)
+               f"{ways} Also {remove}" if changed else remove,
+               problem=(f"{problem}, and some account settings are ignored"
+                        if changed else None))
+
+
+def _signin_problem(results: list[Any]) -> str:
+    """What is wrong with the sign-ins `results`: folders now signed in to another
+    account (`changed_since`), folders signed in to the same account as another
+    account's (`same_as`), or both."""
+    moved = sum(result.changed_since is not None for result in results)
+    shared = sum(result.same_as is not None for result in results)
+    if moved and shared:
+        return "Some accounts' folders are not signed in to the accounts usage counts"
+    if shared:
+        return "Two of usage's accounts have their folders signed in to the same account"
+    if moved > 1:
+        return "Some accounts' folders are now signed in to other accounts"
+    return "An account's folder is now signed in to another account"
 
 
 # --- the model table --------------------------------------------------------------------
@@ -216,8 +260,14 @@ def model_rows(found: IndexOpen, *, now: float,
         table = models.table(env)
     except ConfigError as exc:
         why = f"usage's config cannot be read, so the model table is unknown: {exc}"
-        return [Row(MODULE, "models.snapshot", "warn", why, _CONFIG),
-                Row(MODULE, "models.unpriced", "warn", why, _CONFIG)]
+        return [Row(MODULE, "models.snapshot", "warn", why,
+                    problem="Usage's settings cannot be read, so how old the price table "
+                            "is is unknown",
+                    fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND),
+                Row(MODULE, "models.unpriced", "warn", why,
+                    problem="Usage's settings cannot be read, so which models lack a "
+                            "price is unknown",
+                    fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)]
     return [snapshot_row(table, max_age, now=now),
             unpriced_row(table, found, now=now, env=env)]
 
@@ -229,20 +279,29 @@ def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
 
     if table.problems:
         return Row(MODULE, "models.snapshot", "warn", "; ".join(table.problems),
-                   _PRICES_UPDATE)
+                   problem="The saved price table cannot be read, so the shipped one is "
+                           "used",
+                   fix_words="Fetch the price table again",
+                   fix_command=list(_PRICES_COMMAND))
     layer = ("the snapshot `moxi usage prices update` wrote"
              if SNAPSHOT_LAYER in table.dates else "the shipped table")
     date = table.effective_date
     start = _date_epoch(date)
     if start is None:
         return Row(MODULE, "models.snapshot", "warn",
-                   f"the model table in effect, {layer}, carries no date", _PRICES_UPDATE)
+                   f"the model table in effect, {layer}, carries no date",
+                   problem="The price table in use carries no date, so how old its "
+                           "prices are is unknown",
+                   fix_words=_PRICES_AGAIN, fix_command=list(_PRICES_COMMAND))
     days = int(max(now - start, 0) // _DAY)
     said = f"the model table in effect is {layer}, of {date}, {_days(days)} old"
     if days > max_age_days:
         return Row(MODULE, "models.snapshot", "warn",
                    f"{said}, past prices.max_age_days ({max_age_days}); prices may have "
-                   "changed since", _PRICES_UPDATE)
+                   "changed since",
+                   problem="The price table in use is older than usage allows, so its "
+                           "prices may be out of date",
+                   fix_words=_PRICES_AGAIN, fix_command=list(_PRICES_COMMAND))
     return Row(MODULE, "models.snapshot", "ok",
                f"{said} (a warning past {max_age_days} days)")
 
@@ -264,8 +323,9 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
 
     if found.conn is None:
         if found.problem is not None:
-            return Row(MODULE, "models.unpriced", "warn",
-                       f"the models in use cannot be read: {found.problem}", found.fix)
+            return _unopened_row(found, "models.unpriced",
+                                 f"the models in use cannot be read: {found.problem}",
+                                 "which models lack a price is unknown")
         return Row(MODULE, "models.unpriced", "ok",
                    "no token index yet, so no model has been seen")
     import sqlite3
@@ -281,7 +341,10 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
         span = _seen_words(found.conn, now=now)
     except sqlite3.Error as exc:
         return Row(MODULE, "models.unpriced", "warn",
-                   f"the models in use cannot be read from the token index: {exc}", _INDEX)
+                   f"the models in use cannot be read from the token index: {exc}",
+                   problem="The token index cannot be read, so which models lack a "
+                           "price is unknown",
+                   fix_words=_INDEX_AGAIN, fix_command=list(_INDEX_COMMAND))
     lacking: dict[str, tuple[list[str], Any, Any]] = {}
     names = set()
     for name, provider, last in seen:
@@ -321,11 +384,23 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
                                     (_NO_READ_FILLED, _NO_READ_FILLED_COST),
                                     (_NO_READ, _NO_READ_COST)) if why in every]
     remedy = estimates.remedy(table, env=env, now=now, count=len(lacking))
-    fix = _CONFIG if estimates.names_config(remedy) else _PRICES_UPDATE
+    if estimates.names_config(remedy):
+        words = ("Add a [[model]] row for it to usage's settings, since the price table "
+                 "fetched lately lacks it too" if len(lacking) == 1 else
+                 "Add a [[model]] row for each to usage's settings, since the price table "
+                 "fetched lately lacks them too")
+        command = _CONFIG_COMMAND
+    else:
+        words, command = _PRICES_AGAIN, list(_PRICES_COMMAND)
     return Row(MODULE, "models.unpriced", "warn",
                f"{len(lacking)} of the models seen in {span} lack a "
                f"fact: {text}." + "".join(f" {said}." for said in costs)
-               + f" {remedy[:1].upper()}{remedy[1:]}.", fix)
+               + f" {remedy[:1].upper()}{remedy[1:]}.",
+               problem=("A model in use lacks a fact in the price table, so some of its "
+                        "figures are estimated or unknown" if len(lacking) == 1 else
+                        "Some models in use lack a fact in the price table, so some "
+                        "figures are estimated or unknown"),
+               fix_words=words, fix_command=command)
 
 
 def _seen_words(conn: sqlite3.Connection, *, now: float) -> str:
@@ -358,12 +433,13 @@ _NO_READ_COST = ("Those with no cache-read price at all are counted as unpriced 
 
 class IndexOpen:
     """The token index opened as it is, for reading: `conn` when it opened at this
-    code's schema version, else None with `problem` (and the `fix`) when it is there but
-    cannot be read, or both None when there is no index yet."""
+    code's schema version, else None with `problem` and its `kind` (`_UNOPENED`, `_NEWER` or
+    `_OLDER`) when it is there but cannot be read, or all None when there is no index
+    yet."""
 
     def __init__(self, conn: sqlite3.Connection | None = None, problem: str | None = None,
-                 fix: str | None = None):
-        self.conn, self.problem, self.fix = conn, problem, fix
+                 kind: str | None = None):
+        self.conn, self.problem, self.kind = conn, problem, kind
         #: The index's `status` report and why it could not be read, once worked out.
         self.status: tuple[Any, str | None] | None = None
 
@@ -371,6 +447,11 @@ class IndexOpen:
         if self.conn is not None:
             self.conn.close()
             self.conn = None
+
+
+#: Why an index that is there could not be read (`IndexOpen.kind`): it can't be opened or
+#: read, it is at a schema version newer than this usage's, or at an older one.
+_UNOPENED, _NEWER, _OLDER = "unopened", "newer", "older"
 
 
 def open_index(env: Mapping[str, str] | None = None) -> IndexOpen:
@@ -387,23 +468,42 @@ def open_index(env: Mapping[str, str] | None = None) -> IndexOpen:
     try:
         conn = store.connect(env=env, create=False)
     except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
-        return IndexOpen(problem=f"the token index {path} cannot be opened: {exc}")
+        return IndexOpen(problem=f"the token index {path} cannot be opened: {exc}",
+                         kind=_UNOPENED)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as exc:
         conn.close()
-        return IndexOpen(problem=f"the token index {path} cannot be read: {exc}")
+        return IndexOpen(problem=f"the token index {path} cannot be read: {exc}",
+                         kind=_UNOPENED)
     if version > store.INDEX_VERSION:
         conn.close()
         return IndexOpen(problem=f"the token index {path} is at schema version {version}, "
                                  f"newer than this usage's {store.INDEX_VERSION}",
-                         fix="upgrade moxi-usage")
+                         kind=_NEWER)
     if version < store.INDEX_VERSION:
         conn.close()
         return IndexOpen(problem=f"the token index {path} is at schema version {version}, "
                                  f"before this usage's {store.INDEX_VERSION}",
-                         fix=_INDEX)
+                         kind=_OLDER)
     return IndexOpen(conn)
+
+
+def _unopened_row(found: IndexOpen, name: str, detail: str, unknown: str) -> Row:
+    """Row `name` for an index `found` that is there but could not be read: what is wrong
+    with the index by its `kind`, then what the row can't tell, `unknown`, and the fix of
+    that kind. An index that can't be opened has no fix of its own: `detail` says why."""
+    if found.kind == _NEWER:
+        return Row(MODULE, name, "warn", detail,
+                   problem=f"The token index was written by a newer usage, so {unknown}",
+                   fix_words=_UPGRADE_WORDS)
+    if found.kind == _OLDER:
+        return Row(MODULE, name, "warn", detail,
+                   problem=f"The token index is from an older usage, so {unknown}",
+                   fix_words="Bring the token index up to this usage",
+                   fix_command=list(_INDEX_COMMAND))
+    return Row(MODULE, name, "warn", detail,
+               problem=f"The token index cannot be opened, so {unknown}")
 
 
 def _status(found: IndexOpen) -> tuple[Any, str | None]:
@@ -461,17 +561,23 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
     rows or a stale index."""
     if found.conn is None:
         if found.problem is not None:
-            return Row(MODULE, "index", "warn", found.problem, found.fix)
+            return _unopened_row(found, "index", found.problem,
+                                 "whether its counts are up to date is unknown")
         return Row(MODULE, "index", "ok", _NO_INDEX)
     begun = time.monotonic()
     status, problem = _status(found)
     if status is None:
-        return Row(MODULE, "index", "warn", problem, _INDEX)
+        return Row(MODULE, "index", "warn", problem,
+                   problem="The token index cannot be read, so whether its counts are up "
+                           "to date is unknown",
+                   fix_words=_INDEX_AGAIN, fix_command=list(_INDEX_COMMAND))
     left_s = max(INDEX_READ_S - (time.monotonic() - begun), COUNT_MIN_S)
     total = status.total
     problems = []
+    kinds: list[str] = []
     for lane in status.rows:
         if lane["lane"].startswith("archive:") and lane.get("state") == "offline":
+            kinds.append(_OFFLINE)
             why = lane.get("reason")
             problems.append(f"{lane['lane']} was offline on the last pass"
                             + (f" ({why})" if why else "")
@@ -483,17 +589,20 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
             more = len(reasons) - REASONS_SHOWN
             if more > 0:
                 said += f"; {more} more reason{'s' if more != 1 else ''}"
+            kinds.append(_HELD)
             problems.append(f"{lane['lane']} holds {lane['held']} "
                             f"row{'s' if lane['held'] != 1 else ''}: {said}")
     last = total.get("last_pass")
     if last is None:
         problems.append("no pass has finished")
+        kinds.append(_UNFINISHED)
         when = "no pass has finished"
     else:
         age = max(now - last, 0)
         when = f"last pass {_moment(last)} ({_ago(age)})"
         if age > INDEX_STALE_DAYS * _DAY:
             problems.append(f"the last pass is {_ago(age)}, past {INDEX_STALE_DAYS} days")
+            kinds.append(_STALE)
     held = f"{_n(total['files'], 'file')} over {_n(total['lanes'], 'lane')}"
     left_out = f"{_n(total['excluded'], 'rollout')} left out as imported"
     counted = _requests_counted(found.conn, left_s)
@@ -505,20 +614,63 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
         counts = (f"{_n(requests, 'request')} in {held}, {_n(copies, 'copy', 'copies')} "
                   f"counted once, {left_out}")
     if problems:
+        problem, words = _index_problem(kinds)
         return Row(MODULE, "index", "warn", "; ".join(problems) + f". {when}: {counts}",
-                   _INDEX)
+                   problem=problem, fix_words=words, fix_command=list(_INDEX_COMMAND))
     return Row(MODULE, "index", "ok", f"{when}: {counts}")
+
+
+#: What the index row finds (`_index_problem`): an archive lane offline on the last pass,
+#: rows held, no pass finished, and a last pass past `INDEX_STALE_DAYS`.
+_OFFLINE, _HELD, _UNFINISHED, _STALE = "offline", "held", "unfinished", "stale"
+
+
+def _index_problem(kinds: list[str]) -> tuple[str, str]:
+    """The index row's sentence and the words of its fix, `moxi usage index`, for what it
+    found, `kinds` (one entry per lane for the first two). One kind, or an offline lane
+    with held rows, which is what the lane's rows then are, has a sentence of its own;
+    more say the index may be incomplete or out of date. The words first ask for what
+    an index pass can't do itself: each archive folder answering, each source readable."""
+    found = set(kinds)
+    first = []
+    if _OFFLINE in found:
+        first.append("make each archive folder answer, for example by connecting its drive")
+    if _HELD in found:
+        first.append("make each source the detail names readable")
+    words = (f"{', and '.join(first)}, then index the sessions again"
+             if first else _INDEX_AGAIN.lower())
+    words = words[:1].upper() + words[1:]
+    if found == {_OFFLINE} or found == {_OFFLINE, _HELD}:
+        problem = ("An archive folder did not answer on the last pass, so its sessions' "
+                   "counts are from before" if kinds.count(_OFFLINE) == 1 else
+                   "Some archive folders did not answer on the last pass, so their "
+                   "sessions' counts are from before")
+    elif found == {_HELD}:
+        problem = ("Some sessions could not be read on the last pass, so their counts are "
+                   "from an earlier pass")
+    elif found == {_UNFINISHED}:
+        problem = "No pass over the sessions has finished, so the token counts may be short"
+    elif found == {_STALE}:
+        problem = ("The token index has not been brought up to date for over a week, so "
+                   "recent tokens may be missing")
+    else:
+        problem = "The token index may be incomplete or out of date"
+    return problem, words
 
 
 def imports_row(found: IndexOpen) -> Row:
     """What the last pass learnt of Codex's imports file and import marks."""
     if found.conn is None:
         if found.problem is not None:
-            return Row(MODULE, "codex.imports", "warn", found.problem, found.fix)
+            return _unopened_row(found, "codex.imports", found.problem,
+                                 "whether Codex rollouts are counted twice is unknown")
         return Row(MODULE, "codex.imports", "ok", "no pass has read Codex's rollouts yet")
     status, problem = _status(found)
     if status is None:
-        return Row(MODULE, "codex.imports", "warn", problem, _INDEX)
+        return Row(MODULE, "codex.imports", "warn", problem,
+                   problem="The token index cannot be read, so whether Codex rollouts are "
+                           "counted twice is unknown",
+                   fix_words=_INDEX_AGAIN, fix_command=list(_INDEX_COMMAND))
     lane = next((row for row in status.rows if row["lane"] == "codex"), None)
     if lane is None or lane.get("state") == "absent":
         return Row(MODULE, "codex.imports", "off", "no Codex rollouts here")
@@ -528,7 +680,8 @@ def imports_row(found: IndexOpen) -> Row:
     imported = int(lane.get("imported") or 0)
     alone = int(lane.get("originator_only") or 0)
     problems = []
-    if isinstance(reason, str) and reason.startswith("imports file unreadable"):
+    unreadable = isinstance(reason, str) and reason.startswith("imports file unreadable")
+    if unreadable:
         problems.append(f"the last pass could not read Codex's imports file{where}: "
                         f"{reason}; a rollout imported from elsewhere may be counted twice")
     if alone:
@@ -536,7 +689,23 @@ def imports_row(found: IndexOpen) -> Row:
                         "whose only import mark is the desktop app's originator; any the "
                         "desktop app imported from elsewhere is counted twice")
     if problems:
-        return Row(MODULE, "codex.imports", "warn", "; ".join(problems))
+        detail = "; ".join(problems)
+        if unreadable and alone:
+            return Row(MODULE, "codex.imports", "warn", detail,
+                       problem="Some Codex rollouts may be counted twice, for the two "
+                               "reasons the detail gives")
+        if unreadable:
+            return Row(MODULE, "codex.imports", "warn", detail,
+                       problem="Codex's imports file could not be read, so an imported "
+                               "rollout may be counted twice",
+                       fix_words="Make Codex's imports file readable, then index the "
+                                 "sessions again",
+                       fix_command=list(_INDEX_COMMAND))
+        return Row(MODULE, "codex.imports", "warn", detail,
+                   problem=("A Codex rollout carries only the desktop app's import mark, "
+                            "so it may be counted twice" if alone == 1 else
+                            "Some Codex rollouts carry only the desktop app's import mark, "
+                            "so they may be counted twice"))
     if reason == "imports file not found":
         return Row(MODULE, "codex.imports", "ok",
                    f"Codex has no imports file{where}: nothing was imported")
@@ -557,7 +726,10 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
         configured = accounts.all_accounts(settings.current(env), env=env)
     except ConfigError as exc:
         return Row(MODULE, "points", "warn",
-                   f"usage's accounts cannot be read: {exc}", _CONFIG)
+                   f"usage's accounts cannot be read: {exc}",
+                   problem="Usage's settings cannot be read, so the accounts' plans and "
+                           "evidence are unknown",
+                   fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     complete = sum(account.plan is not None and account.plan.complete
                    for account in configured)
     no_reader = sum(account.harness not in harnesses.LIMITS for account in configured)
@@ -574,7 +746,9 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
         except sqlite3.Error as exc:
             return Row(MODULE, "points", "warn",
                        f"the account-attributed token evidence cannot be read: {exc}",
-                       _INDEX)
+                       problem="The token index cannot be read, so how many tokens each "
+                               "account's windows rest on is unknown",
+                       fix_words=_INDEX_AGAIN, fix_command=list(_INDEX_COMMAND))
     windows = 0
     path = readings.path(env)
     if path.exists():
@@ -586,7 +760,10 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                     return Row(
                         MODULE, "points", "warn",
                         f"the readings store is at schema version {version}, newer than "
-                        f"this usage's {len(readings.STEPS)}", "upgrade moxi-usage")
+                        f"this usage's {len(readings.STEPS)}",
+                        problem="The readings store was written by a newer usage, so the "
+                                "accounts' window readings are unknown",
+                        fix_words=_UPGRADE_WORDS)
                 windows = conn.execute(
                     "SELECT count(*) FROM readings WHERE usage_account_id IS NOT NULL "
                     "AND used_percent IS NOT NULL").fetchone()[0]
@@ -594,7 +771,9 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                 conn.close()
         except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
             return Row(MODULE, "points", "warn",
-                       f"the passive calibration evidence cannot be read: {exc}")
+                       f"the passive calibration evidence cannot be read: {exc}",
+                       problem="The readings store cannot be read, so the accounts' window "
+                               "readings are unknown")
     counted = f"over {ATTRIBUTED_MAX:,}" if requests > ATTRIBUTED_MAX else requests
     return Row(
         MODULE, "points", "ok",
@@ -620,7 +799,9 @@ def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
         ceiling_days = float(settings["ceiling.max_age_days"])
     except ConfigError as exc:
         return Row(MODULE, "marks", "warn", f"usage's config cannot be read, so nothing "
-                   f"was swept: {exc}", _CONFIG)
+                   f"was swept: {exc}",
+                   problem="Usage's settings cannot be read, so no old marks were cleared",
+                   fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     swept = marks.sweep(now=now, marks_days=marks_days, ceiling_days=ceiling_days, env=env)
     detail = (f"{_n(swept.kept, 'session')} with marks files kept; deleted "
               f"{_n(swept.marks, 'marks file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
@@ -635,14 +816,19 @@ def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
                    f"{stamped.assumed} on an assumed window")
     if swept.problems:
         shown = "; ".join(swept.problems[:REASONS_SHOWN])
-        return Row(MODULE, "marks", "warn", f"{detail}; could not delete: {shown}")
+        return Row(MODULE, "marks", "warn", f"{detail}; could not delete: {shown}",
+                   problem="Some old usage marks could not be deleted, so they are kept "
+                           "for now")
     unset = ceiling_unset(settings, env=env)
     if unset is not None:
-        return Row(MODULE, "marks", "warn", f"{detail}; {unset}", CEILING_FIX)
+        return Row(MODULE, "marks", "warn", f"{detail}; {unset}",
+                   problem="The worker ceiling is on, but a limit of 0 lets every call "
+                           "through",
+                   fix_words=f"Set both limits above 0: {CEILING_FIX}")
     return Row(MODULE, "marks", "ok", detail)
 
 
-#: The fix the ceiling's warning names.
+#: The two commands of the ceiling warning's fix, each with a number to fill in.
 CEILING_FIX = ("moxi config set usage ceiling.warn_tokens <tokens> and "
                "moxi config set usage ceiling.hard_tokens <tokens>")
 
@@ -748,7 +934,9 @@ def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
     except ConfigError as exc:
         return Row(MODULE, "windows", "warn",
                    "usage's config cannot be read, so the windows cannot be "
-                   f"checked: {exc}", _CONFIG)
+                   f"checked: {exc}",
+                   problem="Usage's settings cannot be read, so " + _WINDOWS_UNKNOWN,
+                   fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     path = readings.path(env)
     if not path.exists():
         return Row(MODULE, "windows", "ok",
@@ -757,6 +945,10 @@ def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
     if problem is not None:
         return problem
     return Row(MODULE, "windows", "ok", _windows_said(found, days))
+
+
+#: What the windows row can't tell when it can't read what it needs.
+_WINDOWS_UNKNOWN = "which limit windows were read is unknown"
 
 
 def _windows_found(path: Any, *, now: float,
@@ -773,7 +965,9 @@ def _windows_found(path: Any, *, now: float,
         conn = moxi.store.connect(path, create=False)
     except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
         return set(), Row(MODULE, "windows", "warn",
-                          f"the readings store {path} cannot be opened: {exc}")
+                          f"the readings store {path} cannot be opened: {exc}",
+                          problem="The readings store cannot be opened, so "
+                                  + _WINDOWS_UNKNOWN)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > len(readings.STEPS):
@@ -781,14 +975,19 @@ def _windows_found(path: Any, *, now: float,
                 MODULE, "windows", "warn",
                 f"the readings store {path} is at schema version {version}, newer "
                 f"than this usage's {len(readings.STEPS)}, so which windows have "
-                "been read cannot be said", "upgrade moxi-usage")
+                "been read cannot be said",
+                problem="The readings store was written by a newer usage, so "
+                        + _WINDOWS_UNKNOWN,
+                fix_words=_UPGRADE_WORDS)
         names = {item[1] for item in conn.execute("PRAGMA table_info(readings)")}
         needed = {"harness", "limit_id", "window_minutes", "observed_at"}
         if not needed <= names:
             return set(), Row(
                 MODULE, "windows", "warn",
                 f"the readings store {path} is missing the columns a window reading "
-                "needs, so which windows have been read cannot be said")
+                "needs, so which windows have been read cannot be said",
+                problem="The readings store lacks what a window reading needs, so "
+                        + _WINDOWS_UNKNOWN)
         oldest = readings.cutoff(now, days)
         rows = conn.execute(
             "SELECT DISTINCT harness, limit_id, window_minutes FROM readings "
@@ -799,7 +998,9 @@ def _windows_found(path: Any, *, now: float,
                 "WHERE fetched_at >= ?", (CLAUDE, MAIN_LIMIT[CLAUDE], oldest)))
     except sqlite3.Error as exc:
         return set(), Row(MODULE, "windows", "warn",
-                          f"the readings store {path} cannot be read: {exc}")
+                          f"the readings store {path} cannot be read: {exc}",
+                          problem="The readings store cannot be read, so "
+                                  + _WINDOWS_UNKNOWN)
     finally:
         conn.close()
     read: set[tuple[str, str, int]] = set()
@@ -838,29 +1039,45 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
     except ConfigError as exc:
         return Row(MODULE, "notices", "warn",
                    f"usage's config cannot be read, so notices are unknown: {exc}",
-                   _CONFIG)
+                   problem="Usage's settings cannot be read, so whether limit notices are "
+                           "sent is unknown",
+                   fix_words=_CONFIG_WORDS, fix_command=_CONFIG_COMMAND)
     if not current["notices.enabled"]:
         return Row(MODULE, "notices", "off", "limit notices are off")
-    comms, why = _optional_module("comms", interface=4)
+    comms, kind, why = _optional_module("comms", interface=4)
     if not comms:
+        since = {_ABSENT: "comms is not installed", _OLD: "the installed comms is too old",
+                 _BROKEN: "comms cannot be loaded"}[kind]
         return Row(MODULE, "notices", "warn",
                    f"notice firings are recorded but not sent: comms {why}",
-                   "moxi install usage --with comms")
-    cache, why = _optional_module("cache", interface=1)
+                   problem=f"Limit notices are recorded but not sent, since {since}",
+                   **_module_fix("comms", kind, ["moxi", "install", "usage", "--with",
+                                                 "comms"]))
+    cache, kind, why = _optional_module("cache", interface=1)
     if not cache:
+        since = {_ABSENT: "cache is not installed", _OLD: "the installed cache is too old",
+                 _BROKEN: "cache cannot be loaded"}[kind]
         return Row(MODULE, "notices", "warn",
                    f"comms has no cache check ({why}); a notice may wake a cold session",
-                   "moxi install cache")
+                   problem=f"A notice may wake a session whose cache has gone cold, since "
+                           f"{since}",
+                   **_module_fix("cache", kind, ["moxi", "install", "cache"]))
     try:
         record = notices.read_record(env)
     except notices.NoticeRecordError as exc:
-        return Row(MODULE, "notices", "warn", str(exc), "moxi doctor usage")
+        return Row(MODULE, "notices", "warn", str(exc),
+                   problem="Usage's record of limit notices cannot be read, so which were "
+                           "sent is unknown")
     refused = _refused_firings(record)
     if refused:
         return Row(MODULE, "notices", "warn",
                    f"{_n(len(refused), 'notice send')} refused: "
                    + ", ".join(_firing_words(item) for item in refused[:REASONS_SHOWN]),
-                   "moxi doctor comms")
+                   problem=("Comms refused a limit notice, so it did not reach its "
+                            "recipient" if len(refused) == 1 else
+                            "Comms refused some limit notices, so they did not reach "
+                            "their recipients"),
+                   fix_words=_COMMS_WORDS, fix_command=["moxi", "doctor", "comms"])
     unfinished = _unfinished_firings(record)
     if unfinished:
         named = ", ".join(
@@ -868,13 +1085,24 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
             for item in unfinished[:REASONS_SHOWN])
         return Row(MODULE, "notices", "warn",
                    f"{_n(len(unfinished), 'notice firing')} has no outcome: " + named,
-                   "moxi doctor comms")
+                   problem=("A limit notice has no outcome from comms, so whether it "
+                            "arrived is unknown" if len(unfinished) == 1 else
+                            "Some limit notices have no outcome from comms, so whether "
+                            "they arrived is unknown"),
+                   fix_words=_COMMS_WORDS, fix_command=["moxi", "doctor", "comms"])
     missing = [row for row in configured if not _reader_gives(row, env=env)]
     if missing:
         named = ", ".join(f"{row.harness} {row.window}" for row in missing[:REASONS_SHOWN])
         return Row(MODULE, "notices", "warn",
                    f"{named}: the configured window is not among the harness reader's "
-                   "windows", _CONFIG)
+                   "windows",
+                   problem=("A notice row names a window its harness does not report, so "
+                            "it never fires" if len(missing) == 1 else
+                            "Some notice rows name windows their harness does not report, "
+                            "so they never fire"),
+                   fix_words="Correct the window of each notice row the detail names, in "
+                             "usage's settings",
+                   fix_command=_CONFIG_COMMAND)
     routes = [notices.tell_route(row) for row in configured if row.interrupt]
     check = getattr(comms, "check_tell_steering", None)
     if routes and callable(check):
@@ -894,13 +1122,41 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
                f"{_n(len(record['firings']), 'firing')} kept")
 
 
-def _optional_module(name: str, *, interface: int) -> tuple[Any, str]:
+#: What `_optional_module` finds of a module usage's notices need, when they can't use it:
+#: not installed, installed without the interface, or there but not loading.
+_ABSENT, _OLD, _BROKEN = "absent", "old", "broken"
+#: The words of a fix that shows comms' own doctor rows.
+_COMMS_WORDS = "See what comms' own checks find"
+
+
+def _optional_module(name: str, *, interface: int) -> tuple[Any, str | None, str]:
+    """Module `name`'s API when it offers `interface`, else None with what is wrong with
+    it (`_ABSENT`, `_OLD` or `_BROKEN`), and the words of the core's load either way. A
+    module that is there and loads, but offers no `interface`, is `_OLD`."""
     from moxi import modules
 
     found = modules.load(name, interface=interface)
     if found.ok and found.api is not None:
-        return found.api, "is available"
-    return None, found.reason or found.state
+        return found.api, None, "is available"
+    base = modules.load(name)
+    if base.state == modules.ABSENT:
+        kind = _ABSENT
+    elif base.ok and interface not in base.interfaces:
+        kind = _OLD
+    else:
+        kind = _BROKEN
+    return None, kind, found.reason or found.state
+
+
+def _module_fix(name: str, kind: str, install: list[str]) -> dict[str, Any]:
+    """The fix of a notices row whose module `name` is `kind`: installing it, `install`;
+    upgrading it; or its own doctor rows."""
+    if kind == _ABSENT:
+        return {"fix_words": f"Install {name}", "fix_command": install}
+    if kind == _OLD:
+        return {"fix_words": f"Upgrade moxi-{name}"}
+    return {"fix_words": f"See why {name} does not load", "fix_command": ["moxi", "doctor",
+                                                                             name]}
 
 
 def _reader_gives(row: Any, *, env: Mapping[str, str] | None) -> bool:
