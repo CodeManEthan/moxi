@@ -899,8 +899,8 @@ default, there is no line.
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
 launch would set, starting nothing. For a launch that sets `start_text_off` (Start texts
-left out, below) it prints a `start text off:` line, unless every text the launch names
-stays.
+left out, below), or in a project that leaves a package out, it prints a `start text
+off:` line, unless every text the launch names stays.
 
 It then prints what the agent would read at its start, counted by turns before the
 launch: turns asks each installed package what it would give (its start preview, the
@@ -1493,27 +1493,39 @@ program on the start list still runs; only its text stays out. The others share 
   program as `run:<path>`. An installed module that isn't on that list can be named too.
 - The nearest list counts whole, as every list does. The launch above goes without
   memory's text only, so notes' text is back.
-- An empty list, `start_text_off = []`, says that nothing is off: a seat or project preset
-  that holds it gets every start text, whatever `[defaults]` names. It is the one row a
-  preset may hold empty. The preset sheet keeps it as it is, and writes it when you empty
+- An empty list, `start_text_off = []`, says that the launch leaves nothing out: a seat or
+  project preset that holds it gets every start text its project doesn't leave out,
+  whatever `[defaults]` names. It is the one row a preset may hold empty. The preset sheet keeps it as it is, and writes it when you empty
   the row where `[defaults]` gives it a list; emptying any other list clears the row.
 - `launcher` is refused (`launcher-start-text`): its text says who the agent is and what it
   was started for, and nothing else does.
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
+- A launch in a project also goes without the packages the project leaves out (projects'
+  `packages.left_out_by_project`, which you change and an agent can't). The launch's own
+  list only adds to it: nothing a launch or its preset says brings one back. Each launch,
+  queued run, child, resume and relaunch reads the project's list as it is at that
+  moment. `launcher` in a project's list is passed over, and the launch goes on. With a
+  projects too old to say, or none, the project leaves nothing out; when projects' config
+  can't be read, it leaves nothing out either, and the launch warns with the reason.
 - An agent without comms' text isn't told that other agents' messages are information, not
   orders. Leave `machines` on for an agent that should know your machines and how to run
   a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
-`START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
-launch runs the tool by itself, so that no start text reaches it:
+`START_TEXT_OFF_ENV` (interface 15), with the names the project leaves out. `moxi launcher
+preview` says what is off, the project's names after its key, or that the launch runs the
+tool by itself, so that no start text reaches it; and, in one line, a `launcher` its
+project's list names:
 
     start text off: memory, notes
+    start text off: notes; from project kestrel: machines
     start text off: nothing to take away here
+    project kestrel leaves out launcher, which is passed over: its text tells the agent who it is and what it was started for
 
 Its start count (A launch, above) shows each text the list names as `off`, with what the
-agent misses, and leaves it out of the total.
+agent misses, and leaves it out of the total. On the page, a text the project leaves out
+has no switch, and its row says "left out by project" with the project's key.
 
 What can't be left out never stops a launch; the launch and its preview warn instead: of a
 turns too old to know the list (every start text stays), of a comms too old to leave its

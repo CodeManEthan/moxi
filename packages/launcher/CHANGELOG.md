@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A launch in a project goes without the start text of each package the project leaves
+  out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
+  launch's own list only adds to the project's. A resume, a relaunch, a queued run and a
+  child read the project's list as it is then. `moxi launcher preview` names what comes
+  from the project, the page's start count shows such a text with no switch, and
+  `launcher` in a project's list is passed over with one line in the preview.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

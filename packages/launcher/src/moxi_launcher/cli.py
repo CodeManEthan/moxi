@@ -447,9 +447,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
-    text_off = start_text.line(composition)
-    if text_off is not None:
-        print(text_off)
+    for said in (start_text.line(composition), start_text.passed_line(composition)):
+        if said is not None:
+            print(said)
     for line in start_count.lines(asked, env=launch_env):
         print(line)
     if composition.first:

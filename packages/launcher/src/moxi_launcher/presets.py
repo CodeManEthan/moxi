@@ -79,6 +79,7 @@ from . import children
 from . import named_terminal
 from . import skills
 from . import slots
+from . import start_text
 from .catalog import BadValue
 from .catalog import NeedsModule
 from .catalog import Owned
@@ -1443,7 +1444,8 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
 #: The one row a preset may hold as an empty list, `[]`: there an empty list says that
-#: nothing is off, over a list `[defaults]` gives.
+#: the launch itself leaves nothing out, over a list `[defaults]` gives. What its
+#: project leaves out stays out.
 EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
@@ -2715,6 +2717,9 @@ class Resolved:
     #: `compose.acp.ACP_MODE_VALUES` with a saved mode where nothing asks, or a replay of
     #: a row with the mark. With `mode_from_defaults` the host takes the mode unchosen.
     persons_launch: bool = False
+    #: What the launch's project leaves out (`start_text.ProjectOff`), read when the launch
+    #: was resolved; None where nothing read it, and the composer reads it then.
+    project_off: object = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -3123,7 +3128,8 @@ def resolve(request, *, presets: Presets | None = None,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
         children=tuple(kids), name_sequence=name_sequence, settings=given,
         needs_guards=needs_guards, mode_from_defaults=mode_from_defaults,
-        persons_launch=persons)
+        persons_launch=persons, project_off=start_text.project_off(
+            project.key if project is not None else None))
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,

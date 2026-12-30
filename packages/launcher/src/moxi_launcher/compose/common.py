@@ -1123,7 +1123,8 @@ def option_stamps(values: Mapping[str, object], *,
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
     the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
-    turns offers it. The names of `start_text_off`, when it has any, are stamped as a JSON
+    turns offers it. The names the launch goes without, those of `start_text_off` and those
+    its project leaves out (`start_text.names`), when there are any, are stamped as a JSON
     list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it.
     The tracker row stamps on or off when Tracker publishes the name."""
     env: dict[str, str] = {}
