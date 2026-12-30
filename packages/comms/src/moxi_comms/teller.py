@@ -16,9 +16,9 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 
 | kind | fields |
 |---|---|
-| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key |
+| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key; `held` (true) on a key told `held` |
 | `resolved` | `sends`: a list of name lists, one per send; `owner_sends`: their owner-copy indexes |
-| `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them |
+| `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them, `text` when a recheck gave new text (`Fresh`) |
 | `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries`; `replies_until` when the message that posted takes replies |
 | `ended` | `send`, `state` (`unsent`), `why` |
 
@@ -53,6 +53,16 @@ never the alert's text (`heads_up_text`). None is sent while no heads-up name is
 the recipient itself, or to a name one of the alert's sends went to. `tell` sends what
 its key owes after its tries; `retry_told` sends what each key it selects owes, while
 that key is within its bound, so a heads-up a pass died before is sent by the next.
+
+**Held mail.** A key told `held` sends `[held]` mail (`send_as`'s `held`): it waits for its
+recipient's next turn and never steers. Before each of its tries the teller asks where
+this process stands (`reserved.session_place`): inside a live session, or where that
+can't be told, it tries nothing and leaves the send owed for a later `retry_told`. Its
+`recheck` runs before every one of its tries, the first included, not once a pass.
+
+**Fresh text.** A `recheck` may answer `Fresh(text)`: the send is still owed, and goes
+with `text`, which the try's line keeps; the key's later tries and its `Told` read the
+newest text. A `Fresh` whose text is blank ends the send `unsent`.
 
 **The write rule.** Every line written for a key that already has lines, except the
 outcome of the writer's own try, is written under the lock and only if the key's newest
@@ -128,6 +138,13 @@ _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 # The clock and the wait every call reads, here so a test can move them.
 _clock = time.time
 _sleep = time.sleep
+
+
+@dataclass(frozen=True)
+class Fresh:
+    """A `recheck`'s answer that the send is still owed, with the text it goes with now."""
+
+    text: str
 
 
 # --------------------------------------------------------------------------- keys
@@ -368,6 +385,8 @@ class _Fold:
     sends: list | None = None                      # None before `resolved`
     owner_sends: set = field(default_factory=set)
     resolved: dict | None = None
+    text: str = ""                                 # the newest text a try kept, or the key's
+    held: bool = False
 
 
 def _fold_lines(gen: list) -> _Fold:
@@ -376,7 +395,8 @@ def _fold_lines(gen: list) -> _Fold:
     fold = _Fold(head=head, first=_epoch(head["at"]),
                  bound_s=_number(head.get("bound_s"), TELL_BOUND_S),
                  retry_reserved=head.get("retry_reserved") is True, fields=dict(fields),
-                 recipients_newest=head)
+                 recipients_newest=head, text=str(head.get("text") or ""),
+                 held=head.get("held") is True)
     for line in gen[1:]:
         kind, index = line["kind"], line.get("send")
         if kind == "resolved":
@@ -409,6 +429,8 @@ def _fold_lines(gen: list) -> _Fold:
         if kind == "try":
             if isinstance(line.get("fields"), dict):
                 fold.fields = dict(line["fields"])
+            if isinstance(line.get("text"), str) and line["text"].strip():
+                fold.text = line["text"]
             target_tries.append({"n": line.get("n"), "at": _epoch(line["at"]),
                                  "outcome": None})
         elif kind == "outcome":
@@ -541,7 +563,7 @@ def _told(module: str, gen: list, now: float, *, already_told: bool = False,
             reached.extend(name for name in (one.deliveries or dict.fromkeys(one.to))
                            if name not in reached)
     return Told(key=_line_key(head), module=module, name=str(head.get("name") or ""),
-                text=str(head.get("text") or ""),
+                text=fold.text,
                 first_at=datetime.fromtimestamp(fold.first, UTC), bound_s=fold.bound_s,
                 keep_days=_number(head.get("keep_days"), TELL_KEEP_DAYS),
                 fields=fold.fields, sends=tuple(sends), state=state, why=why,
@@ -1057,12 +1079,19 @@ def _new_line(kind: str, key: tuple, **fields) -> dict:
 # --------------------------------------------------------------------------- comms' side
 
 def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
-             replies_until: float | None = None):
+             replies_until: float | None = None, held: bool = False):
     """One send under `module`'s reserved `name` (`api.send_as`)."""
     from . import api
 
     return api.send_as(module, name, to, text, expires=expires, steer=interrupt,
-                       replies_until=replies_until)
+                       replies_until=replies_until, **({"held": True} if held else {}))
+
+
+def _session_place() -> str | None:
+    """Where this process stands against the live sessions (`reserved.session_place`)."""
+    from . import reserved
+
+    return reserved.session_place()
 
 
 def _marked(head) -> dict:
@@ -1294,13 +1323,23 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                 wrote = True
                 done.add(index)
             continue
+        if fold.held and _session_place() is not None:
+            # Held mail is tried only from a process outside every session.
+            return wrote, keyring_blocked
         extra = {}
+        text = fold.text
         if recheck is not None:
-            if rechecked is None:
+            if rechecked is None or fold.held:
                 fields = dict(fold.fields)
                 why = recheck(_told(module, gen, now), fields)
-                rechecked = (why, fields if fields != fold.fields else None)
-            why, changed = rechecked
+                fresh = None
+                if isinstance(why, Fresh):
+                    fresh, why = str(why.text), None
+                    if not fresh.strip():
+                        why = "nothing is left to tell"
+                rechecked = (why, fields if fields != fold.fields else None,
+                             fresh if fresh != fold.text else None)
+            why, changed, fresh = rechecked
             if why:
                 ended = _new_line("ended", key, send=index, state="unsent", why=str(why))
                 if _write(module, key, seen, ended):
@@ -1309,6 +1348,8 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                 continue
             if changed is not None:
                 extra["fields"] = changed
+            if fresh is not None:
+                extra["text"] = text = fresh
         tries = fold.recipient_tries if index is None else fold.sends[index].tries
         n = len(tries) + 1
         attempt = _new_line("try", key, send=index, n=n, pid=os.getpid(), **extra)
@@ -1338,11 +1379,12 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
             continue
         try:
             sent = _send_as(module, str(head.get("name")), list(fold.sends[index].to),
-                            str(head.get("text")),
+                            text,
                             expires=("never" if index in fold.owner_sends
                                      else head.get("expires")),
                             interrupt=head.get("interrupt") is True,
-                            **_marked(None if index in fold.owner_sends else head))
+                            **_marked(None if index in fold.owner_sends else head),
+                            **({"held": True} if fold.held else {}))
         except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
             result = _new_line("outcome", key, send=index, n=n, outcome="error", code=None,
                                why=_words(exc), message_id=None, deliveries=None)
@@ -1390,27 +1432,29 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
-         replies_until: float | None = None) -> Told:
+         replies_until: float | None = None, held: bool = False, recheck=None) -> Told:
     """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`), and
-    the heads-up its key owes (`heads_up`)."""
+    the heads-up its key owes (`heads_up`). `held` sends held mail, and `recheck` runs
+    before this call's tries as `retry_told`'s does."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
                        to_directors=to_directors, to_queue_owner=to_queue_owner,
                        split=split, expires=expires,
                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                        retry_reserved=retry_reserved, keep_days=keep_days,
                        fields=fields, why_nobody=why_nobody, heads_up=heads_up,
-                       replies_until=replies_until)
+                       replies_until=replies_until, held=held)
     key = as_key(key)
     if dry_run:
         return _dry_run(module, key, head)
-    told = _tell_key(module, key, head, hold_s=hold_s)
+    told = _tell_key(module, key, head, hold_s=hold_s, recheck=recheck)
     send_heads_ups(module, key)
     return told
 
 
 @keyring_pass(reuse_recent=True)
-def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
-    """`tell`'s record and tries of `key`, whose `key` line holds `head`."""
+def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float, recheck=None) -> Told:
+    """`tell`'s record and tries of `key`, whose `key` line holds `head`, each decided
+    after `recheck` when one is given."""
     first = _new_line("key", key, **head)
     with _held(module) as rec:
         gen = rec.generation(key, _clock())
@@ -1421,7 +1465,7 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     until = _epoch(first["at"]) + hold_s
     wait = HOLD_FIRST_WAIT_S
     try:
-        _, keyring_blocked = _pass(module, key, mine=mine, overlay=overlay)
+        _, keyring_blocked = _pass(module, key, mine=mine, overlay=overlay, recheck=recheck)
         last = hold_s <= 0
         while not last and not keyring_blocked and _owed(module, key):
             wait, last = _hold(until, wait)
@@ -1429,7 +1473,8 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
             # reaches the bound ends what is left (a clock read back a hair early would
             # otherwise try it again).
             _, keyring_blocked = _pass(
-                module, key, mine=mine, overlay=overlay, floor=until if last else None)
+                module, key, mine=mine, overlay=overlay, recheck=recheck,
+                floor=until if last else None)
     except (OSError, files.LockTimeout):
         pass
     try:
@@ -1443,7 +1488,7 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
 def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
                 to_queue_owner, split, expires, interrupt, bound_s, hold_s,
                 retry_reserved, keep_days, fields, why_nobody, heads_up=None,
-                replies_until=None) -> dict:
+                replies_until=None, held=False) -> dict:
     """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
     check_module(module)
     as_key(key)
@@ -1482,6 +1527,10 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
     except (TypeError, ValueError) as exc:
         raise ValueError(f"fields must be JSON: {exc}") from None
     extra = {}
+    if held:
+        if interrupt:
+            raise ValueError("held mail waits for its recipient's next turn; it can't steer")
+        extra["held"] = True
     if replies_until is not None:
         if (isinstance(replies_until, bool) or not isinstance(replies_until, (int, float))
                 or not math.isfinite(replies_until)):
@@ -1679,14 +1728,14 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
 # --------------------------------------------------------------------------- the dry run
 
 def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
-              replies_until: float | None = None):
+              replies_until: float | None = None, held: bool = False):
     """comms' own check of one send under `module`'s reserved `name`, stopping before the
     post (the path `moxi comms send --check` runs)."""
     from . import api
 
     return api._send_only("tell", module, name, to, text, expires=expires,
                           interrupt=interrupt, timeout_s=30.0,
-                          replies_until=replies_until, check=True)
+                          replies_until=replies_until, check=True, held=held)
 
 
 @keyring_pass()
@@ -1727,7 +1776,8 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
     try:
         result = _check_as(module, head["name"], group, head["text"],
                            expires="never" if owner else head["expires"],
-                           interrupt=head["interrupt"], **_marked(None if owner else head))
+                           interrupt=head["interrupt"], **_marked(None if owner else head),
+                           **({"held": True} if head.get("held") is True else {}))
     except Exception as exc:  # noqa: BLE001  (a check that raises is said)
         return Send(to=tuple(group), state="error", why=_words(exc))
     refusal = getattr(result, "refusal", None)

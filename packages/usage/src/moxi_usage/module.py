@@ -81,6 +81,7 @@ CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
            "limit rule, how full a session's context is, what the tokens cost and how "
            "often each skill is loaded, from each harness's own records.")
+SHORT_SUMMARY = "plan limits, context and what the tokens cost"
 OPTIONAL = {
     "turns": "Claude session limit reports, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
@@ -148,6 +149,9 @@ RESERVED_NAMES = ["usage"]
 #: readings store outside agent sessions.
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
                      "switch": "notices.enabled",
+                     "title": "Usage limit notices",
+                     "purpose": "Tells those each notice row names when a usage limit "
+                                "passes a configured mark or resets.",
                      "doc": "announce configured limit marks and resets"}}
 #: The install's one choice: the worker ceiling's switch, which an install leaves off and
 #: lists, asking nothing.
@@ -189,8 +193,9 @@ COMPONENTS = {
                       "contract": 1, "place": "block", "home": True, "home_as": "facts",
                       "about": "session", "order": 40},
 }
-# The announcement's version, and the optional names it declares.
-ANNOUNCES = 1
+# The announcement's version, and the optional names it declares. It speaks schema 6,
+# which adds the `notice` timer's words for a person (`title` and `purpose` in `TIMERS`).
+ANNOUNCES = 6
 # The config file's whole check: the `[[model]]` override rows hold more rules than the
 # schema's list type can say.
 CONFIG_CHECK = "moxi_usage.settings:check"

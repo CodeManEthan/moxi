@@ -67,7 +67,7 @@ def fake_claude(tmp_path):
 @LAUNCHES
 def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         rig, fake_claude, turns_plugins):
-    from conftest import ADDITIONS_COMMS_ONLY_PATCH, files_under
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH, files_under, turns_plugin_words
 
     script, out, release = fake_claude
     before = files_under(turns_plugins)
@@ -84,8 +84,7 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         assert lines[0] == "socket-ready", "the claim socket listened before claude started"
         pid = int(lines[1].split()[1])
         assert pid == proc.pid, "claude keeps the wrapper's pid"
-        plugins = (f"--plugin-dir {turns_plugins / 'moxi-turns'} "
-                   f"--plugin-dir {turns_plugins / 'moxi-turns-gate'}")
+        plugins = turns_plugin_words(os.getcwd())
         assert lines[2] == f"args --session-id {SID} {plugins} --model haiku -n {NAME}", \
             "the launch names its id to claude, then turns' plugins, then the passthrough"
         assert files_under(turns_plugins) == before, "the launch wrote nothing there"

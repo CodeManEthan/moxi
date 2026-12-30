@@ -96,7 +96,7 @@ BUSY_RETRY = 0.5
 
 #: The session reports a `bind` carries, as an adapter's `report` names them.
 REPORT_FIELDS = ("session_id", "cache_source", "turned", "new_session", "takes_steer",
-                 "agent_model")
+                 "agent_model", "cache_store")
 
 
 def _error(exc: ipc.RpcError, cls=DaemonError) -> DaemonError:

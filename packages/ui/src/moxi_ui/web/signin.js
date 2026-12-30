@@ -10,8 +10,6 @@ body {
 .top .moxi { font-weight: 600; font-size: 16px; letter-spacing: .01em; }
 .top .name { font-size: 14px; line-height: 20px; color: ${a("text-dim")}; }
 main { padding: 30px 0 16px; }
-h1 { margin: 0 0 16px; font-size: 1.4rem; }
-.buttons + .dim { margin-top: 16px; }
 p { margin: 0; padding: 0 2px; overflow-wrap: anywhere; }
 .say { font-size: 15px; line-height: 22px; }
 .say + .say { margin-top: 8px; }
@@ -20,14 +18,13 @@ strong { font-weight: 600; }
 .dim + .dim { margin-top: 8px; }
 .say + .dim { margin-top: 22px; }
 .place { white-space: nowrap; }
-.problem { color: ${a("error")}; }
 label { display: block; margin-top: 22px; }
 label > span { display: block; font-size: 13px; line-height: 18px; color: ${a("text-dim")}; padding: 0 2px 6px; }
 input {
   font: inherit; font-size: 16px; width: 100%; height: 46px; padding: 0 12px;
   border: 1px solid ${a("border-strong")}; border-radius: 7px; background: ${a("bg-raised")}; color: inherit;
 }
-.buttons:empty, .lines:empty, .after:empty { display: none; }
+.lines:empty, .after:empty { display: none; }
 button {
   display: block; width: 100%; height: 46px; margin-top: 22px; padding: 0 16px; border-radius: 7px;
   font: 600 15px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; cursor: pointer;
@@ -36,7 +33,15 @@ button {
 button.go { border-color: ${a("accent")}; background: ${a("accent")}; color: ${a("on-accent")}; }
 button:disabled { opacity: 0.6; cursor: not-allowed; }
 .lines { margin-top: 22px; }
+.under { margin-top: 10px; }
 .after { margin-top: 22px; }
+.facts { margin-top: 22px; border-top: 1px solid ${a("border")}; }
+.facts > div {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 2px;
+  border-bottom: 1px solid ${a("border")}; font-size: 14px; line-height: 20px;
+}
+.facts .k { color: ${a("text-dim")}; }
+.facts .f { font-variant-numeric: tabular-nums; text-align: right; }
 :focus-visible { outline: 2px solid ${a("accent")}; outline-offset: 2px; }
 [hidden] { display: none !important; }
 `;function J(){let e=new CSSStyleSheet;e.replaceSync(ne),document.adoptedStyleSheets=[...document.adoptedStyleSheets,e]}function r(e,n,t){let i=document.createElement(e);return n!==void 0&&(i.textContent=n),t!==void 0&&(i.className=t),i}async function L(e,n){try{let t=await fetch(e,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(n)}),i=await t.text(),s=null;try{s=i?JSON.parse(i):null}catch{s=null}return{status:t.status,data:s}}catch{return{status:0,data:null}}}function U(e){if(typeof e?.key!="string"||e.key==="")return!1;try{localStorage.setItem(z,e.key)}catch{return!1}return location.replace(K),!0}function F(e,n){document.title=`${n} - Moxi`;let t=r("header",void 0,"top");t.append(r("span","Moxi","moxi"),r("span",n,"name")),e.before(t),e.replaceChildren()}function te(e){let n=r("p",void 0,e.weight==="dim"?"dim":"say"),t=e.weight==="heavy"?r("strong"):n,[i,...s]=e.text.split(p);t.append(i);for(let y of s)t.append(r("span",p,"place"),y);return t!==n&&n.append(t),n}function c(e,n){e.replaceChildren(...n.map(te))}var ie=45e3,B="moxi-removed";function g(e,n){let t=r("div",void 0,n);return c(t,e),t}async function oe(){J();let e=document.getElementById("moxi-signin");F(e,"Sign in");let n=location.hostname,t=history.state?.[B]===!0;history.replaceState(null,"",location.pathname);let i=r("div",void 0,"lines");i.setAttribute("role","status");let s=o=>{i.replaceChildren(),e.replaceChildren(g(o,"say-box"))},y=!1,T=()=>{y=!0,history.replaceState({[B]:!0},"",location.pathname),s(I(n))},$=null,k=0,M=async()=>{let o=await L("/api/signin/begin",{});if(o.status!==200)return c(i,A(o.status,n)),!1;if(o.data?.ended==="removed"&&!t)return T(),!1;try{$=H(o.data.options)}catch{return c(i,u("The computer's answer couldn't be read. Reload the page.")),!1}return k=Date.now(),!0},q=await M();if(y)return;if(typeof PublicKeyCredential!="function"||navigator.credentials===void 0){s(N);return}let w=O(n),b=r("button",w.button,"go");b.type="button",e.append(g(w.say,"say-box"),b,i,g(w.after,"after"));let G=()=>{let o=r("button",x.button);o.type="button",o.addEventListener("click",()=>{P(o,!0)}),i.replaceChildren(),e.replaceChildren(g(x.say,"say-box"),o,i,g(x.after,"after"))},P=async(o,W)=>{if(o.disabled=!0,c(i,[]),(W||$===null||Date.now()-k>ie)&&!await M()){o.disabled=!1;return}let v;try{v=await navigator.credentials.get({publicKey:$})}catch(j){o.disabled=!1,c(i,u(C(j)));return}if(k=0,v===null){o.disabled=!1,c(i,u(C(null)));return}let l=await L("/api/signin/finish",{credential:D(v)});l.status===200&&U(l.data)||(l.status===200?(o.disabled=!1,c(i,u("This browser keeps no data for this page, so it can't stay signed in."))):l.status===403&&l.data?.reason==="removed"?T():l.status===403?G():(o.disabled=!1,c(i,A(l.status,n))))};b.addEventListener("click",()=>{P(b,!q)})}oe();

@@ -172,6 +172,26 @@ def test_an_opened_project_link_wraps_when_the_words_need_room(fixture_shell, fi
     assert fixture_page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
 
 
+def test_an_open_first_card_keeps_inside_the_frames_rounded_top_on_a_phone(fixture_page):
+    # At 390 px the label row isn't drawn, so the first card holds the frame's top corners:
+    # an open card's background, square, would paint over the rounded border there.
+    fixture_page.set_viewport_size({"width": 390, "height": 800})
+    fixture_page.goto("/m/projects/")
+    first = panel_of(fixture_page).locator("moxi-ui-row").first
+    expect(first).to_be_visible()
+    item = opened(fixture_page, first.get_attribute("data-key"))
+    corners = item.evaluate("""row => {
+        const frame = getComputedStyle(row.closest('.moxi-box'));
+        const card = getComputedStyle(row);
+        return {frame: [frame.borderTopLeftRadius, frame.borderTopRightRadius],
+                card: [card.borderTopLeftRadius, card.borderTopRightRadius],
+                first: row.previousElementSibling.matches('.moxi-labels:first-child'),
+                painted: card.backgroundColor !== 'rgba(0, 0, 0, 0)'};
+    }""")
+    assert corners["first"] and corners["painted"], corners
+    assert corners["card"] == corners["frame"], corners
+
+
 #: For each labelled row of the opened project: the left of its label and of its words, its
 #: words' colour, the label's (dim), each dim phrase's text, and its words' height and line
 #: height; and the foot's acts, each with its left and colour.

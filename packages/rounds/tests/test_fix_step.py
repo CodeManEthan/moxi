@@ -634,7 +634,7 @@ def test_a_stage_that_declared_its_slices_prints_the_mark_that_sizes_a_brief(
                      str(tmp_path / "notes")]) == 0
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix")
-    assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", ROUND, "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
                  "--minutes", "30"]) == 0
     round_dir = tmp_path / "notes" / "rounds" / "a-fix"

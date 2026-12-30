@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An OpenCode 2 session has a clock: cache reads it from OpenCode 2's store through
+  sessions, its last request the newest assistant message's (not a compaction's or a
+  child session's), counted from that message's creation. Rows that are neither a user
+  nor an assistant message are passed over. `api.STORES` names the stores whose clock
+  cache reads, `opencode-2` among them; a caller looks for the name, and no interface
+  number marks it.
 - The Watcher's doctor sentence now matches how many sessions or accounts it names:
   two long-running sessions are two, not several, and one uncovered session is one.
 - The doctor now says what is wrong with the Watcher in one plain sentence, and gives

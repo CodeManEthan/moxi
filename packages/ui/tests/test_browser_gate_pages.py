@@ -4,7 +4,8 @@ column at most 400 px wide, the accent on the one button), their theme colour, t
 for an answer a page's own table doesn't name, and pairing: the check before a name is
 typed, the expired screen, both second steps, and each answer's words; and signing in:
 signed out, removed at the desk (from begin's `ended` before any tap, and from finish's
-`reason`), refused with `Try again`, and a browser with no passkeys. An answer no
+`reason`), refused with `Try again`, and a browser with no passkeys; and the offline
+page: the case the worker saw and when Moxi last answered. An answer no
 gateway gives on cue (a status, no answer) is played by the page's route. Each is read at 360 and 400 px, on a full
 install (the fixture module beside this environment's) and a small one (the core and ui),
 under the gateway's policy with no violation."""
@@ -26,7 +27,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 #: The widths a gate page is read at, in CSS px.
 WIDTHS = (360, 400)
 #: The gate pages, path to plain name.
-NAMES = {"/pair": "Pair this phone", "/signin": "Sign in"}
+NAMES = {"/offline": "Offline", "/pair": "Pair this phone", "/signin": "Sign in"}
 
 
 @pytest.fixture(scope="module", params=["full", "small"])
@@ -129,7 +130,11 @@ def test_each_gate_page_has_the_top_line_its_plain_name_one_column_and_a_theme_c
         gate, phone, width):
     for path, name in NAMES.items():
         page, errors = phone(width)
-        page.goto(path)
+        if path == "/offline":
+            # The gateway sends a navigation there to sign-in: the worker shows it.
+            _as_the_worker_makes_it(page, "away", None)
+        else:
+            page.goto(path)
         page.locator("main > *").first.wait_for()
         _framed(page, name, width)
         metas = _theme_colours(page)
@@ -628,3 +633,123 @@ def test_a_finish_with_no_answer_a_503_or_another_status_keeps_the_button(ui_bro
     expect(page.locator("[role=status] p")).to_have_text(STATUS_LINES[status])
     expect(page.get_by_role("button", name="Sign in with a passkey")).to_be_enabled()
     expect(page.get_by_text("a server text no page shows")).to_have_count(0)
+
+
+# --- offline --------------------------------------------------------------------------------
+
+#: The offline page's lines for each case the worker saw, at the bridge's host.
+OFFLINE = {
+    "away": ["Can't reach the computer.",
+             "gw.moxi.test may be asleep or off, or the connection to it may be off on this phone or on "
+             "the computer."],
+    "down": ["The computer answered, but Moxi didn't.",
+             "Moxi isn't running on gw.moxi.test, or its phone access is off."],
+}
+#: The line under Try again.
+RETRY = "Tries again every 30 seconds while this page is open."
+#: The page's last line.
+KEPT = "Nothing from Moxi is kept on this phone, so its pages show again when it answers."
+#: A day, in milliseconds.
+DAY_MS = 24 * 60 * 60 * 1000
+
+
+#: The gateway's `/offline`, read in the page: its text and headers.
+OWN_OFFLINE = """async () => {
+  const answer = await fetch("/offline", {cache: "no-store"});
+  return [await answer.text(), Object.fromEntries(answer.headers)];
+}"""
+
+
+def _as_the_worker_makes_it(page, reach: str, last_ms: int | None) -> None:
+    """Opens `/offline` as the worker shows it: the gateway's own page and headers, its
+    root marked with the case the worker saw, when the gateway last answered, and the zone
+    and clock to say it in. The worker stays out, so the page's route marks it."""
+    page.goto("/offline")
+    body, headers = page.evaluate(OWN_OFFLINE)
+    assert "content-security-policy" in headers, headers
+    marks = f'data-reach="{reach}" data-time-zone="UTC" data-clock="24-hour"'
+    if last_ms is not None:
+        marks += f' data-last-answered="{last_ms}"'
+    marked = body.replace("<html", f"<html {marks}", 1)
+    page.route("**/offline", lambda route: route.fulfill(status=200, headers=headers, body=marked))
+    page.goto("/offline")
+
+
+def _facts_row(page, value: str) -> None:
+    """When Moxi last answered as the page's facts row, `value` its value: the dim key at
+    the row's left, the value at its right, a rule above and below, between the reason
+    and Try again."""
+    row = page.locator("main .facts > div")
+    expect(row).to_have_count(1)
+    key, fact = row.locator(".k"), row.locator(".f")
+    expect(key).to_have_text("Moxi last answered")
+    expect(fact).to_have_text(value)
+    box, key_box, fact_box = _box(row), _box(key), _box(fact)
+    assert key_box["x"] < fact_box["x"]
+    assert key_box["x"] == pytest.approx(box["x"] + 2, abs=1)
+    assert fact_box["x"] + fact_box["width"] == pytest.approx(box["x"] + box["width"] - 2, abs=1)
+    assert key_box["y"] == pytest.approx(fact_box["y"], abs=4)
+    assert _colour(key, "color") == _colour(page.locator("main p.dim").first, "color")
+    assert _colour(key, "color") != _colour(fact, "color")
+    facts = page.locator("main .facts")
+    for side, node in (("Top", facts), ("Bottom", row)):
+        assert _colour(node, f"border{side}Style") == "solid", side
+        assert _colour(node, f"border{side}Width") == "1px", side
+    reason, button = _box(page.locator("main .say-box")), _box(page.get_by_role("button"))
+    assert reason["y"] + reason["height"] < box["y"]
+    assert box["y"] + box["height"] < button["y"]
+
+
+def _under_and_after(page) -> None:
+    """The retry line 10 px under Try again, and the page's last line 22 px under it."""
+    button = _box(page.get_by_role("button", name="Try again"))
+    retry = _box(page.locator("main p.dim", has_text=RETRY))
+    kept = _box(page.locator("main p.dim", has_text=KEPT))
+    assert retry["y"] - (button["y"] + button["height"]) == pytest.approx(10, abs=0.5)
+    assert kept["y"] - (retry["y"] + retry["height"]) == pytest.approx(22, abs=0.5)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("reach", sorted(OFFLINE))
+def test_the_offline_page_says_its_case_and_yesterday_for_a_last_answer_a_day_back(
+        gate, phone, reach, width):
+    page, errors = phone(width)
+    now_ms = page.evaluate("Date.now()")
+    last_ms = now_ms - DAY_MS
+    _as_the_worker_makes_it(page, reach, last_ms)
+    when = page.evaluate("""(ms) => {
+      const d = new Date(ms);
+      return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+    }""", last_ms)
+    lines = page.locator("main p")
+    expect(lines).to_have_text([*OFFLINE[reach], RETRY, KEPT])
+    expect(lines.first.locator("strong")).to_have_text(OFFLINE[reach][0])
+    expect(page.locator("main p.dim")).to_have_text([RETRY, KEPT])
+    _facts_row(page, f"yesterday {when}")
+    _under_and_after(page)
+    button = page.get_by_role("button")
+    expect(button).to_have_count(1)
+    expect(button).to_have_text("Try again")
+    assert _colour(button, "backgroundColor") == _accent(page)
+    expect(page.get_by_text(re.compile("Tailscale"))).to_have_count(0)
+    _framed(page, "Offline", width)
+    assert errors == [], errors
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_offline_page_with_no_last_answer_leaves_its_row_out_and_try_again_loads_it_again(
+        gate, phone, width):
+    page, errors = phone(width)
+    _as_the_worker_makes_it(page, "down", None)
+    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY, KEPT])
+    # With no last answer the facts row is left out whole, its rules too.
+    expect(page.locator("main .facts")).to_have_count(0)
+    assert page.evaluate("""() => [...document.querySelectorAll("main *")].filter(
+      (node) => getComputedStyle(node).borderTopStyle !== "none" && node.tagName !== "BUTTON").length""") == 0
+    _under_and_after(page)
+    with page.expect_navigation():
+        page.get_by_role("button", name="Try again").click()
+    expect(page.locator("main p")).to_have_text([*OFFLINE["down"], RETRY, KEPT])
+    # The policy allows no eval, so the navigation's type is read, not waited for.
+    assert page.evaluate("() => performance.getEntriesByType('navigation')[0].type") == "reload"
+    assert errors == [], errors

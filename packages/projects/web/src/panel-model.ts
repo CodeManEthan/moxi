@@ -26,6 +26,9 @@ export interface AtPath {
   path: string | null;
   exists: boolean | null;
   has_git: boolean | null;
+  /** Whether the directory holds nothing; null when the path is no directory, or it
+   * couldn't be listed or didn't answer in time. */
+  is_empty: boolean | null;
   project: string | null;
   how: How | null;
   key: string | null;
@@ -41,9 +44,10 @@ const HOWS: ReadonlySet<unknown> = new Set(["root", "inside", "worktree", null])
 /** `/api/folder`'s value, or null when it isn't one. */
 export function parseAtPath(data: unknown): AtPath | null {
   if (!isObj(data) || !isStrOrNull(data.path) || !isBoolOrNull(data.exists) || !isBoolOrNull(data.has_git)
-      || !isStrOrNull(data.project) || !HOWS.has(data.how) || !isStrOrNull(data.key)
+      || !isBoolOrNull(data.is_empty) || !isStrOrNull(data.project) || !HOWS.has(data.how) || !isStrOrNull(data.key)
       || !isBoolOrNull(data.taken)) return null;
-  return { path: data.path, exists: data.exists, has_git: data.has_git, project: data.project, how: data.how as How | null,
+  return { path: data.path, exists: data.exists, has_git: data.has_git, is_empty: data.is_empty,
+           project: data.project, how: data.how as How | null,
            key: data.key, taken: data.taken };
 }
 

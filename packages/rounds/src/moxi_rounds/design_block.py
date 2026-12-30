@@ -8,6 +8,7 @@ it came from, or raises `BadBlock` with every problem, each with its line and it
 ```toml
 checklist = ["public-surface"]   # the checklist items the work touches; [] for none
 done_when = "a search for an archived note finds it on the page"   # the round's line
+finished_line = "Search finds archived notes on the notes page."   # optional: told once it lands
 exists_at = "9234723c6"    # the commit the rows were read at; per repo key where a design spans repos
 
 [[question]]
@@ -372,6 +373,9 @@ class DesignBlock:
     exists_at: str | tuple[tuple[str, str], ...] | None = None
     #: The line the `exists_at` key is on, the block's own when it has none.
     exists_at_line: int = 0
+    #: The round's finished line, the sentence the operator is told once its work
+    #: lands and is installed, or `quiet`; None when the block carries none.
+    finished_line: str | None = None
 
 
 # The schema.
@@ -670,7 +674,22 @@ EXISTS_AT = datablock.Key(
     "each repo", "the commit the rows were read at; per repo key where a design spans "
     "repos; needed where a row names a path", required=False)
 
-SCHEMA = Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT),
+def _finished_line(value: object) -> str | None:
+    from . import finished
+
+    if not isinstance(value, str):
+        return f"is {datablock.shown(value)}, not text"
+    # Left empty, as the empty block gives it, the block carries none.
+    return finished.problem(value) if value.strip() else None
+
+
+#: The round's finished line, at the block's top.
+FINISHED_LINE = datablock.Key(
+    "finished_line", _finished_line, '"one line of text"',
+    "optional: the sentence the operator is told once the round's work lands and is "
+    'installed, at most 320 characters, or "quiet"', required=False)
+
+SCHEMA = Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT, FINISHED_LINE),
                tables=(QUESTION, STAGE, TRACE, SEARCH, COMMITMENT, EXPECT, EXISTS))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
@@ -682,7 +701,8 @@ _CHILD = ("id", "round", "after")
 def empty() -> str:
     """The empty block of a design: every table once, a stage in each of its two
     forms, each key with an empty value and its comment."""
-    return datablock.empty(Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT), tables=(
+    return datablock.empty(Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT, FINISHED_LINE),
+                                 tables=(
         QUESTION, _form_of(_BUILD, "one for each planned build"),
         _form_of(_CHILD, "one for each round planned in place of a build"),
         TRACE, SEARCH, COMMITMENT, EXISTS)))
@@ -730,6 +750,7 @@ def read(file: Path | str) -> DesignBlock:
                      for number, one in enumerate(data.get(exists.KEY, ()))),
         exists_at=_exists_at(data.get(exists.AT)),
         exists_at_line=found.line_of(exists.AT),
+        finished_line=(data.get("finished_line") or "").strip() or None,
         expects=tuple(Expect(metric=one["metric"], way=one["way"],
                              **_placed(found, ("expect", number), one))
                       for number, one in enumerate(data.get("expect", ()))),

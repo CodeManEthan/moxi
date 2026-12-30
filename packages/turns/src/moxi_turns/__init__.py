@@ -127,7 +127,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # stands); imports nothing
     turns.codex_extra_installed()        # True when the `codex` extra is installed
     turns.codex_host_refusal(env=None)   # why this system can't run the Codex host
-                                         # (moxi-turns-codex-host exits 1), or None
+                                         # (moxi-turns-codex-host exits 1), or None;
+                                         # None on Linux and macOS, and on Windows
+                                         # unless it has no Unix sockets, the socket
+                                         # path is too long, or Codex is older than
+                                         # 0.172.0
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
     turns.codex_hook_trust(file, event, group, handler=0, env=None)

@@ -17,6 +17,11 @@
   (`moxi doctor MODULE`), and the rows the connector raises over a provider's
   declarations and its own `startup` row say what is refused and what to do. The record
   a door that can't listen leaves says why for each reason it gives.
+- `moxi connector check`, and `code` and `key` when they can't reach the process, give the
+  fix the doctor's process row gives for the same silence of the control socket, from one
+  place: `moxi connector enable` when nothing listens; the restart's words and
+  `moxi doctor connector` when no answer came in time or the socket couldn't be used; the
+  restart's words alone when something else answered.
 - The announcement gives the Modules page its short line, `an MCP server for the Claude
   apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
   unit files and their digest are unchanged.
@@ -40,6 +45,10 @@
   `moxi connector disable` takes the same two steps as Shut off and prints what it did
   before.
 
+- The page server serves the Connector page built from `web/`. It draws the page frame,
+  the Door with its status, last call, last check, fault notices and turn-on steps, and
+  Signed in with live and ended sign-ins and Add a sign-in. The Door opens to show its
+  details. The page is available from the page server before it appears in the UI shell.
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its
