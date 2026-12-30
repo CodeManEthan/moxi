@@ -159,7 +159,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds place ROUND B<n> [--json]` | a preview of where a stage's build would be placed now, here on this computer or in a Claude cloud session, and why; it writes nothing to the round and places no build (see Where a build would be built, under Stages) |
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files` or `settled_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted and settling the files of `settled_files` both sides changed; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
-| `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
+| `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>] [--pick on\|off]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator] [--pick on\|off]` | record a switch, something that must be done after landing before the work runs as built, with the lead's pick, and print its id; with `N<n>`, attach a stage or say `how`, `needs` or the pick again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: first check each queue landing no finish can follow, as a finish checks it; then, when its source record's state is done, mark done each open install step of every round, open, dropped or closed, whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds finished [PROJECT] [--historical] [--json]` | the finished rounds ready to use, in every project or in PROJECT, oldest first: each round's finished line, or its description where none came, and its switches still open; then the rounds admitted from before the list's first use, under `Also available`, and the rounds that need their line. `--historical` also lists the rounds ready at the first use, not listed until admitted. It reads the index, ended rounds included, and consumes nothing (see Finished lines) |
 | `moxi rounds finished ROUND --line TEXT` | record the round's finished line, one sentence of at most 320 characters, or `quiet`; from the round's opening on, also once it closed or was dropped; a later line replaces it |
@@ -2040,6 +2040,21 @@ before: TEXT   replaced by: REPORT`, and `--json` gives the same under `how_repl
 earlier text is the one `moxi rounds switch` gave last, or the first on record when
 none was, and the report is the last that changed it.
 
+**The lead's pick.** `--pick on|off` records the lead's recommendation for the
+operator's answer, and `switch ROUND N1 --pick on|off` says it again. A build report's
+`[[switch]]` row may give it as `pick = "on"` or `"off"`; its verdict's event carries it,
+and a row with none keeps the pick on record. The typed command refuses a new switch
+with `--needs lead` and no pick while no answer stands for it, and prints the same
+command with `--pick on|off` added. An install step, a row with `needs = "none"`, a
+switch already answered and a step only the operator does need none. A pick is no
+answer: it turns nothing on, closes nothing, and changes neither who owes the step nor
+an answer that stands. A switch recorded without one, by an older rounds or from a
+report written before picks, reads as before, and the lists say `the lead's pick: still
+pending` beside its question. `list --waiting` gives `the lead's pick: on` (or `off`)
+under each switch that waits on the operator's on or off, `--json`, `waiting()` and
+`operator_items()` give `pick`, `open_questions` gives `pick` and the same line, and
+`show` gives it with the switch's answer.
+
 The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
 before the build or after it lands. `on` approves turning it on. An `off` answer for an
 install choice, or for a key the core has yet to identify, leaves the step open until
@@ -2049,6 +2064,15 @@ including one from an older interactive install. When a mark reads the key answe
 `off` where the ruling said `on`, the mark records `off` as the later answer. An `off`
 answer closes the step for a keyless switch or a key the core found is no install
 choice. If a mark found the switch on, the step stays open to turn it off again.
+
+A dropped or closed round still takes the answer, by `rule ROUND N1=on|off`, the page's
+answers and the connector's `answer` tool, and the mark, by `mark ROUND N1 --done`, for
+an open switch of its landed work: one whose stage has a landing on record, or, with no
+stage, one that is due once the round has one. Each is recorded without reopening the
+round, and `rule` notes that the round stays as it ended. No other switch, question,
+ruling or build is admitted there on the way, and a switch whose stage never landed, or
+that left the plan, takes neither. Such a switch stays in `list --waiting`,
+`operator_items()` and `open_questions` until it is settled.
 
 A switch is `open`, `done` (a mark found it on), `off` (the operator's `off` stands),
 `not a switch`, or `left` (its stage left the plan). A switch with a stage is due once
