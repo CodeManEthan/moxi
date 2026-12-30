@@ -20,7 +20,12 @@ It starts from one root per harness:
 - Codex's sessions root, `${CODEX_HOME:-~/.codex}/sessions`, where each thread is one or
   more rollout files (a compressed `.jsonl.zst` one is found and marked, but not read);
 - OpenCode's database, `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, which it
-  opens read only and reads only the session, message and part tables of;
+  opens read only and reads only the session, message and part tables of: OpenCode 1's
+  `session`, `message` and `part`, and OpenCode 2's `session_v2`, `session_message` and
+  `session_part`. A database OpenCode 1 used before OpenCode 2 holds both, each with
+  sessions of its own; sessions lists the sessions of both, each once, and reads each
+  from the one that holds it. A database with neither is one sessions doesn't know, and
+  `moxi sessions doctor` says so;
 - Muse Code's sessions root, `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}`,
   where each session is `YYYY/MM/DD/<session>/session.jsonl`. The folder was observed
   on Linux; Muse's own binary names the same XDG rule and `muse resume <session-id>`
