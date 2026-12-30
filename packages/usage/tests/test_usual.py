@@ -177,7 +177,8 @@ def test_a_record_outlives_its_runs_and_its_json_holds_no_size(clock):
 # --- the ranges -----------------------------------------------------------------------
 
 def landed(count, *, repo=REPO, start=0, total=lambda n: float(n + 1), part=None,
-           is_complete=True, outcome="finished", cloud_checks=0, accounts=("work",)):
+           is_complete=True, outcome="finished", cloud_checks=0, accounts=("work",),
+           guess=None):
     """`count` closed openings of `repo` with saved results, one an hour from `start`;
     the n-th has `total(n)`, and its builder part half of it unless `part` says."""
     conn = readings.open_store()
@@ -194,6 +195,12 @@ def landed(count, *, repo=REPO, start=0, total=lambda n: float(n + 1), part=None
                     (f"{repo}/round:B{n}", T + n * 3600, T + n * 3600 + 60, outcome, repo,
                      T + n * 3600 + 60, size, json.dumps(parts), cloud_checks,
                      int(is_complete), json.dumps(list(accounts))))
+                if guess is not None:
+                    conn.execute(
+                        "UPDATE usage_group_openings SET guessed_at = opened_at, "
+                        "guess_part = 'builder', guess_low = ?, guess_high = ?, "
+                        "guess_builds = 20, guess_landed = 20 WHERE label_group = ?",
+                        (*guess, f"{repo}/round:B{n}"))
     finally:
         conn.close()
 
@@ -358,6 +365,82 @@ def test_points_group_shows_no_figure_on_a_window_whose_rate_is_not_steady(clock
     assert lines[1] == f"  whole: 1 run counted; ? ({points.NOT_STEADY})"
 
 
+# --- the record -----------------------------------------------------------------------
+
+def test_the_record_gives_the_share_that_held_and_what_was_left_out():
+    config(account_row("work", "codex"))
+    landed(2, guess=(10.0, 20.0))  # below
+    landed(3, start=2, total=lambda n: 15.0, guess=(10.0, 20.0))  # inside
+    landed(1, start=5, total=lambda n: 25.0, guess=(10.0, 20.0))  # above
+    landed(1, start=6, total=lambda n: 25.0, is_complete=False, guess=(10.0, 20.0))
+    landed(1, start=7, total=lambda n: 12.0, is_complete=False, guess=(10.0, 20.0))
+    landed(2, start=8)  # no guess
+    landed(1, start=10, outcome="dropped", guess=(10.0, 20.0))
+    groups.open_group(f"{REPO}/round:B99", T + 99 * 3600)
+    found = usual.usage_record(REPO)
+    assert [item.held.state for item in found.entries] == [
+        usual.BELOW, usual.BELOW, usual.INSIDE, usual.INSIDE, usual.INSIDE, usual.ABOVE,
+        usual.ABOVE, usual.NOT_KNOWN, usual.NO_GUESS, usual.NO_GUESS, usual.DROPPED]
+    assert (found.judged, found.inside, found.share) == (6, 3, 0.5)
+    assert (found.incomplete, found.incomplete_above, found.no_guess) == (2, 1, 2)
+    data = found.as_dict()
+    assert json.loads(json.dumps(data)) == data
+    assert not [path for path, key in walk_keys(data) if forbidden(key)]
+    assert data["left_out"] == {"incomplete": 2, "incomplete_above": 1, "no_guess": 2}
+
+
+def test_the_share_is_over_the_newest_40_judged():
+    config(account_row("work", "codex"))
+    landed(1, total=lambda n: 1.0, is_complete=False, guess=(10.0, 20.0))
+    landed(5, start=1, total=lambda n: 99.0, guess=(10.0, 20.0))
+    landed(40, start=6, total=lambda n: 15.0, guess=(10.0, 20.0))
+    landed(1, start=46, guess=(None, None))
+    found = usual.usage_record(REPO)
+    assert (found.judged, found.inside, found.share) == (40, 40, 1.0)
+    assert (found.incomplete, found.no_guess) == (0, 1)
+    assert usual.usage_record("nowhere").as_dict()["unknown"] == ["share"]
+
+
+def test_points_record_prints_the_share_and_each_build_in_points_of_a_week(clock, capsys):
+    now = ready_account(windows=(("7d", 10_080),))
+    clock["now"] = now
+    per = 15 / (5 * UNIT_PRICE)  # points of the week per size
+    guess = (0.05 / per, 0.55 / per)
+    landed(1, total=lambda n: 0.3 / per, guess=guess, cloud_checks=1)
+    landed(1, start=1, total=lambda n: 0.2 / per, is_complete=False, guess=guess)
+    landed(1, start=2, total=lambda n: 0.4 / per)
+    assert cli.main(["points", "record", REPO]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (f"{REPO}: inside its usual range 1 of the last 1 judged (100%); "
+                        "left out: 1 incomplete, 1 with no guess")
+    assert lines[1].startswith(f"  {REPO}/round:B0: closed ")
+    assert lines[1].endswith(": inside its usual range; Work's week: 0.3 (usual under 0.1 "
+                             "to 0.6) of 100; cloud checks not counted")
+    assert lines[2].endswith(": not known; Work's week: at least 0.2 (usual under 0.1 to "
+                             "0.6) of 100")
+    assert lines[3].endswith(": no guess was saved; Work's week: 0.4 of 100")
+    assert len(lines) == 4
+    assert cli.main(["points", "record", REPO, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["repo"] == REPO and len(data["builds"]) == 3
+    assert data["builds"][0]["figures"][0]["used"] == pytest.approx(0.3)
+
+
+def test_points_record_shows_no_figure_on_a_rate_not_steady(clock, capsys):
+    now = ready_account(windows=(("7d", 10_080),), deltas=UNSTEADY)
+    clock["now"] = now
+    landed(1, guess=(0.5, 2.0))
+    assert cli.main(["points", "record", REPO]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].endswith(f": inside its usual range; Work: {points.NOT_STEADY}")
+
+
+def test_points_record_exits_1_for_a_repo_with_no_closed_build(capsys):
+    config(account_row("work", "codex"))
+    assert cli.main(["points", "record", "nowhere"]) == 1
+    assert capsys.readouterr().out == "nowhere: no closed build on record\n"
+
+
 # --- the interface --------------------------------------------------------------------
 
 def test_interface_24_exports_the_guesses_and_results():
@@ -379,3 +462,5 @@ def test_interface_24_exports_the_guesses_and_results():
     assert found.api.range_figures is usual.range_figures
     assert found.api.HELD_STATES == usual.HELD_STATES
     assert {"Held", "WeekFigure", "WeekRate"} <= set(api.__all__)
+    assert found.api.usage_record is usual.usage_record
+    assert {"RecordEntry", "UsageRecord"} <= set(api.__all__)

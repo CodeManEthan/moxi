@@ -44,6 +44,12 @@ window (`moxi_usage.points.week_rates`): one per account the runs ran on whose w
 window has a rate. A range's ends are rounded outward to a tenth of a point. Where the
 rate is not steady the figure has no values and says why.
 
+**The record** (`usage_record`) of a repo lists its closed openings, each with its
+guess, its result and how it held, and above them the share that held: of the newest
+`NEWEST` judged, by their close, how many were `INSIDE`. It says how many landed
+(finished) openings from the oldest of those on were left out, as incomplete (with how
+many of them were already `ABOVE`) or with no guess or no range.
+
 These are the numbers rounds' usual building time uses (`NEWEST`, `NEEDED`, `CUTS`, in
 `moxi_rounds.usual_time`); the two are kept the same so the two ranges read alike.
 """
@@ -291,6 +297,83 @@ def _tenth(value: float, rounding: Any) -> float:
     """`value` rounded to a tenth by `rounding` (`math.floor` or `math.ceil`), with
     the float error of the scaling taken out first."""
     return rounding(round(value * 10, 6)) / 10
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class RecordEntry:
+    """One closed opening of a repo's record: its record, how it held and its figures."""
+
+    record: GroupRecord
+    held: Held
+    figures: tuple[WeekFigure, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**self.record.as_dict(), "held": self.held.as_dict(),
+                "figures": [item.as_dict() for item in self.figures]}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class UsageRecord:
+    """A repo's record of guesses against results: each closed opening (`entries`,
+    oldest first), and over the newest `NEWEST` judged how many were inside (`share`,
+    None while none is judged); `incomplete`, `incomplete_above` and `no_guess` count
+    the landed openings left out from the oldest of those judged on."""
+
+    repo: str
+    entries: tuple[RecordEntry, ...]
+    judged: int
+    inside: int
+    incomplete: int
+    incomplete_above: int
+    no_guess: int
+
+    @property
+    def share(self) -> float | None:
+        return self.inside / self.judged if self.judged else None
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "repo": self.repo, "judged": self.judged, "inside": self.inside,
+            "share": self.share,
+            "left_out": {"incomplete": self.incomplete,
+                         "incomplete_above": self.incomplete_above,
+                         "no_guess": self.no_guess},
+            "builds": [item.as_dict() for item in self.entries]}
+        if out["share"] is None:
+            del out["share"]
+            out["unknown"] = ["share"]
+        return out
+
+
+def usage_record(repo: str, *, now: float | None = None,
+                 env: Mapping[str, str] | None = None) -> UsageRecord:
+    """The record of `repo`'s guesses against its results (the module doc gives the
+    rule), each with its figures in points of each account's week. Reads the stores as
+    they stand."""
+    from . import points
+
+    where = groups._text(repo, "repo")
+    found = [item for item in repo_records(where, env=env)
+             if item.opening.closed_at is not None]
+    found.sort(key=lambda item: item.opening.closed_at or 0.0)
+    rates = points.week_rates(now=now, env=env) if found else {}
+    entries = tuple(RecordEntry(record=item, held=held(item),
+                                figures=week_figures(item, rates)) for item in found)
+    judged = [item for item in entries if item.held.is_judged][-NEWEST:]
+    since = (judged[0].record.opening.closed_at or 0.0) if judged else None
+    left = [item for item in entries
+            if item.record.opening.outcome == groups.FINISHED and not item.held.is_judged
+            and (since is None or (item.record.opening.closed_at or 0.0) >= since)]
+    incomplete = [item for item in left
+                  if item.held.state in (NOT_KNOWN, ABOVE, NO_RESULT)
+                  or (item.record.result is not None
+                      and not item.record.result.is_complete)]
+    return UsageRecord(
+        repo=where, entries=entries, judged=len(judged),
+        inside=sum(item.held.state == INSIDE for item in judged),
+        incomplete=len(incomplete),
+        incomplete_above=sum(item.held.state == ABOVE for item in incomplete),
+        no_guess=len(left) - len(incomplete))
 
 
 def usual_ranges(repo: str, *, part: str,
@@ -547,6 +630,8 @@ __all__ = [
     "NO_GUESS",
     "NO_RANGE",
     "NO_RESULT",
+    "RecordEntry",
+    "UsageRecord",
     "UsualRange",
     "UsualRanges",
     "WeekFigure",
@@ -559,6 +644,7 @@ __all__ = [
     "repo_records",
     "save_guess",
     "save_result",
+    "usage_record",
     "usual_ranges",
     "week_figures",
     # keep-sorted end
