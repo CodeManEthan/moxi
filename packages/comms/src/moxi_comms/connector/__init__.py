@@ -39,6 +39,10 @@ importing this package raises `ImportError` with the reason.
   on the connector's loop; `stop` stops them first. `status()` gives an address row per
   listed name. The names, and which one's file is `chat-address.json`, are the ones
   `start` read, for the process's life: a config change takes effect at the next start.
+* Every call of the four tools, a refused one too, is recorded in `chat_activity` for the
+  identity it acts for (`_caller`): its start before the call is picked, its end once
+  the tool has answered. Then the call goes to the asks provider's optional `completed`
+  (`asks`), in a thread the answer doesn't wait for.
 * `gate` is comms' mint gate (`gate`).
 * A name with a wake route (`wakes`) rings by its webhook only while a live sign-in can
   act as it (`is_live`, by `on_identities`' last set), and never by `claude`. A set that
@@ -75,12 +79,16 @@ serves its tools only to sign-ins that name no identity, and a status row says s
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
+import threading
 from collections.abc import Mapping
 
 from moxi import modules
 
+from .. import asks as asks_mod
+from .. import chat_activity
 from .. import chat_address as address_mod
 from .. import config as config_mod
 from .. import ring as ring_mod
@@ -481,14 +489,27 @@ class Comms:
             args = dict(args)
             identifier = args.pop("identifier", None)
             identity = getattr(ctx, "grant_identity", None) if self.declares else None
-            picked = (self.pick(identifier) if identity is None
-                      else await self.pick_as(identifier, identity))
-            if not isinstance(picked, tools_mod.Tools):
-                return picked
-            ctx.log(identity=picked.link.identity)
-            return await getattr(picked, name)(args, ctx)
+            request = await asyncio.to_thread(
+                chat_activity.call_started, self._caller(identifier, identity), name,
+                env=self.env)
+            try:
+                picked = (self.pick(identifier) if identity is None
+                          else await self.pick_as(identifier, identity))
+                if not isinstance(picked, tools_mod.Tools):
+                    return picked
+                ctx.log(identity=picked.link.identity)
+                return await getattr(picked, name)(args, ctx)
+            finally:
+                await _ended(request, self.env)
         call.__name__ = name
         return call
+
+    def _caller(self, identifier, identity: str | None) -> str:
+        """The identity a call is recorded for (`chat_activity`), refused or not: the
+        grant's, else the name its identifier picks, else `identity`."""
+        if identity is not None:
+            return identity
+        return self.resolve(identifier) or self.config.identity
 
     def provider(self):
         api = self.api
@@ -514,6 +535,28 @@ class Comms:
                                 keyed=True,
                                 **({"read_as": self.read_as} if self.declares else {})),
             on_identified_session=self.take_identified, **extra)
+
+
+async def _ended(request: str | None, env) -> None:
+    """Write a call's end (`chat_activity.call_ended`) off the loop, even while the call
+    is being cancelled, then hand the completed call to the asks provider's optional
+    callback (`asks.completed`) in a thread of its own, which the answer doesn't wait
+    for."""
+    job = asyncio.ensure_future(asyncio.to_thread(chat_activity.call_ended, request,
+                                                  env=env))
+    try:
+        await asyncio.shield(job)
+    except asyncio.CancelledError:
+        pass
+    if not job.done() or job.cancelled() or job.exception() is not None:
+        return
+    done = job.result()
+    if done is None:
+        return
+    call = {"identity": done.identity, "tool": done.tool, "request": done.request,
+            "start": done.start, "end": done.end, "seq": done.seq}
+    threading.Thread(target=asks_mod.completed, args=(call,), kwargs={"env": env},
+                     name="comms-call-completed", daemon=True).start()
 
 
 def _rings() -> bool:

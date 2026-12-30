@@ -26,6 +26,7 @@ import functools
 import time
 from collections.abc import Callable, Sequence
 
+from .. import chat_activity
 from .. import chat_address as address_mod
 from .. import wakes
 from ..client import DaemonError, DaemonOffline
@@ -268,7 +269,7 @@ class Ringer:
 
         def settle(cls: str) -> None:
             settled.append(cls)
-            self._settle(digest, cls)
+            self._settle(digest, cls, kept)
 
         try:
             text = await asyncio.to_thread(self._text, the_plan, kept, picked,
@@ -347,7 +348,11 @@ class Ringer:
             address_mod.update(change, name=self.identity, names=self.names,
                                env=self.env)
 
-    def _settle(self, digest, cls: str) -> None:
+    def _settle(self, digest, cls: str, carried=()) -> None:
+        """Settle the ring's digest by its class `cls`. An accepted ring writes a receipt
+        for `carried`, the ids whose text it carried in frames (`chat_activity.received`),
+        whether or not the daemon took the settle; the ids it only counted are in no
+        digest and get none."""
         if digest is None:
             return
         try:
@@ -355,6 +360,9 @@ class Ringer:
         except (DaemonError, DaemonOffline) as exc:
             log.warning("the ring's digest %s couldn't be settled (%s); its messages "
                         "wait again", digest, exc)
+        if cls == ACCEPTED and carried:
+            chat_activity.received(self.identity, digest, carried, by=chat_activity.BY_RING,
+                                   env=self.env, clock=self.clock)
 
     def _record(self, result: Attempt, ids, picked, redact, session, below, more,
                 claude, *, webhook: str | None = None) -> None:
