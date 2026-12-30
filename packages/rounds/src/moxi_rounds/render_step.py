@@ -170,6 +170,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -1793,6 +1794,18 @@ class _Half:
         return self.exit_code == 0 and not self.problems and self.index is not None
 
 
+def _kept_tip(kept: list[_Half], shots: Path, *, tip: str,
+              merge_base: str) -> _Half | None:
+    """The tip half a run that gave way finished before it did, where it still serves:
+    shot at `tip`, its half file in its staged folder `shots` naming `tip` and
+    `merge_base`; else None, and the tip half is shot again."""
+    if not kept or kept[0].head != tip or not kept[0].has_set:
+        return None
+    if half_problem(shots, shot_at=AT_TIP, tip=tip, merge_base=merge_base) is not None:
+        return None
+    return kept[0]
+
+
 def _half_record(half: _Half | None) -> dict | None:
     """What `render.ran` keeps of the base half: None where it was not run."""
     if half is None:
@@ -1847,7 +1860,7 @@ def render(name: str, stage: str, *, by: str,
 
     staged: list[Path] = []
 
-    def act(_view):
+    def act(view):
         found = first[0]
         if found.scratch_line and say is not None:
             say(found.scratch_line)
@@ -1866,16 +1879,19 @@ def render(name: str, stage: str, *, by: str,
         except OSError as exc:
             raise RoundsError(f"the render command of {build.repo} could not be started: "
                               f"{exc}", fix) from None
-        fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
-                  "repo": build.repo}
+        level_order, rank = checking.build_stands(view.state, stage, settings)
+        lock = checking.lock_file(env)
 
-        def shoot_half(taken, cwd: Path, half_at: str, head: str, shots_dir: Path,
-                       argv: list[str], pages: Sequence[str], since: str) -> _Half:
+        def shoot_half(taken, record: Mapping, cwd: Path, half_at: str, head: str,
+                       shots_dir: Path, argv: list[str], pages: Sequence[str],
+                       since: str) -> _Half:
             output = _output_file(found.scratch)
+            give_way = None if check_line.gave_way(record) >= check_line.GIVE_WAY_MAX \
+                else functools.partial(check_line.gives_way_to, lock, record)
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
-                    cap=plan)
+                    cap=plan, give_way=give_way, say=say)
             except RoundsError as exc:
                 if half_at == AT_TIP:
                     raise
@@ -1896,8 +1912,14 @@ def render(name: str, stage: str, *, by: str,
             return _Half(half_at, head, argv, code, duration_s, output, shots_dir,
                          index, problems, checking.cap_fields(plan, code, output))
 
-        try:
-            with check_line.slot(checking.lock_file(env), fields, memory_mib=memory_mib,
+        kept: list[_Half] = []
+
+        def in_place(gave: int):
+            nonlocal found
+            fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
+                      "repo": build.repo,
+                      **check_line.pictures_level(level_order, rank, gave)}
+            with check_line.slot(lock, fields, memory_mib=memory_mib,
                                  workers=own.workers(live), root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
                                  say=say, available=check_line.available_mib) as taken:
@@ -1930,21 +1952,31 @@ def render(name: str, stage: str, *, by: str,
                               "since": since, "shot_at": half_at}
                     return fill(found.words, values)
 
-                _clear_set(shots)
-                try:
-                    check_out(found.root, cwd, found.tip)
-                except NotReady as exc:
-                    raise RoundsError(f"the tip {found.tip[:12]} was not shot: "
-                                      f"{exc.reason}", again) from None
-                tip_half = shoot_half(taken, cwd, AT_TIP, found.tip, shots,
-                                      argv_of(AT_TIP, found.tip, shots, found.pages,
-                                              found.since),
-                                      found.pages, found.since)
+                tip_half = _kept_tip(kept, shots, tip=found.tip, merge_base=found.base)
+                if tip_half is None:
+                    kept.clear()
+                    _clear_set(shots)
+                    try:
+                        check_out(found.root, cwd, found.tip)
+                    except NotReady as exc:
+                        raise RoundsError(f"the tip {found.tip[:12]} was not shot: "
+                                          f"{exc.reason}", again) from None
+                    tip_half = shoot_half(taken, fields, cwd, AT_TIP, found.tip, shots,
+                                          argv_of(AT_TIP, found.tip, shots, found.pages,
+                                                  found.since),
+                                          found.pages, found.since)
+                    if tip_half.has_set:
+                        kept.append(tip_half)
+                elif say is not None:
+                    say(f"the tip half shot at {found.tip[:12]} before the run gave way "
+                        "is kept; the base half is shot")
                 listed = tuple(str(one.get("page")) for one in
                                (tip_half.index or {}).get("pages") or ())
                 if not (tip_half.has_set and listed):
                     return tip_half, None, None
                 base_dir = shots / BASE_DIR
+                if base_dir.exists():
+                    shutil.rmtree(base_dir)
                 base_dir.mkdir()
                 base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
                 try:
@@ -1958,7 +1990,7 @@ def render(name: str, stage: str, *, by: str,
                     files.atomic_write(output, why + "\n")
                     return tip_half, _Half(AT_BASE, found.base, base_argv, None, 0.0,
                                            output, base_dir, None, [why], {}), None
-                base_half = shoot_half(taken, cwd, AT_BASE, found.base, base_dir,
+                base_half = shoot_half(taken, fields, cwd, AT_BASE, found.base, base_dir,
                                        base_argv, listed, found.base)
                 compared = None
                 if base_half.has_set:
@@ -1982,6 +2014,19 @@ def render(name: str, stage: str, *, by: str,
                                           base_half.output, base_dir, None, [problem],
                                           base_half.cap)
                 return tip_half, base_half, compared
+
+        gave = 0
+        try:
+            while True:
+                try:
+                    return in_place(gave)
+                except checking.GaveWay:
+                    gave += 1
+                    if say is not None:
+                        say(f"the picture run gave way to a check waiting for its room "
+                            f"({gave} of {check_line.GIVE_WAY_MAX}) and goes back in line"
+                            + (", where it keeps its next place to the end"
+                               if gave >= check_line.GIVE_WAY_MAX else ""))
         except check_line.NotFree as exc:
             raise Refused([Unmet(exc.words, f"run it again once those are done: {again}")]
                           ) from None

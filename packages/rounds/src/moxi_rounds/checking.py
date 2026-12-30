@@ -2373,6 +2373,15 @@ def _one_at_a_time() -> check_line.Limits:
     return check_line.Limits(at_once=1, need_mib=0)
 
 
+def build_stands(state: states.State, stage: str, settings) -> tuple[float, int]:
+    """The `level_order` and `rank` the tickets of the open build of `stage` carry, by
+    what `state` records of its level (`_LevelWatch`): the plain level and rank 0 for a
+    build with none."""
+    watch = _LevelWatch(None, "", stage, settings)
+    watch.take(state)
+    return watch.stands()
+
+
 @dataclass
 class _LevelWatch:
     """The urgency level of the build a run is for, as the run's tickets carry it
@@ -3531,7 +3540,9 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
              output: Path | None, timeout_s: float | None, fix: str = "", cap=None,
              env: Mapping[str, str] | None = None,
-             signals: _Signals | None = None) -> tuple[int | None, float]:
+             signals: _Signals | None = None,
+             give_way: Callable[[], object] | None = None,
+             say: Callable[[str], None] | None = None) -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`
     (this process's own when None, and then the holder record names none):
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
@@ -3546,13 +3557,151 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
     plan made before the place was taken. `signals` are held back while the command
     starts, until the record names it (`_run_to_end`). Raises `RoundsError` with `fix`
     when the command can't be started, and with its own fix when no temp folder has a
-    place."""
+    place.
+
+    With `give_way`, a picture run's: it is asked at each poll of the line once the
+    command has started (`check_line.LINE_POLL_S`), and when it gives a ticket, the one
+    the run gives way to, the command is ended as its timeout ends it (`_GiveWay`), and
+    once nothing of the run lives (`check_line.run_left`, waited for `GIVE_WAY_END_S`,
+    then said by name to `say` and waited for still, the place held) `GaveWay` is raised.
+    A command that ended before the stop was sent ends as it ended."""
     check_line.update_holder(taken.path, cwd=str(cwd),
                              **({} if output is None else {"output": str(output)}))
-    with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
-        return _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
-                           cap=cap, env=env, tag=taken.tag, signals=signals,
-                           on_start=functools.partial(check_line.name_first, taken.path))
+    on_start = functools.partial(check_line.name_first, taken.path)
+    watch = None if give_way is None else _GiveWay(give_way, on_start)
+    stopped = None
+    try:
+        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
+            if watch is not None:
+                watch.begin()
+            result = _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s,
+                                 fix=fix, cap=cap, env=env, tag=taken.tag, signals=signals,
+                                 on_start=on_start if watch is None else watch.started)
+    finally:
+        if watch is not None:
+            stopped = watch.end()
+    if stopped is not None:
+        _let_it_end(taken, say)
+        raise GaveWay(stopped)
+    return result
+
+
+#: How long a picture run that gave way waits, once its command has returned, for
+#: everything of it to end before it says by name what still runs (`run_held`).
+GIVE_WAY_END_S = 10.0
+
+
+class GaveWay(Exception):
+    """A picture run's command was ended to give way to `ticket`, and nothing of it
+    runs now (`run_held`'s `give_way`)."""
+
+    def __init__(self, ticket: object):
+        super().__init__(ticket)
+        self.ticket = ticket
+
+
+class _GiveWay:
+    """A picture run's watch over the line while its command runs, in a thread of its
+    own: once the command has started (`started`, which also calls `on_start`), it asks
+    `ask` at each poll; the first ticket it gives is kept as `stopped`, under the lock
+    `end` takes too, so a command that has returned is never stopped, and a stop sent
+    always counts. The stop is the timeout's (`proc.run`'s `end_leftovers`): the
+    command's first signal, SIGINT, to its process group (on Windows its first process
+    ended, the job then ending the rest), whereupon the run's own end ends whatever is
+    left; a first process still alive `GRACE_S` later is killed."""
+
+    def __init__(self, ask: Callable[[], object], on_start: Callable[[proc.ProcId], None]):
+        import threading
+
+        self.ask = ask
+        self.on_start = on_start
+        self.first: proc.ProcId | None = None
+        self.stopped: object = None
+        self._lock = threading.Lock()
+        self._done = False
+        self._ended = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="give-way", daemon=True)
+
+    def begin(self) -> None:
+        self._thread.start()
+
+    def started(self, first: proc.ProcId) -> None:
+        self.on_start(first)
+        self.first = first
+
+    def _watch(self) -> None:
+        while not self._ended.wait(check_line.LINE_POLL_S):
+            if self.first is None:
+                continue
+            try:
+                found = self.ask()
+            except OSError:
+                continue
+            if found is None:
+                continue
+            with self._lock:
+                if self._done:
+                    return
+                self.stopped = found
+            _stop_run(self.first, self._ended)
+            return
+
+    def end(self) -> object:
+        """Say the command has returned, wait for the watch to end, and give the ticket
+        it gave way to, None when it gave none."""
+        with self._lock:
+            self._done = True
+        self._ended.set()
+        if self._thread.is_alive():
+            self._thread.join()
+        return self.stopped
+
+
+def _stop_run(first: proc.ProcId, ended) -> None:
+    """End the command whose first process is `first` as its timeout does: SIGINT to its
+    process group (Windows: its first process ended), then, where `ended` is not set
+    within `GRACE_S`, SIGKILL to the group (Windows: the first process killed)."""
+    import signal
+
+    import psutil
+
+    def send(*, kill: bool) -> None:
+        if not proc.alive(first):
+            return
+        try:
+            if _WINDOWS_HOST:
+                one = psutil.Process(first.pid)
+                one.kill() if kill else one.terminate()
+            else:
+                os.killpg(first.pid, signal.SIGKILL if kill else signal.SIGINT)
+        except (OSError, psutil.Error):
+            pass
+
+    send(kill=False)
+    if not ended.wait(GRACE_S):
+        send(kill=True)
+
+
+_WINDOWS_HOST = os.name == "nt"
+
+
+def _let_it_end(taken: check_line.Taken, say: Callable[[str], None] | None) -> None:
+    """Wait until nothing of the run whose place is `taken` lives (`check_line.run_left`),
+    saying once by name what still runs after `GIVE_WAY_END_S`; the place is held until
+    then, so no check starts beside what is left of it."""
+    record = check_line.read_holder(taken.path) or {}
+    started = _monotonic()
+    said = False
+    while True:
+        left = check_line.run_left(record)
+        if not left:
+            return
+        if not said and _monotonic() - started >= GIVE_WAY_END_S:
+            said = True
+            if say is not None:
+                say(f"the picture run gave way, but {', '.join(left)} still runs "
+                    f"{GIVE_WAY_END_S:g} s after its end; its place is kept until it ends")
+        _sleep(check_line.LINE_POLL_S)
 
 
 def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
@@ -4727,7 +4876,10 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
     found.lanes = (lane,)
 
 
-__all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
+__all__ = ["GIVE_WAY_END_S",
+           "GaveWay",
+           "build_stands",
+           "CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
            "GRACE_S", "LOCK_FILE", "PRECHECK_TIMEOUT_S", "PRECHECK", "PASSED", "CLEAN",
            "HAND", "PASSED_SEP", "Handed", "skip_passed", "passing_runs", "merges_since",
            "pass_list", "hand", "lock_file",

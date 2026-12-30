@@ -204,6 +204,21 @@ lines leave them out, and it passes the gate and writes no last start. It is one
 a part, a held command or a check, a lander's place, workers, use and room count like
 any run's.
 
+**A picture run** (the render verb's, `PICTURES` on its ticket and holder record,
+`pictures_level`) carries its build's level as a check does, and stands
+`PICTURES_BEHIND` after it: behind every check of that level and ahead of the next one,
+by `order` as it stands, so an older rounds, which reads `level_order` alone, orders the
+line as this one does. While it holds a place, its run reads the line at each poll
+(`gives_way_to`): when the first live, fresh ticket here of its build's level or a more
+urgent one, no lander's and no picture run's, waits for something it may hold
+(`GIVES_WAY_FOR`), it gives way: its command is ended with the stop a timeout ends it
+with, its place is let go once nothing of the run lives (`run_left`), and it takes a new
+ticket. It does so at most `GIVE_WAY_MAX` times (`GAVE_WAY`, carried on its next
+ticket); then it keeps its place to the end. A ticket that names no reason, as one an
+older rounds wrote may, is given way to by nothing, and an older picture run, which has
+no `PICTURES`, stands and runs as any ticket does. To every check the picture run's
+ticket and place count as any other's.
+
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
 `at_once` reaches a run already waiting. Its waiting line is said again when the figures
@@ -400,6 +415,17 @@ LAST_TICKET = "last_ticket"
 #: rank within that level (`order`).
 LEVEL_ORDER = "level_order"
 RANK = "rank"
+#: The field of a picture run's ticket and holder record that holds its build's own
+#: level (`pictures_level`), its `level_order` standing `PICTURES_BEHIND` after it, and
+#: the field that counts how often the run gave way (`GAVE_WAY`), at most
+#: `GIVE_WAY_MAX` times.
+PICTURES = "pictures"
+PICTURES_BEHIND = 0.25
+GAVE_WAY = "gave_way"
+GIVE_WAY_MAX = 2
+#: The reasons a check waits for that a running picture run gives way to (`gives_way_to`):
+#: a place, memory or test workers it may hold.
+GIVES_WAY_FOR = ("alone", "held", "memory", "unknown", "workers")
 #: The field of a ticket that names the places its run would start at now, and the name
 #: this machine has there; every other name is a lane's.
 TAKES = "takes"
@@ -943,6 +969,85 @@ def ticket_level(level_order: float, rank: int) -> dict:
     """What a build's ticket names of its level: `level_order` and `rank`; nothing at the
     plain level and rank 0, where a ticket stands without them."""
     return {} if level_order == 0 and rank == 0 else {LEVEL_ORDER: level_order, RANK: rank}
+
+
+def pictures_level(level_order: float, rank: int, gave_way: int = 0) -> dict:
+    """What a picture run's ticket and holder record name of its build's level: its own
+    `level_order` under `PICTURES`, and `PICTURES_BEHIND` after it as the `level_order`
+    the line orders by, so it stands behind every check of that level and ahead of the
+    next, by `order` as an older rounds reads it too; its `rank`, and how often it gave
+    way so far (`GAVE_WAY`)."""
+    return {LEVEL_ORDER: level_order + PICTURES_BEHIND, RANK: rank, PICTURES: level_order,
+            GAVE_WAY: gave_way}
+
+
+def is_pictures(fields: Mapping) -> bool:
+    """Whether a ticket's or holder record's fields are a picture run's (`PICTURES`)."""
+    found = fields.get(PICTURES)
+    return (not isinstance(found, bool) and isinstance(found, (int, float))
+            and math.isfinite(found))
+
+
+def gave_way(fields: Mapping) -> int:
+    """How often the picture run of a ticket or holder record gave way: 0 when it says
+    nothing that reads as a whole number."""
+    found = fields.get(GAVE_WAY)
+    return found if isinstance(found, int) and not isinstance(found, bool) and found > 0 else 0
+
+
+def gives_way_to(lock_path: Path, record: Mapping, *,
+                 now_s: float | None = None) -> Ticket | None:
+    """The ticket a picture run that holds a place, its holder record `record`, gives way
+    to now, or None. It gives way only while it has given way fewer than `GIVE_WAY_MAX`
+    times, to the first live, fresh ticket of this machine's line of its build's level or
+    a more urgent one (`order`; no lander's, no other picture run's, none that only
+    waits for a whole check, `checks`), when that ticket waits for something the run
+    may hold (`GIVES_WAY_FOR`). A ticket that says no reason, as one of an older rounds
+    may, is given nothing. Reads the line without its lock and changes nothing."""
+    if not is_pictures(record) or gave_way(record) >= GIVE_WAY_MAX:
+        return None
+    own = record[PICTURES]
+    now_s = _wall() if now_s is None else now_s
+    line = sorted((one for one in tickets_here(lock_path)
+                   if not one.dead and not one.stale(now_s) and not one.fields.get("first")
+                   and not is_pictures(one.fields)
+                   and one.fields.get(WAITING_ON) != "checks"), key=order)
+    if not line or _level_order(line[0].fields) > own:
+        return None
+    return line[0] if line[0].fields.get(WAITING_ON) in GIVES_WAY_FOR else None
+
+
+def run_left(record: Mapping) -> list[str]:
+    """What still runs of the run a holder record names, by process name and pid: its
+    first process (`run_pid`, `run_started`) while it lives, and, on Linux and macOS,
+    every live process whose environment carries the record's `run_tag`; on Windows the
+    first process alone, as `run_alive` reads it."""
+    import psutil
+
+    found: dict[int, str] = {}
+
+    def name(process) -> None:
+        try:
+            if process.status() != psutil.STATUS_ZOMBIE:
+                found[process.pid] = f"{process.name()} ({process.pid})"
+        except psutil.Error:
+            pass
+
+    try:
+        first = proc.ProcId(int(record["run_pid"]), float(record["run_started"]))
+    except (KeyError, TypeError, ValueError):
+        first = None
+    if first is not None and proc.alive(first):
+        try:
+            name(psutil.Process(first.pid))
+        except psutil.Error:
+            pass
+    tag = record.get("run_tag")
+    if not _WINDOWS and isinstance(tag, str) and tag:
+        for process in psutil.process_iter():
+            if _carries(process, proc.process_env(process.pid), tag):
+                name(process)
+    return [found[pid] for pid in sorted(found)]
 
 
 def restand(lock_path: Path, own: Path, level_order: float, rank: int, *,
@@ -3800,6 +3905,16 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "window_order",
            "line_order", "window_holds",
            "LEVEL_ORDER", "RANK", "ticket_level", "restand", "step_out", "take_again",
+           "GAVE_WAY",
+           "GIVES_WAY_FOR",
+           "GIVE_WAY_MAX",
+           "PICTURES",
+           "PICTURES_BEHIND",
+           "gave_way",
+           "gives_way_to",
+           "is_pictures",
+           "pictures_level",
+           "run_left",
            "me", "read_holder", "run_alive",
            "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
            "last_start_file", "since_last_start", "window_file", "Window", "window_now", "disk_free_mib",

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A picture set gives way to checks. `moxi rounds render` takes its ticket in the
+  machine's check line at its build's urgency level, behind every check of that level
+  and ahead of the next one, so an urgent build's pictures wait behind no ordinary check.
+  While a half runs, the first check here of its level or a more urgent one that waits
+  for a place, memory or test workers it may hold makes it give way: its command is
+  ended with the stop a timeout uses, its place is let go once nothing of it lives (what
+  still runs is named), and it goes back in line. It records nothing, keeps a finished
+  tip half, and gives way at most twice; the third place is kept to the end. A check of
+  a less urgent level never takes the room back. With no picture set about, the line is
+  as it was, and an older rounds in the same line orders the ticket as this one does.
+
 - A build's pictures start by themselves at its hand-in. With the new
   `render.start_at_hand_in` on (as shipped) in a project that sets `render.command`, a
   hand-in reading `state: done` at the build's tip marks the render step for the
