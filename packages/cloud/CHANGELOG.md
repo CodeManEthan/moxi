@@ -12,7 +12,8 @@
   sessions with its `secrets` extra, and the repo counts as a data repo for the trigger
   gate; it is not in the link `moxi cloud start` prints. The README gives the repo's
   layout. On Windows its git runs with `core.longpaths`, and a pulled file that can't be
-  opened there is named with its reason.
+  opened there is named with its reason. The pulled files hold the commit's bytes,
+  whatever git's line-end settings say.
 - Each warning and failure of `moxi doctor cloud` now says what is wrong in one
   sentence. Its remedy is given as words and, where one command is safe to run alone,
   that command, quoted for this system's shell, so a folder with a space or a backslash
