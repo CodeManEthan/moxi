@@ -65,6 +65,11 @@ OPTIONAL = {
                 "queue's jobs. Without it claims record no launch id, a waiting check "
                 "stays in the queue's command count, and moxi rounds next says the "
                 "queue was not read.",
+    "usage": "Saves the usual usage ranges of a build's repo as its guess at its "
+             "commission, closes its group with the runs made for it at its landing or "
+             "drop and saves what it used, and moxi rounds show prints an open build's "
+             "usual usage to a person, never to a launched agent. Without it nothing is "
+             "saved or printed.",
 }
 GATED = {}
 #: The install lists the watched-paths guard, which defaults to off.
