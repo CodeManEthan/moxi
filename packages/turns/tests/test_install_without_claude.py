@@ -240,13 +240,29 @@ def box(tmp_path, uv_env, wheels):
         assert not b.calls(), b.calls()
 
 
+def test_the_turns_wheel_carries_all_three_claude_plugins_and_none_of_their_tests(wheels):
+    import zipfile
+
+    with zipfile.ZipFile(wheels["moxi-turns"]) as wheel:
+        names = set(wheel.namelist())
+    for plugin, module in (("moxi-turns", "register.ts"), ("moxi-turns-gate", "register.ts"),
+                           ("moxi-turns-previous", "register.tsx")):
+        base = f"moxi_turns/claude/{plugin}"
+        assert {f"{base}/.claude-plugin/plugin.json", f"{base}/hooks/hooks.json",
+                f"{base}/hooks/{module}"} <= names, plugin
+    assert "moxi_turns/claude/.claude-plugin/marketplace.json" in names
+    assert not [name for name in names if "/tests/" in name and "/claude/" in name]
+
+
 def test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup(box):
     b = box("plain")
     b.pip(*_required(MEMBERS, "moxi-notes"))
     notes = b.doctor("notes")
     assert not failing(notes)
     root = row(notes, "notes", "root")
-    assert (root["state"], root["fix"]) == ("warn", "moxi install notes")
+    assert root["state"] == "warn"
+    assert root["fix_words"] == "Install notes, which runs its setup and makes the folder"
+    assert root["fix_command"] == "moxi install notes"
     assert root["detail"].startswith("notes' setup has not run here")
     turns = b.doctor("turns")
     assert not failing(turns)

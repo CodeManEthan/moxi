@@ -1167,13 +1167,52 @@ with check_line.slot(Path(sys.argv[1]), named, memory_mib=100, limits=lambda: li
 """
 
 
+#: A stand-in, where a venv's python.exe is no launcher, for the launcher it is on
+#: Windows: it runs the Python its arguments name as its child and waits for it.
+LAUNCHER = """
+import subprocess
+import sys
+sys.exit(subprocess.call([sys.executable, *sys.argv[1:]]))
+"""
+
+#: Put before a launcher's child's code: as the real Python behind a killed launcher on
+#: Windows, the child ends a moment after its launcher, not with it.
+ENDS_AFTER_ITS_LAUNCHER = """
+import os
+import threading
+import time
+def _follow(launcher=os.getppid()):
+    while os.getppid() == launcher:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os._exit(1)
+threading.Thread(target=_follow, daemon=True).start()
+"""
+
+
+def ended(named: proc.ProcId) -> None:
+    """Wait until the process `named` has ended. On Windows the process a test starts with
+    a venv's python.exe is a launcher, and the Python it names in a record is the
+    launcher's child, which goes on a moment past the launcher's end."""
+    wait_for(lambda: not proc.alive(named), timeout=PROC_WAIT_S,
+             what=f"pid {named.pid} to end")
+
+
+def named_by(record: dict) -> proc.ProcId:
+    """The process a holder record names."""
+    return proc.ProcId(int(record["pid"]), float(record["created"]))
+
+
 @pytest.fixture
-def first_start(fenced, started, monkeypatch):
+def first_start(fenced, started, monkeypatch, request):
     """The line's last start: a part that holds place 1 from a process of its own, at a
-    load of 5. Gives the process and its holder record."""
+    load of 5. Gives the process and its holder record. With the parameter True the
+    process is the `LAUNCHER` stand-in and the place is held by its child."""
     at_load(monkeypatch, 5.0)
-    run = subprocess.Popen([PY, "-c", HOLDS_PLACE, str(lock())], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, text=True)
+    argv = [PY, "-c", HOLDS_PLACE, str(lock())]
+    if getattr(request, "param", False):
+        argv = [PY, "-c", LAUNCHER, "-c", ENDS_AFTER_ITS_LAUNCHER + HOLDS_PLACE, str(lock())]
+    run = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert run.stdout.readline().strip() == "held"
         yield run, check_line.read_holder(lock())
@@ -1210,8 +1249,10 @@ def test_the_next_start_waits_out_the_spacing_while_the_last_started_run_holds_i
     assert take_as(fields(), limits=SPACED, memory_mib=100).k == 1
 
 
-@pytest.mark.parametrize("orphan", [False, pytest.param(True, marks=POSIX)],
-                         ids=["nothing left", "its run still runs"])
+@pytest.mark.parametrize(("first_start", "orphan"), [
+    (False, False), pytest.param(False, True, marks=POSIX),
+    pytest.param(True, False, marks=POSIX)],
+    ids=["nothing left", "its run still runs", "behind a launcher"], indirect=["first_start"])
 def test_a_killed_holder_spaces_the_next_start_only_while_its_run_lives(
         first_start, started, orphan):
     run, held_now = first_start
@@ -1219,6 +1260,7 @@ def test_a_killed_holder_spaces_the_next_start_only_while_its_run_lives(
         started([PY, "-c", SLEEP], tag=held_now["run_tag"], setsid=True)
     run.kill()
     run.wait(timeout=PROC_WAIT_S)
+    ended(named_by(held_now))
     started_ago(1, run_tag=held_now["run_tag"])
     if orphan:
         assert "15 s apart" in refused_as(fields(), limits=SPACED, memory_mib=100)

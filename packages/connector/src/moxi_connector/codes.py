@@ -152,18 +152,22 @@ class Codes:
             self.live.remove(found)
         return found
 
-    def miss(self) -> bool:
-        """Count one miss. True when it reached `BURN_AFTER` in `BURN_WINDOW` and every
-        live code was dropped."""
+    def miss(self) -> list[str | None] | None:
+        """Count one miss. None while the misses haven't reached `BURN_AFTER` in
+        `BURN_WINDOW`; when they have, every live code is dropped and this gives the labels
+        of the codes it dropped, None for one without a label, an empty list when none
+        was live."""
+        self._expire()
         now = self.clock()
         self._misses.append(now)
         while self._misses and self._misses[0] <= now - BURN_WINDOW:
             self._misses.popleft()
         if len(self._misses) < BURN_AFTER:
-            return False
+            return None
+        dropped = [live.label for live in self.live]
         self._misses.clear()
         self.live.clear()
-        return True
+        return dropped
 
     def count(self) -> int:
         self._expire()

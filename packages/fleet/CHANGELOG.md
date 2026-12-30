@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Document where a hosted Codex fleet lead gets its instructions.
 - fleet's announcement gains its short line for the Modules page.
 - Fleet's start row gives turns the whole tool list and its module rows via
   `PartedText` (interface 21). Turns can remove a summary when it places the package's

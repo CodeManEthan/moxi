@@ -80,7 +80,7 @@ read = "use"
 [notify.enabled]
 type = "bool"
 default = false
-doc = "Allow Tracker notifications. Status shows this setting. The current Tracker sends no notifications."
+doc = "Let a switched-on agent ask with moxi tracker notify add to be told once, through comms, when you leave or arrive at a place, start driving or wake up, and run the pass that ends and tells asks every 5 minutes."
 read = "use"
 
 [place_stale_after_s]

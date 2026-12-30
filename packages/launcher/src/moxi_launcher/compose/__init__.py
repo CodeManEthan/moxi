@@ -85,7 +85,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     `steered_by = director` gets that row's warning (`common.steering_warning`); one that
     chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
     (`common.tools_warning`). A fleet lead gets its text with the seat's instructions
-    where the composer carries them separately from the start text."""
+    where the composer carries them separately from the start text. A Codex host
+    launch's instructions file holds the seat's instructions alone, so it does not count
+    as a file that carries the writing rules: the seat listener's row gives those."""
     harness = values.get("harness") or "claude"
     fleet_warning = None
     if values.get("lead_fleet") is True:
@@ -113,7 +115,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             composition, warnings=(*composition.warnings, warning))
     if ctx.writing_main is not None:
         carries_file = (composition.prompt_file is not None
-                        or composition.instructions_file is not None)
+                        or (composition.instructions_file is not None
+                            and not composition.values.get(common.INSTRUCTIONS_HOSTED)))
         given = carries_file and ctx.writing_body is not None
         composition = dataclasses.replace(
             composition, expects_writing_main=given,
@@ -141,6 +144,8 @@ def _carries_fleet_instructions(harness: str, values: Mapping[str, object],
                                          turns="turns" in ctx.modules,
                                          host_available=bool(ctx.host))
         return hosted
+    if harness == codex.HARNESS:
+        return codex.carries_instructions(values, ctx)
     return harness in ADDITIONS
 
 
@@ -220,8 +225,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
     launch's own scratch folder, which the composers stamp and add to `add_dir`; nothing
-    here makes it. A Codex launch off the `acp` target reads the user's `config.toml` for
-    it (`codex.user_config`). `seat` is the launch's memory
+    here makes it. A Codex launch reads its settings to place the scratch folder and
+    carry its marks to tool shells (`codex.user_config`). `seat` is the launch's memory
     snapshot seat as already planned, None to plan it here; a seat whose main session is
     a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
     the copy is made, of the session it copies. `persons` says that a person started the
@@ -347,11 +352,13 @@ def context(values: Mapping[str, object], *, request_id: str,
 
             pi_fork_file = recorded_file(str(fork_of))
     codex_config = None
-    if harness == "codex" and values.get("target") != acp.TARGET:
+    if harness == "codex":
         # A seat's Codex starts in the clone, so it never reads the live folder's own config.
+        profile = (values.get("profile") if mode != "host" and values.get("target") != acp.TARGET
+                   else None)
         codex_config = codex.user_config(
             launch_env, cwd=(values.get("cwd") or None) if seat is None else None,
-            profile=values.get("profile") or None)
+            profile=profile or None)
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -449,6 +456,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
+                   comms_codex_instructions=(codex_comms
+                                             and presets.comms_codex_instructions()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
                    comms_steered_by=(presets.comms_steered_by(comms_api) if comms
@@ -563,8 +572,12 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
 
-    A launch whose `start_text_off` names a text that can't be left out carries a warning
-    for it (`start_text.warnings`), last.
+    The names the launch's project leaves out (`start_text.project_off`), as the
+    resolution carries them or else read now, as a replay has them, go in the values under
+    `start_text.PROJECT_ROW`, in place of any the stored values hold. A launch whose
+    `start_text_off` names a text that can't be left out carries a warning for it
+    (`start_text.warnings`), last, after the line that says the project's list can't be
+    read.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -593,6 +606,10 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["needs_guards"] = True
     if getattr(resolved, "mode_from_defaults", False):
         values[presets.MODE_FROM_DEFAULTS] = True
+    project_off = _project_off(resolved)
+    values.pop(start_text.PROJECT_ROW, None)
+    if project_off.names or project_off.passed:
+        values[start_text.PROJECT_ROW] = [*project_off.names, *project_off.passed]
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
                  by=getattr(request, "actor", None),
@@ -618,10 +635,20 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
             and composition.mode == "host":
         composition = _codex_writing_start(composition, ctx, env)
     told = (*_writing_warnings(composition, ctx),
+            *((project_off.warning,) if project_off.warning else ()),
             *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _project_off(resolved) -> start_text.ProjectOff:
+    """What the launch's project leaves out: as the resolution carries it, else read now
+    for its project key (`start_text.project_off`), as a resume or a relaunch has it."""
+    found = getattr(resolved, "project_off", None)
+    if isinstance(found, start_text.ProjectOff):
+        return found
+    return start_text.project_off(getattr(resolved, "project_key", None))
 
 
 def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:
@@ -752,7 +779,7 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    run's mark, hand-off words, stop file, job id and whether its hand-off is given by its path
     (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
@@ -764,6 +791,7 @@ def _stamped(request) -> dict[str, object] | None:
             and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
+            and not getattr(request, "queued", False)
             and not getattr(request, "queue_dirs", None)
             and not getattr(request, "queue_dirs_line", None)):
         return None
@@ -777,6 +805,7 @@ def _stamped(request) -> dict[str, object] | None:
         out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
+    out["queued"] = bool(getattr(request, "queued", False))
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
     out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out

@@ -333,24 +333,28 @@ def test_a_digest_goes_in_by_comms_with_every_messages_sender(rig, adapter, endp
                          ids=["in-the-answer", "dropped-later", "unsupported-later"])
 def test_a_refused_delivery_is_unhandled_at_once_and_the_endpoint_stays(
         rig, adapter, endpoints, frames, step):
+    """The message sent while the first is being refused goes in at the next idle
+    boundary after the refusal, alone: the refused text is handed in once."""
     ep = endpoints()
     a = adapter()
     assert found(a, ep)
     ep.script.append(late(0.2, step))
     send(rig, "refused")
     assert wait_until(lambda: len(ep.texts) == 1)
-    send(rig, "waits for a real turn")
+    send(rig, "comes after it")
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
     assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None, "a refusal the endpoint made keeps the endpoint"
-    assert a.looks == 1 and len(ep.texts) == 1, "nothing replays it at once"
+    assert a.looks == 1, "the endpoint is not looked for again"
     before = len(frame_kinds(frames, "turn"))
-    ep.start_turn()
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "comes after it" in ep.texts[1]
+    assert [t for t in ep.texts if "refused" in t] == [ep.texts[0]], \
+        "nothing replays it at once"
+    assert wait_until(lambda: ep.turn is not None)
     ep.end_turn("answer")
     assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
     assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
-    assert wait_until(lambda: len(ep.texts) == 2)
-    assert "waits for a real turn" in ep.texts[1]
 
 
 def test_an_untied_loss_settles_one_digest_and_keeps_the_endpoint(

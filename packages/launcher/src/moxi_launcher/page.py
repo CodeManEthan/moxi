@@ -432,7 +432,9 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
 #: values it was launched with, as `/api/running` sends them, null where it set none. `run`
 #: is its run as `moxi launcher log` reads it (`listing.run_state`): `running`, `ended`,
 #: `gone` (its process went with no end written) or `-` (not known yet, or a failed row's),
-#: null when it could not be read.
+#: null when it could not be read. `again` is true when the reader may run that launch
+#: again from Home's box (`pagehandlers.made_again`): one they made that did not fail, is
+#: no relaunch, resume or fork, did not work in a scratch folder and recorded its sources.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), harness_name=_text(), target=_text(), state=_text(),
@@ -443,6 +445,7 @@ LAUNCH = _table(
     model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True), run=_text(nullable=True), title=_text(nullable=True),
+    again=Out("bool"),
 )
 #: With `request`, `launches` holds that launch's row once it is written, and `refused`
 #: the refusal of a page launch that was refused before its row was; `why` is the sentence
@@ -488,10 +491,10 @@ _RUN_LINE_OR_NONE = Out("table", items=RUN_LINE.items, nullable=True)
 #: One direct tell to the operator about a session: `key` names what it was about, `copy`
 #: and `ring` say how its copy and its ring went, `why` says why one failed.
 OPERATOR_TELL = _table(key=_texts(), copy=_text(), ring=_text(), why=_text(nullable=True))
-#: A launched session's state: its relaunch, recycle and keep-warm, its direct tells to the
-#: operator, and whether it is red. When one launch's state could not be read, its entry
-#: names the launch, says why in `unreadable`, holds null for its relaunch, recycle and
-#: keep-warm and no tells; the others stand.
+#: A launched session's state: its relaunch, recycle, keep-warm and handoff prompt, its
+#: direct tells to the operator, and whether it is red. When one launch's state could not
+#: be read, its entry names the launch, says why in `unreadable`, holds null for its
+#: relaunch, recycle, keep-warm and handoff prompt and no tells; the others stand.
 SESSION_STATE = _table(
     session_id=_text(), request_id=_text(),
     relaunch=_table(state=_text(nullable=True), run=_RUN_LINE_OR_NONE,
@@ -501,6 +504,8 @@ SESSION_STATE = _table(
                    told_at=_text(nullable=True), mark=_text(nullable=True), nullable=True),
     keep_warm=_table(on=Out("bool"), holds=_texts(), nudges=Out("int"),
                      last=_RUN_LINE_OR_NONE, window=_text(nullable=True), nullable=True),
+    handoff_before_expiry=_table(on=Out("bool"), prompted_at=_text(nullable=True),
+                                 nullable=True),
     red=Out("bool"), operators=Out("list", items=OPERATOR_TELL),
     since=_text(nullable=True), why=_text(nullable=True),
     word=_text(nullable=True), run_id=_text(nullable=True),

@@ -205,6 +205,23 @@ def test_status_json_and_its_exit_codes(lo, capsys):
     assert capsys.readouterr().out.strip().endswith("loadout: 3 ok")
 
 
+def test_plain_status_lists_an_ok_row_with_its_reason_and_install_does_not(monkeypatch, capsys):
+    from moxi_loadout import install
+    from moxi_loadout.manifest import USER
+    from moxi_loadout.planner import Row
+
+    hidden = Row(USER, "skill", "tidy-notes", "grok", "ok",
+                 "Grok's own config.toml hides it: tidy-notes under [skills] disabled")
+    rows = [hidden, Row(USER, "skill", "tidy-notes", "claude", "ok")]
+    monkeypatch.setattr(install, "status", lambda scope: install.Outcome(list(rows)))
+    monkeypatch.setattr(install, "install", lambda scope, **kw: install.Outcome(list(rows)))
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines() == [hidden.line(), "loadout: 2 ok"]
+    assert hidden.line().startswith("ok ") and hidden.line().endswith(f": {hidden.reason}")
+    assert main(["install"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["loadout: 2 ok"]
+
+
 def test_usage_and_manifest_errors_exit_2(lo, capsys):
     assert main(["install", "--bogus"]) == 2
     assert main(["add", "widget", "x"]) == 2

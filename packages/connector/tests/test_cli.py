@@ -45,8 +45,16 @@ def enabled() -> bool:
 
 # -- enable, disable ----------------------------------------------------------------------
 
+@pytest.fixture
+def answering(monkeypatch):
+    """The control socket, answered: the server is up."""
+    from moxi_connector import checks
+
+    monkeypatch.setattr(checks, "ask", lambda method, params=None, *, wait=None: {"pid": 1})
+
+
 def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applied, no_tunnel,
-                                                           capsys):
+                                                           answering, capsys):
     config_file("")
     assert cli.main(["enable"]) == 0
     assert enabled() and applied == [("connector", "enabled")]
@@ -54,7 +62,8 @@ def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applie
     assert "moxi tunnel add connector/mcp" in out
 
 
-def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, capsys):
+def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, answering,
+                                                    capsys):
     config_file('public_url = "https://door.example.net:8443"\n')
     assert cli.main(["enable"]) == 0
     out = capsys.readouterr().out
@@ -105,6 +114,84 @@ def test_the_off_hook_says_the_grants_are_revoked_and_writes_no_file_when_none(c
     config_file("")
     assert cli.revoke_every_grant() == cli.REVOKED_ALL
     assert not grants.Store().exists()
+
+
+@pytest.fixture
+def said_applied(monkeypatch):
+    """The core's unit writer, stood in by one that prints as the core does."""
+    import moxi.config
+
+    def apply_units(module, key, **kw):
+        print(f"{module}: applying units for {key}")
+        return []
+
+    monkeypatch.setattr(moxi.config, "apply_units", apply_units)
+
+
+def _entry(monkeypatch):
+    monkeypatch.setattr(origins, "tunnel_address", lambda: SimpleNamespace(
+        state="on", exposure="internet", host="door.example.net", port=443,
+        provider="tailscale"))
+
+
+def test_disable_prints_what_it_did(config_file, said_applied, monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+    _entry(monkeypatch)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines() == [
+        "Every grant is revoked, so the next sign-in needs a code from moxi connector code.",
+        "connector: applying units for enabled",
+        "The connector is off.",
+        "The tunnel entry connector/mcp stays until moxi tunnel remove connector/mcp.",
+    ]
+    assert got.err == ""
+    kept = grants.Store().view()["grants"]
+    assert {g["revoked_by"] for g in kept.values()} == {"disable"}
+    rows = [r for r in calllog.read_rows() if r.get("kind") == "revoke"]
+    assert [(r.get("all"), r.get("by"), r.get("count")) for r in rows] == [
+        (True, "disable", 2)]
+
+
+def test_disable_prints_a_revoke_that_failed_and_still_turns_off(config_file, said_applied,
+                                                                 no_tunnel, capsys):
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    path = grants.grants_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    assert cli.main(["disable"]) == 1
+    got = capsys.readouterr()
+    assert got.out.splitlines() == ["connector: applying units for enabled",
+                                    "The connector is off."]
+    err = got.err.splitlines()
+    assert err[0].startswith("The grants couldn't be revoked: ") and len(err) == 2
+    assert err[1] == "  fix: moxi connector revoke --all"
+    assert not enabled()
+
+
+def test_disable_prints_a_revoke_row_it_couldnt_write(config_file, said_applied, no_tunnel,
+                                                      monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+
+    def event(*a, **kw):
+        raise OSError("the log is full")
+
+    monkeypatch.setattr(calllog, "event", event)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines()[0] == cli.REVOKED_ALL
+    assert got.err.splitlines() == [
+        "The revoke couldn't be written to the call log: the log is full"]
 
 
 # -- status -------------------------------------------------------------------------------
@@ -335,7 +422,56 @@ def test_check_is_refused_while_off_or_with_no_process(config_file, no_tunnel, c
     config_file("enabled = true\n")
     assert cli.main(["check", "--json"]) == 3
     got = json.loads(capsys.readouterr().out)
-    assert "doesn't answer" in got["error"] and got["fix"] == "moxi install connector"
+    assert "doesn't answer" in got["error"] and got["fix"] == "moxi connector enable"
+
+
+#: Each silence of the control socket, as `checks.silence` reads what an ask raised.
+SILENT = [("NotServing", "cold"), ("Timeout", "late"), ("NotRpc", "odd"),
+          ("IpcError", "broken")]
+
+
+def _raised(name: str) -> Exception:
+    from moxi import ipc
+
+    if name == "NotRpc":
+        return ipc.NotRpc(b"HTTP/1.1 400", "not JSON-RPC")
+    return getattr(ipc, name)("no answer")
+
+
+@pytest.mark.parametrize(("raised", "kind"), SILENT)
+def test_check_with_a_silent_socket_gives_the_doctors_fix_for_that_silence(
+        config_file, no_tunnel, monkeypatch, capsys, raised, kind):
+    from moxi_connector import checks, doctor
+
+    config_file("enabled = true\n")
+
+    def ask(*_args, **_kw):
+        raise _raised(raised)
+
+    monkeypatch.setattr(checks, "ask", ask)
+    assert cli.main(["check", "--json"]) == 3
+    got = json.loads(capsys.readouterr().out)
+    [row] = [r for r in doctor.build(doctor.take()) if r.name == "process"]
+    assert got["fix"] == row.fix == checks.silence_fix(kind)
+
+
+@pytest.mark.parametrize(("raised", "kind"), SILENT)
+def test_check_whose_socket_falls_silent_midway_gives_the_doctors_fix(
+        config_file, no_tunnel, monkeypatch, capsys, raised, kind):
+    from moxi_connector import checks, probe
+
+    config_file("enabled = true\n")
+    monkeypatch.setattr(checks, "ask",
+                        lambda *_args, **_kw: {"url": "https://door.example.net"})
+
+    def check(*_args, **_kw):
+        raise _raised(raised)
+
+    monkeypatch.setattr(probe, "check", check)
+    assert cli.main(["check", "--json"]) == 3
+    got = json.loads(capsys.readouterr().out)
+    assert "stopped answering" in got["error"]
+    assert got["fix"] == checks.silence_row("process", "-", kind).fix
 
 
 def test_check_notes_the_tailnet_through_tailscale(make_host, config_file, monkeypatch,
@@ -366,6 +502,19 @@ def test_log_prints_the_rows_of_the_days_asked(config_file, capsys):
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["kind"] for r in rows] == ["register", "request"]
     assert cli.main(["log", "--days", "0"]) == 3
+
+
+def test_log_shows_the_codes_a_burn_dropped(config_file, capsys):
+    log = calllog.CallLog()
+    calllog.event(log, "code-burned", misses=20, dropped=["phone", None])
+    calllog.event(log, "code-burned", misses=20, dropped=[])
+    assert cli.main(["log"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "code-burned dropped=['phone', None] misses=20" in lines[0]
+    assert "code-burned dropped=[] misses=20" in lines[1]
+    assert cli.main(["log", "--json"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["dropped"] for r in rows] == [["phone", None], []]
 
 
 def test_an_unknown_verb_is_usage():

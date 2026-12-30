@@ -984,15 +984,32 @@ def project(
     nullable raises `ProjectionError` whether strict or not. A declared nullable value
     that is `null` is kept as `null`. A declared key the value lacks stays absent.
     """
-    return _cut(value, shape, "", strict=strict, on_dropped=on_dropped)
+    return _cut(value, shape, None, strict=strict, on_dropped=on_dropped)
 
 
-def _cut(value: Any, shape: Out, path: str, *, strict: bool,
+#: Where `_cut` is in a value: None at the value itself, else `(parent, key)`, the key a
+#: list's index or a table's key as the value holds it. The dotted path is joined from it
+#: only when a value is refused or a key dropped.
+_At = tuple[Any, Any] | None
+
+
+def _path(at: _At) -> str:
+    keys = []
+    while at is not None:
+        at, key = at
+        keys.append(str(key))
+    path = ""
+    for key in reversed(keys):
+        path = _join(path, key)
+    return path
+
+
+def _cut(value: Any, shape: Out, at: _At, *, strict: bool,
          on_dropped: Callable[[str], None] | None) -> Any:
     if value is None:
         if shape.nullable:
             return None
-        raise ProjectionError(path, "null for a value not declared nullable")
+        raise ProjectionError(_path(at), "null for a value not declared nullable")
     kind = shape.type
     if kind == "string":
         ok = isinstance(value, str)
@@ -1004,25 +1021,24 @@ def _cut(value: Any, shape: Out, path: str, *, strict: bool,
         ok = isinstance(value, bool)
     elif kind == "list":
         if not isinstance(value, (list, tuple)):
-            raise ProjectionError(path, "not a list")
-        return [_cut(sub, shape.items, _join(path, str(n)), strict=strict, on_dropped=on_dropped)
+            raise ProjectionError(_path(at), "not a list")
+        return [_cut(sub, shape.items, (at, n), strict=strict, on_dropped=on_dropped)
                 for n, sub in enumerate(value)]
     else:
         if not isinstance(value, Mapping):
-            raise ProjectionError(path, "not a table")
+            raise ProjectionError(_path(at), "not a table")
         out = {}
         for key, sub in value.items():
-            where = _join(path, str(key))
             declared = (shape.items if isinstance(shape.items, Out) else shape.items.get(key)) \
                 if isinstance(key, str) else None
             if declared is None:
                 if strict:
-                    raise ProjectionError(where, "a key the shape does not declare")
+                    raise ProjectionError(_path((at, key)), "a key the shape does not declare")
                 if on_dropped is not None:
-                    on_dropped(where)
+                    on_dropped(_path((at, key)))
                 continue
-            out[key] = _cut(sub, declared, where, strict=strict, on_dropped=on_dropped)
+            out[key] = _cut(sub, declared, (at, key), strict=strict, on_dropped=on_dropped)
         return out
     if not ok:
-        raise ProjectionError(path, f"not a {'finite ' if kind == 'float' else ''}{kind}")
+        raise ProjectionError(_path(at), f"not a {'finite ' if kind == 'float' else ''}{kind}")
     return value

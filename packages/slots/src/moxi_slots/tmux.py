@@ -143,10 +143,12 @@ def ping(timeout: float = PING_TIMEOUT, *, path: str | None = None,
 @dataclass(frozen=True)
 class Version:
     """What `tmux -V` said: `text` as printed (or why it could not be read), and
-    whether that version is at or above the floor."""
+    whether that version is at or above the floor. `ran` is False when tmux did not run
+    or gave no answer, so no version was read at all."""
 
     text: str
     ok: bool
+    ran: bool = True
 
 
 def judge(text: str) -> Version:
@@ -171,12 +173,13 @@ def version(path: str, *, timeout: float = TIMEOUT) -> Version:
     try:
         done = _run([path, "-V"], timeout, client_env())
     except subprocess.TimeoutExpired:
-        return Version(f"{path} -V gave no answer within {timeout:g} s", ok=False)
+        return Version(f"{path} -V gave no answer within {timeout:g} s", ok=False,
+                       ran=False)
     except OSError as exc:
-        return Version(f"{path} could not be run: {exc}", ok=False)
+        return Version(f"{path} could not be run: {exc}", ok=False, ran=False)
     if done.returncode != 0:
         return Version(f"{path} -V exited {done.returncode}: "
-                       f"{_text(done.stderr).strip() or 'no message'}", ok=False)
+                       f"{_text(done.stderr).strip() or 'no message'}", ok=False, ran=False)
     return judge(_text(done.stdout))
 
 

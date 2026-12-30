@@ -5,6 +5,7 @@ doctor row for an include-only policy, and the folder after a request's own `add
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from moxi import modules
 import launcher_fake_turns as fake_turns
 from moxi_launcher import api, catalog, doctor, scratch, skills
 from moxi_launcher.api import LaunchRequest
-from moxi_launcher.compose import Context, codex, common
+from moxi_launcher.compose import Context, acp, codex, common
 from moxi_launcher import compose
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -119,11 +120,11 @@ def test_codexs_item_sets_the_variable_in_every_mode_and_parses_back(path, mode,
                         ctx(mode=mode, host=HOST, brief="go", launch_scratch_dir=path,
                             modules=frozenset({"turns"}) if mode == "host" else frozenset()))
     given = items(got.argv, flag)
-    assert given[-2] == "model_verbosity='low'"
-    assert given[-1].partition("=")[0] == ITEM_KEY
-    assert parsed(given[-1]) == path
+    scratch_item = given[given.index("model_verbosity='low'") + 1]
+    assert scratch_item.partition("=")[0] == ITEM_KEY
+    assert parsed(scratch_item) == path
     if path != QUOTED:
-        assert given[-1] == f"{ITEM_KEY}='{path}'"
+        assert scratch_item == f"{ITEM_KEY}='{path}'"
     assert got.env[scratch.SCRATCH_ENV] == path
     assert path not in str(got.values)
 
@@ -131,7 +132,7 @@ def test_codexs_item_sets_the_variable_in_every_mode_and_parses_back(path, mode,
 def test_codexs_item_comes_after_the_skills_override(monkeypatch):
     monkeypatch.setattr(skills, "codex_config", lambda listing, keep: "skills.config=[]")
     got = codex.compose(codex_values(config=["a.b=1"], skills=["one"]), ctx(mode="interactive"))
-    assert items(got.argv, "-c")[-3:] == ["a.b=1", "skills.config=[]", f"{ITEM_KEY}='{POSIX}'"]
+    assert items(got.argv, "-c")[1:4] == ["a.b=1", "skills.config=[]", f"{ITEM_KEY}='{POSIX}'"]
 
 
 @pytest.mark.parametrize("text, where", [
@@ -146,10 +147,15 @@ def test_an_include_only_policy_in_config_toml_warns_and_doctor_names_it(tmp_pat
     got = codex.compose(codex_values(), ctx(mode="interactive", codex_config=found))
     [line] = [w for w in got.warnings if "shell_environment_policy" in w]
     assert where in line and found.path in line and POSIX in line
-    assert items(got.argv, "-c")[-1] == f"{ITEM_KEY}='{POSIX}'"
+    assert f"{ITEM_KEY}='{POSIX}'" in items(got.argv, "-c")
     row = doctor.scratch_policy_row(env)
     assert row is not None and (row.name, row.state) == (doctor.SCRATCH_CODEX_POLICY, "warn")
     assert where in row.detail and scratch.SCRATCH_ENV in row.detail
+    assert row.problem == ("Codex's shell environment policy keeps a session's scratch "
+                           "folder from its tool shells")
+    assert row.fix_words == (f"To let them have it, include {scratch.SCRATCH_ENV} in that "
+                             "policy")
+    assert row.fix == row.fix_words and row.fix_command is None
 
 
 def test_an_include_only_policy_in_the_launchs_own_items_warns():
@@ -179,7 +185,7 @@ POLICY = '[shell_environment_policy]\ninclude_only = ["PATH"]\n'
 
 
 def policy_warnings(got) -> list[str]:
-    return [w for w in got.warnings if "shell_environment_policy" in w]
+    return [w for w in got.warnings if scratch.SCRATCH_ENV in w]
 
 
 def test_a_profiles_include_only_policy_warns_for_a_launch_naming_it(tmp_path):
@@ -195,6 +201,19 @@ def test_a_profiles_include_only_policy_warns_for_a_launch_naming_it(tmp_path):
     assert str(work_file) in line and POSIX in line
     row = doctor.scratch_policy_row(env)
     assert row is not None and "profile work" in row.detail and str(work_file) in row.detail
+
+
+def test_a_policy_beside_a_file_that_cannot_be_read_says_both(tmp_path):
+    env = codex_home(tmp_path, POLICY)
+    (Path(env["CODEX_HOME"]) / "work.config.toml").write_text("x = [", encoding="utf-8")
+    row = doctor.scratch_policy_row(env)
+    assert row is not None and row.state == "warn"
+    assert "can't be told" in row.detail and "include_only" in row.detail
+    assert row.problem == ("Codex's tool shells don't get their scratch folder, and a Codex "
+                           "settings file can't be read")
+    assert row.fix_words == (f"To let them have it, include {scratch.SCRATCH_ENV} in that "
+                             "policy, and correct the file that can't be read")
+    assert row.fix_command is None
 
 
 def test_a_profile_that_clears_the_policy_or_another_that_keeps_it(tmp_path):
@@ -273,9 +292,14 @@ def test_a_layer_that_cant_be_read_is_said_never_taken_as_empty(tmp_path, work, 
                         ctx(mode="interactive", codex_config=found))
     [line] = policy_warnings(got)
     assert "can't be told" in line and POSIX in line
+    assert any("tracker's switch may not hold" in warning for warning in got.warnings)
     if broken != "project":
         row = doctor.scratch_policy_row(env)
         assert row is not None and "can't be told" in row.detail
+        assert row.problem == ("A Codex settings file can't be read, so whether its tool "
+                               "shells get their scratch folder isn't known")
+        assert row.fix_words == "Correct the file that can't be read"
+        assert row.fix_command is None
 
 
 @pytest.mark.parametrize("entry", [True, False], ids=["in config.toml", "on its command line"])
@@ -354,7 +378,7 @@ def test_a_broken_config_toml_leaves_the_scratch_dir_out_of_the_hosts_roots(tmp_
                 if item.startswith("sandbox_workspace_write.writable_roots=")]
     [line] = [w for w in got.warnings if "writable_roots" in w]
     assert POSIX in line and "can't be read" in line
-    assert items(got.argv, "--option")[-1] == f"{ITEM_KEY}='{POSIX}'"
+    assert f"{ITEM_KEY}='{POSIX}'" in items(got.argv, "--option")
 
 
 @pytest.mark.parametrize("mode", ["interactive", "exec", "host"])
@@ -382,5 +406,105 @@ def test_turns_host_reads_the_item_and_the_roots(tmp_path, work):
     assert got.argv[0] == HOST
     found = codex_host.launch_args(list(got.argv[1:]))
     config = found["options"]["config"]
-    assert config["shell_environment_policy"]["set"] == {scratch.SCRATCH_ENV: WINDOWS}
+    shell_env = config["shell_environment_policy"]["set"]
+    assert shell_env[scratch.SCRATCH_ENV] == WINDOWS
+    assert shell_env["MOXI_LAUNCHER_REQUEST"] == "r1" and shell_env["MOXI_STARTED_BY"]
     assert config["sandbox_workspace_write"]["writable_roots"] == ["/srv/own", WINDOWS]
+
+
+@pytest.mark.parametrize("mode, flag", [("interactive", "-c"), ("exec", "-c"),
+                                        ("host", "--option")])
+def test_codex_tool_shells_get_the_launch_marks_even_under_an_allowlist(
+        tmp_path, tracker_announcement, mode, flag):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    home = codex_home(tmp_path, POLICY)
+    got = codex.compose(codex_values(target="headless" if mode == "exec" else "terminal",
+                                     tracker_access=True),
+                        ctx(mode=mode, host=HOST, brief="go", launch_scratch_dir=None,
+                            codex_config=codex.user_config(home)))
+    policy = codex.items_policy(items(got.argv, flag))
+    assert policy["set"]["MOXI_STARTED_BY"]
+    assert policy["set"]["MOXI_LAUNCHER_REQUEST"] == "r1"
+    assert policy["set"]["MOXI_TRACKER_ACCESS"] == "on"
+    assert policy["include_only"] == ["PATH", *policy["set"]]
+    assert Path(home["CODEX_HOME"], "config.toml").read_text(encoding="utf-8") == POLICY
+
+
+def test_codex_follows_the_last_config_override_and_extends_canonical_filters(
+        tmp_path, tracker_announcement):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    home = codex_home(tmp_path, '[shell_environment_policy.filters]\nPATH = "include"\n')
+    tail = ['--config=shell_environment_policy.filters.CUSTOM="include"',
+            '--config=shell_environment_policy.set.USER_LABEL="kept"']
+    got = codex.compose(codex_values(extra_flags=tail),
+                        ctx(mode="interactive", launch_scratch_dir=None,
+                            codex_config=codex.user_config(home)))
+    policy = codex.items_policy(codex.override_items(got.argv[1:], "interactive"))
+    assert policy["set"]["MOXI_TRACKER_ACCESS"] == "off"
+    assert policy["set"]["USER_LABEL"] == "kept"
+    assert policy["filters"] == {"CUSTOM": "include",
+                                  "MOXI_STARTED_BY": "include",
+                                  "MOXI_LAUNCHER_REQUEST": "include",
+                                  "MOXI_TRACKER_ACCESS": "include"}
+    assert "include_only" not in policy
+
+
+def test_a_codex_profile_can_replace_legacy_includes_with_exclude_filters(tmp_path):
+    home = codex_home(tmp_path, POLICY)
+    work_file = Path(home["CODEX_HOME"]) / "work.config.toml"
+    work_file.write_text('[shell_environment_policy.filters]\nSECRET = "exclude"\n',
+                         encoding="utf-8")
+    user = codex.user_config(home, profile="work")
+    got = codex.compose(codex_values(profile="work"),
+                        ctx(mode="interactive", codex_config=user))
+    policy = codex.items_policy(items(got.argv, "-c"))
+    assert "include_only" not in policy and "filters" not in policy
+    assert user.include_only is None
+    assert got.warnings == ()
+
+
+def test_codex_does_not_apply_an_allowlist_from_ignored_user_config(tmp_path):
+    home = codex_home(tmp_path, POLICY)
+    got = codex.compose(
+        codex_values(target="headless", off_posture=True, extra_flags=["--ignore-user-config"]),
+        ctx(mode="exec", brief="go", launch_scratch_dir=None, codex_config=codex.user_config(home)))
+    policy = codex.items_policy(items(got.argv, "-c"))
+    assert "include_only" not in policy
+    assert policy["set"]["MOXI_LAUNCHER_REQUEST"] == "r1"
+
+
+def test_codex_keeps_other_filters_when_adding_the_mark_to_includes(
+        tracker_announcement):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    given = ['shell_environment_policy.filters={PATH="include", TOKEN="exclude", '
+             'moxi_tracker_access="exclude"}']
+    got = codex.compose(codex_values(config=given), ctx(mode="interactive"))
+    filters = codex.items_policy(items(got.argv, "-c"))["filters"]
+    assert filters["moxi_tracker_access"] == "include"
+    assert "MOXI_TRACKER_ACCESS" not in filters
+    assert filters["PATH"] == "include" and filters["TOKEN"] == "exclude"
+
+
+@pytest.mark.parametrize("filters", [
+    {"include_only": ["PATH"], "exclude": ["TOKEN"]},
+    {"filters": {"PATH": "include", "TOKEN": "exclude"}},
+])
+def test_codex_acp_layers_marks_into_the_adapters_config(tracker_announcement, filters):
+    tracker_announcement["MOXI_TRACKER_ACCESS"] = ""
+    source = {"CODEX_CONFIG": json.dumps({
+        "shell_environment_policy": {**filters, "set": {"OTHER": "kept"}},
+        "model_verbosity": "low",
+    })}
+    got = acp.compose(codex_values(target="acp", tracker_access=True),
+                      ctx(env=source, acp_host="/host", session_id=None))
+    assert "CODEX_CONFIG" not in got.env
+    config = json.loads(common.child_env(source, got)["CODEX_CONFIG"])
+    assert config["model_verbosity"] == "low"
+    policy = config["shell_environment_policy"]
+    assert policy["set"]["MOXI_STARTED_BY"]
+    assert policy["set"]["MOXI_TRACKER_ACCESS"] == "on"
+    assert policy["set"]["MOXI_LAUNCHER_REQUEST"] == "r1"
+    assert policy["set"]["OTHER"] == "kept"
+    assert policy["exclude"] == ["TOKEN"] and "filters" not in policy
+    assert policy["include_only"] == ["PATH", "MOXI_STARTED_BY", "MOXI_LAUNCHER_REQUEST",
+                                       "MOXI_TRACKER_ACCESS"]

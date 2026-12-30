@@ -84,12 +84,14 @@ STDERR_LINES = 200
 #: the Modules page's value, the shell's own, which reaches no page server.
 SESSION_CHECK = "/m/ui/api/modules"
 
-#: The variables passed on from this process, when set. `MOXI_ANCHOR_HOME` is the test
-#: kit's stand-in for the account's folder, so the shell reads the test's record;
+#: The variables passed on from this process, when set. `USERNAME` is the account's name
+#: on Windows, where `getpass.getuser()` reads it, as a person's shell has it from the
+#: terminal or the scheduled task it runs as. `MOXI_ANCHOR_HOME` is the test kit's
+#: stand-in for the account's folder, so the shell reads the test's record;
 #: `MOXI_TEST_RUN_PID` names the kit's pytest run, where the core's agent test stops its
 #: process walk.
 _KEPT = ("PATH", "LANG", "LANGUAGE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
-         ANCHOR_HOME_ENV, TEST_RUN_PID_ENV)
+         "USERNAME", ANCHOR_HOME_ENV, TEST_RUN_PID_ENV)
 #: The variables that keep a test shell under its home; a test's `env` can't set them.
 _OWNED = frozenset({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                     "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", HOME_ENV, "TMPDIR", "TEMP", "TMP",

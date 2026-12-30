@@ -1119,13 +1119,16 @@ def run_of(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
 
 
 def launch_row(conn: sqlite3.Connection, row: store.LaunchRow, stale_after: float,
-               now: datetime, known: dict[str, str] | None = None) -> dict[str, Any]:
-    """One launch log row as the page shows it, with its run (`run_of`); `known` as
+               now: datetime, known: dict[str, str] | None = None, *,
+               by: str) -> dict[str, Any]:
+    """One launch log row as the page shows it, with its run (`run_of`) and whether `by`,
+    the reader, may run it again (`made_again`); `known` as
     `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "harness_name": harness_name(row.harness, known),
             "stale": row.stale(stale_after, now), "name": names.shown(row),
             "run": run_of(conn, row),
+            "again": made_again(row, by),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -1161,20 +1164,22 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
     """The launch log page the route and the `launches` topic send: newest first, or the
     one launch `request` names, with the refusal of a page launch refused before its row
     was written, or the sentence recorded for why it failed, and whether slots made a new
-    slot for it."""
+    slot for it. Each row says whether the reader may run it again (`made_again`), from
+    the row as read, with no query of its own."""
     rows: list[store.LaunchRow] = []
     shown: list[dict[str, Any]] = []
     refused = why = None
     made = False
     after, now = store.stale_after_s(), datetime.now(timezone.utc)
     known: dict[str, str] = {}
+    by = first.actor()
     with _store() as conn:
         if conn is not None and request is not None:
             rows, refused, why, made = _requested(conn, request)
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
         if conn is not None:
-            shown = [launch_row(conn, row, after, now, known) for row in rows]
+            shown = [launch_row(conn, row, after, now, known, by=by) for row in rows]
     return _up(launches=shown, refused=refused, why=why, slot_made=made)
 
 
@@ -1546,7 +1551,7 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "keep_warm": None, "handoff_before_expiry": None, "red": False, "operators": [], "since": None, "why": None,
             "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 

@@ -228,7 +228,7 @@ def test_a_lone_build_ending_done_queues_one_check_with_its_step_the_lead_and_ow
 
 
 @pytest.mark.parametrize("reason", ["check-passed-at-tip", "build-ended", "check-not-ready",
-                                    "check-in-line", "check-step-owned"])
+                                    "check-step-owned"])
 def test_none_is_queued_when_rounds_reads_the_check_not_due(brief, tmp_path, rounds, check,
                                                             reason):
     job = running(brief, tmp_path, rounds, check)
@@ -315,16 +315,22 @@ def test_a_job_that_arranges_the_check_already_stands_the_tick_aside(
         assert settled.settings[queue_store.CHECK_OWED] is True
     if when != "before-end":
         arrange()
-    run_tick(rounds, check)
-    assert queue_store.CHECK_OWED not in find("b").settings
+    done = run_tick(rounds, check)
     if kind == "after":
+        assert queue_store.CHECK_OWED not in find("b").settings
         assert len(checks_added()) == 1
         assert events("b", queued_check.NOT_QUEUED) == []
         return
+    # The reading waits for that job, its mark kept with no try counted.
     assert checks_added() == []
-    [not_queued] = events("b", queued_check.NOT_QUEUED)
-    assert not_queued.detail["reason"] == queued_check.JOB_CHECKS
-    assert "next" in not_queued.detail["detail"]
+    assert events("b", queued_check.NOT_QUEUED) == []
+    assert find("b").settings[queue_store.CHECK_OWED] is True
+    assert queue_store.CHECK_OWED_TRIES not in find("b").settings
+    [held] = events("b", queued_check.HELD)
+    assert held.detail["reason"] == queued_check.JOB_CHECKS
+    assert "next" in held.detail["detail"]
+    assert any(line.startswith("b: the check of p/r B2 waits: job-checks-stage: ")
+               for line in done.lines)
 
 
 def test_a_job_after_another_job_does_not_stand_the_check_aside(brief, tmp_path, rounds,
@@ -681,6 +687,8 @@ class Stage:
         self.recorded: dict[str, dict] = {}
         self.runs: dict[str, list[int]] = {}
         self.no_tip = False
+        #: rounds' reason that a whole check of the stage runs or waits elsewhere, or None.
+        self.elsewhere: str | None = None
         self.lead: str | None = LEAD
         self.refuse: Exception | None = None
         self.asked: list[tuple[str, str]] = []
@@ -733,6 +741,8 @@ class Stage:
                            run=run)
         if self.finding:
             return not_due("check-not-ready")
+        if self.elsewhere is not None:
+            return not_due(self.elsewhere)
         if not self.counts():
             return not_due("check-waits-verdict", early=self.early)
         return {**said, "due": True}
@@ -948,14 +958,17 @@ def test_order_verification_ends_while_the_early_job_waits_then_its_end_queues_t
     [early] = early_jobs()
     world.verification_ends(verifying)
     world.tick()
-    [read] = events(verifying, queued_check.NOT_QUEUED)
+    [read] = events(verifying, queued_check.HELD)
     assert read.detail["reason"] == queued_check.JOB_CHECKS
     assert early.job_id in read.detail["detail"]
     assert check_jobs() == []
     world.ends(early, "pass")
     world.tick()
     [checking] = check_jobs()
-    assert events(early.job_id, queued_check.QUEUED)[0].detail["job"] == checking.job_id
+    # The held reading of the verification is read again first, and queues it.
+    assert events(verifying, queued_check.QUEUED)[0].detail["job"] == checking.job_id
+    assert events(early.job_id, queued_check.HELD)[0].detail["reason"] == (
+        queued_check.JOB_CHECKS)
     assert_one_check_at(stage, stage.tip)
     world.ends(checking, "pass")
     assert_quiet(world)
@@ -970,7 +983,7 @@ def test_order_both_ends_read_in_one_tick_queue_one_check(world, stage):
     world.verification_ends(verifying)
     world.tick()
     [checking] = check_jobs()
-    reasons = {e.job_id: e.detail.get("reason") for e in all_events(queued_check.NOT_QUEUED)
+    reasons = {e.job_id: e.detail.get("reason") for e in all_events(queued_check.HELD)
                if e.job_id in (early.job_id, verifying)}
     queued_by = [e.job_id for e in all_events(queued_check.QUEUED)
                  if e.detail.get("job") == checking.job_id]
@@ -1046,7 +1059,7 @@ def test_order_a_job_removed_or_dead(world, stage, case, how):
     elif case == "early-gone-after-reading":
         world.verification_ends(verifying)
         world.tick()
-        assert events(verifying, queued_check.NOT_QUEUED)[0].detail["reason"] == (
+        assert events(verifying, queued_check.HELD)[0].detail["reason"] == (
             queued_check.JOB_CHECKS)
         world.ends(early, how)
         world.tick()
@@ -1332,7 +1345,7 @@ def test_a_project_that_does_not_wait_for_a_verdict_queues_the_check_at_the_buil
     assert events(build, queued_check.QUEUED)[0].detail["job"] == checking.job_id
     verifying = world.verify()
     world.tick()
-    assert events(verifying, queued_check.NOT_QUEUED)[0].detail["reason"] == (
+    assert events(verifying, queued_check.HELD)[0].detail["reason"] == (
         queued_check.JOB_CHECKS)
     world.ends(checking, "pass")
     late = world.verify()
@@ -1397,13 +1410,14 @@ def test_a_check_step_job_queued_by_hand_or_a_chain_stands_aside_open_and_is_rea
         end_job("first", "done")
     world.verification_ends(verifying)
     world.launch("mine")
-    assert events(verifying, queued_check.NOT_QUEUED)[0].detail["reason"] == (
+    assert events(verifying, queued_check.HELD)[0].detail["reason"] == (
         queued_check.JOB_CHECKS)
-    # It ended without running the check: its end queues the check job.
+    # It ended without running the check: the held reading of the verification, read
+    # again, queues the check job.
     assert world.run_ends("mine", 0).settings[queue_store.CHECK_OWED] is True
     world.tick()
     [checking] = check_jobs()
-    assert events("mine", queued_check.QUEUED)[0].detail["job"] == checking.job_id
+    assert events(verifying, queued_check.QUEUED)[0].detail["job"] == checking.job_id
     world.ends(checking, "pass")
     assert_quiet(world)
     assert_one_check_at(stage, stage.tip)
@@ -1416,7 +1430,7 @@ def test_a_check_step_job_that_ran_the_check_ends_with_none_queued(world, stage)
     world.verify()
     add_check_step(world, "mine")
     world.launch("mine")
-    assert events("verify-build-2", queued_check.NOT_QUEUED)[0].detail["reason"] == (
+    assert events("verify-build-2", queued_check.HELD)[0].detail["reason"] == (
         queued_check.JOB_CHECKS)
     stage.runs[stage.tip] = [0]
     world.run_ends("mine", 0)
@@ -1425,6 +1439,120 @@ def test_a_check_step_job_that_ran_the_check_ends_with_none_queued(world, stage)
         "check-passed-at-tip")
     assert check_jobs() == []
     assert_quiet(world)
+
+
+# -- a whole check that already runs or waits elsewhere ------------------------------------
+
+
+@pytest.mark.parametrize("reason", queued_check.ELSEWHERE)
+@pytest.mark.parametrize("end", ["no-result", "result"])
+def test_a_check_that_runs_or_waits_elsewhere_holds_the_reading_until_it_ends(
+        worktree, rounds, brief, tmp_path, reason, end):
+    stage = Stage(worktree, wait=False)
+    stage.elsewhere = reason
+    world = World(stage, rounds, brief, tmp_path)
+    build = world.build()
+    world.tick(3)
+    assert check_jobs() == []
+    assert events(build, queued_check.NOT_QUEUED) == []
+    [held] = events(build, queued_check.HELD)
+    assert (held.detail["reason"], held.detail["detail"]) == (reason,
+                                                              f"{reason} at {stage.tip[:12]}")
+    assert find(build).settings[queue_store.CHECK_OWED] is True
+    assert queue_store.CHECK_OWED_TRIES not in find(build).settings
+
+    # A reading is made again no sooner than a minute later.
+    asked = len(stage.asked)
+    world.tick(step_s=1)
+    assert len(stage.asked) == asked
+
+    # The other check ends: with no result the check is due and queued; with one, rounds
+    # says so and nothing is.
+    stage.elsewhere = None
+    if end == "result":
+        stage.runs[stage.tip] = [0]
+    world.tick()
+    assert queue_store.CHECK_OWED not in find(build).settings
+    if end == "result":
+        assert check_jobs() == []
+        assert events(build, queued_check.NOT_QUEUED)[0].detail["reason"] == (
+            "check-passed-at-tip")
+    else:
+        [checking] = check_jobs()
+        assert events(build, queued_check.QUEUED)[0].detail["job"] == checking.job_id
+        world.ends(checking, "pass")
+    assert_quiet(world)
+    assert_one_check_at(stage, None if end == "result" else stage.tip)
+
+
+def add_check_command(world: World, job_id: str, *words: str) -> None:
+    """A command job, with no round step, that runs `moxi rounds check p/r B2 *words`."""
+    work_dir = world.tmp_path / "work" / job_id
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(command=True, argv=("moxi", "rounds", "check", "p/r", "B2",
+                                              *words),
+                          caller_cwd=str(world.tmp_path), cwd=str(work_dir),
+                          job_id=job_id))
+
+
+@pytest.mark.parametrize("end", ["removed", "failed", "done-with-a-pass"])
+def test_a_job_that_runs_the_check_by_its_command_holds_the_reading_until_it_ends(
+        worktree, rounds, brief, tmp_path, end):
+    stage = Stage(worktree, wait=False)
+    world = World(stage, rounds, brief, tmp_path)
+    add_check_command(world, "by-hand", "--wait")
+    build = world.build()
+    world.tick(2)
+    assert check_jobs() == []
+    [held] = events(build, queued_check.HELD)
+    assert held.detail["reason"] == queued_check.JOB_RUNS
+    assert held.detail["detail"] == "by-hand runs the check of p/r B2"
+
+    if end == "removed":
+        queue.remove("by-hand")
+    elif end == "failed":
+        end_job("by-hand", "failed")
+    else:
+        stage.runs[stage.tip] = [0]
+        end_job("by-hand", "done")
+    world.tick()
+    if end == "done-with-a-pass":
+        assert check_jobs() == []
+        assert events(build, queued_check.NOT_QUEUED)[0].detail["reason"] == (
+            "check-passed-at-tip")
+    else:
+        [checking] = check_jobs()
+        assert events(build, queued_check.QUEUED)[0].detail["job"] == checking.job_id
+        world.ends(checking, "pass")
+    assert_quiet(world)
+
+
+def test_a_job_that_runs_only_the_early_parts_by_its_command_holds_nothing(
+        worktree, rounds, brief, tmp_path):
+    stage = Stage(worktree, wait=False)
+    world = World(stage, rounds, brief, tmp_path)
+    add_check_command(world, "early-by-hand", "--early")
+    build = world.build()
+    world.tick()
+    [checking] = check_jobs()
+    assert events(build, queued_check.QUEUED)[0].detail["job"] == checking.job_id
+    assert events(build, queued_check.HELD) == []
+
+
+@pytest.mark.parametrize(("argv", "runs"), [
+    (("moxi", "rounds", "check", "p/r", "B2"), True),
+    (("/env/bin/moxi", "rounds", "check", "p/r", "B2", "--wait", "--first"), True),
+    (("moxi.exe", "rounds", "check", "p/r", "B2", "--if-due"), True),
+    (("moxi", "rounds", "check", "p/r", "B2", "--if-due", "--early"), False),
+    (("moxi", "rounds", "check", "p/r", "B1"), False),
+    (("moxi", "rounds", "check", "p/other", "B2"), False),
+    (("moxi", "rounds", "finish", "p/r", "B2"), False),
+    (("moxi", "rounds", "check"), False),
+    (("python", "rounds", "check", "p/r", "B2"), False),
+    ((), False),
+])
+def test_runs_check_reads_a_whole_check_of_the_stage_by_its_argv(argv, runs):
+    assert queued_check.runs_check(list(argv), "p/r", "B2") is runs
 
 
 # -- every interleaving of a short list of ends ------------------------------------------

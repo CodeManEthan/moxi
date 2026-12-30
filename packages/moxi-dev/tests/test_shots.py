@@ -89,14 +89,15 @@ class Pytest:
         args = dict(arg.split("=", 1) for arg in cmd if arg.startswith("--ui-shot"))
         asked = [page for page in args.get("--ui-shot-pages", "").split(",") if page]
         empty = str(shots.EMPTY_PAGE_TEST) in cmd
+        tests = [arg for arg in cmd if "::" in arg]
         self.calls.append({"package": Path(cwd).name, "pages": asked, "empty": empty,
                            "widths": args["--ui-shot-widths"],
-                           "dark": args["--ui-shot-dark-widths"]})
+                           "dark": args["--ui-shot-dark-widths"], "tests": tests})
         code = self.codes.get(Path(cwd).name, 0)
         if code == 2:
             return 2, "ERROR collecting\nboom"
-        pages = asked if empty else self.pages.get(Path(cwd).name,
-                                                   PACKAGES[Path(cwd).name][1] or [])
+        pages = asked if empty or tests else self.pages.get(
+            Path(cwd).name, PACKAGES[Path(cwd).name][1] or [])
         shots_dir = Path(args["--ui-shots"])
         shots_dir.mkdir(parents=True, exist_ok=True)
         for page in pages:
@@ -107,15 +108,26 @@ class Pytest:
             (shots_dir / files[0]).write_bytes(b"\x89PNG " + page.encode())
             (shots_dir / f"{stem(page)}.json").write_text(json.dumps({
                 "page": page, "stem": stem(page), "module": module, "route": route,
-                "data": "fixture", "shots": [{"width": 390, "band": "shown",
+                "data": "fixture", "test": (tests or ["tests/test_page.py::test_page"])[0],
+                "shots": [{"width": 390, "band": "shown",
                                               "theme": "light", "files": files,
                                               "cut": False}],
                 "clipped": []}))
         return code, "1 passed"
 
 
-def take(repo, since, pytest_run, **request):
-    out_dir = repo.parent / "set"
+class SkipsTests(Pytest):
+    """A stand-in whose run of a test named by its node id skips it, shooting nothing."""
+
+    def __call__(self, cmd, cwd, env):
+        if any("::" in arg for arg in cmd):
+            self.calls.append({"package": Path(cwd).name})
+            return 0, "1 skipped"
+        return super().__call__(cmd, cwd, env)
+
+
+def take(repo, since, pytest_run, *, out_dir=None, **request):
+    out_dir = repo.parent / "set" if out_dir is None else out_dir
     request = shots.Request(since=since, head=git(repo, "rev-parse", "HEAD"), **request)
     taken = shots.take(repo, out_dir, request, python=Path("python"), env={},
                        run=pytest_run, say=lambda line: None)
@@ -362,3 +374,73 @@ def test_a_changed_module_whose_tests_shoot_only_undeclared_pages_falls_back_to_
     assert sorted(path.name for path in out_dir.iterdir()) == ["ui-390-shown.png"]
     assert taken.runs == [{"package": "ui", "exit_code": 1, "pages": 0},
                           {"package": "empty", "exit_code": 0, "pages": 1}]
+
+
+def test_a_test_is_held_where_its_file_has_each_name_its_node_id_gives(repo):
+    package_dir = repo / "packages" / "usage"
+    (package_dir / "tests" / "test_desk.py").write_text(
+        "class TestDesk:\n    async def test_tiles(self): pass\n\ndef test_plain(): pass\n")
+    assert shots.holds_test(package_dir, "tests/test_desk.py::test_plain")
+    assert shots.holds_test(package_dir, "tests/test_desk.py::TestDesk::test_tiles")
+    assert shots.holds_test(package_dir, "tests/test_desk.py::test_plain[chromium-390]")
+    assert not shots.holds_test(package_dir, "tests/test_desk.py::test_gone")
+    assert not shots.holds_test(package_dir, "tests/test_desk.py::TestGone::test_tiles")
+    assert not shots.holds_test(package_dir, "tests/test_gone.py::test_plain")
+    assert not shots.holds_test(package_dir, "tests/test_desk.py")
+    assert not shots.holds_test(package_dir, "../usage/tests/test_desk.py::test_plain")
+
+
+def test_a_base_run_shoots_a_named_page_with_the_test_the_tips_set_shot_it_with(repo):
+    (repo / "packages" / "usage" / "tests" / "test_desk.py").write_text(
+        "@pytest.mark.render\ndef test_desk_with_rounds(): pass\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "desk")
+    base = git(repo, "rev-parse", "HEAD")
+    set_dir = repo.parent / "set"
+    set_dir.mkdir()
+    pages = [{"page": "rounds", "module": "rounds", "data": "fixture",
+              "test": "tests/test_desk.py::test_desk_with_rounds"},
+             {"page": "rounds:alpha/ranking", "module": "rounds", "data": "fixture",
+              "test": "tests/test_desk.py::test_desk_with_ranking"},
+             {"page": "cache", "module": "cache", "data": "empty",
+              "test": "tests/test_desk.py::test_desk_with_rounds"}]
+    tip_index = {"version": 1, "at": "tip", "pages": pages,
+                 "runs": [{"package": "empty", "exit_code": 0, "pages": 1},
+                          {"package": "rounds", "exit_code": 0, "pages": 0},
+                          {"package": "usage", "exit_code": 0, "pages": 2}]}
+    (set_dir / "index.json").write_text(json.dumps(tip_index))
+    run = Pytest()
+    taken, _ = take(repo, base, run, out_dir=set_dir / "base", shot_at="base",
+                    pages=("rounds", "rounds:alpha/ranking", "cache"))
+    # rounds was shot at the tip by usage's desk test, which the base holds; the
+    # ranking's test is not at the base and cache's tip shot was an empty shell, so
+    # those two are shot by their own packages' render tests.
+    assert [(call["package"], call["pages"], call["tests"]) for call in run.calls] == [
+        ("usage", ["rounds"], ["tests/test_desk.py::test_desk_with_rounds"]),
+        ("rounds", ["rounds:alpha/ranking"], []), ("cache", ["cache"], [])]
+    assert {page: (one["why"], one["test"]) for page, one in taken.pages.items()} == {
+        "rounds": ("named", "tests/test_desk.py::test_desk_with_rounds"),
+        "rounds:alpha/ranking": ("named", "tests/test_page.py::test_page"),
+        "cache": ("named", "tests/test_page.py::test_page")}
+    assert (set_dir / "base" / "rounds-390-shown.png").read_bytes() == b"\x89PNG rounds"
+
+    # A tip test that shot nothing at the base leaves its page to its package's tests.
+    (set_dir / "base" / "rounds-390-shown.png").unlink()
+    silent = SkipsTests()
+    again, _ = take(repo, base, silent, out_dir=set_dir / "base", shot_at="base",
+                    pages=("rounds",))
+    assert [call["package"] for call in silent.calls] == ["usage", "rounds"]
+    assert again.pages["rounds"]["test"] == "tests/test_page.py::test_page"
+
+
+def test_a_tip_run_and_a_base_run_with_no_tip_index_follow_no_tip_test(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    set_dir = repo.parent / "set"
+    (set_dir / "base").mkdir(parents=True)
+    tip_index = {"version": 1, "at": "tip", "runs": [{"package": "usage"}],
+                 "pages": [{"page": "rounds", "test": "tests/test_page.py::test_page"}]}
+    (set_dir / "base" / "index.json").write_text(json.dumps(tip_index))
+    for out_dir, shot_at in ((set_dir / "base" / "x", "tip"), (set_dir / "base", "base")):
+        run = Pytest()
+        take(repo, base, run, out_dir=out_dir, shot_at=shot_at, pages=("rounds",))
+        assert [(call["package"], call["tests"]) for call in run.calls] == [("rounds", [])]

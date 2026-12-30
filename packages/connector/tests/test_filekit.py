@@ -260,21 +260,31 @@ def test_the_walk_takes_an_inner_roots_test_on_entering_it(nested):
     assert walked == ["notes.txt"]
 
 
-def test_the_walk_stats_dirs_only_when_a_blocking_root_lies_below(tmp_path, monkeypatch):
-    root = make_dir(tmp_path, "solo")
+def _whole(path) -> str:
+    return os.path.normcase(os.path.normpath(os.fspath(path)))
+
+
+# The run's own folders sit above the root: one whose name ends as a folder below does
+# (a Windows run's work folder was named r2493eed0) is no folder of the walk's.
+@pytest.mark.parametrize("above", ["", "r2493eed0", "r2493eed0/d0"])
+def test_the_walk_stats_dirs_only_when_a_blocking_root_lies_below(tmp_path, monkeypatch,
+                                                                  above):
+    root = make_dir(tmp_path, f"{above}/solo" if above else "solo")
+    made = {_whole(root / f"d{i}") for i in range(5)}
     for i in range(5):
         write(root, f"d{i}/a.md")
     stats = []
     real = os.stat
 
     def counting(path, *args, **kw):
-        stats.append(str(path))
+        stats.append(path)
         return real(path, *args, **kw)
 
     r = rules(root)
     monkeypatch.setattr(kit.os, "stat", counting)
     assert len(list(kit.Walk(r, cap_bytes=CAP))) == 5
-    assert not any(p.endswith(tuple(f"d{i}" for i in range(5))) for p in stats)
+    assert stats
+    assert not made & {_whole(p) for p in stats if isinstance(p, (str, os.PathLike))}
 
 
 # -- the walk ------------------------------------------------------------------------------

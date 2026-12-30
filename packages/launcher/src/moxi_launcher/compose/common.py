@@ -281,7 +281,9 @@ class Context:
     and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
-    for a resume). `comms_has_policy` says whether comms has policy directors, so its
+    for a resume), and `comms_codex_instructions` whether it takes the caller's
+    instructions file (`presets.comms_codex_instructions`). `comms_has_policy` says
+    whether comms has policy directors, so its
     wrappers take `--no-policy-directors` (`presets.comms_has_policy`).
     `comms_steered_by` names the wrappers, by the word after `moxi comms`, that take
     `--steered-by` and `--lead` (`presets.comms_steered_by`), read for a launch with a
@@ -361,8 +363,8 @@ class Context:
     #: The launch's own scratch folder's absolute path (`scratch.place_of`), stamped as
     #: `SCRATCH_ENV`; None stamps nothing.
     launch_scratch_dir: str | None = None
-    #: What a Codex launch read of the user's `config.toml` for its scratch folder
-    #: (`codex.UserConfig`); None for every other launch.
+    #: The Codex config layers read for the launch's scratch folder and tool shells
+    #: (`codex.UserConfig`), None for other harnesses.
     codex_config: CodexUserConfig | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
@@ -387,6 +389,7 @@ class Context:
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
+    comms_codex_instructions: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
     comms_steered_by: frozenset[str] = frozenset()
@@ -409,6 +412,8 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: The queue also starts agent runs on targets that don't carry `QUEUE_JOB_ENV`.
+    queued: bool = False
     #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
     #: rows' carry; None for a launch on none.
     seat: Any = None
@@ -436,7 +441,8 @@ class Context:
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
         a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
-        id, then the launch's scratch folder (`SCRATCH_ENV`)."""
+        id, then the launch's scratch folder (`SCRATCH_ENV`). The tracker stamp
+        comes from the launch's own row and is absent from a queued run."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
@@ -446,10 +452,16 @@ class Context:
                 "skill_dir": str(self.writing_main.parent),
                 "drafts_dir": str(self.writing_drafts_dir) if self.writing_drafts_dir else None,
             })
-        return {**option_stamps(values, queue_stop=self.queue_stop,
+        options = option_stamps(values, queue_stop=self.queue_stop,
                                 after_update=self.relaunch_after_update,
-                                lead_fleet_stamp=self.lead_fleet_stamp),
-                **self.extra_stamps, **seat, **job, **scratch, **writing}
+                                lead_fleet_stamp=self.lead_fleet_stamp)
+        env = {**options, **self.extra_stamps, **seat, **job, **scratch, **writing}
+        norm = str.upper if self.windows else str
+        env = {name: value for name, value in env.items()
+               if norm(name) != catalog.TRACKER_ACCESS_ENV}
+        if not (self.queued or self.queue_job) and catalog.TRACKER_ACCESS_ENV in options:
+            env[catalog.TRACKER_ACCESS_ENV] = options[catalog.TRACKER_ACCESS_ENV]
+        return env
 
 
 @dataclass(frozen=True)
@@ -485,7 +497,9 @@ class Composition:
     `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
     it in a file, also written before the start. `options_file` is an OpenCode host
     launch's config object file and `instructions_file` its seat text file, each
-    written before the start and named on the host's argv. `unset_env` names the variables taken out of
+    written before the start and named on the host's argv. A Codex host launch's
+    `instructions_file` holds the seat's instructions alone
+    (`codex_instructions_path`). `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`, less a key the
     run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
@@ -527,6 +541,7 @@ class Composition:
     launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
+    codex_config: str | None = field(default=None, repr=False, kw_only=True)
     grok_config: str | None = field(default=None, repr=False, kw_only=True)
 
 
@@ -630,6 +645,15 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
     return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
 
 
+#: The suffix of a Codex host launch's instructions run file, after its request id.
+CODEX_INSTRUCTIONS_SUFFIX = ".codex.md"
+#: The values key a Codex launch records, true, when its seat's instructions went to
+#: turns' host as the thread's developer instructions. The seat listener's start row
+#: leaves the instructions out of such a launch. Every Codex compose sets it or takes it
+#: out, so a replay never carries an earlier launch's.
+INSTRUCTIONS_HOSTED = "instructions_hosted"
+
+
 def seat_text(block: str, instructions: str | None, launch: str = "", *,
               writing: str | None = None) -> str:
     """A launched session's stable system prompt text."""
@@ -660,6 +684,12 @@ def options_path(runs_dir: str | os.PathLike, request_id: str) -> str:
     """Where an OpenCode host launch's config object file goes:
     `<runs>/<request id>.opencode.json`."""
     return str(Path(runs_dir) / f"{request_id}.opencode.json")
+
+
+def codex_instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where a Codex host launch's instructions file goes:
+    `<runs>/<request id>.codex.md`."""
+    return str(Path(runs_dir) / f"{request_id}{CODEX_INSTRUCTIONS_SUFFIX}")
 
 
 def instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
@@ -1113,8 +1143,10 @@ def option_stamps(values: Mapping[str, object], *,
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
     the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
-    turns offers it. The names of `start_text_off`, when it has any, are stamped as a JSON
-    list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it."""
+    turns offers it. The names the launch goes without, those of `start_text_off` and those
+    its project leaves out (`start_text.names`), when there are any, are stamped as a JSON
+    list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it.
+    The tracker row stamps on or off when Tracker publishes the name."""
     env: dict[str, str] = {}
     from .. import parent_refuse, start_text
 
@@ -1153,6 +1185,9 @@ def option_stamps(values: Mapping[str, object], *,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", lead_fleet_stamp)
+    if catalog.TRACKER_ACCESS_ENV in modules.announced("tracker").session_env:
+        env[catalog.TRACKER_ACCESS_ENV] = (
+            "on" if values.get(catalog.TRACKER_ACCESS) is True else "off")
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
     text_off = start_text.stamp_value(values)
@@ -1277,11 +1312,15 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
 def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """Scrub the caller's environment, add the stamps and Grok overlay, and drop
+    """Scrub the caller's environment, add the stamps and harness overlays, and drop
     `unset_env`. On Windows, replacements and removals match without regard to case."""
     configured = launch_env(composition.values, caller_env, is_windows=is_windows)
     env = scrub(configured, session_env, is_windows=is_windows)
     stamps = dict(composition.env)
+    if composition.codex_config is not None:
+        from .codex import ACP_CONFIG_ENV
+
+        stamps[ACP_CONFIG_ENV] = composition.codex_config
     if composition.grok_config is not None:
         stamps[GROK_CONFIG_ENV] = composition.grok_config
     if is_windows:
@@ -1540,6 +1579,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "CacheWords",
            "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
            "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
+           "CODEX_INSTRUCTIONS_SUFFIX", "INSTRUCTIONS_HOSTED", "codex_instructions_path",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "STEERED_BY_ANYONE", "STEERING_NEEDS_FLAG",
            "SettingsFile", "TooLong", "TurnsAdditions",

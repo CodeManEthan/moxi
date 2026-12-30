@@ -423,15 +423,23 @@ def test_a_project_added_in_homes_own_window_is_on_the_line_with_its_leads_seat(
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
     home.get_by_role("button", name="Add project", exact=True).click()
     dialog = page.get_by_role("dialog", name="Add a project")
+    posted = []
+
+    def record_add(request):
+        if request.method == "POST" and request.url.endswith("/m/projects/api/add"):
+            posted.append(request.url)
+
+    page.on("request", record_add)
+    dialog.get_by_role("radio", name=re.compile(r"One I already have")).check()
     dialog.get_by_label("Its folder", exact=True).fill(str(where))
-    expect(dialog.get_by_label("Name", exact=True)).to_have_value("fern")
-    dialog.get_by_role("button", name="More settings").click()
-    dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
+    expect(dialog.locator('[data-line="name"]')).to_have_text("Moxi will call it fern.")
+    dialog.get_by_label("Lead agent", exact=True).fill("fern-lead")
     add = dialog.get_by_role("button", name="Add project", exact=True)
     expect(add).to_be_enabled()
-    # The first press shows the lead's questions; the second, with their answers, adds.
-    add.click()
-    expect(dialog.get_by_label("Set up how fern-lead starts?")).to_have_value("yes")
+    question = dialog.get_by_role("checkbox", name="Set up how fern-lead starts?", exact=True)
+    expect(question).to_be_visible()
+    expect(question).to_be_checked()
+    assert posted == []
     add.click()
     expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
     # The lead's settings were saved in its seat, so the box applies that seat.

@@ -9,6 +9,7 @@ import ast
 import os
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
@@ -22,7 +23,7 @@ import pytest
 import moxi.modules
 import moxi.paths
 from moxi import files, terminal, units
-from moxi.units import _backend, _launchd, _path, _plan, _state
+from moxi.units import _backend, _launchd, _load_again, _path, _plan, _state
 from moxi.units._backend import Backend, RenderError, Schedule, Socket, Spec, UnitRef
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
@@ -43,6 +44,16 @@ class FakeLaunchctl:
     `(verb, label)` to `(exit code, stderr)` for that command. `calls` lists each command's
     arguments after `launchctl`. `not_loaded_code` is the exit code of a bootout of a label
     that is not loaded.
+
+    `lingers` maps a label to how many domain reads it stays listed after a `bootout`
+    returns, as launchd still ending the job (-1: it never goes); `ending` holds the labels
+    so listed now, each with the reads left. A `bootstrap` of a label still listed fails
+    with exit 5, as a real one does.
+
+    `print gui/<uid>/<label>` prints the label as a real launchd does (`LABEL_PRINT`):
+    `SIGTERMed` while it is ending, `running` with a pid, else `not running`; `states`
+    maps a label to the state to print in their place (None: no state line at all). A
+    label that is not listed is "Could not find service", exit 113.
     """
 
     def __init__(self):
@@ -53,6 +64,9 @@ class FakeLaunchctl:
         self.calls: list[tuple[str, ...]] = []
         self.not_loaded_code = 3
         self.pids = iter(range(4000, 5000))
+        self.lingers: dict[str, int] = {}
+        self.ending: dict[str, int] = {}
+        self.states: dict[str, str | None] = {}
 
     def __call__(self, cmd, *, env=None, timeout=None):
         assert cmd[0] == "launchctl" and env is None
@@ -65,8 +79,22 @@ class FakeLaunchctl:
         if (verb, label) in self.fail:
             code, err = self.fail[(verb, label)]
             return subprocess.CompletedProcess(cmd, code, "", err)
+        if verb == "print" and label is not None:
+            if label not in self.loaded:
+                return self.error(cmd, 113, f'Could not find service "{label}" in domain '
+                                            f"for user gui: {UID}")
+            pid = self.loaded[label][0]
+            state = self.states.get(label, "SIGTERMed" if label in self.ending
+                                    else "running" if pid else "not running")
+            return subprocess.CompletedProcess(cmd, 0, label_print(label, state, pid), "")
         if verb == "print":
-            return subprocess.CompletedProcess(cmd, 0, self.print(), "")
+            printed = self.print()
+            for ending, left in list(self.ending.items()):
+                if left > 0:
+                    self.ending[ending] = left - 1
+                if left == 1:
+                    del self.ending[ending], self.loaded[ending]
+            return subprocess.CompletedProcess(cmd, 0, printed, "")
         if verb == "bootstrap":
             if label in self.disabled or label in self.loaded:
                 return self.error(cmd, 5, "Bootstrap failed: 5: Input/output error")
@@ -76,7 +104,10 @@ class FakeLaunchctl:
             if label not in self.loaded:
                 return self.error(cmd, self.not_loaded_code,
                                   f"Boot-out failed: {self.not_loaded_code}: No such process")
-            del self.loaded[label]
+            if self.lingers.get(label):
+                self.ending.setdefault(label, self.lingers[label])
+            else:
+                del self.loaded[label]
         elif verb in ("enable", "disable"):
             self.overrides.add(label)
             (self.disabled.add if verb == "disable" else self.disabled.discard)(label)
@@ -113,6 +144,72 @@ class FakeLaunchctl:
         """The calls, without the domain reads."""
         return [c for c in self.calls if c[0] != "print"]
 
+    def label_reads(self) -> int:
+        """How many times one label's state was read."""
+        return sum(1 for c in self.calls if c[0] == "print" and c[1] != DOMAIN)
+
+
+#: `launchctl print gui/<uid>/<label>` of a KeepAlive agent, as macOS 27 prints it (a
+#: probe's whole output, its machine's paths and ids replaced). The job's own `state`
+#: line has one tab in front; the coalitions' nested ones say `active` also while the
+#: job is ending.
+LABEL_PRINT = """\
+gui/501/{label} = {{
+\tactive count = 0
+\tpath = /private/var/folders/T/{label}.plist
+\ttype = LaunchAgent
+{state}
+\tprogram = /bin/sh
+\targuments = {{
+\t\t/bin/sh
+\t\t-c
+\t\texit 3
+\t}}
+
+\tdefault environment = {{
+\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin
+\t}}
+
+\tenvironment = {{
+\t\tOSLogRateLimit => 64
+\t\tXPC_SERVICE_NAME => {label}
+\t}}
+
+\tdomain = gui/501 [100002]
+\tasid = 100002
+\tminimum runtime = 10
+\texit timeout = 5
+\truns = 1
+{pid}\tlast exit code = 3
+
+\tresource coalition = {{
+\t\tID = 1001
+\t\ttype = resource
+\t\tstate = active
+\t\tactive count = 1
+\t\tname = {label}
+\t}}
+
+\tjetsam coalition = {{
+\t\tID = 1002
+\t\ttype = jetsam
+\t\tstate = active
+\t\tactive count = 1
+\t\tname = {label}
+\t}}
+
+\tspawn type = daemon (3)
+\tproperties = keepalive | runatload | inferred program
+}}
+"""
+
+
+def label_print(label: str, state: str | None, pid: int | None = None) -> str:
+    """`LABEL_PRINT` of `label` in `state` (None: with no state line), with `pid`."""
+    return LABEL_PRINT.format(label=label,
+                              state="" if state is None else f"\tstate = {state}\n",
+                              pid=f"\tpid = {pid}\n" if pid else "")
+
 
 SETTINGS = """
 [snapshot.enabled]
@@ -144,6 +241,9 @@ def mac(site, tmp_path, monkeypatch):
     # Nothing listens on a port here unless a test says so: the plan's connect never
     # reaches this machine's own listeners.
     monkeypatch.setattr(units._plan, "answers", lambda address, port, timeout=0.5: False)
+    # A label launchd keeps listed is waited for this long, not the real bound.
+    monkeypatch.setattr(_load_again, "UNLOADED_WAIT_S", 0.3)
+    monkeypatch.setattr(_load_again, "POLL_S", 0.01)
 
     def script(name):
         return console_script(scripts, name)
@@ -504,20 +604,22 @@ def test_a_new_daemon_is_written_enabled_and_bootstrapped(mac):
     assert mac.plan()[("relay", "daemon")].action == "keep"
 
 
-def test_keep_makes_no_call_and_a_change_is_booted_out_and_bootstrapped(mac):
+def test_keep_reads_the_domain_once_and_a_change_is_booted_out_and_bootstrapped(mac):
     mac.script("moxi-demo-relay")
     mac.module(DAEMONS=DAEMON)
     mac.apply(units.plan("demo"))
     mac.ctl.calls.clear()
-    mac.apply(units.plan("demo"))
-    assert mac.ctl.calls == []
+    [kept] = mac.apply(units.plan("demo"))
+    assert mac.ctl.calls == [("print", DOMAIN)] and kept.lines == ()
     mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'args': ['-v']}}")
     change = mac.plan()[("relay", "daemon")]
     assert change.action == "change" and change.enabled_before is True
+    mac.ctl.calls.clear()
     [done] = mac.apply([change])
     assert done.ok
     plist = str(mac.agents / f"{RELAY}.plist")
-    assert mac.ctl.calls == [("bootout", f"{DOMAIN}/{RELAY}"),
+    # The bootout waits until the domain no longer lists the label.
+    assert mac.ctl.calls == [("bootout", f"{DOMAIN}/{RELAY}"), ("print", DOMAIN),
                              ("enable", f"{DOMAIN}/{RELAY}"), ("bootstrap", DOMAIN, plist)]
     assert mac.plist(RELAY)["ProgramArguments"][1:] == ["-v"]
 
@@ -628,7 +730,7 @@ def test_a_removed_unit_is_booted_out_and_deleted_loaded_or_not(mac):
     done = mac.apply(changes)
     assert all(a.ok for a in done), [a.lines for a in done]
     assert not list(mac.agents.glob("moxi.demo.*")) and not mac.ctl.loaded
-    assert [c[0] for c in mac.ctl.calls] == ["bootout", "bootout"]
+    assert sorted(c[0] for c in mac.ctl.verbs()) == ["bootout", "bootout"]
 
 
 def test_a_remove_whose_bootout_fails_leaves_the_plist(mac):
@@ -654,7 +756,7 @@ def test_replace_moves_a_foreign_plist_aside_and_boots_its_job_out(mac):
     assert (change.action, change.cause, change.foreign) == ("refuse", "foreign", old)
     [done] = mac.apply([change], replace=True)
     assert done.ok, done.lines
-    assert [c[0] for c in mac.ctl.calls] == ["bootout", "enable", "bootstrap"]
+    assert [c[0] for c in mac.ctl.calls] == ["bootout", "print", "enable", "bootstrap"]
     [aside] = (moxi.paths.core().data_dir() / "displaced").glob(f"*/{RELAY}.plist")
     assert plistlib.loads(aside.read_bytes())["ProgramArguments"] == ["/old"]
     assert mac.backend.mark(old.read_text()) == "demo/relay"
@@ -685,8 +787,8 @@ def test_enabled_false_is_written_and_disabled_and_a_flip_takes_effect_now(mac, 
     run_time(mac, tool, flag=False)
     mac.ctl.calls.clear()
     assert mac.apply(units.plan("demo"))[0].ok
-    assert mac.ctl.calls == [("bootout", f"{DOMAIN}/moxi.demo.row"),
-                             ("disable", f"{DOMAIN}/moxi.demo.row")]
+    assert mac.ctl.verbs() == [("bootout", f"{DOMAIN}/moxi.demo.row"),
+                               ("disable", f"{DOMAIN}/moxi.demo.row")]
     assert "moxi.demo.row" not in mac.ctl.loaded and "moxi.demo.row" in mac.ctl.disabled
 
 
@@ -798,7 +900,7 @@ def test_a_daemon_that_gains_a_socket_is_booted_out_and_loads_idle(mac):
     assert (change.kind, change.action) == ("daemon", "change")
     mac.ctl.calls.clear()
     assert mac.apply([change])[0].ok
-    assert [c[0] for c in mac.ctl.calls] == ["bootout", "enable", "bootstrap"]
+    assert [c[0] for c in mac.ctl.calls] == ["bootout", "print", "enable", "bootstrap"]
     assert mac.ctl.loaded[RELAY] == [None, None]
     body = mac.plist(RELAY)
     assert "RunAtLoad" not in body and "KeepAlive" not in body
@@ -2103,3 +2205,310 @@ def test_a_plists_schedule_in_a_declarations_form(mac, body, every, at, days):
 def test_a_schedule_with_no_plist_says_why(mac):
     read = mac.backend.schedule("com.example.none", mac.fence)
     assert read.problem.startswith("com.example.none has no plist at ")
+
+
+# -- the wait after a bootout, and a current plist that is not loaded -----------------------------
+
+def declared(mac) -> dict:
+    """demo declaring the relay daemon, its plist written by `apply` and loaded."""
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS=DAEMON)
+    assert all(a.ok for a in mac.apply(units.plan("demo")))
+    assert mac.ctl.loaded[RELAY][0]
+    return {r.name: r for r in mac.backend.marked("demo")}
+
+
+LINGER = f"{RELAY} was still loaded 0.3 s after its bootout; launchd may still be ending it"
+
+
+def test_a_changed_unit_waits_for_its_old_job_to_go_before_its_bootstrap(mac):
+    ref = declared(mac)["relay"]
+    pid = mac.ctl.loaded[RELAY][0]
+    mac.ctl.lingers[RELAY] = 3
+    mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'args': ['-v']}}")
+    mac.ctl.calls.clear()
+    [done] = mac.apply(units.plan("demo"))
+    assert done.ok, done.lines
+    assert [c[0] for c in mac.ctl.calls] == ["bootout", "print", "print", "print", "print",
+                                             "enable", "bootstrap"]
+    assert mac.ctl.loaded[RELAY][0] not in (None, pid) and not mac.ctl.ending
+    assert mac.plist(RELAY)["ProgramArguments"][1:] == ["-v"] and ref.paths
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_a_start_right_after_a_stop_finds_the_label_gone_and_loads_it(mac, round_):
+    ref = installed(mac)["relay"]
+    mac.ctl.lingers[RELAY] = 2 + round_
+    for _ in range(5):
+        assert act(mac, "stop", ref).ok
+        assert RELAY not in mac.ctl.loaded
+        started = act(mac, "start", ref)
+        assert started.ok, started.lines
+        assert mac.ctl.loaded[RELAY][0]
+        assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))]
+
+
+def test_an_uninstall_then_an_install_at_once_loads_the_new_unit(mac):
+    declared(mac)
+    mac.ctl.lingers[RELAY] = 3
+    removed = units.remove("demo", say=mac.lines.append)
+    assert all(a.ok for a in removed) and RELAY not in mac.ctl.loaded
+    assert not (mac.agents / f"{RELAY}.plist").exists()
+    mac.ctl.calls.clear()
+    [done] = mac.apply(units.plan("demo"))
+    assert done.ok and done.change.action == "add", done.lines
+    assert mac.ctl.loaded[RELAY][0]
+
+
+def test_a_label_that_never_goes_fails_the_change_with_its_plist_written(mac):
+    declared(mac)
+    mac.ctl.lingers[RELAY] = -1
+    mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'args': ['-v']}}")
+    mac.ctl.calls.clear()
+    [done] = mac.apply(units.plan("demo"))
+    assert not done.ok
+    assert done.lines == (
+        f"`launchctl bootout {DOMAIN}/{RELAY}` failed: {LINGER}",
+        "the plist is written and not loaded; once the job has ended, "
+        "`moxi install demo --units-only` loads it")
+    assert mac.plist(RELAY)["ProgramArguments"][1:] == ["-v"]
+    assert ("bootstrap", DOMAIN, str(mac.agents / f"{RELAY}.plist")) not in mac.ctl.calls
+    # Once it has gone, the units-only install loads the plist it left.
+    del mac.ctl.ending[RELAY], mac.ctl.loaded[RELAY]
+    mac.ctl.lingers.clear()
+    [kept] = mac.apply(units.plan("demo"))
+    assert kept.ok and kept.change.action == "keep" and mac.ctl.loaded[RELAY][0]
+
+
+def test_a_label_that_never_goes_fails_a_stop_a_disable_and_a_remove(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.lingers[RELAY] = -1
+    stopped = act(mac, "stop", ref)
+    assert not stopped.ok and stopped.lines == (
+        f"`launchctl bootout {DOMAIN}/{RELAY}` failed: {LINGER}",)
+    disabled = act(mac, "disable", ref)
+    assert not disabled.ok and RELAY in mac.ctl.disabled  # booted out, so disabled all the same
+    [removed] = units.remove("demo", say=mac.lines.append)
+    assert not removed.ok and not ref.paths[0].exists()
+    assert removed.lines[-1] == (f"the plist is deleted; `launchctl print {DOMAIN}/{RELAY}` "
+                                 "shows whether the job has ended")
+
+
+def test_a_start_during_a_bootout_by_hand_waits_and_loads_the_plist_again(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = 3  # booted out by another process; launchd still ending it
+    started = act(mac, "start", ref)
+    assert started.ok, started.lines
+    assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))] * 2
+    assert mac.ctl.label_reads() == 1  # SIGTERMed: ending, so it waited
+    assert RELAY in mac.ctl.loaded and not mac.ctl.ending
+
+
+@pytest.mark.parametrize("state", ["running", "SIGTERMed", "spawn scheduled", "not running"])
+def test_a_labels_state_is_its_own_line_never_a_nested_one(state):
+    """The coalitions' nested `state = active` is there in every state, ending too."""
+    printed = label_print(RELAY, state, 4242 if state in ("running", "SIGTERMed") else None)
+    assert printed.count("state = active") == 2
+    assert _launchd._label_state(printed) == state
+
+
+def test_a_print_with_no_state_of_its_own_reads_none_and_a_signal_wins():
+    assert _launchd._label_state(label_print(RELAY, None)) is None
+    assert _launchd._label_state("") is None
+    both = label_print(RELAY, "running").replace("\ttype =", "\tstate = SIGTERMed\n\ttype =")
+    assert _launchd._label_state(both) == "SIGTERMed"
+
+
+def no_wait(*args):
+    raise AssertionError("a loaded job was waited for")
+
+
+@pytest.mark.parametrize("state", ["running", "not running", "waiting", "spawn scheduled"])
+def test_a_start_of_a_loaded_job_is_already_loaded_at_once(mac, monkeypatch, state):
+    """A job that runs, has stopped (a timer, one that ended), waits, or waits for
+    launchd's restart after a crash: one bootstrap, one domain read, one read of the
+    label, and no wait."""
+    ref = installed(mac)["relay"]
+    pid = mac.ctl.loaded[RELAY][0]
+    mac.ctl.states[RELAY] = state
+    monkeypatch.setattr(_load_again, "gone", no_wait)
+    started = act(mac, "start", ref)
+    assert started.ok, started.lines
+    assert mac.ctl.calls == [("bootstrap", DOMAIN, str(ref.paths[0])), ("print", DOMAIN),
+                             ("print", f"{DOMAIN}/{RELAY}")]
+    assert mac.ctl.loaded[RELAY][0] == pid
+
+
+def test_an_enable_and_a_start_id_of_a_running_daemon_answer_at_once(mac, monkeypatch):
+    ref = installed(mac)["relay"]
+    monkeypatch.setattr(_load_again, "gone", no_wait)
+    assert act(mac, "enable", ref).ok and mac.ctl.label_reads() == 1
+    mac.ctl.calls.clear()
+    assert mac.backend.start_id(RELAY, mac.fence).ok
+    assert [c[0] for c in mac.ctl.calls] == ["bootstrap", "print", "print"]
+
+
+def test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = -1
+    started = act(mac, "start", ref)
+    assert not started.ok
+    [line] = started.lines
+    assert f"{RELAY} was still ending (state = SIGTERMed) 0.3 s after" in line
+    assert f"`launchctl print {DOMAIN}/{RELAY}` looks again" in line
+    assert f"`launchctl bootstrap {DOMAIN} {ref.paths[0]}` starts it" in line
+    assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))]
+
+
+@pytest.mark.parametrize("state, said", [("frozen", "the state 'frozen'"),
+                                         (None, "no state")])
+def test_a_state_moxi_cant_read_fails_at_the_bound_never_ok(mac, state, said):
+    """A later macOS that words it otherwise is loud: the job stays listed, and the
+    start fails with what it read."""
+    ref = installed(mac)["relay"]
+    mac.ctl.states[RELAY] = state
+    started = act(mac, "start", ref)
+    assert not started.ok
+    [line] = started.lines
+    assert f"still lists 0.3 s later, with {said}, which Moxi can't read" in line
+    assert f"`launchctl print {DOMAIN}/{RELAY}` looks again" in line
+    assert "starts it" in line
+
+
+def test_a_failed_read_of_the_label_waits_and_loads_one_that_goes(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.fail[("print", RELAY)] = (1, "Could not print")
+    mac.ctl.lingers[RELAY] = 2
+    mac.backend._boot_out(RELAY, mac.fence)  # a bootout by hand: still ending
+    started = act(mac, "start", ref)
+    assert started.ok, started.lines
+    assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))] * 2
+
+
+def test_an_unknown_state_of_a_label_that_goes_is_loaded_again(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = 3
+    mac.ctl.states[RELAY] = "frozen"
+    started = act(mac, "start", ref)
+    assert started.ok and RELAY in mac.ctl.loaded and not mac.ctl.ending
+
+
+def test_a_bootstrap_that_fails_after_the_label_went_fails_the_start(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = 2
+    real = mac.ctl.__call__
+
+    def refuse_second(cmd, **kw):
+        if cmd[1] == "bootstrap" and RELAY not in mac.ctl.loaded:
+            mac.ctl.calls.append(tuple(cmd[1:]))
+            return FakeLaunchctl.error(cmd, 5, "Bootstrap failed: 5: Input/output error")
+        return real(cmd, **kw)
+
+    ref_fence = Fence("launchd", refuse_second)
+    acted = mac.backend.act("start", ref, ref_fence)
+    assert not acted.ok and "Input/output error" in acted.lines[0]
+
+
+def test_a_current_unit_that_is_not_loaded_is_loaded_again_by_apply(mac):
+    declared(mac)
+    del mac.ctl.loaded[RELAY]
+    mac.ctl.calls.clear()
+    [kept] = mac.apply(units.plan("demo"))
+    assert kept.ok and kept.change.action == "keep"
+    assert kept.lines == (f"{RELAY} was not loaded; loaded it from its current plist",)
+    assert mac.ctl.calls == [("print", DOMAIN),
+                             ("bootstrap", DOMAIN, str(mac.agents / f"{RELAY}.plist"))]
+    assert mac.ctl.loaded[RELAY][0]
+
+
+@pytest.fixture
+def settling(mac, monkeypatch):
+    """The settle step in this process over `mac`, its signal state fresh."""
+    from moxi import _settle
+
+    monkeypatch.setattr(_settle, "_state", _settle._Signals())
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
+    saved = {s: signal.getsignal(s) for s in _settle.signals()}
+    try:
+        yield _settle
+    finally:
+        for signum, handler in saved.items():
+            signal.signal(signum, handler)
+
+
+@pytest.mark.parametrize("how", ["install", "units-only", "setup-only"])
+def test_each_install_loads_a_current_unit_launchd_has_not_loaded(mac, settling, capsys,
+                                                                  how):
+    declared(mac)
+    del mac.ctl.loaded[RELAY]
+    capsys.readouterr()
+    code = {"install": lambda: settling.settle("demo", install_skills=False),
+            "units-only": lambda: settling.units_only("demo"),
+            "setup-only": lambda: settling.setup_only("demo")}[how]()
+    out = "".join(capsys.readouterr())
+    assert code == 0, out
+    assert mac.ctl.loaded[RELAY][0]
+    assert f"{RELAY} was not loaded; loaded it from its current plist" in out
+    if how == "units-only":
+        assert out.endswith("demo: its units are current; nothing was written, and the 1 "
+                            "that the supervisor had not loaded was loaded\n")
+
+
+def test_a_setup_only_whose_load_fails_exits_1(mac, settling, capsys):
+    declared(mac)
+    del mac.ctl.loaded[RELAY]
+    mac.ctl.fail[("bootstrap", RELAY)] = (1, "Bootstrap failed: 1: Operation not permitted")
+    assert settling.setup_only("demo") == 1
+    out = "".join(capsys.readouterr())
+    assert "its plist is current and not loaded; fix the cause and run " \
+           "`moxi install demo --units-only`" in out
+
+
+def test_units_that_must_stay_down_stay_down(mac, tmp_path):
+    tool = tmp_path / "tool"
+    tool.write_text("")
+    # Declared enabled = false: written, disabled, never loaded.
+    run_time(mac, tool, flag=False)
+    mac.module(UNITS_FROM="'moxi_demo.runtime:units'")
+    assert all(a.ok for a in mac.apply(units.plan("demo")))
+    mac.ctl.calls.clear()
+    [kept] = mac.apply(units.plan("demo"))
+    assert kept.change.action == "keep" and kept.lines == ()
+    assert mac.ctl.verbs() == [] and "moxi.demo.row" not in mac.ctl.loaded
+
+
+def test_a_unit_the_person_disabled_or_a_hold_disabled_stays_down(mac):
+    ref = declared(mac)["relay"]
+    assert act(mac, "disable", ref).ok
+    mac.ctl.calls.clear()
+    applied = mac.apply(units.plan("demo"))
+    assert all(a.ok and a.lines == () for a in applied)
+    assert mac.ctl.verbs() == [] and RELAY not in mac.ctl.loaded
+
+
+def test_a_daemon_whose_switch_is_off_stays_down(mac):
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', "
+                       "'switch': 'snapshot.enabled'}}")
+    applied = mac.apply(units.plan("demo"))
+    assert [a.change.action for a in applied] == ["skip"]
+    assert mac.ctl.verbs() == [] and RELAY not in mac.ctl.loaded
+
+
+def test_a_loaded_keep_daemon_is_left_alone(mac):
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'upgrade': 'keep'}}")
+    mac.apply(units.plan("demo"))
+    pid = mac.ctl.loaded[RELAY][0]
+    mac.ctl.calls.clear()
+    [kept] = mac.apply(units.plan("demo"))
+    assert kept.ok and kept.lines == () and mac.ctl.calls == [("print", DOMAIN)]
+    assert mac.ctl.loaded[RELAY][0] == pid
+
+
+def test_a_failed_domain_read_loads_nothing_and_fails_no_keep(mac):
+    declared(mac)
+    del mac.ctl.loaded[RELAY]
+    mac.ctl.fail[("print", None)] = (1, "Could not print domain")
+    applied = mac.apply(units.plan("demo"))
+    assert all(a.ok for a in applied) and RELAY not in mac.ctl.loaded

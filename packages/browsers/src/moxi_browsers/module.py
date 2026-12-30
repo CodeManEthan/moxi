@@ -21,6 +21,7 @@ API = None
 CLI = "moxi_browsers.cli:main"
 SUMMARY = ("Browser profiles your agents may use: register them, open them, and have your "
            "rules checked")
+SHORT_SUMMARY = "browser profiles your agents may use"
 OPTIONAL = {
     "comms": "An agent's open and its audit lines name the agent by the comms name its "
              "session holds, and a hold sends one notice to `notify.to` under browsers' "

@@ -9,8 +9,9 @@ from moxi import times as moxi_times
 from test_notice_timer import FakeComms, settings
 from test_stall_scan import NAME, World, check, commissioned, event, fold, job, opened, stage
 
-from moxi_rounds import (commissioning, listing, log, module, notice_timer, notices,
-                         opening, places, queue_read, starting)
+from moxi_rounds import (commissioning, finished, listing, log, module, next_step,
+                         notice_timer, notices, opening, places, queue_read, starting,
+                         steps)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import RoundsError
@@ -90,11 +91,14 @@ def named(comms, recipient="owner-a"):
     return found
 
 
-def line(name, scope, since, days, lead, kind="--kind KIND"):
+def line(name, scope, since, days, lead, kind="--kind KIND", *, first=True):
+    """A stage's line of the ready list; `first` for a round's first commission with no
+    finished line, which the typed command takes with the option."""
     who = f"lead {lead}" if lead else "no lead"
+    option = " --finished-line TEXT" if first else ""
     return (f"- {name} {scope}: ready since {moxi_times.moment(log.stamp(since))} "
             f"({days} {'day' if days == 1 else 'days'}), {who}. Next: moxi rounds "
-            f"commission {name} {scope} --builder NAME {kind}")
+            f"commission {name} {scope} --builder NAME {kind}{option}")
 
 
 HINT = "If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR"
@@ -311,6 +315,40 @@ def test_the_owner_gets_every_stage_with_its_lead_and_each_lead_its_own(monkeypa
     told = [one for one in notices.read() if one["event"] == notices.TOLD]
     assert all(one["heads_up"] is None and one["stalls"] == [] for one in told)
     assert all(one["key"][:2] == ["stalls", "ready"] for one in told)
+
+
+def test_a_stage_line_prints_the_commission_next_prints_and_the_finished_line_where_due(
+        monkeypatch):
+    world = Ready(monkeypatch)
+    rounds = {
+        # A first commission with no finished line: the typed command takes the option.
+        "proj-a/first": ("B1", fold(opened(lead="lead-a"), stage(2))),
+        # Its line is on record already.
+        "proj-a/said": ("B1", fold(opened(lead="lead-a"), stage(2),
+                                   event(3, finished.EVENT, line="quiet", by="lead-a",
+                                         source=finished.COMMISSION))),
+        # Commissioned before: B1's first build is on record, dropped since.
+        "proj-a/later": ("B1", fold(opened(lead="lead-a"), stage(2), commissioned(3),
+                                    event(4, "build.dropped", stage="B1", by="lead"))),
+    }
+    for name, (_stage_id, state) in rounds.items():
+        world.add(name, state)
+    comms = FakeComms()
+    world.run(0, comms)
+    world.run(7 * DAY, comms)
+    [text] = [text for to, text, _options in ready_calls(comms) if to == ("owner-a",)]
+    shown = {one[2:].split(":", 1)[0]: one for one in text.splitlines()
+             if one.startswith("- ")}
+    assert sorted(shown) == ["proj-a/first B1", "proj-a/later B1", "proj-a/said B1"]
+
+    for name, (stage_id, state) in rounds.items():
+        step = steps.one(state, steps.COMMISSION, stage_id, name=name)
+        found = SimpleNamespace(name=name, state=state, settings=conf())
+        [printed, *_kinds] = next_step._commission(found, step)["then"]
+        assert shown[f"{name} {stage_id}"].endswith(f"Next: {printed}")
+    assert shown["proj-a/first B1"].endswith("--kind KIND --finished-line TEXT")
+    assert "--finished-line" not in shown["proj-a/said B1"]
+    assert "--finished-line" not in shown["proj-a/later B1"]
 
 
 def test_a_stage_named_once_is_not_named_again_after_a_new_wait_and_is_still_listed(
@@ -813,7 +851,7 @@ def test_the_ready_list_with_shipped_kinds_prints_the_kinds_sentence_once_under_
     assert calls[("owner-a",)] == expected
     assert calls[("lead-a",)] == expected
     stage_lines = [one for one in expected.splitlines() if one.startswith("- ")]
-    assert all(one.endswith("--builder NAME --kind KIND") for one in stage_lines)
+    assert all(one.endswith("--builder NAME --kind KIND --finished-line TEXT") for one in stage_lines)
     assert expected.lower().count("the kinds are:") == 1
 
 

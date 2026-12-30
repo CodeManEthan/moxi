@@ -8,6 +8,33 @@
   requests, with filtering, prompt matches and paging from the local index. Open
   their threads, subagents and recorded shells with a bounded wait on separate
   readers.
+- A session OpenCode 2 copied from OpenCode 1's store reads with its answers and tool
+  calls: a 2.x message with no parts is read from the content it holds itself. A forward
+  read of the whole database gives a message both stores hold once, from OpenCode 1's,
+  so usage counts a copied history once. On OpenCode 2 the forward cursor counts a
+  fork's rows apart from the ordinary ones, so a fork no longer hides a deleted message
+  from `gone` or a new one stamped behind the cursor, and a store the cursor read that is
+  gone counts as gone. A completed OpenCode 2 compaction's request ends at its row's
+  `time_updated`. `OpenCode2Db.copy_of` writes the copy OpenCode 2.7.0 makes.
+- OpenCode 2's sessions are listed and read. sessions finds OpenCode 2's store in
+  `opencode.db` by its own tables (`session_v2`, `session_message`, `session_part`)
+  and maps its rows into the one shape: each assistant message is one request, a
+  synthetic message (a subagent's result, a fork's notice) an injected user message, a
+  compaction a message, a request and, once it completed, a marker; a message or part
+  type the reader doesn't know is passed over as `other`. A database that also holds
+  OpenCode 1's tables lists the sessions of both, each once, and OpenCode 1's store
+  reads as before. The forward cursor keeps its marks for the second store apart, and a
+  cursor written before reads that store whole once. `moxi_sessions.testing` gains
+  `OpenCode2Db`, OpenCode 2.7.0's store column for column.
+- The strict reading of a tool call's shell text no longer refuses a command for the words
+  it opens with, a long PowerShell command, a long word with a `${name:-default}` or many
+  `${a[` subscripts: turns' shell reader reads each of these in time that grows with the
+  text. `strictread` drops `CHAINED`, `PS_WORDS`, `SPLIT_CHARS` and `INDEX_CHARS`. A long
+  text's start is still read before the whole, so one past a bound is refused early.
+- `moxi sessions read` pages back: a read that leaves earlier turns out prints where its
+  turns start, on a `position:` line and as `position` in `--json`, and
+  `--before-position POSITION` reads the turns before it. `--json` also says the
+  position a read was asked for, as `before_position`.
 - A cloud session made under a Claude Code account that is not the default one of the
   core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
   default first, keeps the account that held the session for later pulls, and counts "no
@@ -21,6 +48,14 @@
   words and a command you can copy when it can be run on its own. The Modules page
   shows Sessions' short line, and the timer that pulls cloud sessions has a name and
   says what it is for.
+- A paired phone's Sessions page replaces the no-agent line when the latest request read
+  fails and shows the failure in heavier text.
+- On a paired phone, the Sessions page that names no session says `No agent is waiting on
+  you.` once turns has answered that no request is open, and `Can't read what is waiting
+  on you right now.` when that read fails; before an answer it says nothing, and the desk
+  is unchanged. The page announces `phone_needs`, `["turns"]`: it is a page a paired phone
+  reads, and its phone screen is made of turns' reads and acts. A browser UI shell that
+  doesn't read the field shows the page as before.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

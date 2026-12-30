@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import textwrap
 from pathlib import Path
 
@@ -199,6 +200,72 @@ def opened(panel, name: str):
 def approval_of(shell, name: str) -> str:
     row = next(r for r in get(shell, "api/rows")["rows"] if r["id"] == f"{MODULE}/{name}")
     return row["approval"]["state"]
+
+
+#: One frame and the next: the page has drawn what the last answer gave it.
+NEXT_FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
+ROWS_READ = re.compile(r"/m/services/api/rows$")
+#: Counts the clicks that reach the shell's Pages button.
+COUNT_CLICKS = """() => {
+    window.pagesClicks = 0;
+    document.querySelector("#moxi-pages-button").addEventListener("click", () => { window.pagesClicks += 1; });
+}"""
+
+
+def held_rows(page) -> list:
+    """Holds every read of the rows list at the network until the test lets it go: the
+    held routes, in order."""
+    held = []
+    page.route(ROWS_READ, lambda route: held.append(route))
+    return held
+
+
+def addressed(page, held: list):
+    """Opens the Services page at `row/sched/relay` on a window short enough that the row
+    lies below it, and returns its panel once the rows read is held."""
+    page.set_viewport_size({"width": 390, "height": 500})
+    page.goto(f"/m/services/row/{MODULE}/relay")
+    # Playwright hands a held route over while the test waits in one of its calls.
+    for _ in range(400):
+        if held:
+            return page.locator("#moxi-panel > moxi-services-page")
+        page.wait_for_timeout(25)
+    raise AssertionError("the page did not ask for its rows")
+
+
+def let_go(page, held: list) -> None:
+    """Lets the held rows reads through, and every later one go as it comes."""
+    for route in held:
+        route.continue_()
+    page.unroute(ROWS_READ)
+
+
+def test_a_press_held_while_the_rows_arrive_keeps_the_pages_button_under_it(putting, desk):
+    held = held_rows(desk)
+    panel = addressed(desk, held)
+    desk.evaluate(COUNT_CLICKS)
+    button = desk.locator("#moxi-pages-button")
+    box = button.bounding_box()
+    desk.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    desk.mouse.down()
+    let_go(desk, held)
+    # The row opens as its address asks, but the page stays where the press began.
+    expect(item(panel, "relay").locator('[data-part="opened"]')).to_be_attached()
+    desk.evaluate(NEXT_FRAMES)
+    assert button.bounding_box() == box
+    assert desk.evaluate("() => window.scrollY") == 0
+    desk.mouse.up()
+    assert desk.evaluate("() => window.pagesClicks") == 1
+    expect(item(panel, "relay")).not_to_be_in_viewport()
+
+
+def test_with_no_act_of_the_persons_the_addressed_row_is_scrolled_into_view(putting, desk):
+    held = held_rows(desk)
+    panel = addressed(desk, held)
+    let_go(desk, held)
+    expect(item(panel, "relay").locator('[data-part="opened"]')).to_be_attached()
+    expect(item(panel, "relay")).to_be_in_viewport()
+    assert desk.evaluate("() => window.scrollY") > 0
 
 
 @pytest.mark.render

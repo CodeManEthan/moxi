@@ -695,7 +695,7 @@ def test_the_lists_are_pinned():
         "creator_account_id", "creator_user_id", "runtime_workspace_roots"}
     assert rollouts.HISTORY_MODES == ("legacy", "paginated")
     assert rollouts.CHECKED_VERSIONS == ("0.153.0", "0.172.0")
-    assert oc_reader.CHECKED_VERSIONS == ("1.18.34",)
+    assert oc_reader.CHECKED_VERSIONS == ("1.18.34", "2.7.0")
     assert oc_reader.TOTALS == ("tokens_input", "tokens_output", "tokens_reasoning",
                                 "tokens_cache_read", "tokens_cache_write", "cost")
     assert not hasattr(opencode, "CHECKED_VERSIONS") and not hasattr(opencode, "TOTALS")

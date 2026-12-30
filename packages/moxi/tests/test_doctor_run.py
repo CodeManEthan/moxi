@@ -722,6 +722,35 @@ def test_the_supervisor_s_state_folds_into_a_written_unit_s_row(seen, state, pro
     assert row.detail.startswith("up to date; ")
 
 
+@pytest.mark.parametrize("kind", ["daemon", "timer"])
+def test_on_launchd_a_unit_written_and_not_loaded_is_fixed_by_the_units_only_install(kind):
+    read = UnitState("demo", "relay", kind, "launchd", "inactive", detail="not loaded",
+                     log="/state/logs/relay.log", enabled=True)
+    row = _run._unit_row(unit_change(kind=kind), read)
+    assert (row.state, row.detail) == ("warn", "up to date; inactive (not loaded)")
+    what = "service" if kind == "daemon" else "timer"
+    assert row.problem == f"The demo relay {what} is not loaded"
+    assert row.fix_words == "Load the background jobs for demo again"
+    assert row.fix_command == "moxi install demo --units-only"
+    assert "relay.log" not in row.fix
+
+
+@pytest.mark.parametrize("read", [
+    # One the person disabled stays down: the units-only install doesn't load it.
+    UnitState("demo", "relay", "daemon", "launchd", "inactive", detail="not loaded",
+              log="/state/logs/relay.log", enabled=False),
+    # Loaded and not running: another inactive, which keeps its log.
+    UnitState("demo", "relay", "daemon", "launchd", "inactive", detail="loaded",
+              log="/state/logs/relay.log", enabled=True),
+    UnitState("demo", "relay", "daemon", "systemd", "inactive", detail="not loaded",
+              log="/state/logs/relay.log", enabled=True),
+])
+def test_an_inactive_unit_that_is_not_launchds_unloaded_one_keeps_its_log(read):
+    row = _run._unit_row(unit_change(), read)
+    assert row.state == "warn" and row.problem == "The demo relay service is inactive"
+    assert (row.fix, row.fix_command) == ("/state/logs/relay.log", None)
+
+
 def test_a_daemon_declared_not_to_start_is_ok_inactive():
     read = UnitState("demo", "relay", "daemon", "systemd", "inactive")
     row = _run._unit_row(unit_change(entry={"argv": ["/x"], "enabled": False}), read)
@@ -1032,7 +1061,8 @@ def test_on_launchd_a_label_not_loaded_shows_its_socket_in_the_daemon_row(d, mon
                        launchd("socket", "inactive", detail="not loaded"))
     row = got[("demo", "daemon relay")]
     assert (row.state, row.detail) == (
-        "warn", "up to date; inactive; its socket: inactive (not loaded)")
+        "warn", "up to date; inactive (not loaded); its socket: inactive (not loaded)")
+    assert row.fix_command == "moxi install demo --units-only"
 
 
 def test_on_launchd_the_recorded_print_of_an_idle_label_gives_the_same_rows(d, tmp_path,

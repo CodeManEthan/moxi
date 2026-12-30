@@ -58,6 +58,7 @@ COMMANDS: Mapping[tuple[str, ...], str | None] = {
     ("monthly",): None,
     ("points", "group"): None,
     ("points", "jobs"): None,
+    ("points", "record"): None,
     ("points",): None,
     ("prices", "update"): None,
     ("prices",): None,

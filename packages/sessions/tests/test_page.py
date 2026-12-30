@@ -1593,3 +1593,24 @@ def test_ten_thousand_older_rows_are_listed_and_found_within_three_tenths(
         release.set()
         if started.is_set():
             assert finished.wait(0.8), "live gather did not finish"
+
+
+def test_the_page_is_a_paired_phones_and_its_phone_screen_needs_turns():
+    from moxi_sessions import module
+
+    assert module.COMPONENTS["page"]["phone_needs"] == ["turns"]
+    for name in ("window", "project-facts", "session-facts"):
+        assert "phone_needs" not in module.COMPONENTS[name], name
+    # sessions' own part of it: one gateway read that is no stream.
+    own = [r for r in LB.export(page.PAGE)["routes"] if r["gateway"]]
+    assert [(r["path"], r["kind"], r["stream"]) for r in own] == [("/api/phone", "read", False)]
+
+
+def test_turns_gateway_carries_what_the_phone_screen_reads_and_answers_with():
+    turns_page = pytest.importorskip("moxi_turns.page", reason="turns is not installed")
+    found = {r["path"]: r for r in LB.export(turns_page.PAGE)["routes"]}
+    for path in ("/api/interactions", "/api/chat"):
+        route = found[path]
+        assert (route["gateway"], route["kind"], route["stream"]) == (True, "read", False), path
+    answer = found["/api/answer-phone"]
+    assert (answer["gateway"], answer["kind"], answer["confirmed"]) == (True, "act", True)

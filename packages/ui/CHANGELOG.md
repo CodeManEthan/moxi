@@ -2,8 +2,42 @@
 
 ## Unreleased
 
+- The phone's offline page shows when Moxi last answered as a row between rules, the
+  key on the left and the day and time on the right, and leaves the row out when it
+  isn't known. The retry line sits close under `Try again`, and a last line says that
+  nothing from Moxi is kept on the phone, so its pages show again when it answers.
+- The phone's gate pages no longer carry the error colour: each says a problem in heavy
+  words, and their shared sheet holds only the colours they draw.
+- The phone's offline page has the gate pages' top line with `Offline` in place of a
+  heading, and the title `Offline - Moxi`. It says `Can't reach the computer.` or `The
+  computer answered, but Moxi didn't.` in heavy words, then the sentence for that case,
+  which names the whole host and no tunnel provider, then when Moxi last answered, as
+  `today` or `yesterday` and the time in the desk's zone and clock. A signed-in page's
+  band says the same in one line. Like the other gate pages, it carries the default
+  theme's background as a `theme-color` per scheme.
 - Explain UI doctor warnings and failures in plain language, with a copyable command
   when it can run on its own. Describe the browser shell in Services.
+- A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
+  page before any tap when its cookie names a session the removal ended, and after its
+  passkey's tap otherwise; a reload offers the sign-in again. Any other refused passkey
+  shows `Moxi didn't take this phone's passkey.` with `Try again`, which fetches a new
+  challenge. The signed-out page names the computer and says how long a sign-in lasts.
+- The phone's pairing page checks its link as it opens, without spending it, and shows
+  `This pairing link no longer works.` before a name is typed for a link that expired,
+  was used, was reloaded or holds no code. The second step says the name it took and
+  `Finish within two minutes.`; a refused finish, more than 20 phones, an empty name and
+  a refused name each have their own words.
+- The phone's pairing and sign-in pages have a top line with `Moxi` and the page's plain
+  name in place of a heading, the title `<name> - Moxi`, one column at most 400 px wide and
+  the accent only on the page's one button, and say a problem in heavy words. Each carries
+  the default theme's background as a `theme-color` per scheme, and the gateway's shell
+  document the colour of the theme it is drawn in. A 503, no answer and any other status
+  each have the page's own words, naming the computer by its tailnet name's first label;
+  no text from an answer is shown.
+- Scale the full install's Settings timing limits by the machine's measured start of the
+  core's CLI, at most to where a section that waits out its read's limit still fails.
+- Drop the README's and the panels doc's word that no shipped module announces a pin
+  kind: launcher and rounds announce theirs, and their pages place the control.
 - Record the take count in the screenshot index when a shot needs more than two.
 - Collect Settings timing marks in the browser from the start of navigation.
 - Give step labels room below the selected marker's ring.

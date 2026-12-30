@@ -3,13 +3,18 @@
 // - theme.css, from tokens.json: every token as `--moxi-<name>` on `:root`, each colour
 //   written as `light-dark(<the light set's value>, <the dark set's value>)` of the
 //   default theme, then each other theme's colours under `:root[data-theme-name="<name>"]`;
+// - offline.html, pair.html and signin.html, the gateway's offline, pairing and sign-in
+//   pages, from the files of those names here, the line `<!-- theme-color -->` in each
+//   made a `theme-color` meta per scheme, the default theme's `bg` in its light set and in
+//   its dark set;
 // - manifest.json, the gateway's web app manifest, which it serves at
 //   /manifest.webmanifest, its colours the default theme's light background;
 // - tools/web/client.d.ts, the types of /m/ui/client.js, from src/client.ts by tsc's
 //   declaration output. Every page's tsc resolves the client's URL to that file;
 // - offline.js, the offline page's script, and sw.js, the gateway's worker, with the
-//   offline page and that script built into it as OFFLINE_HTML and OFFLINE_JS: the worker
-//   answers both from its own bytes, so it keeps no copy a page could write.
+//   offline page as built above and that script built into it as OFFLINE_HTML and
+//   OFFLINE_JS: the worker answers both from its own bytes, so it keeps no copy a page
+//   could write.
 
 import * as esbuild from "esbuild";
 import { spawnSync } from "node:child_process";
@@ -186,6 +191,23 @@ export function manifest(tokens) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+/** The gate pages gen.mjs writes, each from the file of its name under web/. */
+export const GATE_PAGES = ["offline.html", "pair.html", "signin.html"];
+const THEME_LINE = "<!-- theme-color -->\n";
+
+/** A gate page's text from its source: `THEME_LINE` made the default theme's `bg` as a
+ * `theme-color` meta per scheme. Throws when the source holds that line other than once. */
+export function gatePage(source, tokens, where = "a gate page") {
+  if (source.split(THEME_LINE).length !== 2) throw new Error(`${where} holds the line ${THEME_LINE.trim()} once`);
+  const { light, dark } = defaultTheme(tokens);
+  const metas = Object.entries({ light, dark }).map(([scheme, set]) => {
+    const value = tokens.bg?.$extensions?.moxi?.sets?.[set];
+    if (!COLOR.test(value ?? "")) throw new Error(`tokens.json: bg in ${set} is a gate page's theme colour and must be #rrggbb`);
+    return `<meta name="theme-color" media="(prefers-color-scheme: ${scheme})" content="${value}">\n`;
+  });
+  return source.replace(THEME_LINE, metas.join(""));
+}
+
 const HEADER = `// The types of the UI module's shared script, /m/ui/client.js, which every page imports
 // by that absolute URL and every build leaves external. tools/web/tsconfig.base.json maps
 // the URL to this file. Written by \`npm run build\` from packages/ui/web/src/client.ts;
@@ -255,9 +277,9 @@ async function bundle(root, web, source, define = {}) {
 }
 
 /** offline.js's and sw.js's text: the worker carries the offline page and its script. */
-export async function worker(root, web) {
+export async function worker(root, web, tokens) {
   const script = await bundle(root, web, "src/offline.ts");
-  const html = fs.readFileSync(path.join(web, "offline.html"), "utf8");
+  const html = gatePage(fs.readFileSync(path.join(web, "offline.html"), "utf8"), tokens, "offline.html");
   const sw = await bundle(root, web, "src/sw.ts", {
     OFFLINE_HTML: JSON.stringify(html), OFFLINE_JS: JSON.stringify(script),
   });
@@ -267,9 +289,12 @@ export async function worker(root, web) {
 export default async function generate({ root, web, emit }) {
   const tokens = JSON.parse(fs.readFileSync(path.join(web, "tokens.json"), "utf8"));
   emit(`${OUT}/theme.css`, themeCss(tokens));
+  for (const name of GATE_PAGES) {
+    emit(`${OUT}/${name}`, gatePage(fs.readFileSync(path.join(web, name), "utf8"), tokens, name));
+  }
   emit(`${OUT}/manifest.json`, manifest(tokens));
   emit(DECL, declarations(root, web));
-  const { script, sw } = await worker(root, web);
+  const { script, sw } = await worker(root, web, tokens);
   emit(`${OUT}/offline.js`, script);
   emit(`${OUT}/sw.js`, sw);
 }

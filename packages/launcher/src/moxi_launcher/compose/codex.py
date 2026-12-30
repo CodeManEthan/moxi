@@ -25,10 +25,11 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
     exec         codex exec <prompt> -c check_for_update_on_startup=false -C <cwd>
                    [-m M] -s <S> [--skip-git-repo-check] [other rows] [extra flags]
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
-                   [--option ...] [extra flags] [--no-window]
+                   [--option ...] [--instructions-file F] [extra flags] [--no-window]
     host, comms  moxi comms codex --name N [--scope S] [--director D ...]
                    [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
                    [--comms-tools] [--model M] --sandbox <S> [--option ...]
+                   [--instructions-file F]
                    [--headless [--exit W ...] --brief <first turn>]
 
 `--steered-by` and `--lead` are who may steer the session and its lead, and
@@ -36,10 +37,26 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
 wrapper takes them (`common.wrapper_words`).
 
 The host runs with its window (a headless launch's without one: `--no-window`, or comms'
-wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
+wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and launch lines from
 the launcher's `start` listener, never on the argv. Without turns, or in `exec` mode, it
 gets neither, and a seat with instructions says so in one warning line; the posture line
 then goes on the opening prompt's second line.
+
+**The seat's instructions** (`carries_instructions`). Under the host they travel as the
+thread's developer instructions, the channel the host's `--instructions-file` fills: the
+composer puts them (fleet's text first, for a fleet lead) in the launch's run file
+`<runs>/<request id>.codex.md`, which the launch writes before the start, and names it
+on the host's line. A launch with a comms name gives the file to comms' wrapper, which
+writes its own text first and this file's after it. The launch then records
+`instructions_hosted` (`common.INSTRUCTIONS_HOSTED`), and the `start` listener leaves
+the instructions out of its row for it. A windowed launch also gives the host the
+seat's run file for the window's own clear, which opens a fresh thread. Where comms'
+wrapper takes no such file (`Context.comms_codex_instructions` false), a launch with
+a comms name passes none, and
+its instructions stay in the listener's row. Every compose records the value or takes it
+out of the values it was given, so a replay of a stored launch never keeps an earlier
+launch's: its instructions are always in exactly one of the two places. A launch with no
+instructions passes no file and records nothing.
 
 In `host` mode `add_dir` and `trust_cwd` are `--option` items whose key is a TOML dotted
 key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`; and
@@ -97,6 +114,10 @@ user's own list: with no `add_dir` asked for, the list those settings give comes
 a layer of them that can't be read leaves the folder out, with a warning. Nothing of it is
 in the launch's values.
 
+The start mark, request id and tracker stamp also go into each tool shell's `set`.
+An include-only policy the launcher can read gets those names added for this launch.
+A layer the launcher can't read produces a warning about the tracker's switch.
+
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
 mode is refused. An explicit resume of a launch with a comms name continues its thread
@@ -108,20 +129,24 @@ A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THR
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
 
-Where turns gives a reason its Codex host can't start on this system
-(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+A headless launch without a name runs under the host wherever turns' host can start, on
+Windows too. Only beside a turns that has no `codex_host_refusal` does it stay `exec`
+where Python has no Unix sockets (`presets.headless_without_sockets`), with
+`HOST_MISSING` as its warning. Where turns gives a reason its Codex host can't start on
+this system (`presets.codex_host_refusal`: on Windows, no Unix sockets, a socket path
+too long, or a Codex too old), a launch with a comms name is refused before anything
 starts, and so is one in a window while turns' codex extra is installed, each with that
 reason (`refused`). A headless launch without a name is `exec`, with the reason in its
 warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
 a window opens plain Codex, as above.
 
 **Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set need
-turns' host, Unix sockets for it, and no window (`refuse_cache_rows`, OpenCode's rule
+turns' host, Unix sockets in Python, and no window (`refuse_cache_rows`, OpenCode's rule
 with Codex's words): outside host mode nothing asks about the session, where Python has
-no Unix sockets (Windows) the host can't reach it, and Codex's window doesn't show Moxi a
-half-typed prompt, so Moxi starts no nudge, clear or compact there. Each is refused
-(`NotCarried`); one set in `[defaults]` is left out by the resolver, with a warning,
-before it gets here. A host launch grants turns `clear` or `compact` as
+no Unix sockets (Windows) neither row is taken, whatever turns says, and Codex's window
+doesn't show Moxi a half-typed prompt, so Moxi starts no nudge, clear or compact there.
+Each is refused (`NotCarried`); one set in `[defaults]` is left out by the resolver,
+with a warning, before it gets here. A host launch grants turns `clear` or `compact` as
 `recycle_on_expiry` names (`common.commands`).
 """
 
@@ -135,10 +160,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
+from moxi import modules, terminal
 
 from .. import catalog, codex_trust, skills
 from . import common
-from .common import Composition, Context, NoBrief, NotYet
+from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
 HARNESS = "codex"
 #: The rows in the order they are composed, per mode.
@@ -219,8 +245,8 @@ class NotCarried(catalog.Refused):
 
 def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
     """Why a Codex launch in `mode` on `target` can't take the cache-timer row `row` set,
-    or None (`common.cache_row_problem`). turns' Codex host reaches Codex over Unix
-    sockets, so where Python has none (Windows) no launch can take it."""
+    or None (`common.cache_row_problem`). Where Python has no Unix sockets (Windows, by
+    `presets.unix_sockets`) no launch takes it, whatever turns says of its host."""
     from ..presets import unix_sockets
 
     return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS,
@@ -366,12 +392,12 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
                          "yet", "leave the identity out, or launch in this terminal or a "
                          "slot")
         if not identity:
-            from ..presets import unix_sockets
+            from ..presets import headless_without_sockets
 
             reason = _host_refusal(ctx)
             if reason is not None:
                 return "exec", (refused_warning(reason),)
-            if "turns" in ctx.modules and ctx.host and unix_sockets():
+            if "turns" in ctx.modules and ctx.host and not headless_without_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
                 return "exec", (HOST_MISSING,)
@@ -405,8 +431,24 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     return "interactive", ()
 
 
+def carries_instructions(values: Mapping[str, object], ctx: Context) -> bool:
+    """Whether a Codex launch of `values` gives its seat's instructions to turns' host as
+    the thread's developer instructions: it runs in `host` mode, and with a comms name
+    comms' wrapper takes the file (`Context.comms_codex_instructions`). False for a
+    launch the composer refuses."""
+    try:
+        mode_, _ = mode(common.with_defaults(HARNESS, values), ctx)
+    except (catalog.Refused, ValueError):
+        return False
+    return _hosts_instructions(mode_, comms_identity(values, ctx), ctx)
+
+
+def _hosts_instructions(mode_: str, identity: str | None, ctx: Context) -> bool:
+    return mode_ == "host" and (not identity or ctx.comms_codex_instructions)
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
-    """Compose one Codex launch. Pure: reads only `values` and `ctx`."""
+    """Compose one Codex launch, reading turns' API for the window clear stamp."""
     values = common.with_defaults(HARNESS, values)
     mode_, warned = mode(values, ctx)
     warnings = list(warned)
@@ -492,34 +534,65 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name in HOST_ORDER if host else ORDER:
         if name in applied and not (identity and name == "cwd"):
             flags += rows[name].tokens(mode_, applied[name], cwd=cwd)
-    if ctx.resume:
-        flags += ["--resume", str(ctx.session_id)]
-    if ctx.fork_of:
-        flags += ["--fork", str(ctx.fork_of)]
-
-    if identity:
-        argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
-        if scope:
-            argv += ["--scope", scope]
-        argv += common.wrapper_words(values, ctx, wrapper=HARNESS)
-        argv += flags
-        if headless:
-            argv += common.headless_words(values, str(prompt))
-    elif host:
-        argv = [str(ctx.host)] + flags + extra + (["--no-window"] if windowless else [])
-    else:
-        argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
-            [prompt] if prompt is not None else []) + flags + extra
-    if live_search(flags + extra, mode_):
-        warnings.append(LIVE_SEARCH)
-
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
                         fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
                         options=ctx.options(values))
+    passthrough = [] if identity else extra
+    file_policy = None if "--ignore-user-config" in passthrough else ctx.codex_config
+    mark_items, warning = launch_mark_items(file_policy, mode_, flags + passthrough, env)
+    if warning:
+        warnings.append(warning)
+    mark_flags = rows["config"].tokens(mode_, mark_items, cwd=cwd)
+    # Leave pass-through words last unless their config overrides the shell policy.
+    if items_policy(override_items(passthrough, mode_)) is None:
+        flags += mark_flags
+    else:
+        end = passthrough.index("--") if "--" in passthrough else len(passthrough)
+        passthrough = [*passthrough[:end], *mark_flags, *passthrough[end:]]
+    if ctx.resume:
+        flags += ["--resume", str(ctx.session_id)]
+    if ctx.fork_of:
+        flags += ["--fork", str(ctx.fork_of)]
+    instructions_file: PromptFile | None = None
+    if (_hosts_instructions(mode_, identity, ctx) and ctx.instructions
+            and ctx.instructions.strip()):
+        instructions_file = PromptFile(
+            common.codex_instructions_path(ctx.runs_dir, ctx.request_id),
+            ctx.instructions.strip() + "\n")
+    told = ([] if instructions_file is None
+            else ["--instructions-file", instructions_file.path])
+
+    if identity:
+        argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
+        if scope:
+            argv += ["--scope", scope]
+        argv += common.wrapper_words(values, ctx, wrapper=HARNESS)
+        argv += flags + told
+        if headless:
+            argv += common.headless_words(values, str(prompt))
+    elif host:
+        argv = ([str(ctx.host)] + flags + told + passthrough
+                + (["--no-window"] if windowless else []))
+    else:
+        argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
+            [prompt] if prompt is not None else []) + flags + passthrough
+    if live_search(flags + extra, mode_):
+        warnings.append(LIVE_SEARCH)
+
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
+    # Set or taken out at every compose: a replayed launch's values may hold an earlier
+    # launch's, and the listener's row gives the instructions exactly when it is absent.
+    recorded.pop(common.INSTRUCTIONS_HOSTED, None)
+    if instructions_file is not None:
+        recorded[common.INSTRUCTIONS_HOSTED] = True
+        if not (headless or windowless):
+            turns = modules.load("turns")
+            clear_file_env = getattr(turns.api, "CODEX_WINDOW_CLEAR_FILE_ENV", None)
+            if turns.ok and clear_file_env:
+                env[clear_file_env] = instructions_file.path
     if trust is not None:
         recorded[TRUST] = trust.recorded()
     if skills_hash is not None:
@@ -529,7 +602,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     return Composition(harness=HARNESS, mode=mode_,
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, first=first,
-                       brief=ctx.brief,
+                       brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, warnings=tuple(warnings),
                        compaction_controlled=not ctx.compaction_enabled,
                        skills_hash=skills_hash)
@@ -571,17 +644,19 @@ WRITABLE_ROOTS = ("sandbox_workspace_write", "writable_roots")
 
 @dataclass(frozen=True)
 class UserConfig:
-    """What a Codex launch reads of Codex's own settings for its scratch folder
+    """The Codex settings a launch reads for its scratch folder and launch marks
     (`user_config`): the user's `config.toml` path, the merged `writable_roots` (empty
     when none is set), `problem` when a layer is there and can't be read, `include_only`,
     a line naming an include-only shell environment policy the merged settings set (None
-    for none), and `include_from`, the layers whose own policy sets it."""
+    for none), `include_from`, the layers whose own policy sets it, and `policy`, the
+    merged shell environment policy."""
 
     path: str
     writable_roots: tuple[str, ...] = ()
     problem: str | None = None
     include_only: str | None = None
     include_from: tuple[str, ...] = ()
+    policy: object = None
 
 
 #: The folder of a project's own Codex config, and the markers of a project's root when
@@ -643,7 +718,12 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
             if codex_trust.level_of(projects, str(project_dir))[0] == codex_trust.TRUSTED:
                 read(project_dir / PROJECT_DIR / codex_trust.CONFIG_FILE)
     merged = _merged(config for _, config in layers)
-    found = include_only(merged.get(SHELL_POLICY))
+    try:
+        policy = _merged_policy(config.get(SHELL_POLICY) for _, config in layers)
+    except ValueError as exc:
+        problems.append(str(exc))
+        policy = {}
+    found = include_only(policy)
     where = tuple(path for path, config in layers
                   if include_only(config.get(SHELL_POLICY))) if found else ()
     table = merged.get(WRITABLE_ROOTS[0])
@@ -652,7 +732,8 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
         problems.append(f"Codex's settings set {'.'.join(WRITABLE_ROOTS)} to something "
                         "other than a list of paths")
         roots = []
-    return UserConfig(str(base), tuple(roots), "; ".join(problems) or None, found, where)
+    return UserConfig(str(base), tuple(roots), "; ".join(problems) or None, found, where,
+                      policy)
 
 
 def _merged(configs) -> dict:
@@ -670,6 +751,31 @@ def _merge_into(into: dict, config: Mapping) -> None:
             _merge_into(into[key], value)
         else:
             into[key] = _merged([value]) if isinstance(value, Mapping) else value
+
+
+def _merged_policy(layers) -> dict:
+    """Merge the Codex policy, including replacement of the filter representation."""
+    policy: dict = {}
+    for layer in layers:
+        if layer is None:
+            continue
+        if not isinstance(layer, Mapping):
+            raise ValueError(f"{SHELL_POLICY} must be a table")
+        if "filters" in layer:
+            if "exclude" in layer or "include_only" in layer:
+                raise ValueError("shell policy mixes filters and legacy lists in one layer")
+            policy.pop("include_only", None)
+            policy.pop("exclude", None)
+            previous = policy.get("filters")
+            filters = layer["filters"]
+            if isinstance(previous, Mapping) and isinstance(filters, Mapping):
+                replaced = {name.upper() for name in filters}
+                policy["filters"] = {name: value for name, value in previous.items()
+                                     if name.upper() not in replaced}
+        elif "exclude" in layer or "include_only" in layer:
+            policy.pop("filters", None)
+        _merge_into(policy, layer)
+    return policy
 
 
 def _project_dirs(cwd: Path, markers: object) -> list[Path]:
@@ -729,6 +835,111 @@ def items_policy(items: Sequence[object]) -> object:
     return config.get(SHELL_POLICY)
 
 
+def override_items(words: Sequence[str], mode: str) -> list[str]:
+    """The config overrides in the order the started program receives them."""
+    items = []
+    args = iter(words)
+    for word in args:
+        if word == "--":
+            break
+        flag, item = _override(word, OVERRIDE_FLAGS[mode])
+        if flag is not None:
+            item = next(args, None) if item is None else item
+            if item is not None:
+                items.append(item)
+    return items
+
+
+def shell_marks(env: Mapping[str, str]) -> dict[str, str]:
+    """The marks Tracker uses to place a run, with the core's mark for a Moxi child."""
+    marks = terminal.marked({})
+    marks[common.REQUEST_ENV] = env[common.REQUEST_ENV]
+    if catalog.TRACKER_ACCESS_ENV in env:
+        marks[catalog.TRACKER_ACCESS_ENV] = env[catalog.TRACKER_ACCESS_ENV]
+    return marks
+
+
+def acp_config(ctx: Context, env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """The ACP adapter's Codex config with this launch's shell policy additions."""
+    raw = (ctx.env or {}).get(ACP_CONFIG_ENV) or "{}"
+    try:
+        config = json.loads(raw)
+    except ValueError:
+        config = None
+    if not isinstance(config, dict):
+        return None, f"{ACP_CONFIG_ENV} cannot be read. {_TRACKER_POLICY_WARNING}"
+    own = config.get(SHELL_POLICY, {})
+    if not isinstance(own, dict) or not isinstance(own.get("set", {}), dict):
+        return None, f"{ACP_CONFIG_ENV}.{SHELL_POLICY} cannot be read. {_TRACKER_POLICY_WARNING}"
+    # A Codex ACP launch inside another may inherit that launch's generated config.
+    if "set" in own:
+        norm = str.upper if ctx.windows else str
+        own["set"] = {name: value for name, value in own["set"].items()
+                      if norm(name) != catalog.TRACKER_ACCESS_ENV}
+    policy, warning = mark_policy(ctx.codex_config, own, shell_marks(env), legacy=True)
+    if "include_only" in policy:
+        own.pop("filters", None)
+    config[SHELL_POLICY] = _merged((own, policy))
+    return json.dumps(config, separators=(",", ":")), warning
+
+
+#: The ACP adapter reads its per-launch config as JSON in this variable.
+ACP_CONFIG_ENV = "CODEX_CONFIG"
+_TRACKER_POLICY_WARNING = "The tracker's switch may not hold in this session."
+
+
+def mark_policy(user: UserConfig | None, own_policy: object,
+                marks: Mapping[str, str], *, legacy: bool = False) -> tuple[dict, str | None]:
+    """The launch's additions to the effective shell policy and any warning."""
+    additions: dict = {"set": dict(marks)}
+    problem = user.problem if user is not None else None
+    if problem is None:
+        try:
+            policy = _merged_policy((user.policy if user else None, own_policy))
+        except ValueError as exc:
+            problem = str(exc)
+    if problem is None:
+        includes = policy.get("include_only", [])
+        filters = policy.get("filters", {})
+        if (isinstance(filters, Mapping) and isinstance(includes, list)
+                and all(isinstance(name, str) for name in includes)
+                and all(action in ("include", "exclude") for action in filters.values())):
+            if "include" in filters.values():
+                if legacy:
+                    # The ACP host adds its MCP token exclusions to the legacy list.
+                    includes = [name for name, action in filters.items() if action == "include"]
+                    additions["exclude"] = [name for name, action in filters.items()
+                                             if action == "exclude"]
+                else:
+                    written = {name.upper(): name for name in filters}
+                    additions["filters"] = {
+                        written.get(name, name): "include" for name in marks
+                    }
+            if includes:
+                seen = {name.upper() for name in includes}
+                additions["include_only"] = [*includes, *(name for name in marks if name not in seen)]
+        else:
+            problem = "the shell policy has an unreadable include list or filters"
+    warning = (f"Codex's {SHELL_POLICY} could not be read completely: {problem}. "
+               f"{_TRACKER_POLICY_WARNING}"
+               if problem else None)
+    return additions, warning
+
+
+def launch_mark_items(user: UserConfig | None, mode: str, words: Sequence[str],
+                      env: Mapping[str, str]) -> tuple[list[str], str | None]:
+    """Dotted config overrides for the marks and any entries their include list needs."""
+    policy, warning = mark_policy(user, items_policy(override_items(words, mode)), shell_marks(env))
+    items = []
+    for key, value in policy.items():
+        if isinstance(value, Mapping):
+            items.extend(f"{SHELL_POLICY}.{key}.{name}={toml_string(item)}"
+                         for name, item in value.items())
+        else:
+            items.append(f"{SHELL_POLICY}.{key}={catalog.toml_literal(value)}")
+    return items, warning
+
+
 def toml_string(text: str) -> str:
     """`text` as a TOML literal string, so a Windows path's backslashes stay as they are;
     a text a literal string can't hold (a single quote, a control character) as a basic
@@ -769,8 +980,7 @@ def scratch_rows(applied: dict[str, object], ctx: Context, mode_: str, *, host: 
     for where, found in policies:
         if found:
             warnings.append(f"Codex's {SHELL_POLICY} in {where} sets {found}, so its tool "
-                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path}); the "
-                            "launcher leaves your policy as it is")
+                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path})")
     if read_only or mode_ not in catalog.load(HARNESS).rows["add_dir"].modes:
         return warnings
     given = list(applied.get("add_dir") or ())
@@ -807,6 +1017,7 @@ __all__ = [
     "NotCarried",
     "UserConfig",
     "cache_row_problem",
+    "carries_instructions",
     "comms_identity",
     "compose",
     "context_window",

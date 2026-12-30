@@ -660,6 +660,47 @@ early runs when it ends. A labelled run whose group has no open opening is delet
 any other. Once a run that can affect an opening's usage expires, the remaining sums
 for the opening are reported as lower bounds.
 
+A window whose conservative rate is more than three times its optimistic one has no
+steady rate yet, and `points group` shows no figure on it: `rate not steady yet`.
+
+#### Usual ranges, guesses and the record
+
+An opening can also carry the repo its work was made in, a guess and a result, each
+saved once and never changed. The guess (`save_guess`, or `guess_group`, which opens the
+group and saves the repo's ranges as they stand) is the repo's usual ranges when the
+work began: the whole and one part, say the building, saved with the label names the
+caller says make that part. A part's size is the sum over its names, so a caller whose
+building runs carry two labels names both; usage reads no meaning into a label. A guess
+is made while the work is open: a first guess on an opening that has closed is refused.
+The result (`save_result`, once the opening has closed) is what it was found to have
+used: the total and each part, the runs counted and not counted, whether it is complete,
+the accounts it ran on, and how many cloud checks its caller sent that left no run
+record, which are never in the total. Both are kept in the cost tracker's weighted price
+of the runs' requests, the same ruler points are worked out from, so comparing them
+needs no rate; that size is never shown. The records stay when the runs they were added
+from are deleted.
+
+A repo's usual range (`usual_ranges`) runs from the 10th to the 90th percentile of its
+newest 40 openings that closed as finished with a complete result, and is known only
+once there are 20. There is no rough guess before then. These are the numbers the
+rounds module uses for a project's usual building time, and the two are kept the same.
+
+A complete result with a saved range is judged by size alone: inside its range, above
+or below it. An incomplete one is a lower bound: above when that is already over the
+range, otherwise not known. A result with no guess, or a guess saved before the repo had
+a range, is not judged.
+
+    moxi usage points record REPO [--json]
+
+prints the record of a repo's builds: how many of the newest 40 judged were inside their
+range, how many landed builds were left out as incomplete (and how many of those were
+already above) or with no guess, then each closed build with how it held and, on each
+account it ran on that has a weekly rate, what it used and the range it was given in
+points of that account's week, as if all of it had run there. A range's ends are rounded
+outward to a tenth, and a low end under a tenth reads `under 0.1`. An account whose
+weekly rate is not steady shows no figure. Like every account-wide command it is
+refused to an agent at `usage_cli = own` or `off`.
+
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
 lane's sources through sessions and reads only what changed since the last pass, from the
@@ -1459,6 +1500,7 @@ until it has.
         [--no-pull] [--no-pass] [--json]
     moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
     moxi usage points group GROUP [--json]
+    moxi usage points record REPO [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go]
         [--min-usage-points-left POINTS] [--when-usage-points-unknown wait|go]
@@ -2379,9 +2421,17 @@ api.begin_job(run_id, entry, "claude", account.usage_account_id, work, model, st
 api.label_run(other_run_id, "example/work-1", "check")  # RunLabel, or None: no record
 api.close_group("example/work-1", closed_at)   # outcome=api.GROUP_FINISHED, missing_runs=0
 api.group_usage_points("example/work-1")       # GroupUsagePoints: whole, parts, runs
+
+# interface 24: modules.load("usage", interface=24)
+api.guess_group("example/work-2", "example", opened_at=opened_at,
+                parts=("build", "builder/build"))
+api.save_result("example/work-2", cloud_checks=0)   # GroupRecord, once it has closed
+api.usual_ranges("example", parts=("build", "builder/build"))  # UsualRanges
+api.held(api.group_records("example/work-2")[-1])   # Held: inside, above, below, ...
+api.usage_record("example")                    # UsageRecord: entries, judged, share
 ```
 
-usage offers interfaces 1 to 23. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 24. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2439,6 +2489,12 @@ Interface 23 is interface 19 plus the labels of runs and their groups (see Usage
 `close_group` and `group_openings` with `GroupOpening`, `GROUP_FINISHED` and
 `GROUP_DROPPED`, and `group_usage_points` with `GroupUsagePoints`, `GroupPartPoints` and
 `GroupRun`.
+Interface 24 is interface 23 plus the guesses and results of openings (see Usual ranges,
+guesses and the record): `save_guess`, `save_result`, `guess_group`, `group_records`,
+`repo_records`, `usual_ranges`, `held` with `HELD_STATES`, `week_rates`, `week_figures`,
+`range_figures` and `usage_record`, with `GroupRecord`, `GroupGuess`, `GroupResult`,
+`UsualRange`, `UsualRanges`, `Held`, `WeekRate`, `WeekFigure`, `RecordEntry` and
+`UsageRecord`.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module
