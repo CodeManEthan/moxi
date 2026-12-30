@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `moxi tracker notify` for a switched-on agent to be told once, through
+  comms, when you leave or arrive at a place, start driving or wake up. Each ask
+  waits up to 72 hours and ends once, at a change later than the ask or when
+  its hours run out. `notify list --ended` shows how each telling came out.
+  Every report runs the check, and with `notify.enabled` on a timer runs it
+  every 5 minutes. Notifications are off until you turn them on.
 - Pause address lookups for ten minutes after an unreadable map response, including
   JSON that lacks the expected address fields. Approval requests use the same wording
   for stored addresses as the removal command.
