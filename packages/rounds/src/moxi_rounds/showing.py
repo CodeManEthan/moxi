@@ -94,7 +94,7 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import (answering, builds, checking, checklist, ci, closing, decisions,
+from . import (answering, build_place, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
                index, later, leads, levels, log, needs, numbers,
                open_builds, parked, places, queue_file, queue_log, queue_read, questions, sizing,
@@ -599,6 +599,7 @@ def _builds(found: Shown) -> list:
                "builder": bw.builder, "queued": bw.queued,
                **({"brief": bw.brief, "brief_sha256": bw.brief_sha256,
                    "harness": bw.harness} if bw.queued else {}),
+               "placed": _placed(found.state, one),
                "ended": one.ended, "state": one.ended, "by": None, "why": None,
                "head": None, "idle": False, "shares": [], "problem": None,
                "drop_by": None, "drop": None, "credit": None,
@@ -1109,6 +1110,28 @@ def build_line(one: dict) -> str:
     return line
 
 
+def _placed(state: states.State, build: builds.Build) -> dict | None:
+    """The placing that stands for the open `build`, as the show gives it: where, why and
+    when; None for none."""
+    if build.ended is not None:
+        return None
+    standing = build_place.placed_of(state, build.stage)
+    if standing is None:
+        return None
+    return {key: standing.get(key) for key in ("place", "why", "line", "branch",
+                                               "here_marked", "record", "at")}
+
+
+def placed_line(one: Mapping) -> str | None:
+    """Where a build is placed, and why, in words; None for a build not placed."""
+    placed = one.get("placed")
+    if not placed:
+        return None
+    where = ("in a cloud session" if placed.get("place") == build_place.CLOUD
+             else "here, on this computer")
+    return f"placed {where}: {placed.get('why')}"
+
+
 def queued_line(one: Mapping) -> str:
     """A queued build's brief and optional harness list in words."""
     harness = f", harness {one['harness']}" if one.get("harness") else ""
@@ -1131,6 +1154,9 @@ def _build_lines(listed: list) -> list[str]:
         lines.append(f"  {build_line(one)}")
         if one.get("queued"):
             lines.append(f"    {queued_line(one)}")
+        placed = placed_line(one)
+        if placed is not None:
+            lines.append(f"    {placed}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
         if level_shown(one):
@@ -1869,7 +1895,7 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "placed_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "check_request", "check_request_line",

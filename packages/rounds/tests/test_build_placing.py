@@ -25,6 +25,7 @@ from moxi_rounds.cli import main
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 CLOUD_ON = 'cloud_build = { start = "build", at_once = 2 }'
+PTR = "comms:1234567"
 
 
 @pytest.fixture
@@ -86,6 +87,12 @@ def records(round_dir, *kinds) -> list[dict]:
 
 def placed(round_dir, stage: str) -> list[dict]:
     return [one for one in records(round_dir, build_place.PLACED) if one["stage"] == stage]
+
+
+def build_place_state(rounds, name: str = ROUND):
+    from moxi_rounds import state as states
+
+    return states.fold(log.read_round(log.round_log(rounds[name])))
 
 
 def row_of(stage: str, name: str = ROUND) -> str:
@@ -355,3 +362,146 @@ def test_two_rounds_placing_at_the_same_moment_with_one_place_left_get_one_each(
     got = sorted(placed(rounds[name], "B1")[0]["place"] for name in (ROUND, OTHER))
     assert got == ["cloud", "here"]
     assert len(build_place.count("proj-a").going()) == 2
+
+
+# -- moving a placing, and giving its place back --------------------------------------------
+
+def test_here_and_cloud_are_refused_under_a_queued_mark_and_taken_after_it_is_off(
+        rounds, neighbours, write_config, capsys):
+    configure(write_config)
+    queue(rounds, "B1")
+    capsys.readouterr()
+
+    for flag in ("--here", "--cloud"):
+        assert main(["place", ROUND, "B1", flag, "--record", PTR]) == 3
+        said = capsys.readouterr().err
+        assert "marked for the queue" in said
+        assert f"--step build --worker NAME, then place {ROUND} B1 {flag}" in said
+    assert len(placed(rounds[ROUND], "B1")) == 1
+
+    assert main(["mark", ROUND, "B1", "--step", "build", "--worker", "coder"]) == 0
+    assert build_place.count("proj-a").going() == (), "the mark taken off drops the row"
+    assert main(["place", ROUND, "B1", "--here", "--record", PTR]) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        f"{ROUND} B1: placed here, on this computer", f"why: {build_place.MARKED_HERE}"]
+    last = placed(rounds[ROUND], "B1")[-1]
+    assert (last["place"], last["line"], last["here_marked"], last["record"]) == (
+        "here", 5, True, PTR)
+
+    queue(rounds, "B1")
+    assert len(placed(rounds[ROUND], "B1")) == 2, "the mark keeps the placing by hand"
+
+
+def test_place_is_refused_while_a_claim_holds_the_build(rounds, neighbours, write_config,
+                                                        capsys):
+    configure(write_config)
+    assert main(["claim", ROUND, "B1", "--as", "coder", "--no-session"]) == 0
+    capsys.readouterr()
+
+    assert main(["place", ROUND, "B1", "--cloud", "--record", PTR]) == 3
+    assert "claimed B1's build" in capsys.readouterr().err
+    assert placed(rounds[ROUND], "B1") == []
+
+
+def test_place_with_a_flag_needs_a_record(rounds, capsys):
+    assert main(["place", ROUND, "B1", "--here"]) == 2
+    assert "--here needs --record PTR" in capsys.readouterr().err
+
+
+def test_cloud_takes_the_mark_to_build_here_off(rounds, neighbours, write_config, capsys):
+    configure(write_config)
+    assert main(["place", ROUND, "B1", "--here", "--record", PTR]) == 0
+    queue(rounds, "B2")
+    assert build_place.marked_here(build_place_state(rounds), "B1")
+
+    assert main(["place", ROUND, "B1", "--cloud", "--record", PTR]) == 0
+    assert "placed in a cloud session" in capsys.readouterr().out
+
+    last = placed(rounds[ROUND], "B1")[-1]
+    assert (last["place"], last["here_marked"], last["branch"]) == ("cloud", False,
+                                                                    row_of("B1"))
+    assert not build_place.marked_here(build_place_state(rounds), "B1")
+    queue(rounds, "B1")
+    assert len(placed(rounds[ROUND], "B1")) == 2, "the mark keeps the placing it finds"
+    assert set(build_place.count("proj-a").going()) == {row_of("B1"), row_of("B2")}
+
+
+def test_a_dropped_build_gives_its_place_back(rounds, neighbours, write_config, capsys):
+    configure(write_config, 'cloud_build = { start = "build", at_once = 1 }')
+    queue(rounds, "B1")
+    assert build_place.count("proj-a").going() == (row_of("B1"),)
+
+    assert main(["drop", ROUND, "B1", "--by", "lead", "--record", PTR, "--as",
+                 "lead-a"]) == 0
+
+    assert build_place.count("proj-a").going() == ()
+    queue(rounds, "B2")
+    assert placed(rounds[ROUND], "B2")[0]["place"] == "cloud"
+
+
+def test_a_row_whose_stage_was_dropped_is_swept_at_the_next_placing(
+        rounds, neighbours, write_config, monkeypatch):
+    configure(write_config, 'cloud_build = { start = "build", at_once = 1 }')
+    now = {"s": time.time()}
+    monkeypatch.setattr(cloud_send, "_now", lambda: now["s"])
+    queue(rounds, "B1")
+    monkeypatch.setattr(build_place, "let_go", lambda *_args, **_options: None)
+    assert main(["drop", ROUND, "B1", "--by", "lead", "--record", PTR, "--as",
+                 "lead-a"]) == 0
+    assert build_place.count("proj-a").going() == (row_of("B1"),)
+
+    now["s"] += cloud_send.UNTIMED_SWEEP_S
+    queue(rounds, "B2")
+
+    assert placed(rounds[ROUND], "B2")[0]["place"] == "cloud"
+    assert build_place.count("proj-a").going() == (row_of("B2"),)
+
+
+# -- what is read of a placing -------------------------------------------------------------
+
+def test_queue_work_writes_nothing_and_gives_the_command_for_a_cloud_placing(
+        rounds, neighbours, write_config, tmp_path):
+    from moxi_rounds import api
+    from test_step_launch import snapshot
+
+    configure(write_config, 'cloud_build = { start = "build", at_once = 1 }')
+    queue(rounds, "B1")
+    queue(rounds, "B2")
+    before = snapshot(tmp_path)
+
+    work = {one["stage"]: one for one in api.queue_work() if one["step"] == "build"}
+
+    assert snapshot(tmp_path) == before
+    assert work["B1"]["place"] == "cloud"
+    assert work["B1"]["command"] == ["moxi", "rounds", "build", ROUND, "B1", "--cloud",
+                                     "--wait"]
+    assert "place" not in work["B2"] and "command" not in work["B2"], (
+        "a build placed here is given as before")
+
+
+def test_show_and_the_board_name_the_place_and_the_reason(rounds, neighbours, write_config,
+                                                          capsys):
+    from moxi_rounds import board
+
+    configure(write_config, 'cloud_build = { start = "build", at_once = 1 }')
+    queue(rounds, "B1")
+    queue(rounds, "B2")
+    capsys.readouterr()
+
+    assert main(["show", ROUND]) == 0
+    text = capsys.readouterr().out
+    assert "    placed in a cloud session: it fits a cloud session" in text
+    assert f"    placed here, on this computer: {build_place.NO_PLACE}" in text
+    assert main(["show", ROUND, "--json"]) == 0
+    shown = {one["stage"]: one for one in json.loads(capsys.readouterr().out)["builds"]}
+    assert (shown["B1"]["placed"]["place"], shown["B1"]["placed"]["branch"]) == (
+        "cloud", row_of("B1"))
+    assert shown["B3"]["placed"] is None
+
+    from moxi_rounds import settings, showing
+
+    made = board.part(showing.show(ROUND, refresh=False), {},
+                      models=settings.load()["models"])
+    facts = {one["key"]: one["value"]
+             for one in board.record(made, "build", "B2", board.Items())["facts"]}
+    assert facts["placed"] == f"here: {build_place.NO_PLACE}"

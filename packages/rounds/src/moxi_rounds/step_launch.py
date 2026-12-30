@@ -33,7 +33,7 @@ from pathlib import Path
 from moxi import exit as exits
 from moxi import files
 
-from . import (board, brake, builds, check_driver, check_line, check_places, checking,
+from . import (board, brake, build_place, builds, check_driver, check_line, check_places, checking,
                cloud_check, cloud_send, drift, flows, folders, index, leads, log, model_tiers,
                next_step, places, queue_read, questions, report_block, showing,
                step_workers, steps)
@@ -67,7 +67,11 @@ def queue_work(*, settings=None) -> list[dict]:
 
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
     A `finish` queued with no brief adds `command`, the project's `land_command` filled
-    for the build, and `tip`, its branch's tip; its `brief` is None.
+    for the build, and `tip`, its branch's tip; its `brief` is None. A `build` whose
+    placing that stands is in the cloud (`build_place.placed_of`) adds `place`, `cloud`,
+    and `command`, the words of the command that sends it (`build_place.send_command`),
+    to run in place of the agent's launch; with any other placing, or none, its row is
+    as before.
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
     """
     settings = own.load() if settings is None else settings
@@ -115,8 +119,19 @@ def queue_work(*, settings=None) -> list[dict]:
                 if item.step == steps.FINISH and item.brief is None:
                     row.update(_land_row(round_state, summary.name, item.stage, settings,
                                          home.project))
+                if item.step == steps.BUILD:
+                    row.update(_cloud_row(round_state, summary.name, item.stage))
                 rows.append(row)
     return rows
+
+
+def _cloud_row(round_state: states.State, name: str, stage: str) -> dict:
+    """What a build placed in the cloud adds to its row: its `place` and the `command`
+    that sends it. Nothing for a build placed here or not placed."""
+    standing = build_place.placed_of(round_state, stage)
+    if standing is None or standing.get("place") != build_place.CLOUD:
+        return {}
+    return {"place": build_place.CLOUD, "command": build_place.send_command(name, stage)}
 
 
 def _land_row(round_state: states.State, name: str, stage: str, settings,
