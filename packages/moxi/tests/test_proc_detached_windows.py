@@ -1,4 +1,4 @@
-"""Windows process lifetime and job membership for a detached spawn."""
+"""Windows process lifetime, console isolation and job membership for a detached spawn."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from moxi import _win, proc
+from moxi import _win, paths, proc
 from moxi_dev.testing import PROC_WAIT_S
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles and jobs")
@@ -45,6 +45,55 @@ WORKER = """
         time.sleep(0.02)
 """
 
+CONSOLE_EVENT_PARENT = """
+    import ctypes
+    import signal
+    import sys
+    import threading
+    import time
+    from ctypes import wintypes
+    from pathlib import Path
+
+    from moxi import proc
+    from moxi_dev.testing import PROC_WAIT_S
+
+    event_name, root, launcher, *worker = sys.argv[1:]
+    root = Path(root)
+    kernel = ctypes.windll.kernel32
+    assert kernel.GetConsoleCP()
+    pid = proc.spawn(
+        [launcher, "run", "--record", "moxi/probe", "--",
+         *worker, "child", str(root)],
+        detached=True,
+    )
+    event = getattr(signal, event_name)
+    received = threading.Event()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def on_console_event(code):
+        if code != event:
+            return 0
+        received.set()
+        return 1
+
+    assert kernel.SetConsoleCtrlHandler(None, 0)
+    assert kernel.SetConsoleCtrlHandler(on_console_event, 1)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not (root / "send-event").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    # Group zero broadcasts only to the console attached to this process.
+    assert kernel.GenerateConsoleCtrlEvent(event, 0)
+    assert received.wait(PROC_WAIT_S), f"the parent did not receive {event_name}"
+    (root / "event-received").touch()
+
+    deadline = time.monotonic() + PROC_WAIT_S
+    while (code := proc.status(pid)) is None:
+        assert time.monotonic() < deadline, "the detached script did not exit"
+        time.sleep(0.02)
+    sys.exit(code)
+"""
+
 
 @pytest.fixture
 def worker(tmp_path):
@@ -58,12 +107,16 @@ def worker(tmp_path):
         (tmp_path / "release").touch()
 
 
+def wait_for_file(path, failure):
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not path.exists():
+        assert time.monotonic() < deadline, failure
+        time.sleep(0.02)
+
+
 def detached_handle(tmp_path):
     pid_file = tmp_path / "pid"
-    deadline = time.monotonic() + PROC_WAIT_S
-    while not pid_file.exists():
-        assert time.monotonic() < deadline, "the detached child did not start"
-        time.sleep(0.02)
+    wait_for_file(pid_file, "the detached child did not start")
     pid = int(pid_file.read_text())
     ident = proc.identity(pid)
     assert ident is not None
@@ -82,9 +135,8 @@ def test_detached_child_outlives_its_parent(tmp_path, worker):
         assert child.wait(PROC_WAIT_S)
 
 
-def test_detached_child_outlives_its_parents_console(tmp_path, worker):
-    argv, env = worker
-    # Close a real console without needing a visible desktop or posting to a foreign window.
+@pytest.fixture
+def pseudo_console():
     with _win.Job(kill_on_close=True, breakaway=True) as job:
         console = _win.PseudoConsole(80, 25)
 
@@ -95,21 +147,46 @@ def test_detached_child_outlives_its_parents_console(tmp_path, worker):
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         try:
-            console.start(subprocess.list2cmdline([*argv, "console", str(tmp_path)]),
-                          env=env, cwd=None, job=job)
-            with detached_handle(tmp_path) as child:
-                assert console.exit_code() is None
-                console.close_console()
-                assert console.wait(int(PROC_WAIT_S * 1000))
-                assert not child.ended()
-                (tmp_path / "release").touch()
-                assert child.wait(PROC_WAIT_S)
+            yield console, job
         finally:
             console.terminate()
             console.close_console()
             reader.join(PROC_WAIT_S)
             console.close()
             assert not reader.is_alive()
+
+
+def test_detached_child_outlives_its_parents_console(tmp_path, worker, pseudo_console):
+    argv, env = worker
+    console, job = pseudo_console
+    # Close a real console without needing a visible desktop or posting to a foreign window.
+    console.start(subprocess.list2cmdline([*argv, "console", str(tmp_path)]),
+                  env=env, cwd=None, job=job)
+    with detached_handle(tmp_path) as child:
+        assert console.exit_code() is None
+        console.close_console()
+        assert console.wait(int(PROC_WAIT_S * 1000))
+        assert not child.ended()
+        (tmp_path / "release").touch()
+        assert child.wait(PROC_WAIT_S)
+
+
+@pytest.mark.parametrize("event_name", ["CTRL_C_EVENT", "CTRL_BREAK_EVENT"])
+def test_detached_child_survives_its_parents_console_event(
+        tmp_path, worker, pseudo_console, event_name):
+    argv, env = worker
+    console, job = pseudo_console
+    command = [PY, "-c", textwrap.dedent(CONSOLE_EVENT_PARENT),
+               event_name, str(tmp_path), str(paths.script("moxi.exe")), *argv]
+    console.start(subprocess.list2cmdline(command), env=env, cwd=None, job=job)
+    with detached_handle(tmp_path) as child:
+        (tmp_path / "send-event").touch()
+        wait_for_file(tmp_path / "event-received", f"the parent did not receive {event_name}")
+        assert not child.ended()
+        (tmp_path / "release").touch()
+        assert child.wait(PROC_WAIT_S)
+        assert console.wait(int(PROC_WAIT_S * 1000))
+        assert console.exit_code() == 0
 
 
 @pytest.mark.parametrize("breakaway", [True, False])
