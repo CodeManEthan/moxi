@@ -18,6 +18,12 @@
 // contribution won't load, it says which: an add of a kind that module may declare is
 // refused, and any other add goes ahead without it.
 //
+// More settings also holds the packages list (`PackagesList`): which packages the new
+// project's agents are told about, every one ticked at first, leaving out each package that
+// puts a question of its own on the form. After an add that was made, the form writes the
+// project's list when this page may change it and a box is unticked or rounds' question is
+// answered no; a list it can't write leaves the project, and the form says so.
+//
 // It previews the links' questions for the current fields below More settings, one asked
 // yes or no with a suggested answer drawn as a tick box. A press while questions are still
 // unseen shows and focuses them. The next press sends their answers with `/api/add`. The
@@ -49,6 +55,8 @@ import type { Browse } from "./browse-model.ts";
 
 import { CHANGED, Feed, parseAdded, parseKinds, parseProjects, saidOf } from "./feed.ts";
 import type { Kinds, Question } from "./feed.ts";
+import { addList, listNotWritten, moreSettingsLine, ownQuestions, parseLeftOut } from "./packages-model.ts";
+import { PackagesList, PACKAGES_STYLES } from "./packages.ts";
 import { FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, questionsRoute } from "./panel-model.ts";
 import type { AtPath } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
@@ -68,7 +76,7 @@ export const ADDED_EVENT = "moxi-projects-added";
 /** Sent (bubbling, composed) when the form's Cancel button is pressed. */
 export const CANCEL_EVENT = "moxi-projects-add-cancel";
 
-const STYLES = [BASE, css`
+const STYLES = [BASE, PACKAGES_STYLES, css`
   form { display: grid; gap: 14px; min-width: 0; padding: 16px 18px; border: 1px solid var(--moxi-border-strong);
          border-radius: var(--moxi-radius-lg); background: var(--moxi-bg); font-size: 14px; line-height: 1.45; }
   :host([bare]) form { padding: 0; border: 0; border-radius: 0; background: none; }
@@ -241,6 +249,7 @@ export class ProjectsAdd extends LitElement {
   #parentLook = new FolderLook(() => this.requestUpdate());
   #savingDefault = false;
   #openedFor = "";
+  #packages = new PackagesList((route) => api("projects", route), () => this.requestUpdate());
   #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
   #reviewing = false;
   #connected = 0;
@@ -261,6 +270,7 @@ export class ProjectsAdd extends LitElement {
     this.#feed = feed;
     void feed.refresh();
     void this.#readStart(this.#connected);
+    void this.#packages.read();
     document.addEventListener("visibilitychange", this.#shown);
   }
 
@@ -271,6 +281,7 @@ export class ProjectsAdd extends LitElement {
     this.#rootLook.stop();
     this.#parentLook.stop();
     this.#preview.change(null);
+    this.#packages.stop();
     this.#feed?.close();
     this.#feed = null;
     document.removeEventListener("visibilitychange", this.#shown);
@@ -362,6 +373,7 @@ export class ProjectsAdd extends LitElement {
     const root = this.#root(form);
     const answer = this.#rootLook.answer(root);
     const otherLine = otherNameLine(form, answer, this.#keys);
+    const own = ownQuestions(this.#preview.fields);
     return html`<form data-state=${state} @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
@@ -393,7 +405,7 @@ export class ProjectsAdd extends LitElement {
         <moxi-ui-icon name="chevron" class=${this.moreOpen ? "chev open" : "chev"}></moxi-ui-icon>
         <span class="ft">
           <b>More settings</b>
-          <span class="dim">${notes ? "Kind, a different name, notes folder" : "Kind, a different name"}</span>
+          <span class="dim">${moreSettingsLine({ notes, list: this.#packages.shown(own) })}</span>
         </span>
       </button>
       ${this.moreOpen ? html`<div class="more" data-part="more">
@@ -412,6 +424,7 @@ export class ProjectsAdd extends LitElement {
         ${notes ? html`<label class="fld"><span>Notes folder (optional)</span>
           <input type="text" name="notes_root" autocomplete="off" spellcheck="false"
             .value=${live(form.notesRoot)} @input=${this.#field("notesRoot")}></label>` : nothing}
+        ${this.#packages.render({ own, disabled: this.sending })}
       </div>` : nothing}
       ${this.#preview.fields.map((question) => this.#questionField(question))}
       <div class="bar">
@@ -732,7 +745,12 @@ export class ProjectsAdd extends LitElement {
       const answer = await api("projects", "api/add",
         press.answers.length > 0 ? { ...body, answers: press.answers } : body);
       const acted = actedOf(answer.status, answer.data, parseAdded);
-      this.said = addSaid(acted, created);
+      const said = addSaid(acted, created);
+      if (acted.outcome === "done") {
+        const notWritten = await this.#writeList(acted.value.project.key, press.answers);
+        if (notWritten.length) said.warnings = [...(said.warnings ?? []), ...notWritten];
+      }
+      this.said = said;
       if (acted.outcome === "done") {
         this.#rootLook.stop();
         this.#parentLook.stop();
@@ -741,12 +759,14 @@ export class ProjectsAdd extends LitElement {
         this.form = emptyForm(this.form.kind, this.form.parent);
         this.defaultSaid = null;
         this.moreOpen = false;
+        void this.#packages.read();
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {
           bubbles: true,
           composed: true,
           detail: {
             project: acted.value.project,
-            hasNotices: acted.value.warnings.length > 0 || acted.value.asked.length > 0,
+            hasNotices: acted.value.warnings.length > 0 || acted.value.asked.length > 0
+              || (said.warnings?.length ?? 0) > 0,
           },
         }));
       }
@@ -754,6 +774,22 @@ export class ProjectsAdd extends LitElement {
     } finally {
       this.sending = false;
     }
+  }
+
+  /** Writes the list of the project `key` just added, as the boxes and `answers` hold
+   * it, where the form writes one; the lines to say when it couldn't be written. */
+  async #writeList(key: string, answers: readonly string[]): Promise<string[]> {
+    const leftOut = addList(this.#packages.value, this.#packages.ticks,
+                            { own: ownQuestions(this.#preview.fields), answers });
+    if (leftOut === null || leftOut.length === 0) return [];
+    let answer;
+    try {
+      answer = await api("projects", "api/packages-set", { key, left_out: leftOut });
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    const acted = actedOf(answer.status, answer.data, parseLeftOut);
+    return acted.outcome === "done" ? [] : listNotWritten(acted.text, key);
   }
 }
 
