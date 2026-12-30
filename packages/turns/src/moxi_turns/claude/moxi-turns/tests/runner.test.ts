@@ -662,7 +662,7 @@ describe('the context asks', () => {
     expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
-  test('SessionStart gives up on the first line after 2 s, 12 s on Windows', async ($: E, on) => {
+  test('SessionStart gives up on the first line after 12 s, on every system', async ($: E, on) => {
     const w = world(on)
     await start($)
     const r = $.classic.SessionStart({ source: 'startup' })
@@ -674,14 +674,31 @@ describe('the context asks', () => {
     expect(w.got).toEqual([])
   })
 
-  test('a first line 9 s after SessionStart is taken on Windows, and not elsewhere', async ($: E, on) => {
+  for (const late of [5000, 9000]) {
+    test(`a first line ${late / 1000} s after SessionStart is taken, on every system`, async ($: E, on) => {
+      const w = world(on)
+      await start($)
+      w.answers['/ask/context'] = { context: 'ROSTER' }
+      const r = $.classic.SessionStart({ source: 'startup' })
+      await w.clock.advance(late)
+      expect(await settled(w, r)).toBe(false)
+      await w.hello()
+      expect((await r).additionalContext).toEqual(['ROSTER'])
+    })
+  }
+
+  test('an endpoint that ends before its first line ends SessionStart\'s wait at once', async ($: E, on) => {
     const w = world(on)
     await start($)
-    w.answers['/ask/context'] = { context: 'ROSTER' }
     const r = $.classic.SessionStart({ source: 'startup' })
-    await w.clock.advance(9000)
-    await w.hello()
-    expect((await r).additionalContext ?? []).toEqual(ON_WINDOWS ? ['ROSTER'] : [])
+    await w.clock.advance(1000)
+    expect(await settled(w, r)).toBe(false)
+    const t = w.clock.now()
+    await w.end()
+    expect(await settled(w, r)).toBe(true)
+    expect(w.clock.now()).toBe(t)
+    expect((await r).additionalContext ?? []).toEqual([])
+    expect(w.got).toEqual([])
   })
 
   test('the first ready waits first_ready_wait_ms + 1 s, a later one listen_wait_ms + 1 s', async ($: E, on) => {
@@ -1970,9 +1987,8 @@ describe('the system', () => {
     }
   })
 
-  test('the first line is waited for 2 s, and 12 s on Windows', () => {
-    expect(helloWaitMs(false)).toBe(2000)
-    expect(helloWaitMs(true)).toBe(12000)
+  test('the first line is waited for 12 s, on every system', () => {
+    expect(helloWaitMs()).toBe(12000)
   })
 
   test('settlesAtEnd: on Windows for every end but clear, resume and unload; never elsewhere', () => {

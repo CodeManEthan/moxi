@@ -17,10 +17,9 @@
 // a slash of either kind, or two backslashes first. An absolute command there takes that
 // form; elsewhere it starts with `/`. One function judges both, the variable's and the
 // file's. On Windows the runner names Claude Code's process to the endpoint
-// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`), waits up to 12 s for the
-// first line where it waits 2 s elsewhere (a first start after an install took 8 s
-// there), and settles a held report at the session's end (session.end, below). The first
-// ready's text bound comes in the first line (`first_ready_wait_ms`, 6 s there).
+// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`) and settles a held report
+// at the session's end (session.end, below). The first ready's text bound comes in the
+// first line (`first_ready_wait_ms`, 6 s there).
 //
 // The internal leg (not the socket contract; it changes only with the package). The
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
@@ -144,7 +143,7 @@
 // ask listen_wait_ms + 1 s, but the first one of an endpoint's life that is not late
 // first_ready_wait_ms + 1 s (listen_wait_ms when the line names none); a prompt's
 // prompt_wait_ms + 1 s (the session's prompt bound, listen_wait_ms when the line names
-// none); a ready waits at most 2 s for the first line (12 s on Windows).
+// none); a ready waits at most 12 s for the first line, on every system.
 //
 // session.end, on Windows only: no signal reaches the endpoint there, so the runner posts
 // `/report/session-end {reason}` at once, outside the queue, ahead of what it holds, and
@@ -274,7 +273,7 @@
 // late ready); if the decision came first, SessionStart makes it, headless or not.
 // The late ready: session.start, once it has spawned the endpoint, makes the missed
 // SessionStart's ready with that SessionStart's facts and checks (no wait and no ask once
-// the endpoint has ended, at most 2 s for the first line, 12 s on Windows) before calling `next`. Its ask
+// the endpoint has ended, at most 12 s for the first line) before calling `next`. Its ask
 // carries `late: true`, so the endpoint keeps a reporting child's duty line for the first
 // prompt's context. The rest of the answer's context has nowhere to go; the runner drops
 // it and logs that it did.
@@ -336,7 +335,7 @@
 // Each refusal's reason says the guard table or the guard didn't load and what to do; each
 // is logged, and the catches refuse the same way. Every other call and ask goes to the
 // table the runner holds, if any, else passes with no trip. In a headless session a call
-// or ask these rules refuse first waits for the endpoint's first line, at most 2 s, 12 s on Windows (none
+// or ask these rules refuse first waits for the endpoint's first line, at most 12 s (none
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
@@ -511,9 +510,9 @@ const RELAUNCH_PROBE_MS = 3000
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
-const HELLO_WAIT_MS = 2000
-/** The same on Windows, where a first start after an install took over 8 s. */
-const HELLO_WAIT_WINDOWS_MS = 12000
+/** How long a ready, or a headless call, waits for the endpoint's first line, on every
+ *  system: a first start after an install, or on a slow machine, can take over 8 s. */
+const HELLO_WAIT_MS = 12000
 /** The longest session.end waits for `/report/session-end` where its budget reads no
  *  bound: under the hook's own 10 s. */
 const SESSION_END_WAIT_MS = 9000
@@ -2199,8 +2198,8 @@ function onWindows($: Dollar): boolean {
 }
 
 /** How long a ready, or a headless call, waits for the endpoint's first line. */
-export function helloWaitMs(windows: boolean): number {
-  return windows ? HELLO_WAIT_WINDOWS_MS : HELLO_WAIT_MS
+export function helloWaitMs(): number {
+  return HELLO_WAIT_MS
 }
 
 /** Whether session.end asks the endpoint to settle its report: on Windows only, and not
@@ -2477,13 +2476,13 @@ async function sessionIdOf($: Dollar): Promise<string | null> {
   }
 }
 
-/** The ready: keep its transcript path, wait at most 2 s for the first line, 12 s on Windows (not when the endpoint has ended), write
+/** The ready: keep its transcript path, wait at most 12 s for the first line (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners: the first ask of the endpoint's life
  *  that is not late within `first_ready_wait_ms`, every other within `listen_wait_ms`. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json | undefined | null> {
   await keepRecord($, facts)
-  if (hello === undefined && !ended) await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
+  if (hello === undefined && !ended) await Promise.race([helloP, after($, helloWaitMs())])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
   // written again at every ready, for the gate.
@@ -2798,7 +2797,7 @@ function earlyAskDenyNow(e: Json): string | null {
 async function afterHello<T>($: Dollar, early: () => T | null): Promise<T | null> {
   const d = early()
   if (d === null || headless !== true || hello !== undefined || ended) return d
-  await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
+  await Promise.race([helloP, after($, helloWaitMs())])
   return early()
 }
 

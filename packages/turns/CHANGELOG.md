@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Claude Code runner waits up to 12 s for the endpoint's first line on Linux and
+  macOS too, as it does on Windows, where it waited 2 s, so a slow machine no longer
+  starts a session without it. An endpoint that ends before that line still ends the
+  wait at once.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - For a Codex window opened by the launcher with seat instructions, `/clear` gives
