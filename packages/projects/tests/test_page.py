@@ -198,11 +198,13 @@ def test_the_gate_matrix_passes():
 def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in LB.export(page.PAGE)["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
-        "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/browse", "/api/kinds",
+        "/api/projects", "/api/project", "/api/github", "/api/github-account",
+        "/api/github-name", "/api/folder", "/api/browse", "/api/kinds",
         "/api/new-folder", "/api/questions", "/api/where", "/api/packages", "/api/remove-check",
         "/api/remove-status"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/projects-dir",
+        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/github-create",
+        "/api/projects-dir",
         "/api/packages-set", "/api/remove"}
     assert {p for p, r in routes.items() if r.get("confirmed")} == set()
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
@@ -252,7 +254,9 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
         "/api/remove sentences[]", "/api/remove warnings[]",
         "/api/remove-status warnings[]", "/api/packages note",
         "/api/browse note", "/api/browse problem",
-        "/api/browse crumbs[].name", "/api/browse folders[].name"}
+        "/api/browse crumbs[].name", "/api/browse folders[].name",
+        "/api/github-create line", "/api/github-create command",
+        "/api/github-create enable", "/api/github-create lines[]"}
 
 
 def test_the_announcement_offers_the_page_and_imports_none_of_it():
