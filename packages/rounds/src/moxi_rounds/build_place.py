@@ -23,14 +23,22 @@ mark at `week_stop` percent of the 7-day window. Without usage, with one that of
 such interface, with no reading of the account's week, or with an answer usage can't
 give, the build is placed here and the reason says so; nothing in rounds fails.
 
+**The placing.** `place` records where a queued build goes (`PLACED`), called under the
+round's lock by the one step that marks a build for the queue (`step_workers.mark`),
+before the mark, from what `ahead` read with no lock held: the fit, and the week with
+usage's pull on, read once. A placing that stands is left as it is. A build that fits,
+by the log and its brief as they are under the lock, and that the week does not stop,
+takes one of its project's `cloud_build.at_once` places by one add to the project's
+count of cloud build places (`count`), a file of its own: an untimed row of its branch
+(`branch_of`). That add drops first each row whose stage holds nothing any more
+(`holds_nothing`). A full count, a note that the cloud takes nothing now, or a count that
+can't be written places it here, as any failure of the placing does.
+
 `where_now` puts both together for one build and writes nothing to its round; `of_stage`
 reads it for a stage of a round on record, as `moxi rounds place ROUND B<n>` prints it.
 Where the week is read, usage's own store of readings is opened as at any read of it;
 whether usage may also refresh the account's reading is `pull`, which each caller gives:
-`of_stage`, the preview, gives it off. What a
-build that fits and is under the week's stop gets then depends on whether one of the
-project's `cloud_build.at_once` places is free at its placing, which this module does not
-read.
+`of_stage`, the preview, gives it off, and `ahead`, which places, gives it on.
 """
 
 from __future__ import annotations
@@ -347,12 +355,214 @@ def unknown_line(lines: Sequence[int], table: Mapping) -> str | None:
     return f"{' and '.join(said)} is not known until its brief is given"
 
 
+# -- the placing -----------------------------------------------------------------------
+
+#: The record of a build's placing.
+PLACED = "build.placed"
+#: The folder, in rounds' state folder, of each project's count of its cloud build places.
+SESSIONS_DIR = "cloud-builds"
+#: The words of a placing refused by the count.
+NO_PLACE = "no cloud place free"
+
+
+def _no_result(_state, _stage: str, _request: Mapping) -> dict | None:
+    """No send of a build is on record here: its place is held until its row is dropped."""
+    return None
+
+
+def _no_read(*_args, **_options):
+    """A build's branch is not read by the placing."""
+    from .cloud_check import ReadFailed
+
+    raise ReadFailed("a build's placing reads no branch")
+
+
+def count_kind():
+    """The kind of the project's count of cloud build places (`cloud_place.SendKind`): a
+    file of its own (`SESSIONS_DIR`), never the checks'."""
+    from . import cloud_place
+    from . import settings as own
+
+    return cloud_place.SendKind(
+        word="build", requested=PLACED, sending="build.sending", sent="build.sent",
+        table="cloud_build", sessions_dir=SESSIONS_DIR,
+        command="moxi rounds place {name} {stage}", settings_of=own.cloud_build,
+        result_of=_no_result, read=_no_read)
+
+
+def count(repo: str, env=None):
+    """The count of the cloud build places of the project `repo` on this machine
+    (`cloud_send.Sessions` of `count_kind`)."""
+    from . import cloud_send
+
+    return cloud_send.Sessions(repo, env, kind=count_kind())
+
+
+def branch_of(table: Mapping, *, name: str, stage: str) -> str:
+    """The branch the build of `stage` of the round `name` pushes, by `table`'s `branch`
+    template: its row's key in the count."""
+    project, _, slug = name.partition("/")
+    return str(table.get("branch") or "").format(project=project, slug=slug,
+                                                 stage=stage.lower())
+
+
+def _since_open(state, stage_id: str) -> list[dict]:
+    """The events of the open build of `stage_id` since its commission, oldest first;
+    none where the stage has no open build."""
+    from . import builds
+
+    build = builds.current(state, stage_id)
+    if build is None or build.ended is not None:
+        return []
+    return [one for one in state.history if one["n"] > build.n
+            and one.get("stage") == stage_id]
+
+
+def placed_of(state, stage_id: str) -> dict | None:
+    """The placing that stands for the open build of `stage_id`: its newest `PLACED`
+    since its commission, unless its build step was taken off the queue after it. None
+    for none."""
+    from . import step_workers, steps
+
+    standing = None
+    for one in _since_open(state, stage_id):
+        if one["type"] == PLACED:
+            standing = one
+        elif (one["type"] == step_workers.EVENT and one.get("step") == steps.BUILD
+                and one.get("queued") is not True):
+            standing = None
+    return standing
+
+
+def marked_here(state, stage_id: str) -> bool:
+    """Whether the open build of `stage_id` was marked to build here: its newest placing
+    made by hand says so (`here_marked`)."""
+    hand = [one for one in _since_open(state, stage_id)
+            if one["type"] == PLACED and one.get("here_marked") is not None]
+    return bool(hand) and hand[-1].get("here_marked") is True
+
+
+def holds_nothing(row: Mapping, *, settings=None, env=None) -> bool:
+    """Whether the untimed row `row` of a count holds nothing now: its round's log, read
+    now, gives its stage no open build placed in the cloud with its build step marked for
+    the queue. Raises where the log can't be read, which keeps the row."""
+    from . import builds, folders, log, needs, step_workers
+    from . import settings as own
+
+    settings = own.load(env) if settings is None else settings
+    project, slug = folders.split(str(row["round"]))
+    home = needs.home(project, settings)
+    state = needs.round_state(log.round_log(home.round_dir(slug)))
+    stage_id = str(row["stage"])
+    build = builds.current(state, stage_id)
+    if build is None or build.ended is not None:
+        return True
+    standing = placed_of(state, stage_id)
+    if standing is None or standing.get("place") != CLOUD:
+        return True
+    return not step_workers.build_worker(state, build).queued
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Ahead:
+    """What a placing read before the round's lock: the project's `table`, the `brief`
+    (None where none could be read) and `answer`, where the build would go by them, its
+    week read once; or `failed`, why nothing could be read."""
+
+    table: Mapping
+    brief: Brief | None
+    answer: Answer | None
+    failed: str | None = None
+
+
+def ahead(state, stage, *, table: Mapping, brief: Path | str | None,
+          now: float | None = None) -> Ahead:
+    """Read, with no lock held, where the build of `stage` of the round folded in `state`
+    would go: its fit by `brief` and by `marked_here`, and the week with usage's pull on,
+    which may refresh the account's reading. Never raises but for the test fence."""
+    found = None
+    try:
+        if brief is not None:
+            found = read_brief(brief)
+        answer = where_now(table, stage, pull=True, brief=found,
+                           marked_here=marked_here(state, stage.id), now=now)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a placing that can't be read places here
+        return Ahead(table=table, brief=found, answer=None,
+                     failed=f"where it goes could not be read ({type(exc).__name__}: {exc})")
+    return Ahead(table=table, brief=found, answer=answer)
+
+
+def place(state, stage, *, name: str, read: Ahead, settings=None, env=None,
+          here_marked: bool | None = None) -> dict | None:
+    """The fields of the `PLACED` of the build of `stage` of the round `name`, folded in
+    `state` under the round's lock, from what `read` read ahead; None where a placing
+    stands. A build that fits now, by the log and its brief, and whose week did not stop
+    it, takes a place in its project's count (`count`) by one add, which also sweeps the
+    rows that hold nothing (`holds_nothing`); a count that is full, takes nothing now or
+    can't be written places it here. `here_marked` is a placing made by hand: true marks
+    the build to build here. Never raises but for the test fence."""
+    if placed_of(state, stage.id) is not None and here_marked is None:
+        return None
+    table = read.table
+    fields = {"stage": stage.id, "place": HERE, "why": "", "line": None,
+              "brief": None if read.brief is None else {
+                  "slices": read.brief.slices, "chars": read.brief.chars},
+              "week": None, "branch": None, "at_once": int(table.get("at_once") or 0),
+              "here_marked": here_marked}
+    if read.failed is not None:
+        return {**fields, "why": read.failed}
+    try:
+        marked = here_marked if here_marked is not None else marked_here(state, stage.id)
+        fit = fit_of(table, stage, brief=read.brief, marked_here=marked)
+        if not fit.fits:
+            return {**fields, "why": fit.why, "line": fit.line}
+        week = read.answer.week if read.answer is not None else None
+        if week is None and table.get("week_stop"):
+            return {**fields, "why": "it came to fit while it was placed, and the week "
+                                     "was not read"}
+        if week is not None and week.read:
+            fields["week"] = week.why
+            if week.stops:
+                return {**fields, "why": week.why}
+        return _taken(fields, table, stage, name=name, fit=fit, settings=settings, env=env)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a placing that fails places here
+        return {**fields, "why": f"the placing failed ({type(exc).__name__}: {exc})"}
+
+
+def _taken(fields: dict, table: Mapping, stage, *, name: str, fit: Fit, settings,
+           env) -> dict:
+    """`fields` with the place the count gave the build of `stage`: one add."""
+    from .cloud_send import NoResult
+
+    branch = branch_of(table, name=name, stage=stage.id)
+    places = count(stage.repo, env)
+    try:
+        added = places.add(branch, wait_s=float(table.get("wait_s") or 0),
+                           at_once=int(table.get("at_once") or 0),
+                           placed={"round": name, "stage": stage.id},
+                           gone=lambda row: holds_nothing(row, settings=settings, env=env))
+    except NoResult as exc:
+        return {**fields, "why": exc.reason}
+    if not added:
+        noted = places.nothing_taken(wait_s=float(table.get("wait_s") or 0))
+        why = NO_PLACE if noted is None else f"{NO_PLACE}: the cloud takes nothing now " \
+                                             f"({noted.why})"
+        return {**fields, "why": why}
+    said = fit.why if fields["week"] is None else f"{fit.why}, and {fields['week']}"
+    return {**fields, "place": CLOUD, "why": said, "branch": branch}
+
+
 def _percent(value) -> str:
     return f"{value:g}%"
 
 
 __all__ = [
     # keep-sorted start
+    "Ahead",
     "Answer",
     "BRIEF_CHARS_MAX",
     "BRIEF_LINES",
@@ -362,14 +572,25 @@ __all__ = [
     "Fit",
     "HARNESS",
     "HERE",
+    "NO_PLACE",
+    "PLACED",
     "Placing",
+    "SESSIONS_DIR",
     "SLICES_HEADING",
     "USAGE_INTERFACE",
     "WEEK_WINDOW",
     "Week",
+    "ahead",
     "base_brief",
+    "branch_of",
+    "count",
+    "count_kind",
     "fit_of",
+    "holds_nothing",
+    "marked_here",
     "of_stage",
+    "place",
+    "placed_of",
     "read_brief",
     "slices_in",
     "unknown_line",

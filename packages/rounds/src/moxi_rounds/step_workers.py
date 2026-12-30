@@ -18,6 +18,12 @@ runs that command for it.
 For a stage step the brief is sized first by `sizing`'s rules (and recorded with
 `brief.sized` when new); for a round's own step the brief file is read and hashed. The
 `harness` text is kept as given, unsplit. A later `--worker` drops all three.
+
+A `build` step marked `--queued` is placed first (`build_place.place`): where it goes is
+read before the round's lock is taken, the week included, and in the mark's one hold of
+the lock the placing is decided again from the log and recorded as `build.placed`, before
+the mark. A placing that stands is kept, and one that fails places the build here: no
+failure of it stops the mark.
 """
 
 from __future__ import annotations
@@ -27,12 +33,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (builds, ending, flows, folders, on_hold, questions, sizing, steps,
-               verdicts, write)
+from . import (build_place, builds, ending, flows, folders, log, needs, on_hold, questions,
+               sizing, stages, steps, verdicts, write)
 from . import settings as own
 from . import state as states
-from .errors import (BadArgument, BadBlock, NoLog, NoRound, Problem, Refused, Unmet,
-                     Unreadable)
+from .errors import (BadArgument, BadBlock, NoLog, NoRound, Problem, Refused, UnfencedTest,
+                     Unmet, Unreadable)
 
 #: The event that sets or clears who works a step.
 EVENT = "step.worker"
@@ -280,6 +286,50 @@ def _read_brief(file: Path | str) -> tuple[Path, str]:
     return path, hashlib.sha256(raw).hexdigest()
 
 
+def _placed_ahead(round_dir: Path, stage_id: str, *, settings,
+                  brief: Path | str | None) -> build_place.Ahead | None:
+    """Where the build of `stage_id` would be placed, read with no lock held
+    (`build_place.ahead`); None where the round or its stage can't be read now, which the
+    mark then refuses or places under its lock."""
+    try:
+        state = needs.round_state(log.round_log(round_dir))
+        stage = stages.find(state, stage_id)
+        if stage is None or stage.repo is None:
+            return None
+        table = own.cloud_build(settings, stage.repo)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- read again under the lock
+        return None
+    return build_place.ahead(state, stage, table=table, brief=brief)
+
+
+def _placing(view, stage_id: str, *, name: str, read: build_place.Ahead | None,
+             settings) -> write.Entry | None:
+    """The `build.placed` the mark of `stage_id` writes before its own record, None where
+    a placing stands. Never raises but for the test fence."""
+    try:
+        stage = stages.find(view.state, stage_id)
+        if build_place.placed_of(view.state, stage_id) is not None:
+            return None
+        if stage is None or stage.repo is None:
+            fields = {"stage": stage_id, "place": build_place.HERE,
+                      "why": "it builds no repo of its own to send"}
+            return write.Entry(build_place.PLACED, fields)
+        if read is None:
+            read = build_place.Ahead(
+                table=own.cloud_build(settings, stage.repo), brief=None, answer=None,
+                failed="where it goes could not be read before it was marked")
+        fields = build_place.place(view.state, stage, name=name, read=read,
+                                   settings=settings)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a placing that fails places here
+        fields = {"stage": stage_id, "place": build_place.HERE,
+                  "why": f"the placing failed ({type(exc).__name__}: {exc})"}
+    return None if fields is None else write.Entry(build_place.PLACED, fields)
+
+
 def mark(target: str, step: str, *, stage: str | None = None,
          worker: str | None = None, queued: bool = False,
          brief: Path | str | None = None, harness: str | None = None,
@@ -354,6 +404,9 @@ def mark(target: str, step: str, *, stage: str | None = None,
     show = f"moxi rounds show {name}"
     parsed: dict[str, object] = {}
     blocked: on_hold.Hold | None = None
+    places = queued and step == steps.BUILD and stage is not None
+    read = (_placed_ahead(round_dir, stage, settings=settings, brief=brief)
+            if places else None)
 
     def gates(view):
         unmet: list[Unmet] = []
@@ -439,6 +492,10 @@ def mark(target: str, step: str, *, stage: str | None = None,
             else:
                 path, brief_sha256 = parsed["round_brief"]
                 brief_stored = verdicts.path(path, round_dir)
+            if places:
+                placed = _placing(view, stage, name=name, read=read, settings=settings)
+                if placed is not None:
+                    entries.append(placed)
             fields = {"step": step, "stage": stage, "role": role, "worker": None,
                       "queued": True, "brief": brief_stored,
                       "brief_sha256": brief_sha256, "harness": harness}
