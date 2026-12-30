@@ -1,0 +1,21 @@
+{
+  "tip": "5f3852a442c751d6beec8e00990286ee82cc5c23",
+  "base": "0ea338773ce6fd3e396a292be76bc690f43bc0fe",
+  "command": "uv run --locked moxi-dev check --base 0ea338773ce6fd3e396a292be76bc690f43bc0fe",
+  "exit": 0,
+  "packages": {
+    "usage": "passed",
+    "services": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5,
+    "services": 1,
+    "memory": 9
+  },
+  "duration_s": 1433,
+  "notes": "All static steps and suites passed, browser tests included. git 2.43.0 (git-core PPA blocked by the sandbox proxy); memory not capped (no systemd user manager)."
+}
