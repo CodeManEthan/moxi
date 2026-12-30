@@ -13,6 +13,8 @@
   and `/api/send` answers them under that name. A module that plugs into
   `moxi.comms.asks` is handed `cures` with each reply, the way it was sent (`cli`, `tool`
   or `connector`); one that does not read it works as before.
+- Comms' entry in the right panel has an icon of its own, so its button in the collapsed
+  strip shows a glyph.
 - The doctor now explains every Comms problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Comms' short line, and the delivery daemon's entry names what it is for and

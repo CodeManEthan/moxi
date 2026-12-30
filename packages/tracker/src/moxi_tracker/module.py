@@ -17,7 +17,8 @@ INTERNAL_ENV = {
 }
 OPTIONAL = {
     "launcher": "Names the launch that added a report and carries requests for your "
-                "approval to remove reports and places and to change keys. Without launcher, reports use "
+                "approval to remove reports, places and stored addresses and to change keys. "
+                "Without launcher, reports use "
                 "the agent identity stamp or launch request, and you remove them from "
                 "your own terminal.",
     "tunnel": "Gives the door an address your phone can reach away from home, on your "

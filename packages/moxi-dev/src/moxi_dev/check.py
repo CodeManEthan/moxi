@@ -80,7 +80,10 @@ package name stops it there, before any step runs. Then, in order:
    tree's staged, unstaged and untracked files. The check runs the packages the change
    touches (`touch`, `pick`): a path under `packages/<p>/` touches `p`, the check's own
    folder `packages/moxi-dev/` included, and one under `packages/` outside every member
-   touches nothing. A root path touches the packages whose tests read it. `README.md`
+   touches nothing. A member's announcement, `src/<name>/module.py`, touches the
+   member and the packages whose tests draw every installed module's declarations
+   (`DECLARATION_READERS`: services' page lists each module's timers and daemons). A
+   root path touches the packages whose tests read it. `README.md`
    touches `memory`, publishing's two workflow files `publishing`, and `ci.yml`,
    `check.yml`, `queue.yml` and `files.yml` `moxi-dev` (`READ_BY`); the other workflows
    (`.github/`), `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
@@ -101,7 +104,8 @@ package name stops it there, before any step runs. Then, in order:
    `packages/moxi-dev/` picks every package. A path under `packages/` outside every
    member, and every root path but those `READ_BY` and `PICKS_NOTHING` name, the lock,
    root `pyproject.toml` and `tools/web/client.d.ts` among them, picks every package.
-   A page's generated `build-stamp.txt` picks its package. Then every
+   A page's generated `build-stamp.txt` picks its package, and a member's `module.py`
+   the member and `DECLARATION_READERS`. Then every
    package that depends on a picked one, by its declared dependencies or optional
    dependencies, is picked too, and so on until nothing is added: a plain path filter
    would skip a dependent's tests and its contract check. Last, each package whose
@@ -570,6 +574,12 @@ def load_workspace(root: Path) -> list[Package]:
 # every package.
 CHECK_DIST = "moxi-dev"
 
+# The packages whose tests draw what every installed module declares in its `module.py`
+# (its `TIMERS`, `DAEMONS` and the like), each a folder in `packages/`: a change to any
+# member's `module.py` picks them, under each rule. services' page lists every module's
+# timers and daemons, its browser tests included.
+DECLARATION_READERS = ("services",)
+
 # Root paths that hold no package's code, tests or declarations: a change to one picks
 # no package (the whole-tree steps still read it), unless `READ_BY` names it. Any other
 # root path picks every package, unless `ROOT_READERS` names it for the touched pick.
@@ -663,7 +673,8 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 
     A path under a member's folder touches that member, except a page's generated
     `build-stamp.txt`, which touches nothing in the touched pick and its member with the
-    dependents. One in `CHECK_DIST` picks every package. A path under
+    dependents. A member's `module.py` touches the member and `DECLARATION_READERS`, under
+    each rule. One in `CHECK_DIST` picks every package. A path under
     `packages/` outside every member touches nothing, and with the dependents picks every
     package. A root path touches the package `READ_BY` names, nothing when its first part
     is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
@@ -676,6 +687,9 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
             member = frozenset({parts[1]})
             if path == stamp.stamp_path(parts[1]):
                 return Touch(frozenset(), member)
+            if len(parts) == 5 and parts[2] == "src" and parts[4] == "module.py":
+                announced = member | frozenset(DECLARATION_READERS).intersection(by_dir)
+                return Touch(announced, announced)
             if by_dir[parts[1]].dist == CHECK_DIST:
                 return Touch(member, None)
             return Touch(member, member)

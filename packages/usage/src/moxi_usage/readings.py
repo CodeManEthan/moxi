@@ -332,6 +332,23 @@ STEPS: Sequence[str] = (
       fetched_at REAL NOT NULL,
       PRIMARY KEY (usage_account_id, window_minutes));
     """,
+    # a run's label, the group it was made for and its part in it, and each time a
+    # group was opened
+    """
+    ALTER TABLE usage_jobs ADD COLUMN label_group TEXT;
+    ALTER TABLE usage_jobs ADD COLUMN label_part TEXT;
+    CREATE INDEX usage_jobs_label ON usage_jobs(label_group, started_at)
+      WHERE label_group IS NOT NULL;
+    CREATE TABLE usage_group_openings (
+      label_group TEXT NOT NULL,
+      opened_at REAL NOT NULL,
+      closed_at REAL,
+      outcome TEXT,
+      missing_runs INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (label_group, opened_at)) WITHOUT ROWID;
+    CREATE UNIQUE INDEX usage_group_openings_open
+      ON usage_group_openings(label_group) WHERE closed_at IS NULL;
+    """,
 )
 
 #: The step that added the sign-in spans: a store at it or later has `signin_spans`.

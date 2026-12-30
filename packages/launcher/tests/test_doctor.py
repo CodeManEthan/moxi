@@ -1030,7 +1030,7 @@ def test_a_launch_with_keep_warm_in_an_uncovered_session_fails_with_its_dir(
     assert (row.module, row.name, row.state) == ("launcher", "session.clock", "fail")
     assert "1 live launch has a setting that acts only on a session with a clock" in row.detail
     assert f"{SID} (keep-warm; folder ~/.claude-other)" in row.detail
-    assert "no keep-warm nudge is sent" in row.detail
+    assert "no keep-warm nudge or handoff prompt is sent" in row.detail
     assert "no clear or compact happens by itself at expiry" in row.detail
     assert "moxi launcher clear-expired still works" in row.detail
     assert row.problem == ("Cache's watcher doesn't cover a live launch's session, so its "
@@ -1052,10 +1052,23 @@ def test_an_act_at_expiry_alone_is_named_and_an_identity_names_the_launch(
                        f"doctor clean, or read its record: moxi cache read {THIRD}")
 
 
-def test_both_settings_are_named_and_both_fixes_given(log, offered, home):
-    launched(log, request_id="r2", session_id=THIRD, values={"recycle_on_expiry": "clear"})
+def test_handoff_before_expiry_alone_counts_when_uncovered(log, offered, home):
+    log.execute("UPDATE launches SET values_json = ?", ('{"handoff_before_expiry": "on"}',))
+    row = clock(covering([entry(SID)]))
+    assert row.state == "fail"
+    assert f"{SID} (handoff before expiry; folder ~/.claude-other)" in row.detail
+    assert row.fix == UNLISTED_FIX
+    row = clock(covering([]))
+    assert row.state == "ok" and row.fix is None
+    assert ("every live launch with keep-warm on, a clear or compact at expiry set, "
+            "or handoff before expiry on") in row.detail
+
+
+def test_all_settings_are_named_and_both_fixes_given(log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD,
+             values={"handoff_before_expiry": "on", "recycle_on_expiry": "clear"})
     row = clock(covering([entry(SID), entry(THIRD, claude_dir=None)]))
-    assert "keep-warm and clear at expiry" in row.detail
+    assert f"{THIRD} (keep-warm and clear at expiry and handoff before expiry;" in row.detail
     assert "2 live launches have" in row.detail
     assert row.fix.startswith(UNLISTED_FIX + "; for a session whose folder")
 
@@ -1077,16 +1090,22 @@ def test_a_watched_session_and_an_uncovered_one_of_no_launch_are_ok(log, offered
 
 
 def test_a_setting_not_offered_here_names_no_launch(log, monkeypatch):
+    log.execute("UPDATE launches SET values_json = ?",
+                ('{"keep_warm": "on", "handoff_before_expiry": "on"}',))
     monkeypatch.setattr(catalog.Row, "offered",
-                        lambda self, available=None, harness=None: False)
+                        lambda self, available=None, harness=None: harness != "claude")
     row = clock(covering([entry(SID)]))
     assert row.state == "ok"
-    assert row.detail == ("no live launch has keep-warm on or a clear or compact at "
-                          "expiry set")
+    assert row.detail == ("no live launch has keep-warm on, a clear or compact at expiry "
+                          "set, or handoff before expiry on")
 
 
-def test_no_launch_with_either_setting_has_no_row_unless_cache_answers(log, offered):
-    log.execute("UPDATE launches SET values_json = ?", ('{"keep_warm": "off"}',))
+@pytest.mark.parametrize("values", [
+    {"keep_warm": "off"},
+    {"keep_warm": "off", "handoff_before_expiry": "off"},
+])
+def test_no_launch_with_a_clock_setting_has_no_row_unless_cache_answers(log, offered, values):
+    log.execute("UPDATE launches SET values_json = ?", (json.dumps(values),))
     assert clock(covering([entry(SID)])).state == "ok"
     assert clock(covering(None)) is None
     assert clock(None) is None
@@ -1097,11 +1116,11 @@ def test_a_cache_without_uncovered_warns_that_it_is_not_known(log, offered):
     for api in (None, SimpleNamespace(clock_records=list)):
         row = clock(api)
         assert row.state == "warn"
-        assert row.problem == ("The installed cache is too old to say whether keep-warm "
-                               "and expiry settings act on live launches")
+        assert row.problem == ("The installed cache is too old to say whether keep-warm, "
+                               "expiry or handoff settings act on live launches")
         assert row.fix_words == "Upgrade moxi-cache" and row.fix_command is None
         assert "too old to say which sessions its watcher doesn't cover" in row.detail
-        assert "upgrade moxi-cache" in row.detail
+        assert "handoff before expiry on" in row.detail
 
 
 def test_a_watcher_that_isn_t_reading_warns_and_points_at_cache_s_row(log, offered):
@@ -1112,6 +1131,7 @@ def test_a_watcher_that_isn_t_reading_warns_and_points_at_cache_s_row(log, offer
     assert row.fix_words == "See cache's own checks, which say why"
     assert row.fix_command == pasted_line(["moxi", "cache", "doctor"])
     assert "1 live launch has keep-warm on" in row.detail
+    assert "handoff before expiry on" in row.detail
     assert "cache's watcher isn't reading" in row.detail
 
 
@@ -1128,6 +1148,7 @@ def test_a_launch_log_that_cannot_be_read_warns_whatever_cache_says(log, offered
         assert row.problem == ("The launch log could not be read, so whether cache's "
                                "watcher covers the live launches is not known")
         assert row.fix is None and row.fix_words is None and row.fix_command is None
+        assert "handoff before expiry" in row.detail
 
 
 def test_no_launch_log_is_ok_when_cache_answers(tmp_path, monkeypatch):
@@ -1180,4 +1201,4 @@ def test_at_most_five_launches_are_named_then_how_many_more(log, offered, home):
     row = clock(covering(entries))
     assert "7 live launches have" in row.detail
     assert row.detail.count("(keep-warm;") == 5
-    assert "and 2 more;" in row.detail
+    assert "and 2 more." in row.detail

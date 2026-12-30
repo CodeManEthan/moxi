@@ -450,6 +450,7 @@ Params are an object; a missing optional param takes its default. In short:
 |---|---|---|
 | `session` | `{}` | `<session>` |
 | `facts` | `{}` | `<facts>` |
+| `relaunch.ask` | `{session_id}` | `{asked_at}` |
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
@@ -562,6 +563,13 @@ after_tool_dropped?, window?, guards?, code}`.
 
 Result: `<facts>`. The endpoint reads its ledger, then the live facts, then the ledger
 again; `stale` says whether the ledger moved between.
+
+### `relaunch.ask`
+
+Pass `{session_id}` with a non-empty string. The result is `{asked_at}` with the epoch
+seconds when the person typed `/relaunch`, or null when the id is no longer current or
+has no standing request. The person's next submission and a change of session id end
+the request. It expires after one hour. This method reads only.
 
 ### `agents`
 

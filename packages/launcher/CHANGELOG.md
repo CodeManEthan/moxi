@@ -9,6 +9,9 @@
   in words and a command you can copy when it can be run on its own. The Modules page
   shows the launcher's short line, and each of its four timers has a name and says
   what it is for.
+- `moxi launcher show` and the page's session state line show when handoff before
+  expiry is on and when its prompt went. The `session.clock` doctor row counts live
+  launches with the setting on whose sessions the cache watcher doesn't cover.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no

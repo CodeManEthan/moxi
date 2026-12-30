@@ -23,6 +23,7 @@ import ssl
 import sys
 import threading
 from collections.abc import Mapping
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -173,9 +174,9 @@ def launch(pw, engine: str):
 def test_a_real_browser_signs_in_through_the_page(make_host, fake, tmp_path, monkeypatch,
                                                   request):
     from moxi_connector import checks
-    from moxi_ui.testing import WAIT_MS
     from playwright.sync_api import expect, sync_playwright
 
+    wait_ms = import_module("moxi_ui.testing").WAIT_MS
     engine = request.config.getoption("--ui-browser", default="chromium")
 
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", BROWSERS)
@@ -211,7 +212,7 @@ def test_a_real_browser_signs_in_through_the_page(make_host, fake, tmp_path, mon
                 try:
                     context = browser.new_context(ignore_https_errors=True)
                     page = context.new_page()
-                    page.set_default_timeout(WAIT_MS)
+                    page.set_default_timeout(wait_ms)
                     blocked = []
                     # A CSP report of the page's own loads. Firefox's favicon loader
                     # asks for an icon the page never names, which the page's

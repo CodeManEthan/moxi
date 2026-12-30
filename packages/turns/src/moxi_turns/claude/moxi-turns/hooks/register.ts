@@ -100,12 +100,15 @@
 //              asks           {asks: [{ask, kind, title, detail: {kind, rawInput},
 //                             agent_id, opened_at}]}  the whole set of open asks, each
 //                             time it changes (the asks, below)
+//              relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
+//                             the terminal's /relaunch request after the launcher permits it.
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
 //                a ready adds `transcript_path` (the hook input's), `is_interactive`
 //                (the non-interactive rule, below), and `late: true` for the late ready
 //                (below); a prompt adds `text` (the hook input's `prompt`), `origin`
 //                (below) and `opens`, true when no
-//                main-loop turn is open as the hook runs (false: it joins the running turn)
+//                main-loop turn is open as the hook runs (false: it joins the running turn).
+//                With /relaunch registered, submitted_at gives the submission's epoch seconds.
 //   /ask/stop    {turn_id, session_id, stop_hook_active, task_types, crons}
 //                                                          -> {reason: string | null}
 //   /live        {ask, agents, draft, box}                 -> {}  `agents` the list's
@@ -502,7 +505,9 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.22'
+const MOD_VERSION = '0.3.23'
+const RELAUNCH = 'relaunch'
+const RELAUNCH_PROBE_MS = 3000
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -608,7 +613,7 @@ const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
+type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string>; moxiCommand?: string }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -634,6 +639,7 @@ export type Guard = {
 /** A prompt the `prompt.submit` hook saw. */
 type Seen = {
   origin: string | null
+  submittedAt: number
   text: string
   turnId: string | null
   /** Its `next(e)` has not settled. */
@@ -2087,6 +2093,14 @@ async function onLine($: Dollar, line: string): Promise<void> {
     }
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), firstReadyWaitMs: num(m.first_ready_wait_ms, num(m.listen_wait_ms, 2000)), firstReadyAsked: false, promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
+    if (typeof m.moxi_command === 'string' && absoluteCommand(m.moxi_command, onWindows($))) {
+      try {
+        await $.command.register({ name: RELAUNCH, description: 'Restart this session from its handoff', immediate: true })
+        hello.moxiCommand = m.moxi_command
+      } catch (err) {
+        log($, `/${RELAUNCH} could not register: ${String(err)}`)
+      }
+    }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -3135,7 +3149,62 @@ function openList(text: string): boolean {
   return chosen?.asked === true
 }
 
+/** Turns' local commands pass through submission hooks without an endpoint prompt. */
+function ownCommand(name: string | undefined): boolean {
+  return name === GATE || (name === RELAUNCH && hello?.moxiCommand !== undefined)
+}
+
+const NEW_LAUNCHER = "/relaunch needs a version of Moxi's launcher that supports this command."
+const UNREADABLE_LAUNCHER_ANSWER = "Moxi's launcher returned an unreadable answer."
+const RELAUNCH_HOLDS = 'A draft in the prompt box or a pane in scroll mode holds the restart. Sending a line of your own takes back the request.'
+
+async function askRelaunch($: Dollar, origin: string | undefined, args: string): Promise<string> {
+  if (origin !== 'composer') return "Type /relaunch at this session's terminal."
+  if (args.trim() !== '') return 'Type /relaunch without arguments.'
+  const askedAt = Date.now() / 1000
+  const moxiCommand = hello?.moxiCommand
+  if (moxiCommand === undefined) return NEW_LAUNCHER
+  const sessionId = await sessionIdOf($)
+  if (!sessionId || ended) return 'The restart was not hurried. Turns could not identify this session.'
+  let result
+  try {
+    result = await $.process.run(
+      [moxiCommand, 'launcher', 'relaunch', '--self', '--dry-run', '--json'],
+      { timeoutMs: RELAUNCH_PROBE_MS },
+    )
+  } catch {
+    return "Moxi's launcher did not answer in time."
+  }
+  if (result.exitCode === 2) return NEW_LAUNCHER
+  if (result.exitCode !== 0) return result.stderr.trim() || UNREADABLE_LAUNCHER_ANSWER
+  let probe: Json
+  try {
+    probe = JSON.parse(result.stdout)
+  } catch {
+    return UNREADABLE_LAUNCHER_ANSWER
+  }
+  if (probe?.outcome !== 'dry-run' || typeof probe.run_open !== 'boolean') return UNREADABLE_LAUNCHER_ANSWER
+  const expiresAt = (Date.now() + REPORT_WAIT_MS) / 1000
+  const answer = await Promise.race([
+    report($, 'relaunch.asked', {
+      origin, session_id: sessionId, asked_at: askedAt, expires_at: expiresAt,
+      prompt_agent: !probe.run_open,
+    }),
+    after<Json>($, REPORT_WAIT_MS),
+  ])
+  if (answer?.taken === false && typeof answer.reason === 'string') return `The restart was not hurried because ${answer.reason}.`
+  if (answer?.taken !== true) return 'Turns did not confirm that it received the restart request.'
+  const next = probe.run_open ? 'The session will restart once its turn is over.' :
+    'The agent will prepare the handoff. The session will restart once its turn is over.'
+  return `${next} ${RELAUNCH_HOLDS}`
+}
+
 export const register: Register = on => {
+  on('command.run', { command: RELAUNCH }, async ($, e, next) => {
+    if (hello?.moxiCommand === undefined) return next(e)
+    return { text: await askRelaunch($, e.origin?.kind, e.args) }
+  })
+
   on('session.start', async ($, e, next) => {
     const hook = watch()
     try {
@@ -3184,13 +3253,16 @@ export const register: Register = on => {
   on('classic.UserPromptSubmit', async ($, e, next) => {
     const hook = watch()
     try {
-      if (e.agent_id !== undefined || hello === undefined || ended) return behind(hook, performance.now(), await next(e))
+      // The classic hook has the prompt text but no parsed command field.
+      const name = /^\s*\/([\w-]+)(?:[ \t]|$)/.exec(e.prompt ?? '')?.[1]?.toLowerCase()
+      if (e.agent_id !== undefined || hello === undefined || ended || ownCommand(name)) return behind(hook, performance.now(), await next(e))
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
       const seen = inFlightOf(e.prompt)
       if (seen !== undefined) seen.asked = true
-      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: seen?.origin ?? null, opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const submitted = hello.moxiCommand === undefined ? {} : { submitted_at: seen?.submittedAt ?? Date.now() / 1000 }
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: seen?.origin ?? null, opens: turnOpen === null, ...submitted }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {
@@ -3345,13 +3417,15 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const hook = watch()
     try {
+      const submittedAt = Date.now() / 1000
+      if (ownCommand(e.command?.name)) return behind(hook, performance.now(), await next(e))
       const kind = (e.origin as { kind?: unknown } | undefined)?.kind
       if (await holdCheckedForkNotice(e.text, kind)) {
         log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
         return { drop: 'moxi-turns: a checked child fork notice' }
       }
       if (e.isMeta === true) return behind(hook, performance.now(), await next(e))
-      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true, asked: false }
+      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true, asked: false, submittedAt }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)
       let entered = false

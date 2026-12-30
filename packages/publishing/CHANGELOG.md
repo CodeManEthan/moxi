@@ -6,6 +6,11 @@
   had 60, and `ci siblings` gives the suite 6000 s, where it gave 3600 s, so a package
   whose suite takes about an hour is no longer cut short. Run `moxi publishing
   workflows write` to take the new `release.yml`.
+- Doctor warnings and failures say what is wrong in one sentence, and separate the
+  instructions from the command. A remedy that needs a value of yours, or two steps in
+  order, is in the words with no command to copy. The module has a short summary, and
+  says its git hook pieces show on repo's Git hooks page.
+
 - publishing's link with projects offers `mark_public(project, github)`: it marks a
   project's repo public as `moxi publishing enable PATH --github OWNER/REPO` does and
   gives back the lines that command prints. A repo left out of project add stays

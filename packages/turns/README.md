@@ -27,6 +27,22 @@ session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
+In Claude Code with Moxi's launcher installed, type `/relaunch` at the session's
+terminal to ask for a restart from a handoff. The launcher must support that request
+and the launch must have self relaunch enabled. If a restart is already armed, it can
+go ahead once the current turn ends. Otherwise turns asks the agent to write a handoff
+and arm the restart. A draft in the prompt box or a pane in scroll mode holds the
+restart. Sending your own line takes back the request, even during an open turn. A
+change of session id or one hour also ends it.
+
+`Session.relaunch_ask(session_id)` reads the standing request's time in epoch seconds,
+or returns `None`. Typing the slash command at the terminal is the supported way to
+make a request. Moxi exposes no command, flag or input file for an agent to create
+one. A program can imitate a terminal request by sending keys or text to the
+session's own pane, for example with tmux `send-keys` or WezTerm `send-text`, or by
+using the endpoint's socket as the same user. Doing so can make a restart that has
+its handoff skip the wait for a person at the terminal.
+
 The registered modules' listeners run in the endpoint's own process and read that
 process's environment, their threads and children too. So an endpoint that loads them
 refuses to start when the session's environment puts one of Moxi's places (a root of the

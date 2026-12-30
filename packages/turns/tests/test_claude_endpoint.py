@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, module, protocol, relaunch_ask
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
@@ -69,6 +70,126 @@ def drain(events, timeout=0.3):
             out.append(events.get(timeout=timeout))
         except queue.Empty:
             return out
+
+
+def ask_relaunch(runner, *, session_id="s-1", prompt_agent=False, asked_at=None):
+    at = time.time() if asked_at is None else asked_at
+    answer = runner.report(leg.R_RELAUNCH_ASKED, origin="composer", session_id=session_id,
+                           asked_at=at, expires_at=time.time() + 5, prompt_agent=prompt_agent)
+    return at, answer
+
+
+def test_relaunch_ask_survives_reload_and_expires_at_one_hour(claude, monkeypatch):
+    ep, runner = claude()
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") is None
+        first_at, answer = ask_relaunch(runner, asked_at=time.time() - 1)
+        assert answer["taken"]
+        assert session_obj.relaunch_ask("s-1") == first_at
+        assert session_obj.relaunch_ask("another") is None
+        next_at, answer = ask_relaunch(runner)
+        assert answer["taken"] and next_at > first_at
+        assert session_obj.relaunch_ask("s-1") == next_at
+        assert ep.reading().turn_number == 0
+    end_endpoint(ep)
+
+    claude()
+    now = next_at + 3599.5
+    monkeypatch.setattr(relaunch_ask, "time", SimpleNamespace(time=lambda: now))
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") == next_at
+        now = next_at + 3600
+        assert session_obj.relaunch_ask("s-1") is None
+
+
+def test_relaunch_ask_store_removes_old_files_when_an_endpoint_opens(claude):
+    ep, runner = claude()
+    at, answer = ask_relaunch(runner)
+    assert answer["taken"]
+    state_dir = ep.layout.state_dir(ep.env)
+    expired_at = at - 2 * 86400
+    relaunch_ask.record(state_dir, "replaced-session", at=expired_at)
+    old_path = relaunch_ask._path(state_dir, "replaced-session")
+    os.utime(old_path, (expired_at, expired_at))
+    end_endpoint(ep)
+
+    claude()
+
+    assert not old_path.exists()
+    assert module.STORES[relaunch_ask.DIR]["retention"] == f"{relaunch_ask.KEEP_DAYS}d"
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") == at
+
+
+@pytest.mark.parametrize("opens", [True, False])
+def test_relaunch_ask_ends_on_own_prompt_and_rejects_a_late_ask(claude, opens):
+    ep, runner = claude()
+    if not opens:
+        runner.turn_start("T")
+    with turns.find(session_id="s-1") as session_obj:
+        at, answer = ask_relaunch(runner, asked_at=time.time() - 1)
+        assert answer["taken"]
+        prompt = {"event": "prompt", "session_id": "s-1", "text": "Wait", "opens": opens}
+        runner.post(leg.PATH_CONTEXT, {**prompt, "origin": "task-notification"})
+        assert session_obj.relaunch_ask("s-1") == at
+        runner.post(leg.PATH_CONTEXT, {**prompt, "origin": "composer", "submitted_at": at - 1})
+        assert session_obj.relaunch_ask("s-1") == at
+        runner.post(leg.PATH_CONTEXT, {**prompt, "session_id": "previous", "origin": "composer",
+                                      "submitted_at": at + 0.5})
+        assert session_obj.relaunch_ask("s-1") == at
+        runner.post(leg.PATH_CONTEXT, {**prompt, "origin": "bridge", "submitted_at": at + 0.5})
+        assert session_obj.relaunch_ask("s-1") is None
+        _, late = ask_relaunch(runner, asked_at=at + 0.25)
+        assert late["taken"] is False
+        assert session_obj.relaunch_ask("s-1") is None
+        assert ep.reading().turn_number == (0 if opens else 1)
+
+
+def test_relaunch_ask_ends_on_session_id_change(claude):
+    _, runner = claude()
+    _, answer = ask_relaunch(runner)
+    assert answer["taken"]
+    with turns.find(session_id="s-1") as session_obj:
+        runner.session("s-2")
+        assert session_obj.relaunch_ask("s-1") is None
+        assert session_obj.relaunch_ask("s-2") is None
+        _, stale = ask_relaunch(runner)
+        assert stale["taken"] is False
+        runner.session("s-1")
+        assert session_obj.relaunch_ask("s-1") is None
+
+
+def test_relaunch_ask_steers_the_handoff_into_the_open_turn(claude):
+    ep, runner = claude()
+    runner.turn_start("T")
+    at, answer = ask_relaunch(runner, prompt_agent=True)
+    assert answer["taken"]
+    line = runner.next_line()
+    assert line["op"] == "append" and line["text"] == relaunch_ask.PROMPT
+    runner.report(leg.R_APPEND_DONE, delivery=line["delivery"])
+    assert ep.reading().turn_number == 1
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") == at
+
+
+def test_relaunch_ask_delivers_once_while_the_handoff_is_in_flight(claude):
+    ep, runner = claude()
+    _, answer = ask_relaunch(runner, prompt_agent=True)
+    assert answer["taken"]
+    at, repeat = ask_relaunch(runner, prompt_agent=True)
+    assert repeat["taken"]
+    line = runner.next_line()
+    assert line["op"] == "submit" and line["text"] == relaunch_ask.PROMPT
+    assert ep.reading().turn_number == 0
+    assert runner.enter(line["nonce"])["verdict"] == "pass"
+    runner.post(leg.PATH_CONTEXT, {"event": "prompt", "session_id": "s-1",
+                                  "text": line["text"], "origin": None})
+    runner.turn_start("T")
+    runner.close(line["delivery"], leg.END_RESOLVE)
+    runner.turn_complete("T")
+    assert runner.no_line(0.1)
+    with turns.find(session_id="s-1") as session_obj:
+        assert session_obj.relaunch_ask("s-1") == at
 
 
 def test_the_first_line_and_no_hello_before_the_session_id(claude):
@@ -127,6 +248,7 @@ def test_a_prompt_with_no_origin_in_an_admitted_window_is_that_windows_delivery(
     s = turns.find(session_id="s-1")
     d = s.deliver("digest", by="comms", senders=["ann"])
     line = runner.next_line()
+    assert line["delivery"] == d.id
 
     def ask(text, origin, *, opens=True):
         runner.post(leg.PATH_CONTEXT, {"event": "prompt", "session_id": "s-1",

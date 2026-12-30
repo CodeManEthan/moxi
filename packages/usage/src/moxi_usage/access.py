@@ -56,6 +56,7 @@ COMMANDS: Mapping[tuple[str, ...], str | None] = {
     ("marks",): "session",
     ("models",): None,
     ("monthly",): None,
+    ("points", "group"): None,
     ("points", "jobs"): None,
     ("points",): None,
     ("prices", "update"): None,

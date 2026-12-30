@@ -184,10 +184,13 @@ def test_digits_inside_a_longer_token_find_no_number(line, throwaway):
 
 
 def test_digits_inside_a_longer_token_find_no_number_when_the_draws_collide(
-        line, throwaway):
+        line, throwaway, monkeypatch):
     # The held clock's own numbers are read from `clock_numbers`, so the forced values
     # sit outside them in every zone: a two-digit value the clock never shows, whose
     # cost text is no H.MM time and whose 41-prefixed form is no clock four-digit.
+    # Made from inside the throwaway folder, the root is `./<letters>`: no pytest temp
+    # folder's number (`pytest-12`) can match a forced value and draw again.
+    monkeypatch.chdir(throwaway)
     held = _held(2030, 3, 4, 9, 15, 0)
     two, four, hm = detect.clock_numbers(held, held + 60)
     forced = [value for value in range(11, 50)
@@ -200,7 +203,7 @@ def test_digits_inside_a_longer_token_find_no_number_when_the_draws_collide(
     draw = Scripted(numbers={(11, 49): [cost_two, lines_two, other_two],
                              (1000, 9999): [added, removed],
                              (2, 9): [8], (1, 99): [cost_two]})
-    found = run(line(TOKEN_DIGITS), throwaway, now=lambda: held, draw=draw)
+    found = detect.detect(line(TOKEN_DIGITS), tmp=".", now=lambda: held, draw=draw)
     assert found.problem is None
     assert found.pieces() == []
     # The forced draws were taken, not skipped as clock numbers: every queued value

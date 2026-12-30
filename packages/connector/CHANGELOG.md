@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The connector's Door shares the doctor's status rules, including unfamiliar status
+  levels. A failed place check gives a fixed message.
+- The page server answers `GET /api/door`: the switch, whether the server answers on its
+  control socket (asked whatever the switch says), the address set and the one served,
+  tunnel's record, the tools, and the door's faults, among them sign-ins made under an
+  old address, a sign-ins file it can't read and a sign-in revoked for a reused token.
+  When this server places the connector's folders where your terminal doesn't, it
+  answers only ui's line saying so.
+- `moxi connector grants --json` gives each grant `revoked`, when it was revoked, and
+  `revoked_by`, by what. The page server answers `GET /api/signins`: every sign-in and
+  key, live and ended, with its app, identity and facilitate switch. It reads the
+  grants file strictly, so a file it can't read is said to be unreadable, never empty.
+- A `ui` extra brings ui's page-server base, which serves the connector's local reads
+  (`moxi_connector.uipage`). The browser UI shell shows no page of the connector.
 - The call log says more about a call that was refused. A tool call whose answer was a
   refusal has the answer's code as `refusal` on its row, for every tool. A call whose
   token was refused, though its sign-in or key is still in the grants file, has

@@ -40,7 +40,19 @@ class Removal:
     before: float | None = None
     sender: str | None = None
     since: float | None = None
+    lookup_id: int | None = None
+    is_lookup: bool = False
     creates_store = False
+
+    def subject(self, count: int) -> str:
+        if self.name is not None:
+            return "place" if count == 1 else "places"
+        if self.is_lookup:
+            return "stored address" if count == 1 else "stored addresses"
+        return "report" if count == 1 else "reports"
+
+    def _lookup_selector(self) -> tuple[str, tuple]:
+        return ("", ()) if self.lookup_id is None else ("WHERE id = ?", (self.lookup_id,))
 
     def _report_selector(self) -> tuple[str, tuple]:
         if self.report_id is not None:
@@ -59,6 +71,11 @@ class Removal:
         if self.name is not None:
             place = store.read_places(conn).get(self.name)
             return [] if place is None else [asdict(place)]
+        if self.is_lookup:
+            where, parameters = self._lookup_selector()
+            return conn.execute(
+                "SELECT id, lat, lon, looked_up, address, name FROM lookup_answers "
+                f"{where} ORDER BY id", parameters).fetchall()
         where, parameters = self._report_selector()
         return conn.execute(f"SELECT id, at, arrived, sender, fields FROM reports {where} ORDER BY id",
                             parameters).fetchall()
@@ -66,12 +83,14 @@ class Removal:
     def apply(self, conn: sqlite3.Connection) -> int:
         if self.name is not None:
             return store.remove_place(conn, self.name)
+        if self.is_lookup:
+            where, parameters = self._lookup_selector()
+            return conn.execute(f"DELETE FROM lookup_answers {where}", parameters).rowcount
         where, parameters = self._report_selector()
         return conn.execute(f"DELETE FROM reports {where}", parameters).rowcount
 
     def act(self, rows: list) -> str:
-        subject = "place" if self.name is not None else "report"
-        return f"remove {len(rows)} Tracker {subject}{'s' if len(rows) != 1 else ''}"
+        return f"remove {len(rows)} Tracker {self.subject(len(rows))}"
 
     def digest(self, rows: list) -> str:
         return change_digest(self.words, rows)
@@ -99,7 +118,9 @@ def _ask(api, change, rows: list, command: tuple[str, ...]) -> None:
         raise Withheld(f"the launcher could not ask for approval. Run at your own terminal: {words}")
     end = command.index("--") if "--" in command else len(command)
     again = terminal.pasted_line((*command[:end], "--request", asked.id, *command[end:]))
-    raise Withheld(f"request {asked.id} asks for approval to {act}. After a yes, run {again}",
+    followed = (f"remove {len(rows)} {change.subject(len(rows))}"
+                if isinstance(change, Removal) and change.is_lookup else act)
+    raise Withheld(f"request {asked.id} asks for approval to {followed}. After a yes, run {again}",
                    code=codes.TEMPFAIL)
 
 
