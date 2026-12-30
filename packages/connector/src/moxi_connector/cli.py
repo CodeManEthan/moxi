@@ -10,7 +10,11 @@
     moxi connector grants [--json]
     moxi connector revoke <id> | --all
 
-`on` sets the switch (the core writes and starts the daemon) and prints the next steps.
+`on` sets the switch (the core writes and starts the daemon), then asks the control socket
+for up to `ENABLE_WAIT` seconds; a server that doesn't answer, stopped or hung, is started
+again once (`moxi.units.restart`) and asked for up to `RESTART_WAIT` seconds more, so an
+`enable` that ends well leaves a server that answers. One that answers is never
+restarted. Then it prints the next steps.
 `off` revokes every grant, then sets the switch false (both steps are `shut`'s, which the
 connector's page takes too). `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
@@ -29,7 +33,8 @@ file keeps, with each one's kind, app and identity; `revoke` revokes one, or eve
 with `--all`, which also drops every client, so each app needs the connector added again.
 Both read and write the grants file itself, so they work with the process up or down.
 
-Exit codes: 0 ok; 1 the check failed, or a step went wrong; 2 usage; 3 refused (the
+Exit codes: 0 ok; 1 the check failed, or a step went wrong (`enable` whose server doesn't
+answer once started again); 2 usage; 3 refused (the
 connector is off, has no address, or its process doesn't answer). `code` and `key` exit 77
 when the mint gate refuses or no gate is installed, naming the check that failed, or when
 the process refuses the identity; 3 when the process refuses the address or the label (a
@@ -122,8 +127,67 @@ def revoke_every_grant() -> str | None:
     return REVOKED_ALL
 
 
+#: Seconds `enable` asks the control socket for an answer before it starts the server
+#: again, and seconds it asks once it has.
+ENABLE_WAIT = 5.0
+RESTART_WAIT = 10.0
+#: How often it asks again in those times.
+ASK_EVERY = 0.1
+#: The line `enable` prints first when it started the server again.
+STARTED_AGAIN = "The connector's server was started again."
+#: The line of an `enable` whose server didn't answer after it was started again.
+STILL_DOWN = "The connector's server doesn't answer, though it was started again."
+
+
+def _answers(within: float) -> bool:
+    """Whether the server answers `status` on the control socket within `within`
+    seconds."""
+    import time
+
+    from moxi import ipc
+
+    deadline = time.monotonic() + within
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            checks.ask("status", wait=max(0.1, min(checks.ASK_WAIT, left)))
+        except ipc.IpcError:
+            pass
+        else:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(ASK_EVERY)
+
+
+def _restart() -> list[str]:
+    """Start the connector's server again, once. Returns what the restart said."""
+    from moxi import units
+
+    try:
+        acted = units.restart(MODULE, ["server"])
+    except Exception as exc:  # noqa: BLE001 - said, and enable ends in 1
+        return [f"connector/server: the restart failed: {exc}"]
+    return [line for one in acted for line in one.lines if line.strip()]
+
+
 def _on(args, out: TextIO) -> int:
-    for line in _set_switch(enabled=True, by="moxi connector enable"):
+    said = _set_switch(enabled=True, by="moxi connector enable")
+    restarted = False
+    if not _answers(ENABLE_WAIT):
+        lines = _restart()
+        if not _answers(RESTART_WAIT):
+            for line in said:
+                print(line, file=out)
+            for line in lines:
+                print(line, file=sys.stderr)
+            print(STILL_DOWN, file=sys.stderr)
+            print("  fix: moxi doctor connector", file=sys.stderr)
+            return codes.ERROR
+        restarted = True
+    if restarted:
+        print(STARTED_AGAIN, file=out)
+    for line in said:
         print(line, file=out)
     snap = doctor.take(ask=_no_ask)
     print("The connector is on.", file=out)
@@ -786,5 +850,6 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi connector") -> 
         return _fail(args, name, str(exc), exc.fix, exc.exit_code)
 
 
-__all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "KEY_GIVE", "NOPERM", "REVOKED_ALL",
-           "Refused", "VERBS", "main", "revoke_every_grant"]
+__all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "ASK_EVERY", "ENABLE_WAIT", "KEY_GIVE",
+           "NOPERM", "RESTART_WAIT", "REVOKED_ALL", "STARTED_AGAIN", "STILL_DOWN", "Refused",
+           "VERBS", "main", "revoke_every_grant"]

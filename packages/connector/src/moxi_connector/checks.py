@@ -14,8 +14,8 @@ CONTROL = "control"
 ASK_WAIT = 2.0
 #: The control socket's protocol versions this side speaks.
 VERSIONS = (1, 1)
-#: The fix of a daemon that doesn't answer.
-RESTART = "moxi install connector"
+#: The fix of a daemon that doesn't answer: `enable` starts a server that is down.
+RESTART = "moxi connector enable"
 
 
 def ask(method: str, params: object = None, *, wait: float = ASK_WAIT) -> object:
@@ -44,4 +44,4 @@ def health():
                "answers; the door has no public address yet")
 
 
-__all__ = ["ASK_WAIT", "CONTROL", "MODULE", "VERSIONS", "ask", "health"]
+__all__ = ["ASK_WAIT", "CONTROL", "MODULE", "RESTART", "VERSIONS", "ask", "health"]
