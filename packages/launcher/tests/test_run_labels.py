@@ -121,7 +121,8 @@ class Installed:
 
 
 def tie(job: queue_store.Job, how: str, tmp_path) -> None:
-    """Give `job` its tie: a round step on stage B3, or rounds' brief line."""
+    """Give `job` its tie: a round step on stage B3, rounds' brief line, or the build
+    `--counts-for` names."""
     conn = store.connect()
     try:
         if how == "round step":
@@ -131,6 +132,9 @@ def tie(job: queue_store.Job, how: str, tmp_path) -> None:
                                         "default_model": None}})
         elif how == "brief line":
             queue_store.update(conn, job.seq, brief=ROUND_LINE + "Do the work.\n")
+        elif how == "counts for":
+            queue_store.update(conn, job.seq, settings={
+                **job.settings, round_step.COUNTS_FOR: GROUP})
 
     finally:
         conn.close()
@@ -138,7 +142,8 @@ def tie(job: queue_store.Job, how: str, tmp_path) -> None:
 
 @pytest.mark.parametrize("place", ["selected", "observed"])
 @pytest.mark.parametrize(("how", "part"), [("round step", "builder/build"),
-                                           ("brief line", "check")])
+                                           ("brief line", "check"),
+                                           ("counts for", "other")])
 def test_a_queue_run_has_its_group_and_part_in_usages_log_from_both_places(
         brief, tmp_path, monkeypatch, place, how, part):
     usage = Installed()

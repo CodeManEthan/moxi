@@ -189,6 +189,7 @@ COMMAND_TAKES_NO = {
     "handoff_of": "--handoff-of",
     "round": "--round", "step": "--step", "stage": "--stage",
     "hand_in_root": "--hand-in-root", "stop_at_commit": "--stop-at-commit",
+    "counts_for": "--counts-for",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
@@ -289,6 +290,8 @@ class Asked:
     round: str | None = None  # noqa: A003 -- the flag's own name
     step: str | None = None
     stage: str | None = None
+    #: `--counts-for BUILD`: the build a job nothing else ties is counted to in usage.
+    counts_for: str | None = None
 
 
 @dataclass(frozen=True)
@@ -357,6 +360,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
+        _counts_for(settings, asked, stepped=found_step is not None, brief=brief)
         harnesses = harness_list(asked.harness if asked.harness is not None
                                  else (base.harnesses if base else None))
         settings["harness"] = harnesses
@@ -1677,6 +1681,7 @@ def _plan_replace(conn, job_id: str, asked: Asked, here: str, *, fresh: bool,
     brief = _brief(asked.brief_file, here, None)
     warnings = _brief_tie_ok(job, mark, brief)
     settings = dict(job.settings)
+    _counts_for(settings, asked, stepped=mark is not None, brief=brief)
     harnesses = harness_list(asked.harness if asked.harness is not None
                              else job.harnesses)
     settings["harness"] = harnesses
@@ -1798,6 +1803,38 @@ def _brief_tie_ok(job: queue_store.Job, mark: Mapping[str, Any] | None,
                            "a job keeps its build; remove it and add the new one",
                            row="brief")
     return []
+
+
+#: What `--counts-for` takes: a build as `<round>:<stage>`, with no space.
+_BUILD = re.compile(r"[^\s:]+:[^\s:]+")
+
+
+def _counts_for(settings: dict[str, Any], asked: Asked, *, stepped: bool,
+                brief: str) -> None:
+    """Lay `--counts-for` over `settings`, or check the one an `--again` copy or a
+    replace keeps, against the job as it now stands: refused where the value is no
+    build (`bad-value`) and where the job's round step (`stepped`) or its brief's rounds
+    line already ties it to its build (`counts-for-tied`). It sets the runs' label in
+    usage alone: no place in the order, no tie and no round step."""
+    named = asked.counts_for if asked.counts_for is not None \
+        else settings.get(round_step.COUNTS_FOR)
+    if named is None:
+        return
+    if not isinstance(named, str) or not _BUILD.fullmatch(named):
+        raise QueueRefused("bad-value", f"--counts-for is {named!r}, which names no "
+                           "build", "give the build as ROUND:STAGE, such as "
+                           "project/round:B1", row=round_step.COUNTS_FOR,
+                           exit_code=codes.USAGE)
+    fixed = round_step.brief_round(brief)
+    if stepped or fixed is not None:
+        how = "its round step" if stepped else "its brief's rounds line"
+        raise QueueRefused("counts-for-tied", f"the job is counted to its build by {how}, "
+                           f"and --counts-for {named} names one for a job nothing ties",
+                           "leave --counts-for out" if asked.counts_for is not None
+                           else "the job copied or replaced was named with --counts-for: "
+                           "add the new one without --again, or with a brief that has "
+                           "no rounds line", row=round_step.COUNTS_FOR)
+    settings[round_step.COUNTS_FOR] = named
 
 
 def _step_words(mark: Mapping[str, Any]) -> str:
