@@ -31,7 +31,9 @@ leaves turns running until a control call ends them) and `FAKE_OPENCODE_VERSION`
 itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
 `quit-window` appears in the records folder (exit 0, the person closed it) or its server
 stops answering (exit 1). `FAKE_OPENCODE_WINDOW` may name `console-mode=N`, which makes
-the attached window leave a Windows console's input mode changed.
+the attached window leave a Windows console's input mode changed. `opencode --server URL
+--session ID` is OpenCode 2's window: it records a `window` event too, with `wire` 2, and
+when its server stops answering it stays, as 2.x's window does while it reconnects.
 """
 
 from __future__ import annotations
@@ -648,10 +650,13 @@ def serve(argv) -> int:
 
 def attach(argv) -> int:
     """`opencode attach URL --session ID`: a window that records where it runs and stays
-    until `quit-window` appears in the records folder or its server stops answering."""
+    until `quit-window` appears in the records folder or its server stops answering.
+    `opencode --server URL --session ID`, OpenCode 2's, stays when its server stops
+    answering: it says it reconnects."""
     import urllib.error
     import urllib.request
 
+    wire = 2 if argv[:1] == ["--server"] else 1
     url, session = argv[1], argv[argv.index("--session") + 1]
     value = os.environ.get("FAKE_OPENCODE_DIR")
     records_dir = Path(value) if value else None
@@ -664,7 +669,7 @@ def attach(argv) -> int:
     modes = dict(part.partition("=")[::2] for part in
                  os.environ.get("FAKE_OPENCODE_WINDOW", "").split(",") if part)
     console = _console_mode(0)
-    event("window", url=url, session=session, ppid=os.getppid(),
+    event("window", url=url, session=session, wire=wire, ppid=os.getppid(),
           pgid=os.getpgrp() if hasattr(os, "getpgrp") else None,
           sid=os.getsid(0) if hasattr(os, "getsid") else None,
           stdin_tty=os.isatty(0), foreground=foreground,
@@ -679,14 +684,15 @@ def attach(argv) -> int:
             (records_dir / "quit-window").unlink()
             event("window-exit", url=url, status=0)
             return 0
-        request = urllib.request.Request(f"{url}/global/health",
+        health = "/global/health" if wire == 1 else "/api/info"
+        request = urllib.request.Request(f"{url}{health}",
                                          headers={"authorization": f"Basic {token}"})
         try:
             urllib.request.urlopen(request, timeout=1).read()
             misses = 0
         except (OSError, urllib.error.URLError):
             misses += 1
-            if misses >= 3:
+            if misses >= 3 and wire == 1:
                 event("window-exit", url=url, status=1)
                 return 1
         time.sleep(0.1)
@@ -726,7 +732,7 @@ def main(argv) -> int:
         return 0
     if argv[:1] == ["serve"]:
         return serve(argv)
-    if argv[:1] == ["attach"]:
+    if argv[:1] in (["attach"], ["--server"]):
         return attach(argv)
     print(f"fake opencode: unknown arguments {argv}", file=sys.stderr)
     return 2

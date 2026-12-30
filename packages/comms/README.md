@@ -649,7 +649,8 @@ the detail.
   session and settles from the turn's outcome. The roster form,
   `moxi comms opencode <identity>` (also
   `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`), reads `[opencode]`, opens
-  a window by default, and chooses a free model at launch. The host finds `opencode` on
+  a window by default, and chooses a free model at launch. `--name` runs on OpenCode 1
+  and OpenCode 2; the roster form needs OpenCode 1 for now. The host finds `opencode` on
   PATH and then in OpenCode's installer directory; put the wanted version first on PATH
   to pin it. A roster row that names `binary` is refused.
 
