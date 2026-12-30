@@ -2044,7 +2044,7 @@ MADE = {("Asia/Kolkata", "12-hour"): "Made 2026-11-08 7:33 PM",
         ("UTC", "12-hour"): "Made 2026-11-08 2:03 PM",
         ("UTC", "24-hour"): "Made 2026-11-08 14:03"}
 #: What the offline page says when the shell is stopped.
-DOWN = "Moxi isn't running or the gateway is off"
+DOWN = "The computer answered, but Moxi didn't."
 #: Waits until the gateway's worker controls this page.
 CONTROLLED = """async () => {
   const until = Date.now() + 15000;
@@ -2156,8 +2156,11 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         assert last_answered_text is not None
         last_answered_ms = int(last_answered_text)
         assert before_last_request_ms <= last_answered_ms <= seeded_ms
+        day = datetime.fromtimestamp(last_answered_ms / 1000, ZoneInfo(ui_times.zone)).date()
+        today = datetime.now(ZoneInfo(ui_times.zone)).date()
+        word = "today" if day == today else "yesterday"
         expect(offline).to_contain_text(
-            f"Moxi last answered at {_shown_clock(ui_times, last_answered_ms / 1000)}.")
+            f"Moxi last answered {word} {_shown_clock(ui_times, last_answered_ms / 1000)}.")
         ui_times.check(phone)
         expect(root).to_have_attribute("data-time-zone", ui_times.zone)
         expect(root).to_have_attribute("data-clock", ui_times.clock)
