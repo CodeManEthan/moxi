@@ -14,6 +14,8 @@ page the browser UI shell serves at the desk.
                       facilitate switch
     POST /api/revoke  {grant, job}: revoke one sign-in or key
     POST /api/check   {job}: the check `moxi connector check` runs
+    POST /api/shut-off {job}: revoke every sign-in and key, turn the switch off and take
+                      down tunnel's public address, each step reported
     GET /api/status   ?job=: how a press's job stands (`uipageacts`)
 
 An act answers 202 with its status link, or 422 with ui's place line. None is the
@@ -174,6 +176,8 @@ PAGE = lb.Page(
         lb.Route("/api/check", "act", f"{_ACTS}:check", body={"job": JOB}, returns={}),
         lb.Route("/api/door", "read", "moxi_connector.uipagehandlers:door", returns=DOOR),
         lb.Route("/api/revoke", "act", f"{_ACTS}:revoke", body={"grant": GRANT, "job": JOB},
+                 returns={}),
+        lb.Route("/api/shut-off", "act", f"{_ACTS}:shut_off_route", body={"job": JOB},
                  returns={}),
         lb.Route("/api/signins", "read", "moxi_connector.uipagehandlers:signins",
                  returns=SIGNINS),
