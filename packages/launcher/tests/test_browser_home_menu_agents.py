@@ -249,7 +249,7 @@ def test_a_run_again_address_replaces_the_card_of_the_address_left(logged_shell,
     settled(page)
 
     pending = []
-    page.route("**" + RECENT + "archivist-*&*", pending.append)
+    page.route("**" + RECENT + "archivist-*&*", lambda route: pending.append(route))
     first_url = RECENT + "archivist-first&"
     latest_url = RECENT + "archivist-latest&"
     with page.expect_request(lambda request: first_url in request.url):
