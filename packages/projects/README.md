@@ -213,8 +213,9 @@ terminal, or from a page that may not change it.
   `GET /api/packages?key=KEY` lists the packages that have a text at an agent's start,
   each with the two lines of its announcement and whether the project's agents are told
   about it, says whether this page may change the list, and gives as `left_out` every
-  name the project's list holds, those it doesn't show among them, so that Edit sends them
-  back with the whole list it writes. It asks turns which packages
+  name the project's list holds, those it doesn't show among them. Edit reads it again at
+  Save and writes that list with only the ticks changed on its page changed in it, so the
+  names it doesn't show, and one another page changed meanwhile, stay. It asks turns which packages
   those are, so without turns the list is empty. The launcher's own text is never in it.
 - No `moxi projects` command changes the list.
 

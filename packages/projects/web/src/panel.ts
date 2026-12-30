@@ -29,8 +29,10 @@
 // packages list (`PackagesList`), every package that has a text at an agent's start, rounds
 // among them, ticked unless the project's list leaves it out, with its two lines: that it
 // counts from an agent's next start, and that an agent started without the launcher is still
-// told about all of them. A changed tick is saved last, with `/api/packages-set`, as the
-// whole list: the unticked boxes and the names the list holds that the page doesn't show. When the project changes
+// told about all of them. A changed tick is saved last, with `/api/packages-set`: Save reads
+// the list again and writes it with only the ticks changed on this page changed in it, so
+// the names the page doesn't show, and one another page changed meanwhile, stay as they
+// are; a list it can't read again it doesn't write, and says so. When the project changes
 // elsewhere, a form the user hasn't changed starts again from it; one the user has
 // changed keeps those values and says so. The where note and a broken kind or contribution
 // show as in Add.
@@ -51,7 +53,7 @@ import {
   questionsRoute, saveSteps, setChanges, takenOff,
 } from "./panel-model.ts";
 import type { AddPanel, Asked, EditPanel, PanelSaid } from "./panel-model.ts";
-import { editList, parseLeftOut } from "./packages-model.ts";
+import { editList, NOT_READ_AGAIN, parseLeftOut } from "./packages-model.ts";
 import { PackagesList, PACKAGES_STYLES } from "./packages.ts";
 import { BASE } from "./styles.ts";
 import { actedOf, brokenLines, kindChoices, notAskedLine, startKind, warningLine } from "./views.ts";
@@ -521,11 +523,18 @@ export class ProjectsPanel extends LitElement {
     }
   };
 
-  /** Saves the packages list as the boxes hold it, after what `saved` names; whether it
-   * stopped, with what it says. */
+  /** Saves the packages list, after what `saved` names: the list read again, with the
+   * ticks changed on this page applied to it; whether it stopped, with what it says. */
   async #saveList(saved: string[], notices: string[]): Promise<boolean> {
     const key = this.#edit?.base.key ?? (this.ask.mode === "edit" ? this.ask.key : "");
-    const leftOut = editList(this.#packages.value, this.#packages.ticks);
+    // Read again, so that only this page's changed ticks are written over the list as it
+    // stands now.
+    const leftOut = editList(await this.#packages.latest(key), this.#packages.value, this.#packages.ticks);
+    if (leftOut === null) {
+      this.#said = { outcome: "refused", lines: [partlySaved(saved, NOT_READ_AGAIN), ...notices] };
+      if (saved.length > 0) document.dispatchEvent(new Event(CHANGED));
+      return true;
+    }
     let answer;
     try {
       answer = await api("projects", "api/packages-set", { key, left_out: leftOut });
