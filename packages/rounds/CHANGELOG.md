@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A whole check Moxi started by itself, the one the launcher's queue runs with
+  `--if-due`, takes no place of the machine's check lock while another whole check of any
+  build holds one, and says why it waits. It keeps its ticket and its turn and stands
+  ahead of nobody meanwhile, so checks you or an agent ask for, lander runs, pre-check
+  parts and picture sets start as before.
 - `check_due` reads a whole check of the stage that already runs or waits elsewhere as
   not due, each with its own reason: `check-on-lane` for one placed on a lane from the
   machine's check line, `check-in-cloud` for a cloud request at the tip that is asked,
