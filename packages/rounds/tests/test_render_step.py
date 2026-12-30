@@ -392,6 +392,70 @@ def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, r
     assert "render-base" not in repo.git("worktree", "list")
 
 
+#: The render test the build adds, which alone draws the page `answers`.
+TIP_TEST = "pkg/tests/test_answers_page.py"
+
+
+def tip_index_naming(rendered: render_step.Rendered, test: str) -> None:
+    """Rewrite the tip set's index so its page `answers` was shot by `test`, in a run of
+    the package `pkg`."""
+    index_path = rendered.shots_dir / render_step.INDEX_FILE
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index["runs"] = [{"package": "pkg"}]
+    for record in index["pages"]:
+        record["test"] = test
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def seen_at_base(monkeypatch) -> list:
+    """What the base worktree holds of `TIP_TEST` and of the page when the command
+    runs: None for a file it lacks."""
+    seen = []
+    held = checking.run_held
+
+    def run_held(taken, argv, *, cwd, **rest):
+        seen.append(tuple((Path(cwd) / one).read_text(encoding="utf-8")
+                          if (Path(cwd) / one).exists() else None
+                          for one in (TIP_TEST, "page.html")))
+        return held(taken, argv, cwd=cwd, **rest)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+    return seen
+
+
+def test_a_base_run_shoots_a_page_by_the_tip_s_test_the_base_lacks(
+        opened, work, monkeypatch, capsys):
+    work.commit(TIP_TEST, "def test_shows_answers():\n    pass")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers[light]")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    rendered = shoot(at_base=True, say=said.append)
+
+    assert rendered.has_set
+    assert seen == [("def test_shows_answers():\n    pass\n", None)]
+    assert said == [f"the base {rendered.head[:12]} takes the tip's {TIP_TEST}, which it "
+                    "lacks, to shoot its pages"]
+
+
+def test_a_base_run_keeps_the_base_s_own_test_where_it_holds_the_one_named(
+        opened, repo, monkeypatch, write_config):
+    repo.commit(TIP_TEST, "def test_shows_answers():\n    assert 'base'")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    work = type(repo)(made.worktree)
+    work.commit(TIP_TEST, "def test_shows_answers():\n    assert 'tip'")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    shoot(at_base=True, say=said.append)
+
+    assert seen == [("def test_shows_answers():\n    assert 'base'\n", None)]
+    assert said == []
+
+
 def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
     judged(opened, work.rev(), page="answers")
 
