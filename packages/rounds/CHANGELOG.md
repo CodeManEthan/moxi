@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When main turns green after a red spell whose owner has no running session, the
+  director's notice says main is green, the spell is over and nothing is owed. It no
+  longer names who likely owns the fix, asks to bring that lead back or to commission a
+  red-main fix; its short summary and a notice tried again later say the same.
 - The account of CI's refs on the remotes reads `sweep.armed` and `sweep.refs_armed`
   itself, and removes no ref while either is false, whoever asks it to remove; only
   the command `drop --leftovers --refs --remove` read them before.
