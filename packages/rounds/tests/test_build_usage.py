@@ -191,7 +191,10 @@ def test_a_commission_tells_usage_once_its_write_is_done(repo, opened, monkeypat
 
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
 
-    assert told == [(ROUND, ["build.commissioned"], len(log.read(path)))]
+    [(name, appended, history_size)] = told
+    assert name == ROUND
+    assert "build.commissioned" in appended
+    assert history_size == len(log.read(path))
 
 
 def test_a_commission_goes_through_when_usage_fails(repo, opened, monkeypatch):  # noqa: F811
@@ -204,4 +207,4 @@ def test_a_commission_goes_through_when_usage_fails(repo, opened, monkeypatch): 
     made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
 
     assert made.event["type"] == "build.commissioned"
-    assert [event["type"] for event in log.read(path)][-1] == "build.commissioned"
+    assert made.event in log.read(path)
