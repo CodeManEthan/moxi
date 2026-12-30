@@ -1050,7 +1050,8 @@ def test_a_pinned_name_past_the_first_read_is_read_once_more_and_stands_first(fa
     page.goto("/m/ui/")
     _expect_tiles(page, [FAR[0], FAR[-1]])
     page.wait_for_timeout(1500)
-    limits = [re.search(r"limit=(\d+)", url).group(1) for url in reads]
+    # The box's place menu reads the agents too, with no limit: only the row's reads carry one.
+    limits = [found.group(1) for found in (re.search(r"limit=(\d+)", url) for url in reads) if found is not None]
     assert limits[0] == "200" and limits.count(str(len(FAR) + 1)) == 1, limits
     assert all(limit in ("200", str(len(FAR) + 1)) for limit in limits), limits
     # The wider limit is kept: All agents lists every name, with no Show more.
