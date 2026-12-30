@@ -225,8 +225,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
     launch's own scratch folder, which the composers stamp and add to `add_dir`; nothing
-    here makes it. A Codex launch off the `acp` target reads the user's `config.toml` for
-    it (`codex.user_config`). `seat` is the launch's memory
+    here makes it. A Codex launch reads its settings to place the scratch folder and
+    carry its marks to tool shells (`codex.user_config`). `seat` is the launch's memory
     snapshot seat as already planned, None to plan it here; a seat whose main session is
     a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
     the copy is made, of the session it copies. `persons` says that a person started the
@@ -352,11 +352,13 @@ def context(values: Mapping[str, object], *, request_id: str,
 
             pi_fork_file = recorded_file(str(fork_of))
     codex_config = None
-    if harness == "codex" and values.get("target") != acp.TARGET:
+    if harness == "codex":
         # A seat's Codex starts in the clone, so it never reads the live folder's own config.
+        profile = (values.get("profile") if mode != "host" and values.get("target") != acp.TARGET
+                   else None)
         codex_config = codex.user_config(
             launch_env, cwd=(values.get("cwd") or None) if seat is None else None,
-            profile=values.get("profile") or None)
+            profile=profile or None)
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -759,7 +761,7 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    run's mark, hand-off words, stop file, job id and whether its hand-off is given by its path
     (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
@@ -771,6 +773,7 @@ def _stamped(request) -> dict[str, object] | None:
             and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
+            and not getattr(request, "queued", False)
             and not getattr(request, "queue_dirs", None)
             and not getattr(request, "queue_dirs_line", None)):
         return None
@@ -784,6 +787,7 @@ def _stamped(request) -> dict[str, object] | None:
         out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
+    out["queued"] = bool(getattr(request, "queued", False))
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
     out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out

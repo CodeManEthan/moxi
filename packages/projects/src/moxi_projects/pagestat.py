@@ -13,6 +13,13 @@ past the bound, and a late answer is never read long after it was true.
 The threads are daemon threads, so one stuck in a `stat` never holds up the server's
 exit.
 
+`look_dir(path)` is the Add form's look at one typed folder: what is at it and at its
+`.git`, as `look` gives them, and whether it is empty, asked of a pool of its own that
+lists the folder only as far as its first entry. The listing is asked only once the
+folder's `stat` has said it is a directory, and gets what is left of the same `BOUND_S`,
+so the three looks together never wait past the bound, and a mount that hangs holds one
+`stat` thread and no listing thread.
+
 `github(root)` asks `moxi_projects.origin.github_of` through a pool of its own, of at
 most `GITHUB_WORKERS` threads, the same way, and waits at most `GITHUB_BOUND_S`: git's
 two calls and an `ssh -G` look each have a limit, but a git stuck on a root on a mount
@@ -148,13 +155,39 @@ class Pool:
         return found
 
 
+def _is_empty(path: str) -> bool | None:
+    """Whether the directory `path` holds nothing, by its first entry alone; None when it
+    can't be listed."""
+    try:
+        with os.scandir(path) as entries:
+            return next(entries, None) is None
+    except (OSError, ValueError):
+        return None
+
+
 _POOL = Pool()
+_EMPTY_POOL = Pool(ask=_is_empty, name="moxi-projects-empty")
 _GITHUB_POOL = Pool(workers=GITHUB_WORKERS, ask=origin.github_of, name="moxi-projects-github")
 
 
 def look(paths: Iterable[str]) -> dict[str, str | None]:
     """What is at each of `paths`, by this server's one pool, within `BOUND_S`."""
     return _POOL.look(paths)
+
+
+def look_dir(path: str) -> tuple[str | None, str | None, bool | None]:
+    """What is at `path`, what is at its `.git`, and whether `path` is empty, the three
+    within one `BOUND_S` (the module doc). The third is True for a directory that holds
+    nothing, False for one that holds something, and None when `path` is no directory, or
+    couldn't be listed, or didn't answer in time."""
+    git_path = os.path.join(path, ".git")
+    start = time.monotonic()
+    seen = _POOL.look([path, git_path])
+    is_empty = None
+    if seen[path] == DIR:
+        left_s = max(0.0, BOUND_S - (time.monotonic() - start))
+        is_empty = _EMPTY_POOL.look([path], timeout_s=left_s)[path]
+    return seen[path], seen[git_path], is_empty
 
 
 def github(root: str) -> str | None:
@@ -164,4 +197,4 @@ def github(root: str) -> str | None:
 
 
 __all__ = ["BOUND_S", "DIR", "GITHUB_BOUND_S", "GITHUB_WORKERS", "KEPT_S", "MISSING", "OTHER",
-           "WORKERS", "Pool", "github", "look"]
+           "WORKERS", "Pool", "github", "look", "look_dir"]

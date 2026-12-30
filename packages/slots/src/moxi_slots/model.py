@@ -153,7 +153,11 @@ class RunEnd:
 
 @dataclass(frozen=True)
 class PaneScope:
-    """The cap and process that a slot started at the time in its `Last` record."""
+    """The cap and process that a slot started at the time in its `Last` record.
+
+    A Windows job has an empty `unit` and no `cgroup`. Its swap figure records the
+    setting, since the job enforces only the memory figure.
+    """
 
     unit: str
     cgroup: str | None

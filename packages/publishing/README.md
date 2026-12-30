@@ -133,6 +133,18 @@ With `push_approval = "yes"` and no branches listed, a terminal add asks for the
 other add turns nothing on and says so. The questions read no repo's git config, so a repo
 that already keeps a clean history is asked again; a yes then changes nothing.
 
+### A repo projects makes public
+
+publishing's link with projects also offers one act, `mark_public(project, github)`, for
+a projects that makes a project a public GitHub repo. It does what `moxi publishing
+enable PATH --github OWNER/REPO` does on the project's repo, by the same function, and
+gives back the lines that command prints, a note or a warning among them, for projects
+to show. It talks to no network and pushes nothing. In a repo
+[left out of project add](#leaving-a-repo-out) it marks nothing, and its one line says
+why and names the command. Where the project's root is in no git repo, or the mark can't
+be set, it raises, and the repo stays as it was made. A projects that knows no such act
+never calls it.
+
 ### Leaving a repo out
 
 A repo you never want a project add to change, say one that holds many projects' notes,
@@ -148,6 +160,7 @@ that, a project add whose root is in that repo turns neither clean history nor p
 approval on there, whatever you answer and whatever the `project_add.*` settings preset,
 and its output says so: `publishing: clean history left off: <repo> is left out of
 project add (moxi-publishing.left-out); ...`, with the command that turns it on by hand.
+The public mark projects asks for stays off there in the same way.
 The questions are still put, since they read no git config. `enable` removes the mark.
 Neither step turns clean history or push approval on or off, and `moxi publishing
 clean-history enable` and `approval enable` still act on a left-out repo. `moxi publishing
@@ -639,10 +652,10 @@ the run of `check-job` that the push of `main` starts.
   and blocks nothing.
 - `release.yml` runs on a pushed release tag, or on `gh workflow run release.yml --ref
   <tag>`. Its jobs run in order, each needing the one before: the gate; the public scan of
-  the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
-  published-siblings test of that build, at the newest siblings admitted and at the
+  the tagged tree; one build of the sdist and wheel, tested from a fresh install within
+  120 minutes; the published-siblings test of that build, at the newest siblings admitted and at the
   lowest set that resolves in two jobs side by side (`ci siblings --resolution`), neither
-  stopping the other, each within its own 60 minutes; the gate again, judging the files
+  stopping the other, each within its own 120 minutes; the gate again, judging the files
   the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
   and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.

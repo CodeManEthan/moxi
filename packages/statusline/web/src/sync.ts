@@ -4,7 +4,9 @@
 //
 // A 409 from a preview or a Save means the saved config moved under the draft: the page
 // reads `/api/state`, takes the new file as its base with the draft's changes kept over
-// it, and previews again, so what it shows is again what Save would write.
+// it, and previews again, so what it shows is again what Save would write. A preview's 409
+// that the page's own Save caused (the preview was asked before the Save and read by the
+// server after its write) changes nothing: what Save answered stays.
 //
 // While the saved config can't be read, Save is off and Claude Code's line prints
 // `config?`, so that is the line the preview shows, with no render asked for.
@@ -148,6 +150,9 @@ export class Sync {
       this.refused = said(answer) ?? failed("The preview", answer);
     } else if (answer.status === 409 && again) {
       await this.read();
+      // A Save was answered meanwhile: the file moved by the page's own write, the draft
+      // this preview was of is the saved config, and Save previews it and says so.
+      if (this.draft !== draft) return;
       this.message = { kind: "warn", text: MOVED };
       await this.previewNow(false);
       return;

@@ -1074,7 +1074,8 @@ export class LoadoutPage extends LitElement {
           const next = { ...this.#at };
           next.show = show === "" ? undefined : show;
           this.#open(next);
-        }}><option value="">Show: all</option>${view.shown.map((harness) => html`<option value=${harness}>Show: what ${
+        }}><option value="" ?selected=${this.#at.show === undefined}>Show: all</option>${view.shown.map((harness) => html`<option
+          value=${harness} ?selected=${harness === this.#at.show}>Show: what ${
           harnessWord(harness)} gets</option>`)}</select>
         ${shown.unused !== null && (shown.unused.count > 0 || this.#at.only === "unused") ? html`<button class="moxi-button"
           type="button" data-action="only-unused" aria-pressed=${this.#at.only === "unused" ? "true" : "false"}
@@ -1339,7 +1340,8 @@ export class LoadoutPage extends LitElement {
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
       ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
-      ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
+      ${entry && what.length > 0 ? html`<h3>${detail.kind === "hook" ? "Hook from loadout.toml" : "What it writes"}</h3>
+        <div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
       ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);

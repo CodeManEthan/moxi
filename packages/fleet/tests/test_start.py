@@ -19,7 +19,8 @@ def event(env, harness="claude"):
 
 
 def test_the_row_is_registered_for_start():
-    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer"),)
+    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer",
+                                    {"listed_only": True}),)
 
 
 @pytest.mark.parametrize("env", [{}, {api.LEAD_ENV: ""}, {api.LEAD_ENV: "0"},
@@ -40,7 +41,7 @@ def test_the_row_is_silent_when_the_instructions_carry_the_text():
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
 def test_a_lead_gets_its_role_its_paths_and_its_tools_in_that_order(harness):
-    got = start.answer(event({api.LEAD_ENV: "1"}, harness))
+    got = start.answer(event({api.LEAD_ENV: "1"}, harness)).text
     role_at = got.index("You are the fleet lead")
     paths_at = got.index(role.PATHS_HEADING)
     tools_at = got.index(belt.HEADER)
@@ -53,7 +54,7 @@ def test_a_lead_gets_its_role_its_paths_and_its_tools_in_that_order(harness):
 
 def test_the_lead_text_is_the_same_on_every_harness():
     env = {api.LEAD_ENV: "1"}
-    assert len({start.answer(event(env, h)) for h in ("claude", "codex", "opencode")}) == 1
+    assert len({start.answer(event(env, h)).text for h in ("claude", "codex", "opencode")}) == 1
 
 
 def test_the_text_names_the_launchers_owner_from_the_setting():
@@ -61,16 +62,16 @@ def test_the_text_names_the_launchers_owner_from_the_setting():
     owner = "the launcher's owner, "
     if not role.tagged() <= {tool.name for tool in belt.read().present}:
         pytest.skip("the owner line needs the launcher")
-    assert owner + "the operator." in start.answer(event(lead))
+    assert owner + "the operator." in start.answer(event(lead)).text
     path = Layout("fleet").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('launcher_owner = "relay-keeper"\n')
-    assert owner + "relay-keeper." in start.answer(event(lead))
+    assert owner + "relay-keeper." in start.answer(event(lead)).text
     # A value edited in by hand past the check reads as empty.
     path.write_text(f'launcher_owner = "{"o" * (role.OWNER_MAX_CHARS + 1)}"\n')
-    assert owner + "the operator." in start.answer(event(lead))
+    assert owner + "the operator." in start.answer(event(lead)).text
     path.write_text("launcher_owner = [\n")
-    assert owner + "the operator." in start.answer(event(lead))
+    assert owner + "the operator." in start.answer(event(lead)).text
 
 
 # -- the preview, for turns' start count --------------------------------------------------
@@ -99,11 +100,11 @@ def test_the_preview_is_registered_for_the_start_count():
 
 def test_a_leads_preview_is_its_start_text_with_and_without_an_owner():
     lead = {api.LEAD_ENV: "1"}
-    assert previewed(start.preview(request(lead))) == start.answer(event(lead))
+    assert previewed(start.preview(request(lead))) == start.answer(event(lead)).text
     path = Layout("fleet").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('launcher_owner = "relay-keeper"\n')
-    assert previewed(start.preview(request(lead))) == start.answer(event(lead))
+    assert previewed(start.preview(request(lead))) == start.answer(event(lead)).text
 
 
 def test_the_launchs_setting_makes_a_lead_and_decides_over_env():
@@ -111,7 +112,7 @@ def test_the_launchs_setting_makes_a_lead_and_decides_over_env():
     bare = {k: v for k, v in os.environ.items() if k != api.LEAD_ENV}
     by_setting = turns.PreviewRequest("codex", "/work", None, {"lead_fleet": True}, bare)
 
-    assert previewed(start.preview(by_setting)) == start.answer(event(lead))
+    assert previewed(start.preview(by_setting)) == start.answer(event(lead)).text
     assert start.preview(request(lead, lead_fleet=False)) is None
     assert start.preview(request(lead, lead_fleet="yes")) is None
     assert start.preview(turns.PreviewRequest("claude", "/work", None, {}, bare)) is None

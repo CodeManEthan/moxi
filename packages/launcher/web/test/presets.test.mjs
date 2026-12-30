@@ -4,7 +4,7 @@ import test from "node:test";
 import { filledFields, NO_PRESET, parseForm, parsePresets } from "../src/panel.ts";
 import { changes, offRows, optionsWord } from "../src/options-model.ts";
 import {
-  afterPick, fileProblems, found, HELD_OUTSIDE, heldInComms, homeIsPath, lastQuery, matches, moved, NAMES_SUB, nameWords,
+  afterPick, fileProblems, found, HELD_OUTSIDE, heldInComms, homeIsPath, lastQuery, lineSeat, matches, moved, NAMES_SUB, nameWords,
   namesLine, NO_HELD_PLACES, NOT_RUNNING, PALETTES, paletteCount, paletteHeads, paletteOrder, paletteRows, paletteSub,
   parseHeldPlaces, placeWords, presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders, seatLine, seatRun, STANDING,
 } from "../src/preset-model.ts";
@@ -59,6 +59,56 @@ test("a place picked applies no preset: a project takes a project preset off, a 
   const seat = { kind: "seat", name: "planner" };
   assert.deepEqual(afterPick(seat, PROJECT_A), seat);
   assert.deepEqual(afterPick(seat, FOLDER), seat);
+});
+
+test("a seat a project's name applied goes with another project, and one picked by hand stays", () => {
+  const seat = { kind: "seat", name: "planner" };
+  const PROJECT_B = { kind: "project", key: "proj-b" };
+  // Applied by proj-a's filled name: the same project keeps it, another takes it off.
+  assert.deepEqual(afterPick(seat, PROJECT_A, "proj-a"), seat);
+  assert.deepEqual(afterPick(seat, PROJECT_B, "proj-a"), NO_PRESET);
+  // A folder, Scratch and a new inbox folder leave it, as they leave any preset.
+  assert.deepEqual(afterPick(seat, FOLDER, "proj-a"), seat);
+  assert.deepEqual(afterPick(seat, { kind: "scratch" }, "proj-a"), seat);
+  assert.deepEqual(afterPick(seat, { kind: "inbox" }, "proj-a"), seat);
+  // Picked in the palette (no project's key), it stays on any project.
+  assert.deepEqual(afterPick(seat, PROJECT_B), seat);
+  assert.deepEqual(afterPick(seat, PROJECT_B, null), seat);
+  // A project preset goes with any project picked, whatever the key says.
+  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, PROJECT_B, "proj-a"), NO_PRESET);
+  assert.deepEqual(afterPick(NO_PRESET, PROJECT_B, "proj-a"), NO_PRESET);
+});
+
+test("a project on the line applies the seat whose comms name it filled", () => {
+  const seat = (name, identity) => ({ kind: "seat", name, harness: "claude",
+                                      values: identity === null ? [] : [{ name: "identity", value: identity, items: null }] });
+  const presets = [seat("a-lead", "proj-a-lead"), seat("scoped", "planner@atlas"), seat("bare", null),
+                   { kind: "project", name: "proj-a", harness: null,
+                     values: [{ name: "identity", value: "proj-a-helper", items: null }] }];
+  const filled = { identity: "proj-a-lead", scope: "" };
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, filled).name, "a-lead");
+  // The seat is found as its name's address finds it: a bare name in the one scope that has it.
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: "planner" }).name, "scoped");
+  // Another agent's name, a project preset's, a seat's preset name and no name apply none.
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: "proj-a-worker-2" }), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: "proj-a-helper" }), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: "bare" }), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { model: "opus" }), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: "" }), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, { identity: null }), null);
+  assert.equal(lineSeat([], NO_PRESET, PROJECT_A, filled), null);
+  // Two seats with the bare name in different scopes: neither is the one.
+  assert.equal(lineSeat([...presets, seat("twin", "planner@kestrel")], NO_PRESET, PROJECT_A, { identity: "planner" }), null);
+  // Only a project applies one, and only while no preset is applied.
+  assert.equal(lineSeat(presets, NO_PRESET, FOLDER, filled), null);
+  assert.equal(lineSeat(presets, NO_PRESET, { kind: "scratch" }, filled), null);
+  assert.equal(lineSeat(presets, NO_PRESET, null, filled), null);
+  assert.equal(lineSeat(presets, { kind: "seat", name: "bare" }, PROJECT_A, filled), null);
+  assert.equal(lineSeat(presets, { kind: "project", name: "proj-a" }, PROJECT_A, filled), null);
+  // The project a seat was taken off on by hand applies none; another one does.
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, filled, "proj-a"), null);
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, filled, "proj-b").name, "a-lead");
+  assert.equal(lineSeat(presets, NO_PRESET, PROJECT_A, filled, null).name, "a-lead");
 });
 
 test("a seat's home is a path when it has a slash or starts with ~ or a dot, else a project's key", () => {

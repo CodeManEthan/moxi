@@ -44,9 +44,13 @@ def found(g: Guard) -> Found:
 
 # -- the declarations --------------------------------------------------------------------
 
-def test_turns_declares_four_guards_by_switch_and_two_by_stamp():
+def test_turns_declares_four_guards_by_switch_two_by_stamp_and_one_by_a_setting():
     assert [g.name for g in GUARDS] == ["removal", "kill", "no-nested-agents",
-                                        "question-mode", "tool-list", "run-limit"]
+                                        "question-mode", "tool-list", "run-limit",
+                                        "own-pane-keys"]
+    assert BY_NAME["own-pane-keys"].sessions == "moxi_turns.guards.own_pane:runs"
+    assert [g.name for g in GUARDS if g.switch is None] == ["tool-list", "run-limit",
+                                                            "own-pane-keys"]
     schema = config.schema()
     from moxi.units import switch_problem
 
@@ -109,7 +113,8 @@ def test_the_declarations_match_the_design():
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),
-                                (("start",), "moxi_turns.startline:answer"))
+                                (("start",), "moxi_turns.startline:answer",
+                                 {"listed_only": True}))
 
 
 def test_question_modes_deadline_is_clamped_by_max_wait():
@@ -142,13 +147,15 @@ def test_the_real_loader_finds_them_off_and_the_switch_or_list_turns_each_on(tur
     loaded = guards.load(env=env)
     assert {f.id for f in loaded.off} >= {"turns.removal", "turns.no-nested-agents",
                                           "turns.question-mode", "turns.kill"}
-    assert not loaded.on and not [p for p in loaded.problems if p.id.startswith("turns")]
+    assert [(o.id, o.by) for o in loaded.on] == [("turns.own-pane-keys", ("sessions",))]
+    assert not [p for p in loaded.problems if p.id.startswith("turns")]
     write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n'
                             '[kill_guard]\nenabled = true\n')
     loaded = guards.load(env=env)
     assert {(o.id, o.by) for o in loaded.on} == {("turns.removal", ("switch",)),
                                                  ("turns.kill", ("switch",)),
-                                                 ("turns.no-nested-agents", ("list",))}
+                                                 ("turns.no-nested-agents", ("list",)),
+                                                 ("turns.own-pane-keys", ("sessions",))}
 
 
 @pytest.mark.parametrize("command", [
@@ -953,7 +960,7 @@ def endpoint(turns_env):
 def test_end_to_end_the_switched_on_guards_reach_the_table_and_judge(endpoint, argv):
     fake = endpoint("[guards]\nremoval = true\nquestion_mode = true\n")
     table = {e["id"]: e for e in fake.first["guards"]}
-    assert set(table) == {"turns.removal", "turns.question-mode"}
+    assert set(table) == {"turns.removal", "turns.question-mode", "turns.own-pane-keys"}
     assert table["turns.removal"]["match"] == {"command": guards.REMOVAL_MATCH}
     assert table["turns.removal"]["match_flags"] == "i"
     assert table["turns.question-mode"]["wants"] == ["prompts"]
@@ -985,7 +992,8 @@ def test_end_to_end_the_switched_on_guards_reach_the_table_and_judge(endpoint, a
 
 def test_end_to_end_a_subagents_agent_call_is_refused_without_a_trip(endpoint):
     fake = endpoint('[guards]\nrun = ["turns.no-nested-agents"]\n')
-    (entry,) = fake.first["guards"]
+    entry, own_pane_keys = fake.first["guards"]
+    assert own_pane_keys["id"] == "turns.own-pane-keys"
     assert entry["id"] == "turns.no-nested-agents" and entry["judge"] is False
     assert entry["deny"] == guards.NO_NESTED_AGENTS_DENY and entry["who"] == "agents"
 
@@ -1005,7 +1013,8 @@ def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, t
 
     write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n')
     fake.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-2"})
-    assert [e["id"] for e in fake.tables.get(timeout=2)] == ["turns.no-nested-agents"]
+    assert [e["id"] for e in fake.tables.get(timeout=2)] == ["turns.no-nested-agents",
+                                                             "turns.own-pane-keys"]
     record = seen.read_record()
     assert {k: record[k] for k in seen.FACTS} == {
         "removal": False, "no_nested_agents": True, "ask_step": False}
@@ -1014,7 +1023,41 @@ def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, t
 def test_an_empty_table_records_all_three_false(endpoint):
     from moxi_turns.guards import seen
 
-    fake = endpoint("")
+    fake = endpoint("[guards]\nown_pane_keys_allowed = true\n")
     assert fake.first["guards"] == []
     record = seen.read_record()
     assert {k: record[k] for k in seen.FACTS} == dict.fromkeys(seen.FACTS, False)
+
+
+def test_with_no_setting_the_table_holds_own_pane_keys_and_it_judges(endpoint, monkeypatch):
+    from moxi_turns.guards import own_pane, seen
+
+    socket = "/tmp/tmux-1000/default"
+
+    class Panes(own_pane.PaneView):
+        def tmux_pane(self, socket_kind, socket_, target, env):
+            return {"%5": (socket, "%5"), "%6": (socket, "%6")}.get(target)
+
+    monkeypatch.setenv("TMUX", f"{socket},4242,0")
+    monkeypatch.setenv("TMUX_PANE", "%5")
+    monkeypatch.setattr(own_pane, "PaneView", Panes)
+    fake = endpoint("")
+    (entry,) = fake.first["guards"]
+    assert entry["id"] == own_pane.GUARD_ID and entry["judge"] is True
+    assert entry["calls"] == ["Bash", "Monitor", "PowerShell"]
+    assert entry["match"] == {"command": guards.OWN_PANE_KEYS_MATCH}
+    assert (entry["match_flags"], entry["on_error"], entry["who"]) == ("i", "allow", "any")
+    # It stands for none of the record's three facts.
+    record = seen.read_record()
+    assert {k: record[k] for k in seen.FACTS} == dict.fromkeys(seen.FACTS, False)
+
+    refused = fake.post(leg.PATH_GUARD, {
+        "call": {"tool": "Bash", "tool_use_id": "tu-1",
+                 "input": {"command": "tmux send-keys -t %5 /relaunch Enter"}},
+        "guards": [own_pane.GUARD_ID]})
+    assert refused["deny"].startswith("Refused before it ran (turns own-pane-keys guard): ")
+    assert "this session's own pane (%5)" in refused["deny"]
+    ran = fake.post(leg.PATH_GUARD, {
+        "call": {"tool": "Bash", "input": {"command": "tmux send-keys -t %6 hello Enter"}},
+        "guards": [own_pane.GUARD_ID]})
+    assert "deny" not in ran and ran["broken"] == []

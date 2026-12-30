@@ -1,12 +1,13 @@
 """publishing's questions at `moxi projects add`: put only for a root in a git repo, the
-`project_add.*` settings as presets, and the acts on each answer."""
+`project_add.*` settings as presets, and the acts on each answer; and `mark_public`, the
+act projects calls for a repo it made public."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
 import pytest
-from conftest import write_config
+from conftest import git, write_config
 
 from moxi_repo.api import quote_arg
 
@@ -117,12 +118,9 @@ def test_a_branch_approval_refuses_raises_with_its_text(repo):
     assert flag.piece_settings(str(repo), approval.PIECE_ID) is None
 
 
-def test_the_questions_fit_projects_contract():
+def test_the_questions_fit_projects_contract(repo):
     contributions = pytest.importorskip("moxi_projects.contributions")
-    import os
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    put = contributions._read_questions("publishing", link.questions(fields(here)))
+    put = contributions._read_questions("publishing", link.questions(fields(repo)))
     assert [q.key for q in put] == ["clean_history", "push_approval", "approval_branches"]
 
 
@@ -204,3 +202,85 @@ def test_yes_presets_skip_a_left_out_repo_and_act_in_an_unmarked_one(repo, names
     assert added.asked == [] and added.warnings == []
     assert flag.is_clean(str(other))
     assert flag.piece_settings(str(other), approval.PIECE_ID)[approval.BRANCH] == ["*"]
+
+
+# -- the public mark for a repo projects made public ---------------------------------------
+
+def test_mark_public_marks_an_unmarked_repo_as_the_command_does(repo, names, tmp_path):
+    import shutil
+
+    other = tmp_path / "proj-b"
+    shutil.copytree(repo, other, symlinks=True)
+    said = link.mark_public(project(repo), "example/proj-a")
+    assert said[0] == (f"marked {repo} public ({flag.FLAG}); it keeps a clean history "
+                       f"({flag.CLEAN})")
+    assert flag.is_public(str(repo)) and flag.is_clean(str(repo))
+    assert set(flag.registered(str(repo))) >= set(flag.PIECES)
+    assert flag.config_get(str(repo), flag.GITHUB) == "example/proj-a"
+    assert not any(line.startswith(("note:", "warning:")) for line in said)
+    # The command's own lines, for a repo that differs only in its path.
+    printed = flag.enable(str(other), github="example/proj-a")
+    assert [line.replace(str(other), str(repo)) for line in printed] == said
+
+
+def test_mark_public_gives_back_every_line_the_command_prints(repo):
+    said = link.mark_public(project(repo), None)
+    assert flag.is_public(str(repo))
+    assert said[-2] == ("note: no GitHub repo is known; name it with: moxi publishing "
+                        f"enable {repo} --github OWNER/REPO")
+    assert said[-1].startswith("warning: secrets' private names list is empty")
+
+
+def test_mark_public_on_a_repo_marked_already_keeps_what_it_has(repo, names):
+    flag.enable(str(repo), github="example/proj-a", sets=["drop-trailer=Claude-Session"])
+    before = flag.registered(str(repo))
+    said = link.mark_public(project(repo), "example/proj-a")
+    assert said[0].startswith(f"marked {repo} public")
+    assert flag.is_public(str(repo))
+    assert flag.registered(str(repo)) == before
+    assert flag.config_get(str(repo), flag.GITHUB) == "example/proj-a"
+
+
+def test_mark_public_leaves_a_left_out_repo_alone_and_says_why(repo, names):
+    link.leave_out(str(repo))
+    before = git(repo, "config", "--local", "--list").stdout
+    said = link.mark_public(project(repo), "example/proj-a")
+    assert said == [f"the public mark left off: {repo} is left out of project add "
+                    f"({flag.LEFT_OUT}); to turn it on there, moxi publishing enable "
+                    f"{quote_arg(str(repo))} --github example/proj-a"]
+    assert not flag.is_public(str(repo)) and not flag.is_clean(str(repo))
+    assert flag.registered(str(repo)) == {}
+    assert git(repo, "config", "--local", "--list").stdout == before
+    assert link.mark_public(project(repo), None)[0].endswith(
+        f"moxi publishing enable {quote_arg(str(repo))}")
+    # The command itself still acts there.
+    assert flag.enable(str(repo), github="example/proj-a")[0].startswith("marked ")
+
+
+def test_mark_public_on_a_path_that_is_no_repo_raises_and_writes_nothing(gitenv, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(flag.Failure, match="no git work tree at "):
+        link.mark_public(project(plain), "example/plain")
+    assert list(plain.iterdir()) == []
+    with pytest.raises(flag.Failure, match="no git work tree at "):
+        link.mark_public(project(tmp_path / "missing"), "example/missing")
+    assert not (tmp_path / "missing").exists()
+
+
+def test_mark_public_refuses_a_github_name_that_is_no_owner_and_repo(repo, names):
+    with pytest.raises(flag.Failure, match="write it OWNER/REPO; nothing was written"):
+        link.mark_public(project(repo), "proj-a")
+    assert not flag.is_public(str(repo)) and flag.registered(str(repo)) == {}
+
+
+def test_a_projects_that_reads_interface_3_loads_the_link_with_mark_public():
+    contributions = pytest.importorskip("moxi_projects.contributions")
+    loaded = contributions.load()
+    assert not [why for module, why in loaded.unloadable if module == "publishing"]
+    mine = [c for c in loaded.loaded if c.module == "publishing"]
+    assert len(mine) == 1 and mine[0].interface == link.INTERFACE == 3
+    assert callable(link.mark_public)
+    # What projects reads of the link is all there whether or not it knows the function,
+    # so a projects that knows no such function passes over it.
+    assert mine[0].questions is link.questions and mine[0].answer is link.answer

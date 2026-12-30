@@ -12,6 +12,15 @@ message tool's `words` field; a sender comms doesn't count is not, since a line 
 would not count either. A message rounds can't read at all (comms missing or too old,
 its daemon offline, no such message) is a `Refused`, whatever the ruling.
 
+**The cause** of a message's carrying no words that count is one of four, told apart
+once by `case` from what comms answered: the operator's own lane (`OWN_LANE`), a sender
+comms doesn't count (`NOT_COUNTED`), a counted name that was not a verified standing
+identity when it sent (`NOT_STANDING`), and a counted sender that sent none
+(`NO_WORDS`). A ruling's cure and a reply's are worded apart from it: `unmarked` gives a
+reply that marks no question its cause and cure, the cure worded for the door the reply
+came through (comms' `cures`: `cli`, `tool` or `connector`). Only the last two causes
+ask for the operator's words, and only a known door's field is named.
+
 Nothing here takes a lock: `ruling.rule` reads before it writes.
 """
 
@@ -38,6 +47,19 @@ _VERIFIED = "verified"
 
 #: The other way to point at the operator's words, for a cure.
 _MOMENT = "<session>@<UTC>"
+
+#: Why a message carries no words that count, as `case` gives it: the operator's own
+#: lane, a sender comms doesn't count, a counted name not standing when it sent, and a
+#: counted sender that sent none.
+OWN_LANE = "own-lane"
+NOT_COUNTED = "not-counted"
+NOT_STANDING = "not-standing"
+NO_WORDS = "no-words"
+
+#: The doors comms names in a reply's `cures`: command lines, comms' tools, the chat's.
+_CLI = "cli"
+_TOOL = "tool"
+_CONNECTOR = "connector"
 
 
 @dataclass(frozen=True)
@@ -108,8 +130,8 @@ def of_message(record: str) -> Heard:
                              "the ruling again")]) from exc
     if not got.found:
         raise Refused([Unmet(f"comms holds no message {number}",
-                             "check the pointer; a message past comms' retain_days is "
-                             "gone")])
+                             "check the pointer; if comms' local.retain_days was set to "
+                             "a positive number, an older message may have been trimmed")])
     if got.said is None:
         return Heard(message=number, said=None, why=got.why, fix=_cure(got))
     said = compose(got.said, got.asked)
@@ -122,22 +144,36 @@ def of_message(record: str) -> Heard:
     return Heard(message=number, said=said)
 
 
+def case(got) -> str:
+    """Why the message comms answered `got` for (`operator_words`) carries no words that
+    count: `OWN_LANE`, the operator's own lane; `NOT_COUNTED`, a sender comms doesn't
+    count; `NOT_STANDING`, a counted name not a verified standing identity when it sent;
+    or `NO_WORDS`, a counted sender that sent none."""
+    if got.tier == _OPERATOR and got.attribution == _VERIFIED:
+        return OWN_LANE
+    if got.author not in tuple(got.senders or ()):
+        return NOT_COUNTED
+    if got.attribution != _VERIFIED or got.tier != _STANDING:
+        return NOT_STANDING
+    return NO_WORDS
+
+
 def _cure(got) -> str:
     """The cure for a ruling given with a sentence whose message carries no words that
-    count, by the cause: the operator's own message, a sender comms doesn't count, a
-    counted name not standing when it sent, or a counted sender that sent no words."""
+    count, by its `case`."""
     author = got.author
     senders = tuple(got.senders or ())
     moment = (f"or point --record at the {_MOMENT} moment when the operator typed them to "
               "you directly and give them in --said")
-    if got.tier == _OPERATOR and got.attribution == _VERIFIED:
+    cause = case(got)
+    if cause == OWN_LANE:
         return ("have the operator say it from the comms page's send box, whose messages "
                 f"carry the operator's words, and point --record at that message, {moment}")
-    if author not in senders:
+    if cause == NOT_COUNTED:
         relays = (f"a message of {' or '.join(senders)} that relays them" if senders
                   else "a message that relays them")
         return f"point --record at {relays}, {moment}"
-    if got.attribution != _VERIFIED or got.tier != _STANDING:
+    if cause == NOT_STANDING:
         return (f"{author} must be provisioned as a standing identity before a relay of "
                 "theirs counts; then have it send the operator's words again in its "
                 f"message tool's words field, and point --record at that message, {moment}")
@@ -146,4 +182,47 @@ def _cure(got) -> str:
             f"--record at that message, {moment}")
 
 
-__all__ = ["INTERFACE", "MESSAGE", "TYPED", "Heard", "compose", "comms_api", "of_message"]
+@dataclass(frozen=True)
+class Unmarked:
+    """Why a reply marks no question, said once to its sender: `cause`, in words, and
+    `cure`, what to do about it, each a sentence without its closing stop."""
+
+    cause: str
+    cure: str
+
+
+def unmarked(got, *, cures: str | None) -> Unmarked:
+    """Why the reply comms answered `got` for (`operator_words`) marks no question, by its
+    `case`, and the cure worded for the door `cures` names: the words field for `tool`
+    and `connector`, a message file for `cli`, and no field for any other value or
+    None. Nobody whose words wouldn't count is told to send words."""
+    author = got.author
+    senders = tuple(got.senders or ())
+    cause = case(got)
+    if cause == OWN_LANE:
+        return Unmarked(
+            "it came from the operator's own lane with neither the person mark nor the "
+            "operator's words",
+            "Reply again from your own terminal, or more briefly from the comms page")
+    if cause == NOT_COUNTED:
+        names = f" ({' or '.join(senders)})" if senders else ""
+        return Unmarked(
+            f"{author} may not carry the operator's words",
+            "Nothing to send: it stays open until the operator answers, or a name that "
+            f"may carry their words does{names}")
+    if cause == NOT_STANDING:
+        return Unmarked(
+            f"{author} may carry the operator's words but was not a verified standing "
+            "identity when it sent",
+            f"Have {author} provisioned as a standing identity, then reply again with the "
+            "operator's words")
+    field = {_CLI: ": in a message file (--message-file)",
+             _TOOL: ": in the words field", _CONNECTOR: ": in the words field"}
+    return Unmarked(
+        f"{author} may carry the operator's words and sent none that count",
+        f"Reply again with the operator's exact words{field.get(cures or '', '')}")
+
+
+__all__ = ["INTERFACE", "MESSAGE", "NOT_COUNTED", "NOT_STANDING", "NO_WORDS", "OWN_LANE",
+           "TYPED", "Heard", "Unmarked", "case", "compose", "comms_api", "of_message",
+           "unmarked"]

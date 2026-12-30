@@ -55,7 +55,7 @@ from types import MappingProxyType
 
 from .. import brief_text, catalog
 from .. import own_key
-from . import common, plain
+from . import codex, common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
@@ -266,6 +266,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
     if off is not None:
         env = {**env, **off.env}
+    codex_config, policy_warning = codex.acp_config(ctx, env) if harness == "codex" else (None, None)
     if posture and not told:
         not_applied = (*not_applied, "posture")
     recorded = common.recorded(harness, values, MODE, not_applied)
@@ -284,8 +285,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
-                       compaction_controlled=off is not None,
+                       compaction_controlled=off is not None, codex_config=codex_config,
                        warnings=(*ctx.acp_warnings, *_mode_notes(harness, fit),
+                                 *((policy_warning,) if policy_warning else ()),
                                  *(() if ctx.own_key is None else (own_key.LINE,))))
 
 

@@ -427,15 +427,17 @@ def test_a_file_loads_from_its_source_as_python_loads_it(machine):
             ("# -*- coding: latin-1 -*-" + OWN + more).encode("latin-1"))):
         path = machine.file(f"own{n}.py", "")
         path.write_bytes(raw)
-        plain, = guards.load([str(path)]).on
-        read, = guards.load([str(path)], from_source=True).on
+        plain, = (o for o in guards.load([str(path)]).on if o.found.source == "py")
+        read, = (o for o in guards.load([str(path)], from_source=True).on
+                 if o.found.source == "py")
         assert plain.found.raw is None and read.found.raw == raw
         for name in ("HERE", "SELF", "WORD"):
             assert getattr(read.found.space, name) == getattr(plain.found.space, name)
     toml = machine.file("own.toml", '[[guard]]\nname = "no"\ndeny = "é"\n'
                                     'calls = { claude = ["Bash"] }\n')
-    plain, = guards.load([str(toml)]).on
-    read, = guards.load([str(toml)], from_source=True).on
+    plain, = (o for o in guards.load([str(toml)]).on if o.found.source == "toml")
+    read, = (o for o in guards.load([str(toml)], from_source=True).on
+             if o.found.source == "toml")
     assert read == plain and read.found.raw == toml.read_bytes()
 
 

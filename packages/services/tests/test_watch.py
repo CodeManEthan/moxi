@@ -624,6 +624,11 @@ def test_doctor_fails_while_something_is_approved_and_the_watch_is_missing(
     found = [r for r in doctor._told_rows()]
     assert [(r.name, r.state) for r in found] == [(doctor.WATCH_ROW, "fail")]
     assert "is missing" in found[0].detail
+    assert (found[0].problem, found[0].fix_words, found[0].fix_command) == (
+        "The approval watch is missing while something is approved, so no change is "
+        "caught or reported",
+        "Install services again, which puts the approval watch back; any moxi services "
+        "command that changes something does so too", "moxi install services")
 
 
 # --- a pointer to a yes -------------------------------------------------------------------

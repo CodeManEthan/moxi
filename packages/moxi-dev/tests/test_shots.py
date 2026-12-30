@@ -133,6 +133,46 @@ def test_only_a_modules_web_code_and_page_files_are_its_page_code():
     assert not shots.is_page_path("README.md")
 
 
+def test_a_changed_test_file_is_page_code_only_while_it_holds_a_render_mark(repo):
+    tests_dir = repo / "packages" / "rounds" / "tests"
+    (tests_dir / "helper.py").write_text("@pytest.mark.render\ndef shoot(): pass\n")
+    (tests_dir / "test_plain.py").write_text("def test_plain(): pass\n")
+    (tests_dir / "notes.txt").write_text("@pytest.mark.render\n")
+    assert shots.is_render_test_path(repo, "packages/rounds/tests/test_page.py")
+    assert shots.is_render_test_path(repo, "packages/rounds/tests/helper.py")
+    assert not shots.is_render_test_path(repo, "packages/rounds/tests/test_plain.py")
+    assert not shots.is_render_test_path(repo, "packages/rounds/tests/notes.txt")
+    assert not shots.is_render_test_path(repo, "packages/rounds/tests/test_gone.py")
+    assert not shots.is_render_test_path(repo, "packages/rounds/src/moxi_rounds/x.py")
+    assert not shots.is_render_test_path(repo, "README.md")
+
+
+def test_a_changed_render_test_shoots_its_packages_pages_as_a_changed_page_does(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    rel = "packages/rounds/tests/test_page.py"
+    (repo / rel).write_text("@pytest.mark.render\ndef test_page(): assert True\n")
+    (repo / "packages/cache/tests/test_page.py").unlink()
+    commit(repo, "packages/repo/tests/test_cli.py")
+    run = Pytest()
+    taken, _ = take(repo, base, run)
+    assert [call["package"] for call in run.calls] == ["rounds"]
+    assert run.calls[0]["pages"] == []
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "rounds": "changed", "rounds:alpha/ranking": "changed"}
+
+
+def test_a_changed_render_test_of_ui_shoots_ui_and_takes_no_sample(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    rel = "packages/ui/tests/test_browser_rail.py"
+    (repo / rel).write_text("@pytest.mark.render\ndef test_rail(): pass\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rail")
+    run = Pytest(pages={"ui": ["ui"]})
+    taken, _ = take(repo, base, run)
+    assert [call["package"] for call in run.calls] == ["ui"]
+    assert {page: one["why"] for page, one in taken.pages.items()} == {"ui": "changed"}
+
+
 def test_a_modules_place_in_the_band_is_read_from_its_announcement(repo):
     modules = {module.name: module for module in
                shots.modules_of(check.load_workspace(repo))}

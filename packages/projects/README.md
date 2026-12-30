@@ -18,7 +18,7 @@ moxi projects find ~/code/alpha/src     # alpha
 
 | Command | Does |
 |---|---|
-| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
+| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory, `git init` and an empty first commit) |
 | `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
@@ -65,6 +65,44 @@ the `owner/name` is shown, never the address, which can carry a user name or a t
 An agent name is any word without spaces. The lead is never also an associated agent.
 Whether a name is a live agent anywhere is not projects' question.
 
+## A root `--create` makes
+
+`moxi projects add KEY --root DIR --create` makes DIR, with any missing parents, and for a
+kind that makes a repository runs `git init` in it and makes one empty commit with the
+message `First commit`, so the project has a branch a build can start from at once.
+`moxi projects promote --create` makes its root the same way.
+
+- The commit is made under your own Git name and email. Git is told not to guess them
+  (`user.useConfigOnly`), since a guessed address holds the computer's name.
+- It is not signed, whatever `commit.gpgSign` says, since signing can bring up a password
+  window. Your own hooks run, as at any commit.
+- `git init` and the commit share one time limit: 30 seconds from a terminal, 20 from the
+  page.
+- When Git has no name and email, the add still succeeds, and the repository stays without
+  a commit. One warning says so, with the two `git config --global` commands that set
+  them and the `git -C DIR commit --allow-empty -m "First commit"` that makes the commit
+  afterwards. When the commit fails another way (a hook of yours that refuses, the time
+  limit), the warning carries Git's own words in place of the reason.
+- A repository that was there before the add (`moxi projects add` without `--create`) is
+  left as it is, with or without a commit.
+
+## The projects folder
+
+The setting `projects_dir` (`Projects folder` in Settings, under Projects) names the
+folder a new project's folder goes in, under its name. It is empty as shipped, and Moxi
+suggests no folder of its own.
+
+```sh
+moxi config set projects projects_dir ~/projects
+```
+
+It takes a whole path or one starting with `~`, the home folder on every system (on
+Windows `~\` too, a drive's root such as `D:\`, or a `\\server\share` folder); a relative
+path is refused. The folder need not exist: it is made with the first project made in it.
+The page server gives the setting back at `/api/new-folder`, with the home folder and the
+separator the system's paths use, and saves a folder sent to `/api/projects-dir` as the
+command above does.
+
 ## Kinds
 
 A kind says what a project is. projects has two built in, `project` (a code project: a
@@ -98,12 +136,60 @@ the questions for the row, and `answer(project, key, value)` acts on each answer
 the store lock. To ask at a set as well, declare `ASKS_ON_SET = True` in the link module.
 At a set, `fields["changed"]` lists the names of the changed fields, such as `lead`.
 At an add, `fields` has no `changed` key. In a page preview, `lead` may be a name typed
-so far. See the contract in `moxi_projects/contributions.py`.
+so far. From the same interface on, a link module may offer `on_removed(project)`,
+called after a remove has taken the row away, to let go of what the module keeps under
+the project's key. See the contract in `moxi_projects/contributions.py`.
 
 A module whose part of projects won't load blocks only what it bears on: a remove, since
 it can't say whether it holds the project, and an add or set of a kind no loaded module
 declares. Any other add goes ahead with a warning naming it. `moxi projects kinds` and
 `moxi doctor projects` name it with the fix: repair it, or `moxi uninstall` it.
+
+## The packages a project's agents are told about
+
+A project can keep a list of the Moxi packages its agents aren't told about at their
+start. projects keeps the names that are left out, never those that are told, so a
+package installed later is told about by itself. The list is the setting
+`packages.left_out_by_project` in projects' config: a table from a project's key to package names.
+
+```toml
+[packages.left_out_by_project]
+robotics = ["machines"]
+```
+
+Keys are matched ignoring case, as projects matches them everywhere. projects only keeps
+the list and reads it back: other modules ask for it through the API's
+`packages_left_out(key)` (interface 5), which answers the names for one project and an
+empty list for a project that has none.
+
+**Only you change it.**
+
+- `moxi config set projects packages.left_out_by_project '{robotics = ["machines"]}'` typed in your
+  own terminal changes it at once. The value is the whole table.
+- The same command run by an agent changes nothing. It becomes a request that you
+  answer, and the agent runs it again with the request's id after your yes. `unset` is
+  held the same way.
+- The Projects page's server has a route for it, `POST /api/packages-set`, which takes
+  one project's whole list. It is taken only from a page opened from your own terminal
+  (`moxi ui open`): the browser shell marks such a page's requests, and the route refuses
+  one without the mark. A `moxi-ui` too old to give the mark counts as no mark.
+  `GET /api/packages?key=KEY` lists the packages that have a text at an agent's start,
+  each with the two lines of its announcement and whether the project's agents are told
+  about it, and says whether this page may change the list. It asks turns which packages
+  those are, so without turns the list is empty. The launcher's own text is never in it.
+- No `moxi projects` command changes the list.
+
+This guides agents that follow their rules. It is not a lock: the config file is yours
+and any program running as you can edit it.
+
+**The list goes with the project.** `moxi projects remove` and the page's Remove take
+the project's entry out of the table, whoever runs them, so a new project of the same
+name starts with every package told about. Other modules that keep something under a
+project's key hear of the remove too: a link module may offer `on_removed(project)`,
+which projects calls once the row is gone. If the entry can't be cleared, or a module
+can't let go, the project is removed all the same and the answer says what stays and the
+command that clears it: a `warning:` line from the command, and `warnings` in the page
+route's answer.
 
 ## The store
 
@@ -119,6 +205,8 @@ the module that owns the name); a module that calls either loads projects with t
 interface, so an older projects reads as absent. Interface 4 is interface 3 and
 `agents_dir`, `make_agent_project` and `take_back`, which make an agent's own folder and
 its project together and take them back (below); they are the API's only writes.
+Interface 5 is interface 4 and `packages_left_out`, the packages a project's agents
+aren't told about (above).
 Contribution interface 4 lets a
 module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
 upgrade, and moves an older store to the current schema.
@@ -248,8 +336,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   its root). The name fills from the folder's last part until you type one; it can't be
   changed later, since everything other modules file under the project is filed by it.
   `More` holds the kind, the lead and, with the notes module, the notes folder. The page
-  gives `git init` 20 seconds, so its answer arrives inside the shell's deadline; the
-  terminal's add gives it 30. If the shell's `PATH` has no git, a create is refused and
+  gives `git init` and the first commit 20 seconds together, so its answer arrives inside
+  the shell's deadline; the terminal's add gives them 30. A create that made no first
+  commit says why among the add's warnings (see A root `--create` makes). If the shell's `PATH` has no git, a create is refused and
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
@@ -313,7 +402,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   all get the first answer and act once. When an answer is lost, the page reads the
   outcome kept under its job. A store newer than this version of projects reads, an
   unreadable or locked one, or none yet, is answered at once, and nothing is written.
-  `moxi projects remove` in a terminal keeps nothing.
+  `moxi projects remove` in a terminal keeps nothing. A remove also clears what is kept
+  under the project's key (above); what it could not clear comes back in that one
+  answer's `warnings`.
 - **The page writes only where your terminal does.** When you type a `moxi` command in a
   terminal of your own, Moxi records the environment variables that place its folders
   (projects records nothing itself; `moxi paths moxi` names the file). Before every

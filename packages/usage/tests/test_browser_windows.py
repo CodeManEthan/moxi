@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime, timezone
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Route, expect
 
 from tab_shells import DEAREST, SESSIONS, open_tab, seed_readings, seed_shell, view_of
 
@@ -26,9 +27,13 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
+
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
-DAY = r"[A-Z][a-z]{2} \d{1,2}"
+DAY = r"(?:[A-Z][a-z]{2} \d{1,2}|\d{4}-\d{2}-\d{2})"
+OPEN_COST_LABEL = re.compile(rf"^{DAY} to {DAY}: {MONEY}, 60% so far$")
 #: How many hours ago the session of the window before this one started.
 LAST_WEEKS = 24 * 9
 
@@ -108,13 +113,32 @@ def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(times_page
     # The open period is picked and carries its plan percent; the others are not.
     last = bars.nth(12)
     expect(last).to_have_attribute("aria-pressed", "true")
-    expect(last).to_have_attribute("aria-label", re.compile(rf"^{DAY} to {DAY}: {MONEY}, 60% so far$"))
+    expect(last).to_have_attribute("aria-label", OPEN_COST_LABEL)
     expect(last.locator("text.pc")).to_have_text("60% so far")
     expect(bars.nth(0)).to_have_attribute("aria-pressed", "false")
     expect(view.locator("[data-part=percent-note]")).to_have_text(
         "Plan percent only for this window: readings are kept 8 days.")
     expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
     ui_times.check(page.locator("#moxi-panel"))
+
+
+def test_the_open_window_names_its_january_day_with_the_year(shell, ui_contexts):
+    page = ui_contexts(shell, timezone_id="UTC").pages[0]
+    page.clock.set_fixed_time(datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
+
+    def periods(route: Route) -> None:
+        answer = fetch_read(route)
+        body = answer.json()
+        opened = next(period for period in body["periods"] if period["open"])
+        body["periods"] = [{**opened, "opened": "2026-12-26T00:00:00Z",
+                            "resets_at": "2027-01-02T00:00:00Z"}]
+        route.fulfill(response=answer, json=body)
+
+    page.route("**/m/usage/api/periods?*", periods)
+    _panel, view = windows(page)
+    expect(view.locator("[data-part=inspector]").get_by_role("heading", level=3)).to_have_text(
+        "Dec 26 to 2027-01-01", timeout=5_000)
+    expect(bars_of(view)).to_have_attribute("aria-label", OPEN_COST_LABEL, timeout=5_000)
 
 
 def test_each_windows_column_uses_the_palettes_full_series_colours_and_the_picked_one_is_outlined_clear_of_its_words(page):

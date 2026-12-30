@@ -371,6 +371,7 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, COMMS_TOOLS
                          TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..context import leaves_start_text_out
 from ..message_dir import message_file_dir
+from ..record import MAX_CONTENT_LENGTH
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
 from ..session_names import (READ_DEADLINE, DaemonError, DaemonOffline, caller_identity,
@@ -1669,6 +1670,7 @@ __all__ = [
     "keeps_person_mark",
     "leaves_start_text_out",
     "LEAD_ENV",
+    "MAX_CONTENT_LENGTH",
     "MESSAGE_FILE_DIR_ENV",
     "message_file_dir",
     "queue_owner",

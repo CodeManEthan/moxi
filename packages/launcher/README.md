@@ -1490,6 +1490,22 @@ wherever usage is installed, not by the harness. So the row needs no module.
 The stamp is a guard on honest agents, not a security boundary: an agent can change its
 own environment.
 
+### Tracker access
+
+`tracker_access` defaults to false. Set it to true in a seat or preset, or pass
+`--tracker-access` for one launch. A fork made by hand starts with access off, and a
+child fork can opt in through its child preset. The launcher stamps the launch when
+Tracker is installed, and queued jobs get no Tracker stamp.
+
+Codex tool shells receive the Moxi start mark, the launch request id, and the Tracker
+stamp. If Codex uses an include-only shell environment policy, the launcher adds the
+marks to the allowlist for that launch. It warns when it cannot read a policy layer.
+If the process view is blocked and no marks reach the tool shell, Tracker can treat
+that shell as hand-opened. This can happen in a session that showed the warning or
+started before the launcher preserved the marks. Relaunch after fixing the policy
+or updating the launcher. The switch guides honest agents. A launched agent runs
+under your account and can open the Tracker store directly.
+
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
@@ -2057,8 +2073,10 @@ Turning on self-restart runs the lead in a slot, so the question appears only wh
 that launch can use a slot and restart. Without a terminal, the add prints a command
 you can run later.
 
-To use the settings on the lead's next start, pick its name under Agents or run
-`moxi launcher run --seat NAME`. If you type the lead with `--identity`, the launcher
+To use the settings on the lead's next start, pick its project on Home or press
+`Start a session` on the project's page: the box then starts the lead from its seat,
+named on `Seat preset`. Its name under Agents and `moxi launcher run --seat NAME` start
+it from the seat too. If you type the lead with `--identity`, the launcher
 starts it as typed and points you to `--seat`. A running session and its relaunch
 keep the settings it started with.
 
@@ -3026,8 +3044,9 @@ check a session nobody watches:
 with `--session ID`, only of the launch whose current session is ID, and when none is,
 it says so and exits 0.
 `keep-warm --session ID` makes the keep-warm ask of that session; with `--dry-run` and
-no session, of every live launch keep-warm is on for. Each ask is the one the timer
-makes. `--dry-run` takes its reads and writes nothing, and prints each session's verdict:
+no session, of every live launch keep-warm is on for. The timer alone can ask a session
+to write a handoff before expiry. `--dry-run` takes its reads and writes nothing, and
+prints each session's verdict:
 the quiet ends as a run would end them, `blocked` with its word, or `would-clear`,
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.
@@ -3078,16 +3097,51 @@ turns can't list that subagent for the rest of the thread: recycle on expiry the
 longer clears or compacts the session, and keep-warm no longer nudges it for its own
 subagent. Open holds and directed agents still keep it warm.
 
-**A session cache's watcher doesn't cover.** Keep-warm and a clear or compact at expiry act
-only on a session cache keeps a clock for, and cache's watcher keeps none for a Claude
-session in a folder outside the core's accounts list. `moxi doctor`'s row `session.clock`
-fails for a live launch with either setting whose session cache names as uncovered: it
-names the launch, the setting and the folder, and no nudge, clear or compact happens by
-itself until the folder is added to the list (`moxi config moxi`, `accounts`). A hand-run
+**Handoff before cache expiry.** With `handoff_before_expiry = "on"`, the timer asks
+an idle session once to write its handoff shortly before its prompt cache expires. The
+setting ships off and needs turns and cache. `handoff_before_expiry.minutes` sets how
+many minutes before expiry the prompt window opens. It defaults to 5 and clamps values
+to 3 through 6. A five-minute cache has no prompt window.
+
+The prompt starts a turn that keeps a one-hour cache warm for another hour. If the
+session stays idle, the next expiry goes ahead and `recycle_on_expiry` acts as set.
+New work from you or another agent makes the session eligible for another prompt on
+its next idle stretch.
+
+Only a Claude Code session in a terminal or slot takes the setting. It needs a handoff
+folder and a comms name or seat of its own. `auto` and `bypassPermissions` can write
+the handoff while you are away. `acceptEdits` can write it when the handoff folder is
+inside the working folder or one of the `add_dir` folders. `default`, `manual` and
+`plan` leave the setting out, as do `dontAsk` and a launch with a tool limit.
+
+`run`, `preview` and Home's preview show the first reason the launch leaves it out.
+
+```text
+handoff_before_expiry on is left out: a headless session ends by its own exit rule, and a headless start shows no handoff
+handoff_before_expiry on is left out: this launch has no handoff folder
+handoff_before_expiry on is left out: this launch has no name of its own
+handoff_before_expiry on is left out: this launch asks before it writes a file
+handoff_before_expiry on is left out: this launch refuses a file write no rule allows
+```
+
+The first line applies to a headless launch of any harness. A scratch launch has no
+handoff folder. Codex and OpenCode launches with a window, and ACP launches, leave
+the value out of `[defaults]` with a warning and refuse a value set by flag or preset,
+as with keep-warm. On a harness outside cache's timer, the launcher leaves the default
+out and refuses the setting when chosen. Queue runs and child sessions silently leave
+it out of `[defaults]`. A setting from their own presets follows the launch rules above.
+
+**A session cache's watcher doesn't cover.** Keep-warm, a clear or compact at expiry,
+and handoff before expiry need a session cache keeps a clock for. Cache's watcher keeps
+none for a Claude session in a folder outside the core's accounts list. `moxi doctor`'s
+`session.clock` row fails for a live launch with any of these settings when cache names
+the session as uncovered. The row counts the launch and names its settings and folder.
+Adding the folder to `accounts` in `moxi config moxi` lets the watcher cover it so timer
+asks can send a nudge or handoff prompt, clear or compact. A hand-run
 `moxi launcher clear-expired` still works. The row warns when the launch log can't be
-read, when cache's watcher isn't reading, and when the installed moxi-cache is too old to
-say which sessions it doesn't cover; it is `ok` otherwise, and absent without cache, or
-with no live launch with either setting and no answer from cache.
+read, when cache's watcher isn't reading, and when the installed moxi-cache is too old
+to say which sessions it doesn't cover. It is `ok` otherwise, and absent without cache
+or when no live launch has any of these settings and cache gives no answer.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
@@ -3095,7 +3149,7 @@ of its launches and whether that launch wants the act. Each ask writes its verdi
 `session <id>: <line>`, into its own output file, whose tail cache copies into its
 watcher's log, only when there is something to read:
 
-- an act (`nudged`, `cleared`, `compacted`, `failed`, `unconfirmed`, `error`), at every
+- an act (`nudged`, `cleared`, `compacted`, `prompted`, `failed`, `unconfirmed`, `error`), at every
   ask;
 - a block (`blocked`, with its word), once when it starts: a block that lasts folds into
   the launch's one blocked run, whose repeats `moxi launcher show` counts, and writes
@@ -3131,8 +3185,13 @@ stretch on an hour lifetime, each ending at its read of the launch log, quietly,
 launch holds the session or its launch is off.
 
 **State.** `moxi launcher show [SESSION_ID|REQUEST_ID]` shows a launched session's
-relaunch, recycle and keep-warm state (this session's when none is named). Once a
-launch's process has ended, a `process:` line says how. It reads keep-warm off wherever
+relaunch, recycle, keep-warm and handoff-before-expiry state (this session's when none
+is named). When a launch takes `handoff_before_expiry = "on"`, `show` and the page's
+session state line say `handoff before expiry on`. After a prompt, that line reads
+`handoff before expiry on; prompted at <time>` until new work makes the session
+eligible again. The line appears only when the setting is on for that launch.
+
+Once a launch's process has ended, a `process:` line says how. It reads keep-warm off wherever
 keep-warm can't act on this install (turns or cache missing), as the launch's stamp and
 start text do. It reads
 red, with `failed` or `blocked` and why, when the latest run on the launch failed or was
@@ -5272,8 +5331,16 @@ is applied and as launches start and end. A preset with a problem at level `erro
 a palette fills the screen, with `Close`. While a seat is applied a line under the box
 names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
 session the launcher did not start holds its name (with `Open` to that session where the
-roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
-a project preset picked before (a seat stays), and Home opens with none. A preset that
+roster names it), or `not running`. A project preset applies only when it is picked, and
+picking a project on the line takes off one picked before. A project on the line fills the
+comms name from its last launch, or with its lead's name when no launch there bound one.
+When that name is a seat's, the box applies that seat, as the name's own address does,
+whether the project was just picked or Home opened on the one used last: the seat shows on
+`Seat preset` and on the line under the box, and the line stays on the project. `No seat
+preset` takes it off, and that project applies none again until you pick another place.
+Another project picked takes it off too and applies its own. A seat you picked in the
+palette stays through any place picked. A project whose last launch was another agent's
+fills that agent's name, and applies no seat unless that name is one's. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort; it, and each harness in its menu, is led by ui's
 harness mark. The button names where the launch runs, and its caret
@@ -5322,8 +5389,21 @@ previewed and handed to a detached job, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
+When you add a project on the page, the box shows it at once: the line moves to the new
+project, a seat or a project preset applied before comes off, and the project's lead fills
+the comms name, with `Clear`, so pressing the button starts the lead. The lead goes before
+the name an earlier project of the same key last launched under, and takes the place of a
+name you typed in Options or one the page's address gave, since that name was for what the
+line held before; a project added with no lead leaves such a name. What you typed in the
+box stays, and so does every other row you set. A lead that has a seat gets its seat, as
+any project on the line does. A box open on a session to resume or on an earlier launch
+stays as it is. The box listens for the event projects' add form sends
+(`moxi-projects-added`) and imports nothing of projects; an event it can't read is passed
+over, and where projects is not installed none arrives.
+
 An address opens the same box on one thing and applies no preset, unless it names a
-seat's comms name or a preset. It sends nothing: only a press of the button does.
+seat's comms name, a preset, or a project that fills a seat's comms name, as a project
+picked on the line does. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5801,7 +5881,9 @@ and refreshes the count at midnight.
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
 anyone started by name. Pinned agents come first, in the order they were pinned; then
 running agents, newest start first, then the rest by their last start, as many as fit the
-row, then `All N agents` and `New agent`. A pin is ui's: of the kind `agent`, its key and
+row, then `All N agents` and `New agent`. `All N agents` always stands, as `All agents`
+with no number while there is no agent to count: before the first answer, with none, and
+when the agents couldn't be read. A pin is ui's: of the kind `agent`, its key and
 label the agent's name, kept with the shell's other pins and heard on the topic `ui.pins`,
 so a pin made in another tab moves the tiles at once with no other request; a pin whose
 agent the read doesn't hold draws nothing and stays. The first tiles wait for the pins at
@@ -5812,11 +5894,39 @@ A tile carries no pin control. Each tile
 has the agent's name, where it works and its state (`running`, the word Home's facts give
 its session, `not running` or `folder missing`; words a fact gives under `@<name>`, comms'
 `waiting on you`, come first while the agent runs, with ui's amber diamond, and so do the
-words its newest session's fact marks `yours`), with `Open` (its newest launch,
-`#launch-<request id>`), `Start` (Home's box on `/m/ui/box/name/<name>`) or `Edit`.
+words its newest session's fact marks `yours`), with its acts. Each act is a link to an
+address under Home, so it opens in a new tab too and starts nothing by itself: the box
+does, on its press. A running agent has `Open` (its newest launch, `#launch-<request id>`).
+A seat has `Start` (`/m/ui/box/seat/<seat preset>`) and `Edit`, which opens the preset's
+side sheet (`/m/ui/box/edit-seat/<seat preset>`). A name only a project preset starts has
+`Start` through that preset under its own name (`/m/ui/box/preset/<preset>:<name>`), so the
+launch takes that name and not the preset's next free one, and `Edit`
+(`/m/ui/box/edit-preset/<preset>`). A name only the launch log knows has `Run again`
+(`/m/ui/box/again/<request id>`), on the newest of its launches that can run again; with
+none, `Start` opens the box with the name alone (`/m/ui/box/name/<name>`) and says so, as
+it does for an agent project with no preset, where the box takes the project's place too.
+An agent whose folder is gone has `Edit` of its preset and no `Start`; an agent project
+whose folder is gone has no act.
 `All N agents`, or `#agents` (`/m/ui/#agents`), opens All agents in place: search, the
-filters All, Running, Own folder and In a project, a row per agent with where its settings
-come from when two sources hold its name, and the helpers (child presets) at its foot.
+filters All, Running, Own folder and In a project, and a row per agent with the tile's
+acts and where its settings come from when two sources hold its name. A name several
+presets start, seat or project, has a line under it for each: `settings from seat preset
+planner`, `also the seat preset planner-codex`, `also the project preset crew in proj-a`.
+Each line has that preset's own `Start` and `Edit`, a project preset's `Start` under the
+row's name; while the name runs a line has `Edit` alone, and `folder missing` takes only
+the `Start` of the preset the row's settings come from. Each act's name for a screen reader
+says what it uses (`Start planner from seat preset planner-codex`, `Edit project preset
+crew`), and no name, word or line is cut. `New project preset`
+(`/m/ui/box/new/project-preset`) stands under the heading. Helpers (child presets) are at
+its foot, each with where it comes from, the shipped one it replaces, the helper it starts
+from and how many presets attach it: `Edit` on your own (`/m/ui/box/edit-helper/<helper>`),
+`Copy` (`/m/ui/box/new/helper/<helper>`) and `Edit` on one a module ships, none on a name
+two modules ship, and `New helper` (`/m/ui/box/new/helper`). All agents opens in every
+state: with no agent it says `No agents yet.` in place of the search, the filters and the
+list, and `The agents could not be read.` when the read failed; when the helpers couldn't
+be read the foot says so, and both New links stand. The helpers are read as All agents
+opens, and the agents and the helpers again when the pointer or the focus comes into it, at
+most once in 5 seconds, so what a side sheet saved shows there.
 Each agent's row has ui's `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin
 <name>` or `Unpin <name>`; `Pin` shows while the row is hovered or holds the focus, and
 always on a device without hover. Pinning changes the row on Home, not All agents' order;
@@ -5846,7 +5956,7 @@ list of start texts, it uses your defaults and offers **Try again**.
 
 The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
-log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
+log of 14,000 launches a read takes about 20 ms. The phone's Home has no Agents row.
 
 `GET /api/agents?limit=N` joins four sources by name, writing nothing: seat presets, the
 names project presets start (their `identity`, else the first name of their sequence and
@@ -5861,7 +5971,11 @@ box opens on the name, or null), `seats` (every seat preset under the name, by p
 `presets` (`{name, project}` of each project preset that starts it), `project_key`,
 `cwd`, `works` (`own`, `project`, `folder` or null), `folder_missing`, `harness`, `running`
 (how many of its launches run), `open` (the newest running launch's request id),
-`session` (`<harness>/<session id>` of that launch), `last_started` and `last_request`.
+`session` (`<harness>/<session id>` of that launch), `last_started`, `last_request` and
+`again`: the request id of the newest launch under the name, in any spelling the row
+joined, that you may run again, or null. It is seldom `last_request`: a failed launch, a
+relaunch, a resume, a fork, a scratch launch, another user's and one that recorded no
+sources can't run again. The log is read in one query, however many names it holds.
 
 `GET /api/agents-dir` says where New agent would make an agent its own folder, making
 nothing: `own_folder` (whether projects is installed and offers interface 4; false, with
@@ -5934,8 +6048,8 @@ shows:
   in All agents`.
 - `Launch`: the project presets that name the project, by name, in the order Home's
   Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
-  for one), or `no preset`. None of them is what a launch there applies: a preset applies
-  only when it is picked on Home. Then when a launch there was last made (`last launched
+  for one), or `no preset`. None of them is what a launch there applies: a project preset
+  applies only when it is picked on Home. Then when a launch there was last made (`last launched
   today 18:45`), and how a launch there names its session, from the project's own
   template (`names sessions like atlas-api-own, its own template`) or the one for every
   project. The row only shows them: presets are set in the presets file and the template
@@ -6079,8 +6193,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | turns | the first turn delivered once the session is ready; Codex session ids learned; under its Codex host a Codex seat's identity block in its start context and its instructions as the thread's developer instructions; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
-| cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
-| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
+| cache | the `keep_warm`, `recycle_on_expiry` and `handoff_before_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | the three rows are unavailable; no session reads as kept warm |
+| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu; a project added on the page shown in Home's box with its lead | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |

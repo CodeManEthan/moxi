@@ -35,8 +35,11 @@ log, and nothing here undoes the finish or the drop it follows.
 **The account** (`account`): for each project whose `ci` names a `ref`, the remote's
 branches under each template's prefix, `ref`'s and `full_ref`'s, in one listing (`git
 ls-remote --heads <remote> 'refs/heads/<prefix>*' ...`). A ref the keep rule keeps is
-named with why; any other is a candidate, which an armed run with `remove` removes as
-`remove` does. It reaches the network, so it runs only when asked for by name.
+named with why; any other is a candidate, which a run with `remove` removes as `remove`
+does. The sweep's command asks for that only while `sweep.armed` and `sweep.refs_armed`
+are both true: no default lets a sweep delete a ref on a remote, and the removal at a
+build's own end reads neither key. It reaches the network, so it runs only when asked
+for by name.
 """
 
 from __future__ import annotations

@@ -15,6 +15,7 @@ can read a value without paying for the core.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar
 
@@ -872,6 +873,40 @@ class KeptText:
     text: str
 
 
+@dataclass(frozen=True)
+class Line:
+    """A `start` listener's answer for its package's one line in the block of package
+    lines, alone or in a list beside plain or kept text: what the package is for and when
+    to reach for it, without the package's name in front, which turns writes. turns reads
+    it as one line; the first one a package gives at a start counts."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class PartedText:
+    """A `start` listener's answer for plain text that holds pieces about other packages,
+    alone or in a list beside other answers: turns counts, shares and cuts `text` exactly
+    as it would the same text answered as plain text, so the room of every other entry and
+    of every line is what it would be then. Once the room is shared, turns takes out of
+    what the entry was given the piece of each package whose line stands in this start's
+    block of package lines, where that piece still stands whole, and puts `instead` once
+    where the first piece taken out stood, on a line of its own (turns adds the line break
+    after it where `instead` has none); nowhere when no piece was taken out. The room the
+    pieces leave is not shared again.
+
+    `text` is the row's plain text, whole. `parts` maps a package's name to the piece of
+    `text` that is about it: an exact piece, its line break with it. A name that is no
+    installed package, a piece that is not found in `text`, and two pieces that overlap
+    give no error: such a piece is never taken out. A piece of a package with no line in
+    the block (off, silent, late or failing, or with no room for its line) stays, and so
+    does a piece the cut broke, and the whole answer when it came late or failed. Only
+    plain text has parts: kept text and a `Line` are as they are."""
+
+    text: str
+    parts: Mapping[str, str] = field(default_factory=dict)
+    instead: str = ""
+
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
                               Passed, StopFacts, PutIn, Shown)}
@@ -957,6 +992,7 @@ __all__ = [
     "LOST_UNKNOWN",
     "LOST_UNTIED",
     "LeftShell",
+    "Line",
     "Lost",
     "MCP_SETTLE_S",
     "NOTIFICATIONS",
@@ -965,6 +1001,7 @@ __all__ = [
     "PUT_IN_CODES",
     "PUT_IN_SESSIONS",
     "PUT_IN_STATES",
+    "PartedText",
     "Passed",
     "PutIn",
     "READY_SOURCES",

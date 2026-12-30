@@ -166,6 +166,55 @@ def test_save_and_discard_stand_in_the_header_only_while_the_draft_has_changes(s
     assert answer.evaluate("(node) => node.previousElementSibling.dataset.part") == "header"
 
 
+def held_route(page, held, count=1):
+    """The last of `count` routes the page's requests have put in `held`, waited for."""
+    for _ in range(100):
+        if len(held) >= count:
+            return held[count - 1]
+        page.wait_for_timeout(100)
+    raise AssertionError(f"the page never made request {count}")
+
+
+def test_saved_stands_when_the_preview_asked_before_the_save_is_answered_after_it(shell, ui_page):
+    panel = open_page(ui_page)
+    line = panel.locator("pre.line")
+    expect(line).to_have_text("Sample / high")
+    previews, saves, reads, flowing = [], [], [], []
+
+    def preview(route):
+        if flowing:
+            route.continue_()
+        else:
+            previews.append(route)
+
+    ui_page.route("**/m/statusline/api/preview", preview)
+    ui_page.route("**/m/statusline/api/save", lambda route: saves.append(route))
+    ui_page.route("**/m/statusline/api/state", lambda route: reads.append(route))
+    # The move's preview is on its way when Save is pressed.
+    panel.get_by_role("button", name="Move Effort level up").click()
+    moved = held_route(ui_page, previews)
+    panel.get_by_role("button", name="Save").click()
+    # The page server writes the save, then reads the move's preview: its base is the file
+    # as it was, so the answer is a 409, and it reaches the page before the save's does.
+    saved = held_route(ui_page, saves).fetch()
+    assert saved.status == 200
+    moved.continue_()
+    read = held_route(ui_page, reads)
+    held_route(ui_page, saves).fulfill(response=saved)
+    answer = panel.locator("[data-message=ok]")
+    expect(answer).to_contain_text("Saved")
+    # The read the 409 started is answered last, and the previews after it.
+    with ui_page.expect_response("**/m/statusline/api/state"):
+        read.continue_()
+    flowing.append(True)
+    for route in previews[1:]:
+        route.continue_()
+    expect(line).to_have_text("high / Sample")
+    expect(answer).to_contain_text("Saved")
+    expect(panel.locator("[data-message=warn]")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Save")).to_have_count(0)
+
+
 #: Each time the page root's reading mark goes away, whether the page is placed and whether
 #: its preview is drawn then.
 SETTLES = """(() => {

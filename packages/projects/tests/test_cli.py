@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
-from moxi_projects import api, cli, store
+from moxi_projects import api, cli, settings, store
 
 TOPIC = '''
 INTERFACE = 1
@@ -181,6 +181,70 @@ def test_remove_prints_the_row_as_it_was(capsys, golden_copy):
 
 def test_remove_json_prints_the_removed_row(capsys, golden_copy):
     assert run_json(capsys, "remove", "beta")["key"] == "Beta"
+
+
+def left_out_file():
+    import moxi.paths
+
+    return moxi.paths.Layout("projects").config_dir() / "config.toml"
+
+
+def write_left_out(text: str) -> None:
+    path = left_out_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_remove_clears_the_packages_the_projects_agents_werent_told_about(
+        capsys, golden_copy):
+    write_left_out('[packages.left_out_by_project]\nGAMMA = ["machines"]\nBeta = ["notes"]\n')
+    code, out, err = run(capsys, "remove", "gamma")
+    assert code == 0 and "warning" not in err, err
+    assert settings.read_packages_left_out() == {"Beta": ("notes",)}
+    assert api.packages_left_out("gamma") == ()
+
+
+def test_remove_by_an_agent_clears_the_list_without_asking(capsys, golden_copy,
+                                                           monkeypatch):
+    from moxi import terminal
+
+    monkeypatch.setattr(terminal, "agent", lambda *a, **k: "claude")
+    monkeypatch.setattr(terminal, "person", lambda *a, **k: False)
+    write_left_out('[packages.left_out_by_project]\ngamma = ["machines"]\n')
+    code, _out, err = run(capsys, "remove", "gamma")
+    assert code == 0 and "warning" not in err, err
+    assert settings.read_packages_left_out() == {}
+
+
+def test_remove_stands_and_warns_when_the_list_cant_be_cleared(capsys, golden_copy):
+    write_left_out('[packages.left_out_by_project]\ngamma = "machines"\n')
+    code, out, err = run(capsys, "remove", "gamma")
+    assert code == 0 and out.startswith("removed project gamma")
+    with pytest.raises(api.NotFound):
+        api.get("gamma")
+    assert "warning: project 'gamma' is removed, but its entry in projects' setting " \
+           "packages.left_out_by_project could not be cleared" in err
+    assert "fix: run `moxi config projects check" in err
+
+
+def test_remove_tells_the_links_and_json_carries_what_stays(capsys, site, golden_copy,
+                                                            monkeypatch):
+    site.contribution("rounds", '''
+INTERFACE = 3
+def on_removed(project):
+    if project.key == "gamma":
+        return "gamma stays on tracked_projects; run `moxi rounds untrack gamma`"
+    return None
+''')
+    cleared = []
+    monkeypatch.setattr(settings, "clear_left_out",
+                        lambda key, *, by: cleared.append((key, by)) or False)
+    said = run_json(capsys, "remove", "Gamma")
+    assert said["key"] == "gamma"
+    assert said["warnings"] == [
+        "gamma stays on tracked_projects; run `moxi rounds untrack gamma`"]
+    assert cleared == [("gamma", "projects remove")]
+    assert "warnings" not in run_json(capsys, "remove", "beta")
 
 
 def test_remove_refuses_while_agents_are_associated(capsys, golden_copy):

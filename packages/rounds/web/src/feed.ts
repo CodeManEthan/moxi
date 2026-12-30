@@ -228,6 +228,29 @@ export interface Line {
   /** Its stage's open build: when its builder started and when it was handed over, each
    * null where no record shows it; null with no open build. Left out by an older board. */
   building?: Building | null;
+  /** Its stage's newest build's stretches of time, oldest first; empty with no build.
+   * Left out by an older board. */
+  times?: Stretch[];
+}
+
+/** One stretch of a build's time: its part, a step (`to-build`, `building`, `to-check`,
+ * `checking`, `to-fix`, `fixing`, `merging`) or the server's words for what is known of
+ * a stretch whose step the log doesn't name in full, and its two ends, `to_at` null for
+ * the one going on. */
+export interface Stretch {
+  part: string;
+  from_at: string;
+  to_at: string | null;
+}
+
+/** A span of a round's own time: its design's (`part` `design`, `id` null), or an ask's
+ * (`question` or `decision`) with the stages it holds up, `["all"]` for every one. */
+export interface Span {
+  part: string;
+  id: string | null;
+  from_at: string | null;
+  to_at: string | null;
+  blocks: string[];
 }
 
 /** When an open build's builder started and when it was handed over. */
@@ -276,6 +299,10 @@ export interface Round {
   folds: Folds;
   /** Where the newest build of the round was started. */
   started_in: StartedIn | null;
+  /** When it opened. Left out by an older board. */
+  opened_at?: string | null;
+  /** The design's span, then each ask's. Left out by an older board. */
+  spans?: Span[];
 }
 
 /** A parked stage, one that waits on purpose: what parks it (`whose`), `stage` or
@@ -326,6 +353,26 @@ export interface Closed {
   flow: string | null;
   ended_at: string | null;
   how: string | null;
+  /** Its bar's ends: when it opened, and its last landing or its end where nothing
+   * landed. Left out by an older board. */
+  from_at?: string | null;
+  to_at?: string | null;
+}
+
+/** How long a build usually takes, from the newest landed builds: how many it is made
+ * from and how many a value needs, the middle of their times and of each part's, with
+ * how many builds went through that part. A value is null below `needed`. */
+export interface UsualParts {
+  builds: number;
+  needed: number;
+  took_s: number | null;
+  parts: { part: string; s: number | null; builds: number }[];
+}
+
+/** The usual parts of every project together and of each. */
+export interface UsualPartsBoard {
+  all: UsualParts;
+  by_project: Record<string, UsualParts>;
 }
 
 export interface Unreadable {
@@ -354,6 +401,9 @@ export interface Board {
   /** Where each started build and unfinished design stands, oldest commission first;
    * null until the server has worked it out (before the first whole board). */
   doing: Doing[] | null;
+  /** How long a build and each of its parts usually take; left out until the server
+   * has a whole board, and by an older one. */
+  usual_parts?: UsualPartsBoard | null;
 }
 
 /** One event of a record. */
@@ -545,6 +595,7 @@ export function parseBoard(data: unknown): Board | null {
   const list = <T>(value: unknown, keep: (one: any) => boolean): T[] =>
     Array.isArray(value) ? value.filter((one) => object(one) && keep(one)) as T[] : [];
   const kept = (one: any) => typeof one.id === "string";
+  const parts = usualParts(data.usual_parts);
   return {
     today,
     home: typeof data.home === "string" && data.home !== "" ? data.home : null,
@@ -575,7 +626,31 @@ export function parseBoard(data: unknown): Board | null {
                                          && typeof one.step === "string")
         .map((one) => ({ ...one, held_by: Array.isArray(one.held_by) ? one.held_by : [] }))
       : null,
+    ...(parts ? { usual_parts: parts } : {}),
   };
+}
+
+/** The board's usual parts, each entry kept only where it reads; null when it has none
+ * that reads. */
+function usualParts(data: unknown): UsualPartsBoard | null {
+  const entry = (one: unknown): UsualParts | null => {
+    if (!object(one) || typeof one.builds !== "number" || typeof one.needed !== "number") return null;
+    const parts = Array.isArray(one.parts) ? one.parts.filter((part) => object(part)
+      && typeof part.part === "string" && typeof part.builds === "number")
+      .map((part) => ({ part: part.part, s: typeof part.s === "number" ? part.s : null, builds: part.builds })) : [];
+    return { builds: one.builds, needed: one.needed, took_s: typeof one.took_s === "number" ? one.took_s : null, parts };
+  };
+  if (!object(data)) return null;
+  const all = entry(data.all);
+  if (all === null) return null;
+  const by_project: Record<string, UsualParts> = {};
+  if (object(data.by_project)) {
+    for (const [project, one] of Object.entries(data.by_project)) {
+      const found = entry(one);
+      if (found) by_project[project] = found;
+    }
+  }
+  return { all, by_project };
 }
 
 /** The line a failure shows. */

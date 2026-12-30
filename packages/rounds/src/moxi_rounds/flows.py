@@ -1,4 +1,4 @@
-"""Flows: the steps rounds defines, the three flows it ships, and the check of a flow a
+"""Flows: the steps rounds defines, the four flows it ships, and the check of a flow a
 config file writes.
 
 A flow is a named list of step entries. An entry is a table: `step` names one of rounds'
@@ -9,8 +9,10 @@ with its `argv`). Both are done before `finish`.
 
 `names(steps)` gives the steps a flow lists and `has(steps, step)` says whether the flow
 has a step, listed or not: four steps come with `build`, one with `verify-design` and
-`fix` with `verify-build`. `entry_of(steps, step)` gives the entry a flow has for a
-step: its own, else the default entry of a step it has without listing it
+`fix` with `verify-build`. A flow's `build` entry may leave out `render`, `ratify` or
+both of the steps that come with it, by its `without` key (`WITHOUT`); `has` then says
+the flow has no such step, and every reader of a round's steps asks there.
+`entry_of(steps, step)` gives the entry a flow has for a step: its own, else the default entry of a step it has without listing it
 (`DEFAULT_ENTRIES`, which holds `render`'s: the judge, at the second tier, its re-check
 at the third; and for `fix`, the builder at the tier of the flow's `build` entry).
 
@@ -66,6 +68,9 @@ OPERATOR_STEPS = ("docket", "ratify")
 #: The steps a flow has without listing them: the first four whenever it has `build`,
 #: `docket` whenever it has `verify-design`, `fix` whenever it has `verify-build`.
 UNLISTED_STEPS = ("commission", "check", "render", "ratify", "docket", "fix")
+#: The steps that come with `build` which a flow's `build` entry may leave out, by
+#: naming them in its `without` list.
+WITHOUT = ("render", "ratify")
 #: The entry of a step a flow has without listing it, for the steps that have one.
 DEFAULT_ENTRIES = {
     "render": {"step": "render", "by": "judge", "model": "second",
@@ -84,6 +89,11 @@ _USER_STEP_NAME = re.compile(r"[a-z0-9-]+\Z")
 
 #: The flows rounds ships, lightest first.
 BUILT_IN = {
+    "track": [
+        {"step": "build", "by": "builder", "model": "second",
+         "without": ["render", "ratify"]},
+        {"step": "finish", "by": "builder"},
+    ],
     "fix": [
         {"step": "build", "by": "builder", "model": "second"},
         {"step": "verify-build", "by": "checker", "model": "third"},
@@ -130,7 +140,7 @@ def has(steps, step: str) -> bool:
     """Whether a flow whose entries are `steps` has the step `step`: it lists it, or
     the step is one a flow has without listing it. `commission`, `check`, `render` and
     `ratify` come with `build`, `docket` with `verify-design` and `fix` with
-    `verify-build`."""
+    `verify-build`. A step the `build` entry names in `without` does not come with it."""
     listed = names(steps)
     if step in listed:
         return True
@@ -138,7 +148,20 @@ def has(steps, step: str) -> bool:
         return "verify-design" in listed
     if step == FIX:
         return "verify-build" in listed
-    return step in UNLISTED_STEPS and "build" in listed
+    if step not in UNLISTED_STEPS or "build" not in listed:
+        return False
+    return step not in left_out(steps)
+
+
+def left_out(steps) -> tuple[str, ...]:
+    """The steps the `build` entry of a flow whose entries are `steps` leaves out, as
+    its `without` key names them; empty where the flow has no `build` entry or the entry
+    has no such key."""
+    for entry in steps:
+        if entry.get("step") == "build":
+            named = entry.get("without")
+            return tuple(str(one) for one in named) if isinstance(named, list) else ()
+    return ()
 
 
 def entry_of(steps, step: str) -> dict | None:
@@ -236,6 +259,12 @@ def _check_flow(file, key, flow) -> None:
     if "build" in names and "finish" not in names:
         raise ConfigError(file, key, "has `build` and no `finish`",
                           "add a `finish` step, or remove `build`")
+    for name in left_out(steps):
+        if name in names:
+            raise ConfigError(
+                file, key, f"lists the step {name!r}, which its `build` entry leaves "
+                           "out with `without`",
+                f"remove the {name!r} step, or take {name!r} out of `without`")
 
 
 def _check_entry(file, key, entry) -> str:
@@ -255,6 +284,8 @@ def _check_entry(file, key, entry) -> str:
             allowed.append("recheck_model")
         if name in OPERATOR_STEPS:
             allowed.remove("by")
+        if name == "build":
+            allowed.append("without")
         for other in entry:
             if other not in allowed:
                 raise ConfigError(
@@ -273,7 +304,24 @@ def _check_entry(file, key, entry) -> str:
     if "reads" in entry and not _strings(entry["reads"]):
         raise ConfigError(file, f"{key}.reads", "is not a list of strings",
                           "give each line to read as a string")
+    if "without" in entry:
+        _check_without(file, f"{key}.without", entry["without"])
     return name
+
+
+def _check_without(file, key, value) -> None:
+    """Refuse a `without` that is not a list of the steps a `build` entry may leave
+    out."""
+    fix = f"name only {_listed(WITHOUT)}, the steps `build` may leave out"
+    if not isinstance(value, list):
+        raise ConfigError(file, key, f"is {kind_of(value)}, not a list", fix)
+    for index, name in enumerate(value):
+        if name not in WITHOUT:
+            raise ConfigError(
+                file, f"{key}[{index}]",
+                f"is {name!r}, which is no step `build` may leave out"
+                if isinstance(name, str) else f"is {kind_of(name)}, not a step's name",
+                fix)
 
 
 def _check_user_step(file, key, name, entry) -> None:
@@ -361,6 +409,7 @@ __all__ = [
     "STEPS",
     "UNLISTED_STEPS",
     "VERIFY_STEPS",
+    "WITHOUT",
     "check",
     "check_argv",
     "check_timeout",
@@ -368,6 +417,7 @@ __all__ = [
     "has",
     "is_user_step",
     "kind_of",
+    "left_out",
     "names",
     "read",
     "recorded",

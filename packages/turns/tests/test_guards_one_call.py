@@ -140,6 +140,7 @@ def checked(tmp_path, monkeypatch, request):
     logged. A row is `waits` (its judge's module waits), `late` (what it imports as it
     judges waits), `slow` or `file` (they refuse), with its `on_error` after a colon."""
     name = f"one_call_{abs(hash(request.node.nodeid))}"
+    before = set(threading.enumerate())
     hold = types.ModuleType("one_call_hold")
     hold.gate = threading.Event()
     monkeypatch.setitem(sys.modules, "one_call_hold", hold)
@@ -175,7 +176,8 @@ def checked(tmp_path, monkeypatch, request):
 
     yield check
     hold.gate.set()
-    for worker in threading.enumerate():
+    # Only the threads this test started: a thread an earlier test left is not waited on.
+    for worker in set(threading.enumerate()) - before:
         if worker.name.startswith("turns-guard"):
             worker.join(5)
     for kind in ("waits", "slow", "late"):

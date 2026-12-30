@@ -97,7 +97,8 @@ do not ask, and the base run that failed, when the newest since they were marked
 step and the newest render verdict read `T`, so shooting `T` again shows the same
 pages); else the verb is to run.
 
-**The owed item** (`owed_item`, `owed_question`): a build whose commission recorded
+**The owed item** (`owed_item`, `owed_question`): in a round whose flow has a `render`
+step, a build whose commission recorded
 render settings with `enabled` true and `command_set` false is judged by no one, so the
 first such build under a repo key to finish with web files opens one question on the
 project's list, `P<n>`, about `render.command:<key>`. Its web files are the paths the
@@ -122,7 +123,8 @@ from pathlib import Path, PurePosixPath
 
 from moxi import names
 
-from . import builds, drift, findings, folders, paths, places, pointers, questions, stages
+from . import builds, drift, findings, flows, folders, paths, places, pointers, questions
+from . import stages
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -551,8 +553,11 @@ def owed_item(state: states.State, build: builds.Build, git: Git, *, tip: str,
               target_before: str | None) -> OwedItem | None:
     """The owed item of `build` finished at `tip`, `target_before` being that of the
     finish's merge action in state `ok` or `found` (None with no such action). None
-    when the build's commission recorded no render settings, `enabled` false or a
-    render command: no question is asked for it."""
+    when the round's flow has no `render` step (`flows.has`), or the build's commission
+    recorded no render settings, `enabled` false or a render command: no question is
+    asked for it."""
+    if not flows.has(state.steps, RENDER):
+        return None
     render = recorded(state, build)
     if render is None or not render.get("enabled") or render.get("command_set"):
         return None

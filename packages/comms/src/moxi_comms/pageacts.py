@@ -115,15 +115,16 @@ def operator_id(env=None) -> str | None:
 
 
 def refused(code: str, outcome: str = OUTCOME_REFUSED) -> dict[str, Any]:
-    """An answer that posted nothing, with `code`."""
+    """An answer that posted nothing, with `code`: the page server's own, given without
+    the verb's result, so it has no `reply_notes`."""
     return {"outcome": outcome, "message_id": None, "recipients": [],
             "refusal": {"code": code}}
 
 
 def answered(result: api.SendResult) -> dict[str, Any]:
     """`result` as `page.SENT`: the outcome, the message id, each recipient's delivery and
-    `steers`, and the refusal's code. The verb's text, its refusal's and each recipient's
-    note, is left out."""
+    `steers`, the refusal's code, and what was answered about a reply (`reply_notes`).
+    The verb's other text, its refusal's and each recipient's note, is left out."""
     return {
         "outcome": result.outcome,
         "message_id": None if result.message_id is None else str(result.message_id),
@@ -132,6 +133,7 @@ def answered(result: api.SendResult) -> dict[str, Any]:
                         "steers": r.steers}
                        for r in result.recipients],
         "refusal": None if result.refusal is None else {"code": result.refusal.code},
+        "reply_notes": [str(note) for note in result.reply_notes],
     }
 
 

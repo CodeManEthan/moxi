@@ -44,9 +44,14 @@
   which stops at its own time limit, so the row makes no network call of its own. While
   the index came from an export (config `import.from`), the row says so: ingest is off.
   `off` with no project set and no import.
-- start: memory is on turns' start list for each harness it reads that turns has a start
-  for (the others are passed by), and its listener rows import. `warn` when it is off the list (no start line, no lists); `fail` when a row
-  doesn't import.
+- start: turns' start plan for each harness memory reads that turns has a start for (the
+  others are passed by), and memory's listener rows import. `ok` when each plan holds
+  memory. With turns interface 20, memory can also be off `start.order`, which only
+  sets the place of its start line and lists. With older turns, `warn` with the command
+  to add memory to the list. `warn`
+  when a plan skips memory for another reason, naming the harness and the plan's words,
+  with `moxi install memory` as the fix for a listener registration that doesn't load or
+  holds no start row; `fail` when a row doesn't import.
 - sessions: rows in the session table, with an identity, settled, and with each launch
   kind. `warn` when memory's state store can't be opened or read.
 - links: whether comms, the launcher and notes load, and what memory does without each.
@@ -491,10 +496,21 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
 
 # -- start ------------------------------------------------------------------------------
 
+ON_LIST = "moxi config set turns start.order --add memory"
+REINSTALL = "moxi install memory"
+#: The turns interface that asks unlisted start rows.
+UNLISTED_START_INTERFACE = 20
+#: turns' reason for a module with a start row that its list leaves out.
+NOT_LISTED = "not on start.order"
+#: turns' reasons that installing memory again mends: its listener registration.
+MENDED_BY_INSTALL = ("its listener registration does not load", "registers no start row")
+
+
 def _start(harnesses) -> Row:
     import importlib
 
     import moxi_turns
+    from moxi import modules
 
     from .listeners import LISTENERS
 
@@ -508,21 +524,37 @@ def _start(harnesses) -> Row:
             broken.append(f"{target}: {exc}")
     if broken:
         return Row(MODULE, "start", "fail", "listener rows don't import: "
-                   + "; ".join(broken), "reinstall memory: moxi install memory")
-    off = []
+                   + "; ".join(broken), f"reinstall memory: {REINSTALL}")
+    turns = modules.load("turns")
+    asks_unlisted = UNLISTED_START_INTERFACE in turns.interfaces
+    skipped, is_off_list = [], False
     for harness in harnesses:
         try:
             plan = moxi_turns.start_plan(harness)
         except ValueError:      # turns has no start for this harness
             continue
-        if not any(e.name == MODULE for e in plan.entries):
-            why = dict(plan.skipped).get(MODULE, "not on start.order")
-            off.append(f"{harness} ({why})")
-    if off:
-        return Row(MODULE, "start", "warn", "memory adds no start line or lists for "
-                   + ", ".join(off), "moxi config set turns start.order --add memory")
-    return Row(MODULE, "start", "ok", f"on turns' start list; {len(LISTENERS)} listener "
-               "rows import")
+        if any(e.name == MODULE for e in plan.entries):
+            continue
+        said = [why for name, why in plan.skipped if name == MODULE]
+        other = [why for why in said if NOT_LISTED not in why]
+        if other:
+            skipped.append(f"{harness} ({'; '.join(other)})")
+        elif said or not asks_unlisted:
+            is_off_list = True
+            if not asks_unlisted:
+                why = "; ".join(said) or NOT_LISTED
+                skipped.append(f"{harness} ({why})")
+    if skipped:
+        words = ", ".join(skipped)
+        fix = REINSTALL if any(known in words for known in MENDED_BY_INSTALL) else None
+        if fix is None and is_off_list and not asks_unlisted:
+            fix = ON_LIST
+        return Row(MODULE, "start", "warn", "turns skips memory, so it adds no start line "
+                   f"or lists for {words}", fix)
+    place = (f"; {MODULE} is not on turns' start.order, which only sets their place"
+             if is_off_list else "")
+    return Row(MODULE, "start", "ok", "turns asks memory at each start for its start line "
+               f"and lists{place}; {len(LISTENERS)} listener rows import")
 
 
 # -- sessions ---------------------------------------------------------------------------
