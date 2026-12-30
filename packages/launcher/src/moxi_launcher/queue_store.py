@@ -478,9 +478,16 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
     cause, a cause not counted included; `requeue_at` is the earliest time such a job may
     run again, None for a job that doesn't wait re-queued or whose wait has no time.
+    `run_ids` are the request ids of the job's agent runs, oldest first: a command job's
+    runs start no agent session, and it has none. `brief_round` and `brief_stage` are the
+    round and stage of rounds' fixed line in a brief of a job with no round step
+    (`round_step.brief_round`), None for a job with a round step or no such line.
     """
+    from . import round_step
+
     fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
-              "reason", REQUEUES, REQUEUE_AT, RUN_MARK)
+              "reason", REQUEUES, REQUEUE_AT, RUN_MARK, "brief", "runs", "request_id",
+              "is_command")
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
@@ -489,7 +496,10 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
         f"json_extract(settings_json, '$.{REQUEUES}'), "
         f"json_extract(settings_json, '$.{REQUEUE_AT}'), "
         "CASE WHEN json_array_length(runs_json) > 0 THEN json_extract(runs_json, "
-        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END "
+        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END, "
+        "CASE WHEN json_type(settings_json, '$.round_step') IS NULL THEN brief END, "
+        "runs_json, request_id, "
+        "harness = 'command' AND json_type(settings_json, '$.argv') = 'array' "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
@@ -502,7 +512,34 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
         at = one.pop(REQUEUE_AT)
         one["requeued"] = waits
         one[REQUEUE_AT] = at if waits and isinstance(at, str) and at else None
+        runs, request_id = _runs_of(one.pop("runs")), one.pop("request_id")
+        one["run_ids"] = [] if one.pop("is_command") else _run_ids(runs, request_id)
+        fixed = round_step.brief_round(one.pop("brief") or "")
+        one["brief_round"] = fixed.round if fixed is not None else None
+        one["brief_stage"] = fixed.stage if fixed is not None else None
     return found
+
+
+def _runs_of(text: str | None) -> list[Mapping[str, Any]]:
+    """The run records a row's `runs_json` holds, each a mapping; none where it can't be
+    read."""
+    try:
+        runs = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return [run for run in runs if isinstance(run, Mapping)] if isinstance(runs, list) \
+        else []
+
+
+def _run_ids(runs: Sequence[Mapping[str, Any]], request_id: str | None) -> list[str]:
+    """Each run's request id once, oldest first; the row's own `request_id`, its newest
+    launch, stands for a newest run that records none."""
+    ids: list[str] = []
+    for n, run in enumerate(runs):
+        ident = run.get("request_id") or (request_id if n == len(runs) - 1 else None)
+        if isinstance(ident, str) and ident and ident not in ids:
+            ids.append(ident)
+    return ids
 
 
 def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:

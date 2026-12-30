@@ -64,7 +64,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: Interface 18 adds `saved_asking`: what a harness's own settings files hold about asking
 #: (its values, its permission rules, and each file read or not), a project's files too,
 #: as a `SavedReading` of `SavedValue` and `SavedRule`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
+#: Interface 19 adds three more fields to each `stage_jobs` row: `run_ids`, the request
+#: ids of the job's agent runs, and `brief_round` and `brief_stage`, the round and stage
+#: of rounds' fixed line in the brief of a job with no round step.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+                        19})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
