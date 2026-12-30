@@ -33,6 +33,19 @@
   the build as owing nothing. `none` counts only as the whole value. `hand-in`, `show`
   and `next` name each owed item on a line of its own, and the record keeps them in a
   new `owed_lines` beside `owed`; records written before read as they did.
+- `moxi rounds place ROUND B<n>` previews where a stage's build would be placed now,
+  here or in a Claude cloud session, and why. It places no build and writes nothing to
+  the round; where it reads the week, usage's own store of readings is opened as at any
+  read of it, and no account's reading is refreshed. This release routes no build: every
+  build is still built here, whatever the table says. A project's new `cloud_build`
+  table says which builds the preview would send to the cloud: `start`, `at_once`,
+  `week_stop`, `account`, `wait_s`, `branch`, `push_env`, `slices_max` and
+  `not_touches`. `start` is empty by default. A build would be kept here by a stage that targets a system, a stage that touches a word of
+  `not_touches`, a brief of more slices than `slices_max` or longer than 60,000
+  characters with its base brief, or, with `week_stop` above 0, an account's week at or
+  past the stop. The mark to build here can't be set yet. The new `usage` extra reads
+  the week; without it, or with no reading or one too old, the preview says such a
+  build would be placed here and why.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and

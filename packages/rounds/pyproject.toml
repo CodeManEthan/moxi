@@ -56,6 +56,11 @@ machines = ["moxi-machines>=0.1.1,<0.2"]
 # through moxi.modules.load("cloud", interface=3), and refuses before it pushes where an
 # older cloud is installed.
 cloud = ["moxi-cloud>=0.1,<0.2"]
+# usage: with it, a project whose cloud_build.week_stop is above 0 has the week of its
+# cloud_build.account read before a build is placed in the cloud. rounds reaches it only
+# through moxi.modules.load("usage", interface=12), the first to give room's
+# usage_account; without it, or with an older usage, such a build is placed here.
+usage = ["moxi-usage>=0.2.2,<0.3"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.10,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool

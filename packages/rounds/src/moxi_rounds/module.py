@@ -44,6 +44,11 @@ OPTIONAL = {
              "its cloud_check.start names. Without it, or with one that doesn't offer "
              "interface 3, a waiting check of such a project refuses before it pushes "
              "anything; every other check runs as it does without it.",
+    "usage": "Reads the week of usage of the account a project's cloud_build.account "
+             "names, where its cloud_build.week_stop is above 0, for moxi rounds place, "
+             "which previews where a build of the project would be placed; nothing routes "
+             "a build by it yet. Without it, or with one that doesn't offer interface 12, "
+             "the preview says such a project's builds would be placed here, and why.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "
