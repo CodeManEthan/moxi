@@ -319,7 +319,7 @@ def item(state: states.State):
     if found is None and not asks:
         return
     said = recorded(state)
-    yield "line", {
+    yield "line", {  # noqa: MX7 -- the index stores the stamp; the list formats it
         "ready_at": None if found is None else found.at,
         "dropped": False if found is None else found.dropped,
         "line": None if said is None else said["line"],
@@ -333,7 +333,7 @@ def began_item(state: states.State):
     `("began", {"at", "historical"})`."""
     for event in state.history:
         if event["type"] == BEGAN:
-            yield "began", {"at": event["at"],
+            yield "began", {"at": event["at"],  # noqa: MX7 -- a stored stamp
                             "historical": list(event.get("historical") or ())}
             return
 
