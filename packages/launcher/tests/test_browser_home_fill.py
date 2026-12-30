@@ -359,6 +359,8 @@ def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_for
     expect(item(piece)).to_have_text("Harness▾")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_text(["HarnesscodexClear"])
+    headless(piece)
+    piece.locator("textarea").fill("say the word again")
     body = press(page, piece)
     assert body["values"]["harness"] == "codex" and body["filled"] == ["harness"], body
     expect(piece.locator('.said [data-line="started"]')).to_be_visible()

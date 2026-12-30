@@ -296,6 +296,14 @@ test("the item names the one value's row, or how many, in the warning colour for
   assert.equal(fillText(NATIVE, "/home/alice/x", home), "~/x");
 });
 
+test("filled Windows paths are shortened in scalar and list rows", () => {
+  const home = "C:\\Users\\Alice";
+  assert.equal(fillText(NATIVE, "C:\\Users\\Alice\\work/proj-b", home), "~/work/proj-b");
+  assert.equal(fillText(NATIVE, "\\\\server\\share\\elsewhere", home), "//server/share/elsewhere");
+  const rows = fillRows({ add_dir: ["C:\\Users\\Alice\\notes", "D:\\work\\other"] }, CATALOG, home);
+  assert.deepEqual(rows, [{ name: "add_dir", label: "Extra folders", text: "~/notes, D:/work/other", danger: false }]);
+});
+
 test("the sentence under the list says whose last launch filled it, by the line's key", () => {
   assert.deepEqual(WHOSE, { seat: "this agent's", project: "this project's", cwd: "this folder's" });
   assert.equal(fillNote("project", "today 18:45", 1),

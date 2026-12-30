@@ -99,6 +99,7 @@ test("a place with a project is picked as the project with projects and as its f
 test("a pick sets its own place row and empties the others", () => {
   assert.deepEqual(pickValues({ kind: "project", key: "proj-a" }), { project: "proj-a", cwd: null, scratch: "false", inbox: null });
   assert.deepEqual(pickValues({ kind: "folder", path: "~/notes" }), { project: null, cwd: "~/notes", scratch: "false", inbox: null });
+  assert.equal(pickValues({ kind: "folder", path: "C:\\Work/proj-a" }).cwd, "C:\\Work/proj-a");
   assert.deepEqual(pickValues(SCRATCH_PICK), { project: null, cwd: null, scratch: "true", inbox: null });
   assert.deepEqual(pickValues({ kind: "choose" }), { project: null, cwd: null, scratch: "false", inbox: null });
   assert.deepEqual(pickValues({ kind: "inbox" }, "2026-11-26-tax"),
@@ -196,6 +197,17 @@ test("the home folder the page server names is written ~ and any other path as i
   assert.equal(tilde("/srv/proj-b", ALICE), "/srv/proj-b");
   assert.equal(tilde("~/notes", ALICE), "~/notes");
   assert.equal(tilde("/", ALICE), "/");
+  assert.equal(tilde("/home/alice/a\\b/", ALICE), "~/a\\b");
+});
+
+test("Windows drive and UNC paths use both separators and shorten the home folder", () => {
+  const home = "C:\\Users\\Alice\\";
+  assert.equal(tilde("c:/Users/alice\\Work/proj-a\\", home), "~/Work/proj-a");
+  assert.equal(tilde("C:\\Users\\Alice", home), "~");
+  assert.equal(tilde("C:\\Users\\Alice-two\\x", home), "C:/Users/Alice-two/x");
+  assert.equal(tilde("D:\\work\\proj-a", ""), "D:/work/proj-a");
+  assert.equal(tilde("C:\\work\\proj-a", "C:\\"), "~/work/proj-a");
+  assert.equal(tilde("\\\\server\\share/Users\\Alice\\Work", "\\\\Server\\Share\\Users\\Alice"), "~/Work");
 });
 
 test("a home folder of any form is written ~, and none is recognised by its form", () => {
@@ -214,12 +226,19 @@ test("a folder's face is the dim path and its own name", () => {
   assert.deepEqual(folderFace("~", ALICE), { dim: "", name: "~" });
   assert.deepEqual(folderFace("/", ALICE), { dim: "", name: "/" });
   assert.deepEqual(folderFace("/srv", ALICE), { dim: "/", name: "srv" });
+  assert.deepEqual(folderFace("/home/alice/a\\b", ALICE), { dim: "~/", name: "a\\b" });
+  assert.deepEqual(folderFace("C:\\Users\\Alice\\code/proj-a", "C:\\Users\\Alice"), { dim: "~/code/", name: "proj-a" });
+  assert.deepEqual(folderFace("C:\\", ""), { dim: "", name: "C:/" });
 });
 
 test("a long folder is cut in the middle of its dim part, keeping the first segment and the name", () => {
   assert.deepEqual(folderFace("/home/alice/one/two/three/four/proj-a", ALICE, 16), { dim: "~/…/four/", name: "proj-a" });
   assert.deepEqual(folderFace("/home/alice/one/two/three/four/proj-a", ALICE, 24), { dim: "~/…/three/four/", name: "proj-a" });
   assert.deepEqual(folderFace("/var/lib/one/two/proj-a", ALICE, 16), { dim: "/var/…/", name: "proj-a" });
+  assert.deepEqual(folderFace("C:\\work\\one/two\\three/four/proj-a", "D:\\Users\\Alice", 16),
+                   { dim: "C:/…/four/", name: "proj-a" });
+  assert.deepEqual(folderFace("\\\\server\\share\\one/two\\three/four/proj-a", "", 29),
+                   { dim: "//server/share/…/four/", name: "proj-a" });
   assert.deepEqual(folderFace("/home/alice/one/a-very-long-folder-name-that-is-never-cut", ALICE, 20),
                    { dim: "~/…/", name: "a-very-long-folder-name-that-is-never-cut" });
   // Nothing between the first segment and the name to cut.
@@ -264,6 +283,8 @@ test("the line's word for a key is its row's kind, and a kept inbox folder reads
 
 test("two picks are the same place by key, or by folder however home is written", () => {
   assert.equal(samePick({ kind: "folder", path: "~/notes" }, { kind: "folder", path: "/home/alice/notes/" }, ALICE), true);
+  assert.equal(samePick({ kind: "folder", path: "~/notes" }, { kind: "folder", path: "C:\\Users\\Alice\\notes\\" },
+                        "C:\\Users\\Alice"), true);
   assert.equal(samePick({ kind: "project", key: "proj-a" }, { kind: "project", key: "proj-a" }, ALICE), true);
   assert.equal(samePick({ kind: "project", key: "notes" }, { kind: "folder", path: "notes" }, ALICE), false);
   assert.equal(samePick({ kind: "choose" }, { kind: "choose" }, ALICE), false);

@@ -38,7 +38,7 @@ import { isListField, refusalOf, same, shownValue } from "./panel.ts";
 import type { Choice, Form, Presets } from "./panel.ts";
 import { dangerNames, panelFields, rowLabel } from "./options-model.ts";
 import type { Mode, PanelField } from "./options-model.ts";
-import { tilde } from "./prompt-model.ts";
+import { tilde, windowsPath } from "./prompt-model.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -251,7 +251,8 @@ export function fillText(field: FieldDescriptor, value: FormValue, home: string)
   if (Array.isArray(value)) return value.length === 0 ? "none" : value.map((item) => tilde(item, home)).join(", ");
   if (field.optional_value === true) return value === null ? "off" : value === "" ? "on" : value;
   if (field.type === "bool") return value === "true" ? "on" : "off";
-  return value === null ? "empty" : value.startsWith("/") ? tilde(value, home) : value;
+  if (value === null) return "empty";
+  return value.startsWith("/") || windowsPath(value) ? tilde(value, home) : value;
 }
 
 /** One filled value in the item's list. */

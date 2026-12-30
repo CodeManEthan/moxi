@@ -36,6 +36,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 SENTENCE = "Nothing needs you."
 PREVIEW = "/m/launcher/api/preview"
+OUTSIDE = Path("C:/srv/work/elsewhere" if sys.platform == "win32" else "/srv/work/elsewhere")
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +100,7 @@ def shell(ui_shells, tmp_path_factory, on_path):
     add_project(shell, "desk-agent", "agent")
     add_topic(shell, "gardening")
     add_inbox(shell, "2026-11-20-tax-forms")
-    kit.place(shell, "place-outside", cwd="/srv/work/elsewhere", at="2098-01-01T08:00:00.000000Z")
+    kit.place(shell, "place-outside", cwd=str(OUTSIDE), at="2098-01-01T08:00:00.000000Z")
     kit.place(shell, "place-project", cwd=str(inside), project_key="proj-a",
               at="2098-01-01T09:00:00.000000Z")
     kit.place(shell, "place-folder", cwd=str(root(shell, "notes")),
@@ -201,7 +202,7 @@ def test_the_menu_opens_on_the_tab_of_the_place_with_a_tick_on_it(page):
     expect(menu.locator(".find")).to_have_attribute("placeholder", "Find an inbox folder, or type a folder path")
     # Scratch, a new inbox folder, the kept one, then the folders no project holds, newest first.
     assert names(menu) == ["Scratch", "+ New inbox folder", "inbox/2026-11-20-tax-forms", "~/work/notes",
-                           "/srv/work/elsewhere"]
+                           OUTSIDE.as_posix()]
     current = menu.locator('.prow[data-current="true"]')
     expect(current).to_have_count(1)
     expect(current.locator(".nm")).to_have_text("~/work/notes")
@@ -478,13 +479,14 @@ def test_a_typed_dir_is_taken_only_as_an_absolute_path_or_one_from_home(page, sh
 
 def test_a_long_dir_is_cut_in_its_dim_middle_and_its_name_is_whole(page):
     piece = kit.open_home(page)
-    deep = "/srv/" + "/".join(["a-folder-with-a-long-name"] * 4) + "/the-last-folder-of-them-all"
+    deep = str(OUTSIDE.parents[1].joinpath(*(["a-folder-with-a-long-name"] * 4), "the-last-folder-of-them-all"))
+    head = "C:/" if sys.platform == "win32" else "/srv/"
     menu = open_where(piece)
     menu.locator(".find").fill(deep)
     menu.locator(".find").press("Enter")
     face = where(piece).locator(".face")
     expect(face).to_contain_text("the-last-folder-of-them-all")
-    expect(face.locator(".p")).to_have_text(re.compile(r"^/srv/…/"))
+    expect(face.locator(".p")).to_have_text(re.compile(rf"^{re.escape(head)}…/"))
     assert len(face.locator(".p").inner_text()) < len(deep) - len("the-last-folder-of-them-all")
     kit.assert_colour(face.locator(".p"), "text-dim")
 

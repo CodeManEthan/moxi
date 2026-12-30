@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, Home shortens paths under your home folder to `~/…` and trims long
+  folder paths to fit the launch box.
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
   write its handoff before the cache expires. New work makes the session eligible
   again. The setting ships off.

@@ -198,19 +198,31 @@ export function takesInbox(fields: readonly FieldDescriptor[]): boolean {
 
 // --- folders -------------------------------------------------------------------------------
 
+/** Whether a path starts with a Windows drive root or a UNC share. */
+export function windowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
 function bare(path: string): string {
+  if (windowsPath(path)) {
+    path = path.replace(/\\/g, "/");
+    if (/^[A-Za-z]:\/+$/u.test(path)) return path.slice(0, 3);
+  }
   return path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
 }
 
 /** A path with the user's home folder written `~`. `home` is that folder as the page
- * server names it; a path outside it, and every path while `home` is "", comes back as it
- * is, less its closing slashes. */
+ * server names it. Windows separators are drawn as `/` and the home match ignores case.
+ * Closing slashes are trimmed down to the root. */
 export function tilde(path: string, home: string): string {
   const said = bare(path);
   const root = bare(home);
-  if (root === "" || root === "/") return said;
-  if (said === root) return HOME;
-  return said.startsWith(`${root}/`) ? `${HOME}${said.slice(root.length)}` : said;
+  const windows = windowsPath(path);
+  if (root === "" || root === "/" || windows !== windowsPath(home)) return said;
+  const same = (a: string, b: string): boolean => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (same(said, root)) return HOME;
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return same(said.slice(0, prefix.length), prefix) ? `${HOME}/${said.slice(prefix.length)}` : said;
 }
 
 /** A folder as the page draws it: the path before its last segment, which is drawn dim, and
@@ -231,14 +243,15 @@ export const FACE_MAX = 56;
 export function folderFace(path: string, home: string, max = FACE_MAX): FolderFace {
   const shown = tilde(path, home);
   const at = shown.lastIndexOf("/");
-  if (at < 0 || shown === "/") return { dim: "", name: shown };
+  if (at < 0 || at === shown.length - 1) return { dim: "", name: shown };
   const dim = shown.slice(0, at + 1);
   const name = shown.slice(at + 1);
   if (shown.length <= max) return { dim, name };
   const parts = dim.slice(0, -1).split("/");
-  // An absolute path's first segment is the one after the root.
-  const head = parts[0] === "" ? `/${parts[1] ?? ""}` : parts[0];
-  const rest = parts.slice(parts[0] === "" ? 2 : 1);
+  // Keep the root with the first segment on POSIX, and keep the server and share on UNC.
+  const headLength = shown.startsWith("//") && windowsPath(path) ? 4 : parts[0] === "" ? 2 : 1;
+  const head = parts.slice(0, headLength).join("/");
+  const rest = parts.slice(headLength);
   if (rest.length === 0) return { dim, name };
   const kept: string[] = [];
   let length = head.length + "/…/".length + name.length;
