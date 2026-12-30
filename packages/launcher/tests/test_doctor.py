@@ -1116,7 +1116,7 @@ def test_a_cache_without_uncovered_warns_that_it_is_not_known(log, offered):
     for api in (None, SimpleNamespace(clock_records=list)):
         row = clock(api)
         assert row.state == "warn"
-        assert row.problem == ("The installed cache is too old to say whether keep-warm, "
+        assert row.problem == ("The installed cache is too old to say if keep-warm, "
                                "expiry or handoff settings act on live launches")
         assert row.fix_words == "Upgrade moxi-cache" and row.fix_command is None
         assert "too old to say which sessions its watcher doesn't cover" in row.detail

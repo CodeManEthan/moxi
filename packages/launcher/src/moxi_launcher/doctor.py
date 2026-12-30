@@ -1601,7 +1601,7 @@ def session_clock_row(cache: Any | None) -> Row | None:
                    f"{count} live {launches} keep-warm on, a clear or compact at expiry "
                    "set, or handoff before expiry on, and the installed moxi-cache is "
                    "too old to say which sessions its watcher doesn't cover",
-                   problem="The installed cache is too old to say whether keep-warm, "
+                   problem="The installed cache is too old to say if keep-warm, "
                            "expiry or handoff settings act on live launches",
                    fix_words="Upgrade moxi-cache")
     if entries is None:
