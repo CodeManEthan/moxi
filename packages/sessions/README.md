@@ -784,6 +784,9 @@ The formats, each recognised by its content and asked in this order:
   it follows the newest message back through its parents and reports the number of
   messages outside that path. A conversation over 512 MiB or missing a required field
   is refused on its own.
+  The reader keeps only the fields in the [chat line format](#chat-line-format).
+  It drops summaries, account data, message `updated_at`, block citations and timestamps,
+  `display_content`, attachment sizes and types, and `file_uuid`.
 
 More formats come from installed packages, through the entry-point group
 `moxi.sessions.formats` (`moxi_sessions.formats` says what a format is). Each is asked

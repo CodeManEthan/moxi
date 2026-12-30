@@ -173,7 +173,7 @@ def _conversation(row: object) -> ChatSession:
             raise ValueError("a conversation has a missing or invalid sender")
         stamp = _stamp(message, "created_at")
         parent = _text(message, "parent_message_uuid")
-        has_parents |= "parent_message_uuid" in message
+        has_parents |= bool(parent)
         by_id[message_id] = (message, "user" if sender == "human" else "assistant", stamp, parent)
 
     path = list(by_id)

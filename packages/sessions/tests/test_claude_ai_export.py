@@ -64,6 +64,45 @@ def test_export_zip_reads_only_conversations_in_its_own_archive(tmp_path, monkey
     assert opened.count((str(export.path), "conversations.json")) == 2
 
 
+@pytest.mark.parametrize("omit_parent", [False, True], ids=["null-parent", "absent-parent"])
+def test_export_without_parent_ids_keeps_export_order(tmp_path, omit_parent):
+    export = ChatExport(tmp_path / "conversations.json")
+    messages = [
+        export.message("question", "human", {"type": "text", "text": "Any rain?"}),
+        export.message("answer", "assistant", {"type": "text", "text": "After lunch."},
+                       at="2026-01-02T03:04:06Z"),
+        export.message("followup", "human", {"type": "text", "text": "I'll bring a coat."}),
+    ]
+    if omit_parent:
+        for message in messages:
+            del message["parent_message_uuid"]
+    export.conversation("weather", *messages)
+
+    result = uploads.upload_files([export.write()])
+    hit = find.find("chat", "claude:weather").hits[0]
+    with read.records(hit.source) as records:
+        assert [record.text for record in records] == [
+            "Any rain?", "After lunch.", "I'll bring a coat.",
+        ]
+    assert result.members[0].dropped_messages == 0
+
+
+def test_export_with_null_root_follows_newest_branch(tmp_path):
+    export = ChatExport(tmp_path / "conversations.json")
+    question = export.message("question", "human", {"type": "text", "text": "Which trail?"})
+    old = export.message("old", "assistant", {"type": "text", "text": "The ridge."},
+                         parent="question")
+    answer = export.message("answer", "assistant", {"type": "text", "text": "The creek."},
+                            parent="question", at="2026-01-02T03:04:06Z")
+    export.conversation("hike", question, answer, old)
+
+    result = uploads.upload_files([export.write()])
+    hit = find.find("chat", "claude:hike").hits[0]
+    with read.records(hit.source) as records:
+        assert [record.text for record in records] == ["Which trail?", "The creek."]
+    assert result.members[0].dropped_messages == 1
+
+
 def test_invalid_and_oversized_conversations_are_refused_individually(tmp_path, monkeypatch):
     export = ChatExport(tmp_path / "conversations.json")
     export.conversation("first")
