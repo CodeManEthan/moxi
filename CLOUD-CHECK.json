@@ -1,0 +1,30 @@
+{
+  "tip": "60764bb9849a83ebcc70631d42a7609bd38d2acc",
+  "base": "3508609f1cdcc2f6ed72bd63aaa356d7d7650852",
+  "command": "uv run --locked moxi-dev check --base 3508609f1cdcc2f6ed72bd63aaa356d7d7650852",
+  "exit": 124,
+  "packages": {
+    "turns": "passed",
+    "comms": "passed",
+    "launcher": "passed",
+    "services": "passed",
+    "fleet": "passed",
+    "sessions": "passed",
+    "cache": "passed",
+    "usage": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "comms": 76,
+    "launcher": 10,
+    "services": 1,
+    "fleet": 0,
+    "sessions": 1,
+    "cache": 8
+  },
+  "duration_s": 3600,
+  "notes": "The 3600 s bound (timeout -s INT) cut the check during the usage suite (83%, no failures seen), so no summary line was printed; usage is listed failed only because it was cut, and any later reader suites never ran. Static steps and web passed; all 7 finished suites passed with no failures, browser tests ran (Chromium 1243 symlinked as 1248); git 2.43.0 is older than 2.54 (PPA blocked by proxy)."
+}
