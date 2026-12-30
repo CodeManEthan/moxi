@@ -50,6 +50,15 @@ for `release`. A control call on the server itself drives the rest: `interrupt`,
 `child`, `shell`. A stopped server, a killed one too, writes nothing more to the
 sessions it shares with the next.
 
+Where 2.7.0's description says more than a run showed, the fake follows it: a page
+after the first is asked for by its `cursor` alone, which holds the order, and one that
+also names `order` answers 400 (`InvalidCursorError`); a post under an id that another
+session or another kind of item holds answers 409 (`ConflictError`); `GET /api/shell`
+lists the running shells of `location[directory]`, the server's own folder when none is
+named. `fault` makes a route's next requests fail one by one: answered 500, 409 or 429
+with nothing done, done and answered 500, done and never answered, or held until
+`let_go`.
+
 Every id here is synthetic.
 """
 
@@ -238,6 +247,14 @@ class FakeOpenCode2:
         self.hide_active = False           # the active list names no session
         self.mute = False                  # events are kept, not sent
         self.broken: set = set()           # "METHOD /route" that answer 500
+        #: "METHOD /route" -> the faults its next requests meet, one each, in order:
+        #: "500" answers 500 and does nothing, "409" and "429" answer so in 2.7.0's
+        #: shape and do nothing, "take-500" does what was asked and answers 500, "lose"
+        #: does it and closes the connection with no answer, "hold" waits for `let_go`
+        #: before it is handled, and "pass" is no fault.
+        self.faults: dict = {}
+        self.holding = threading.Event()   # a held request waits
+        self._go = threading.Event()
         self._fail_next: dict = {}         # session -> how many executions fail
         self._finish_next: dict = {}       # session -> the next step's finish
         self._interrupt: dict = {}         # session -> the interrupt's reason
@@ -419,14 +436,15 @@ class FakeOpenCode2:
     def child(self, sid: str) -> str:
         return self.make_session(parent=sid)["id"]
 
-    def shell(self, sid: str, command: str = "sleep 600", *, status="running") -> str:
-        """A background shell the session's model started: a `shell` message in the
-        session, and the shell in `GET /api/shell`."""
+    def shell(self, sid: str, command: str = "sleep 600", *, status="running",
+              work_dir: str = WORK_DIR) -> str:
+        """A background shell the session's model started in `work_dir`: a `shell`
+        message in the session, and the shell in `GET /api/shell` of that folder."""
         shell_id = mint("sh")
         started = now_ms()
         with self.lock:
             self.shells[shell_id] = {
-                "id": shell_id, "status": status, "command": command, "cwd": WORK_DIR,
+                "id": shell_id, "status": status, "command": command, "cwd": work_dir,
                 "shell": "/bin/sh", "file": f"/tmp/{shell_id}.log", "metadata": {},
                 "time": {"started": started}}
             self.store[sid]["messages"].append(
@@ -523,6 +541,16 @@ class FakeOpenCode2:
 
     def release(self) -> None:
         self._release.set()
+
+    def fault(self, route: str, *kinds: str) -> None:
+        """The next requests of `route` ("METHOD /route") meet `kinds`, one each."""
+        with self.lock:
+            self.faults.setdefault(route, []).extend(kinds)
+
+    def let_go(self) -> None:
+        """The held request is handled."""
+        self.holding.clear()
+        self._go.set()
 
     def _take(self, sid: str) -> dict | None:
         """The next item to deliver: `steer` items before `queue` ones, in order."""
@@ -632,6 +660,22 @@ class FakeOpenCode2:
             return self.reply_raw(h, 404, "not found")
         if f"{method} {route}" in self.broken:
             return self.reply_raw(h, 500, "broken")
+        with self.lock:
+            kinds = self.faults.get(f"{method} {route}")
+            fault = kinds.pop(0) if kinds else None
+        if fault == "500":
+            return self.reply_raw(h, 500, "broken")
+        h.moxi_route = (method.lower(), route)
+        if fault == "409":
+            return self.reply(h, 409, {"_tag": "ConflictError",
+                                       "message": "the id is used by another item"})
+        if fault == "429":
+            return self.reply_raw(h, 429, "too many requests")
+        if fault == "hold":
+            self._go.clear()
+            self.holding.set()
+            self._go.wait()
+        h.moxi_fault = fault
         h.moxi_route = (method.lower(), route)
         return self.answer(h, method, segs, query, body)
 
@@ -648,17 +692,53 @@ class FakeOpenCode2:
             return "/" + "/".join(["api", "shell", "{id}", *segs[3:]])
         return "/" + "/".join(segs)
 
-    def _page(self, items: list, query: dict) -> tuple[list, dict]:
-        """`items` paged as 2.7.0 pages: `order`, `limit`, and `cursor` the next
-        page's start."""
-        if (query.get("order") or ["asc"])[0] == "desc":
+    @staticmethod
+    def _cursor(order: str, start: int) -> str:
+        """An opaque cursor, as 2.7.0's are: it holds the order, and asks for quoting."""
+        return base64.b64encode(json.dumps({"o": order, "s": start, "p": "~?"}).encode()
+                                ).decode()
+
+    def _page(self, items: list, query: dict) -> tuple[list, dict] | None:
+        """`items` paged as 2.7.0 pages: `order` and `limit` for the first page, then
+        the `cursor` alone, which holds the order; None for a cursor with `order`, which
+        2.7.0 refuses with a 400. Like 2.7.0, a page that isn't empty gives a `next`."""
+        cursor = (query.get("cursor") or [None])[0]
+        if cursor and "order" in query:
+            return None
+        if cursor:
+            try:
+                held = json.loads(base64.b64decode(cursor, validate=True))
+                order, start = held["o"], int(held["s"])
+            except (ValueError, KeyError, TypeError):
+                return None
+        else:
+            order, start = (query.get("order") or ["asc"])[0], 0
+        if order == "desc":
             items = list(reversed(items))
-        start = int((query.get("cursor") or ["0"])[0] or 0)
         limit = int((query.get("limit") or ["0"])[0] or 0) or len(items)
         page = items[start:start + limit]
-        after = start + limit
-        return page, {"previous": str(start) if start else None,
-                      "next": str(after) if after < len(items) else None}
+        return page, {"previous": self._cursor(order, start) if start else None,
+                      "next": self._cursor(order, start + limit) if page else None}
+
+    def _paged(self, h, items: list, query: dict) -> None:
+        paged = self._page(items, query)
+        if paged is None:
+            return self.reply(h, 400, {"_tag": "InvalidCursorError",
+                                       "message": "Do not combine cursor with order"})
+        page, cursor = paged
+        return self.reply(h, 200, {"data": page, "cursor": cursor})
+
+    def used_elsewhere(self, sid: str, item_id: str, kind: str) -> bool:
+        """Whether `item_id` names an item or message of another session, or another
+        kind of item: 2.7.0 answers a post under it 409."""
+        with self.lock:
+            for other in self.store.values():
+                known = [*other["inbox"], *other["messages"]]
+                for item in known:
+                    if item["id"] == item_id and (other["id"] != sid
+                                                  or item["type"] != kind):
+                        return True
+        return False
 
     def answer(self, h, method, segs, query, body):
         if segs == ["api", "info"]:
@@ -669,9 +749,13 @@ class FakeOpenCode2:
             return self.reply(h, 200, {"location": location,
                                        "data": copy.deepcopy(self.plugins)})
         if segs == ["api", "shell"]:
+            # A location's running shells; the server's default with none named.
+            work_dir = (query.get("location[directory]") or [WORK_DIR])[0]
             with self.lock:
-                shells = copy.deepcopy(list(self.shells.values()))
-            return self.reply(h, 200, {"location": location, "data": shells})
+                shells = [copy.deepcopy(s) for s in self.shells.values()
+                          if s["cwd"] == work_dir and s["status"] == "running"]
+            return self.reply(h, 200, {"location": {"directory": work_dir},
+                                       "data": shells})
         if segs == ["api", "session", "active"]:
             with self.lock:
                 return self.reply(h, 200, {"data": {
@@ -685,8 +769,7 @@ class FakeOpenCode2:
             with self.lock:
                 found = [self.info(s) for s in self.store.values()
                          if s["parentID"] == parent]
-            page, cursor = self._page(found, query)
-            return self.reply(h, 200, {"data": page, "cursor": cursor})
+            return self._paged(h, found, query)
         if len(segs) < 3 or segs[:2] != ["api", "session"]:
             return self.reply_raw(h, 404, "not found")
         sid, rest = segs[2], segs[3:]
@@ -700,8 +783,7 @@ class FakeOpenCode2:
             made = self.make_session(forked_from=sid)
             return self.reply(h, 200, {"data": self.info(made)})
         if rest == ["message"] and method == "GET":
-            page, cursor = self._page(self.messages(sid), query)
-            return self.reply(h, 200, {"data": page, "cursor": cursor})
+            return self._paged(h, self.messages(sid), query)
         if rest == ["inbox"] and method == "GET":
             return self.reply(h, 200, {"data": self.inbox(sid)})
         if len(rest) == 2 and rest[0] == "inbox" and method == "DELETE":
@@ -709,6 +791,10 @@ class FakeOpenCode2:
             return self.reply_raw(h, 204, "")
         if rest == ["prompt"] and method == "POST":
             body = body or {}
+            if body.get("id") and self.used_elsewhere(sid, body["id"], "user"):
+                return self.reply(h, 409, {"_tag": "ConflictError", "message":
+                                           "the id is used by another item",
+                                           "resource": body["id"]})
             item = self._item(sid, body.get("id") or mint("msg"), "user",
                               body.get("delivery") or "steer", body.get("text") or "")
             self.post(sid, item)
@@ -741,12 +827,20 @@ class FakeOpenCode2:
         return self.reply_raw(h, 404, "not found")
 
     def reply(self, h, status: int, body) -> None:
+        if getattr(h, "moxi_fault", None) in ("take-500", "lose"):
+            return self.reply_raw(h, status, json.dumps(body), "application/json")
         with self.lock:
             self.answers.append((*getattr(h, "moxi_route", ("", "")), status,
                                  copy.deepcopy(body)))
         self.reply_raw(h, status, json.dumps(body), "application/json")
 
     def reply_raw(self, h, status: int, text: str, ctype="text/plain") -> None:
+        fault = getattr(h, "moxi_fault", None)
+        if fault == "lose":
+            h.close_connection = True       # done, and no answer
+            return
+        if fault == "take-500":
+            status, text, ctype = 500, "broken", "text/plain"
         data = text.encode()
         h.send_response(status)
         h.send_header("content-type", ctype)
