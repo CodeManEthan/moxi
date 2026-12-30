@@ -1,9 +1,9 @@
 """The announcement of Moxi's fleet module, which moxi.modules reads.
 
 fleet gives a session launched as the fleet lead its role, its five task paths and the
-list of Moxi modules installed here. The text travels with the launch's instructions
-where supported, or in one turns start row. Fleet requires turns and imports no other
-module.
+list of Moxi modules installed here. The launch instructions carry the whole text
+where supported. When fleet gives its text in a start row, turns can remove summaries
+for package lines it places in that start. Fleet requires turns.
 """
 
 INTERFACES = frozenset({1, 2})
@@ -12,6 +12,7 @@ API = "moxi_fleet.api"
 CLI = "moxi_fleet.cli:main"
 SUMMARY = ("A fleet lead: a session over the other agents, given its role, its task paths "
            "and the Moxi modules installed, with its launch instructions or at start")
+SHORT_SUMMARY = "a lead session over your other agents"
 OPTIONAL = {}
 GATED = {}
 SESSION_ENV = {"MOXI_FLEET_LEAD": "makes the session the fleet lead"}

@@ -10,6 +10,14 @@ read = "use"
 label = "Agents folder"
 line = "Where a new agent's own folder goes, under its name. Not set: Moxi makes none."
 
+[projects_dir]
+type = "path"
+default = ""
+doc = "Where a new project's folder goes, under its name: the parent folder Home's new-project form starts in. Not set: the form asks. ~ is the home folder on every system. Moxi makes this folder with the first project made in it."
+read = "use"
+label = "Projects folder"
+line = "Where a new project's folder goes, under its name. Not set: the form asks."
+
 [chat.read]
 type = "list"
 items = "str"
@@ -34,6 +42,14 @@ doc = "Per project key, a list of the folders blocked in every project that the 
 read = "use"
 label = "Blocked folders the chat may read, per project"
 line = "Project key to folder names, such as dist or node_modules."
+
+[packages.left_out_by_project]
+type = "table"
+default = {}
+doc = "Per project key, a list of the Moxi packages that project's agents aren't told about at their start. projects keeps the list and gives it to whatever starts an agent, through its API. A package not named is told about, so one installed later is told about by itself. Keys are matched ignoring case. Only the operator changes it: an agent's moxi config set of it becomes a request. Removing a project takes its entry out."
+read = "use"
+label = "Packages a project's agents aren't told about"
+line = "Project key to package names, such as machines."
 
 [browse.roots]
 type = "list"

@@ -171,7 +171,7 @@ unit = "days"
 [points.history_days]
 type = "int"
 default = 90
-doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more."
+doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more. A labelled run of a group that is still open is kept until the group closes."
 read = "use"
 label = "Keep usage-point job observations for"
 line = "Raw limit readings keep their separate limits history."

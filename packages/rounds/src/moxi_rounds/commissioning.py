@@ -20,6 +20,8 @@ having made nothing, while any of these does not hold:
   while one is open nothing is declared, and the refusal names the operator's ways
   past it;
 - no open build of any round is on the repo's branch already;
+- the repo has a commit: one with none is refused with the command that makes its
+  first, an empty one (`first_commit_line`), whether or not `into` is set;
 - the target can be read: the repo's `into` setting, else the branch checked out at
   the project's root, which must not be a detached head or an open build's branch;
   the target branch is in the repo, and its head is the build's **base**;
@@ -104,9 +106,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               folders, freezing, index, kind_guards, level_asks, levels, on_hold,
-               open_builds, paths, places, pointers, private_files, sizing, skips,
-               small_fixes, stages, start_kinds, stepping, steps, tracing, versions, write)
+               fix_step, folders, freezing, index, kind_guards, level_asks, levels,
+               on_hold, open_builds, paths, places, pointers, private_files, sizing,
+               skips, small_fixes, stages, start_kinds, stepping, steps, tracing,
+               versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -986,6 +989,13 @@ def _read_git(found: _Look, git: Git, view, *, name: str, stage, existing: bool,
             open_now = open_builds.read(repo, settings=settings)
         return open_now
 
+    if not git.has_commit():
+        # Read before the target: with no commit no branch exists, whether `into`
+        # names one or the root's own unborn branch is read, so setting it mends
+        # nothing.
+        return [Unmet(f"the repo of {repo} at {found.root} has no commit, so there is "
+                      "nothing to cut a build's branch from",
+                      first_commit_line(found.root))]
     target = own.build_setting(settings, repo, "into")
     if target is None:
         checked = git.checked_out()
@@ -1030,6 +1040,12 @@ def _read_git(found: _Look, git: Git, view, *, name: str, stage, existing: bool,
         unmet += private_files.unmet(git, found.private, checks_out, repo=repo,
                                      again=again)
     return unmet
+
+
+def first_commit_line(root: str | os.PathLike) -> str:
+    """The command that makes the first commit of the repo at `root`, an empty one, the
+    folder quoted for the shell of the platform."""
+    return f'git -C {fix_step.quoted(str(root))} commit --allow-empty -m "First commit"'
 
 
 def _at_the_place(found: _Look, view, *, name: str, stage, again: str,
@@ -1206,4 +1222,5 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
 
 
 __all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "SelfStartHeld",
-           "SelfStartProjectUnreadable", "commission", "other_level_unmet"]
+           "SelfStartProjectUnreadable", "commission", "first_commit_line",
+           "other_level_unmet"]

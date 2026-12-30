@@ -2,9 +2,36 @@
 
 ## Unreleased
 
+- `moxi launcher show` and the page's session state line show when handoff before
+  expiry is on and when its prompt went. The `session.clock` doctor row counts live
+  launches with the setting on whose sessions the cache watcher doesn't cover.
+- A self relaunch the person hurried by typing `/relaunch` in Claude Code no longer waits
+  for them to be away from the terminal: while turns gives the session the person's ask,
+  neither a client's use of the pane nor their recent turn holds it, at the wait or at
+  the exit dialog. An open turn, subagents at work, a draft in the prompt box and copy
+  mode still hold it. `relaunch --status` says when a run is asked for by the person, and
+  `relaunch --self --dry-run` with no `--handoff` says whether the session can relaunch
+  itself and whether a run is open. The handoff skill tells the agent what to do when the
+  person typed `/relaunch`.
+- When you add a project on Home, the launch box shows it at once, with its lead filled
+  in as the agent's name: press the button to start the lead. A seat or a project preset
+  applied before comes off, and a name you typed there gives way to the lead; with no
+  lead it stays. What you typed in the box stays.
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
   write its handoff before the cache expires. New work makes the session eligible
   again. The setting ships off.
+- Long folder names wrap in Home's launch prompt so they fit on a phone.
+- All agents on Home starts, edits or runs again what each row names. A name several
+  presets start has a line for each preset with its own Start and Edit, a name only a
+  project preset starts goes through that preset under its own name, and a name only
+  the launch log knows has Run again on its newest launch that can run again
+  (`/api/agents` gains `again`). Edit opens the side sheet itself. Helpers get Copy,
+  Edit and New helper, and All agents gets New project preset. `All agents` always
+  stands and opens with no agent and when the agents couldn't be read. The acts are
+  links to Home's box addresses, so they need the moxi-ui released with this.
+- Add the off-by-default `tracker_access` launch setting and carry the launch marks
+  into Codex tool shells, including under readable include-only policies.
+
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes

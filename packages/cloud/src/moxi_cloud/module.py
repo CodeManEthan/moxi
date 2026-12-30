@@ -19,6 +19,7 @@ API = "moxi_cloud.api"
 CLI = "moxi_cloud.cli:main"
 SUMMARY = ("Set up a Claude Code cloud session with your chosen Moxi modules and the "
            "project's data")
+SHORT_SUMMARY = "Claude Code cloud sessions with your modules"
 OPTIONAL = {
     "comms": "moxi cloud triggers check tells what it finds through comms' teller: each "
              "admitted build to its round's lead, the rest to triggers_check.tell; without "

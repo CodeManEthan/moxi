@@ -95,8 +95,11 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   still waits on the open findings.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
-- `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
-  is printed for a round at no step, where nothing else says why it is still open.
+- `close`: for an open round, `waits`, what its close waits for (`closing.waits`),
+  and `ends`, beside each of them the command that ends it, None for a step, a stage
+  or an open build, whose own group names its command (`closing.ends`). It is printed
+  for a round at no step, where nothing else says why it is still open: each thing
+  waited for on a line of its own, with its command under it.
 - `warnings`: what the lead should know beside the steps: a ruling that holds a stage
   until the design has a row for it is said here as well as in that stage's wait, and
   a plan of `MANY_BUILDS` or more stages that are builds is pointed at child rounds,
@@ -1119,8 +1122,11 @@ def _warnings(found: showing.Shown, seen=None) -> list[dict]:
 def _unjudged(found: showing.Shown, seen) -> list[dict]:
     """A warning for each open build that changes web files, as its recorded
     `render.paths` match them, in a project that set no `render.command` at its
-    commission: no agent looks at its pages."""
+    commission: no agent looks at its pages. A round whose flow has no `render` step
+    gets none: nobody is asked to look."""
     said = []
+    if not flows.has(found.state.steps, render_step.RENDER):
+        return said
     for stage, read in (seen or {}).items():
         owed = getattr(read, "render", None)
         build = builds.current(found.state, stage)
@@ -1180,9 +1186,7 @@ def read(name: str, *, settings=None, run_trial: bool = True,
             "groups": made,
             **({} if unread is None else {"queue_unread": unread}),
             "close": (None if found.state.status != states.OPEN
-                      else {"waits": list(closing.waits(
-                          found.state, on_closed=found.on_closed,
-                          ratify=closing.ratify_of(settings, found.name), seen=seen))}),
+                      else _close(found, settings, seen)),
             "warnings": _warnings(found, seen),
             "stalls": notices.stalled_rows(found.name, settings=settings),
             "later": due, "later_waiting": waiting}
@@ -1513,6 +1517,31 @@ def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[
     return lines
 
 
+def _close(found: showing.Shown, settings, seen) -> dict:
+    """What the close of the open round waits for, and beside each line the command
+    that ends it, None where a step's own group names it."""
+    ratify = closing.ratify_of(settings, found.name)
+    waited = list(closing.waits(found.state, on_closed=found.on_closed, ratify=ratify,
+                                seen=seen))
+    commands = closing.ends(found.state, found.name, on_closed=found.on_closed,
+                            ratify=ratify)
+    return {"waits": waited, "ends": [commands.get(line) for line in waited]}
+
+
+def _close_lines(close: Mapping) -> list[str]:
+    """The close of a round at no step: one line for each thing it waits for, the
+    command that ends it under it."""
+    waited = list(close["waits"])
+    if not waited:
+        return [closing.said(waited)]
+    lines = []
+    for line, command in zip(waited, close.get("ends") or [None] * len(waited)):
+        lines.append(closing.said([line]))
+        if command is not None:
+            lines.append(f"  fix: {command}")
+    return lines
+
+
 def as_text(said: dict) -> str:
     """What `read` gave, as lines, ending in a line break."""
     if "unreadable" in said:
@@ -1528,7 +1557,7 @@ def as_text(said: dict) -> str:
         lines = [f"round {said['round']}   flow {said['flow']}   {rest}"]
         if said["close"] is not None:
             # Nothing is left to do at a step, so what keeps the round open is said.
-            lines.append(closing.said(said["close"]["waits"]))
+            lines += _close_lines(said["close"])
     else:
         lines = []
         for group in said["groups"]:

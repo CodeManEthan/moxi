@@ -593,6 +593,84 @@ def test_a_failed_ask_read_posts_with_the_check_did_not_run_note(rig, tools):
     assert got.text.endswith(got.structured["notes"][0])
 
 
+class Marker:
+    """A stand-in for the module that keeps questions: it answers a reply as told, and
+    keeps what it was handed."""
+
+    name = "stub"
+
+    def __init__(self, marked):
+        self.marked, self.replies = marked, []
+
+    def load(self):
+        return self
+
+    def prepare(self, request):
+        return {"refusal": None, "uses_rounds": False, "block": "", "notes": [],
+                "plan": None}
+
+    def record(self, plan, message_id):
+        return {"lines": [], "failed": None, "commands": []}
+
+    def replied(self, reply):
+        self.replies.append(reply)
+        return self.marked
+
+
+def marker(monkeypatch, **marked):
+    from moxi_comms import asks
+
+    found = Marker({"lines": [], "failed": None, "commands": [], **marked})
+    monkeypatch.setattr(asks, "_entries", lambda: [found])
+    monkeypatch.setattr(asks, "_found", [])
+    return found
+
+
+def test_a_reply_shows_what_the_module_that_keeps_questions_says_of_it(rig, tools,
+                                                                       monkeypatch):
+    planner(rig)
+    mid = ask(rig)
+    found = marker(monkeypatch, lines=["moxi P7 marked answered; planner told"])
+    got, _ = call(tools, "send", {"to": "planner@proj-a", "text": "main",
+                                  "reply_to": mid})
+    assert not got.is_error, got.text
+    assert found.replies == [{"reply_id": got.structured["message_id"],
+                              "referent_id": mid, "by": ME, "cures": "connector"}]
+    assert "moxi P7 marked answered; planner told" in got.structured["notes"]
+    assert "moxi P7 marked answered; planner told" in got.text.splitlines()
+
+
+def test_a_reply_that_marked_nothing_says_so_and_names_no_command(rig, tools,
+                                                                  monkeypatch):
+    planner(rig)
+    mid = ask(rig)
+    command = "moxi rounds rule moxi P8 --text TEXT --record comms:9"
+    marker(monkeypatch, lines=["moxi P7 marked answered; planner told"],
+           failed="lock held", commands=[command])
+    got, _ = call(tools, "send", {"to": "planner@proj-a", "text": "main",
+                                  "reply_to": mid})
+    assert not got.is_error, got.text
+    assert got.structured["outcome"] == "sent"
+    said = ["moxi P7 marked answered; planner told", "not marked: lock held",
+            sending.STILL_OPEN]
+    assert [note for note in got.structured["notes"] if note in said] == said
+    shown = got.text.splitlines()
+    at = shown.index(said[0])
+    assert shown[at:at + 3] == said
+    assert command not in got.text and "moxi rounds" not in got.text
+    assert_connector_words(got.text)
+
+
+def test_send_and_wait_takes_no_reply_to_so_it_never_carries_a_reply(rig, tools,
+                                                                     monkeypatch):
+    planner(rig)
+    found = marker(monkeypatch, lines=["moxi P7 marked answered; planner told"])
+    assert "reply_to" not in tools_mod.inputs()["send_and_wait"]["properties"]
+    got = wait_call(tools, {"to": "planner@proj-a", "text": "a question?", "wait_s": 1})
+    assert not got.is_error, got.text
+    assert found.replies == []
+
+
 def test_the_connector_sends_under_its_cures_and_notes_open_asks(rig, tools, monkeypatch):
     seen = []
 

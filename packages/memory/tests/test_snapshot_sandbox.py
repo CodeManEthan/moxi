@@ -367,8 +367,10 @@ def test_each_value_at_fault_gets_its_sentence(run, tmp_path, monkeypatch):
     def gone():
         raise FileNotFoundError(2, "No such file or directory")
 
-    monkeypatch.setattr(os, "getcwd", gone)
-    assert "this command's working folder can't be read" in _untold(run.run_dir, None)
+    # The stand-in goes with the block: a fixture's teardown may read the working folder.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getcwd", gone)
+        assert "this command's working folder can't be read" in _untold(run.run_dir, None)
 
 
 def test_a_launch_probe_that_cant_tell_the_clone_tries_nothing_else(

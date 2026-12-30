@@ -368,16 +368,18 @@ def test_project_held_skill_survives_disable_remove_and_uninstall(
         if not before or (source_dir == ".claude" and not codex_placement):
             assert out.code == 0, out.text()
         assert all(place.target_key(s.path) != key for s in out.strays)
-        if before and codex_placement:
-            expected_state, reason = "missing", ""
-        else:
-            expected_state, reason = "ok", f"reads this project skill at {target}"
         rows = _project_rows(out)
         for name in set(harnesses) & {"codex", "muse"}:
             row = rows[name]
-            assert row.state == expected_state and row.target == str(target)
             direct = codex_placement and name == "codex"
-            assert row.reason == (f"{name} {reason}" if reason and not direct else "")
+            if before and direct:
+                expected = ("missing", str(target), "")
+            else:
+                # Until Codex's copy is placed, Muse reads the project's own copy.
+                read = held.parent if before else target
+                reason = "" if direct else f"{name} reads this project skill at {read}"
+                expected = ("ok", str(read), reason)
+            assert (row.state, row.target, row.reason) == expected
 
     original = snapshot(held.parent.parent)
     original_record = None

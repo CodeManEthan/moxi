@@ -376,13 +376,25 @@ def test_the_person_s_shim_writes_them_and_prints_the_path_line(verb, account_pl
 
 
 def test_the_doctor_row_says_whether_the_shims_are_first_on_path(verb, account_places,
-                                                                 monkeypatch):
+                                                                 tmp_path, monkeypatch):
+    from shutil import which
+
     policy = settings.read_at(account_places)
     assert doctor.check_shim(account_places, policy).state == "off"
-    verb(agent=False)
+    assert verb(agent=False)[0] == 0
+    shims = shim.shims_dir(account_places)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", os.pathsep.join([str(empty), str(shims), os.environ["PATH"]]))
+    found = which("playwright-cli")
+    assert found is not None and os.path.samefile(os.path.dirname(found), shims)
     row = doctor.check_shim(account_places, policy)
     assert row.state == "warn" and "isn't first" in row.detail
-    shims = shim.shims_dir(account_places)
+    where, line = shim.path_lines(shims)[0]
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The shims aren't first on PATH, so a browser program may run without going "
+        "through them",
+        f"Add `{line}` to {where}, then start a new shell of that kind", None)
     monkeypatch.setenv("PATH", os.pathsep.join([str(shims), os.environ["PATH"]]))
     assert doctor.check_shim(account_places, policy).state == "ok"
 
@@ -399,6 +411,34 @@ def test_the_doctor_row_finds_no_program_in_the_cwd(verb, account_places,
     row = doctor.check_shim(account_places, policy)
     assert row.state == "warn" and "no program past the shim folder for playwright-cli" in (
         row.detail)
+    from moxi.terminal import pasted_line
+
+    from moxi_browsers import requests
+
+    again = pasted_line(["moxi", "browsers", "shim"])
+    gone = "; writing them again removes each shim whose program has gone"
+    monkeypatch.setattr(requests, "reach", lambda: (False, "why"))
+    row = doctor.check_shim(account_places, policy)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A shim finds no browser program to run past its folder",
+        f"Write the shims again with {again}: {doctor.PERSON_RUNS}{gone}", None)
+    monkeypatch.setattr(requests, "reach", lambda: (True, "why"))
+    row = doctor.check_shim(account_places, policy)
+    write = f"Write the shims again: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A shim finds no browser program to run past its folder", write + gone, again)
+    monkeypatch.setattr(shim, "current", lambda path: False)
+    row = doctor.check_shim(account_places, policy)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The shims have missing browser targets and outdated Moxi references", write + gone,
+        again)
+    with monkeypatch.context() as patch:
+        patch.setattr(shim, "real_program", lambda name, shim_dir: "/bin/true")
+        row = doctor.check_shim(account_places, policy)
+        assert (row.problem, row.fix_words, row.fix_command) == (
+            "A shim no longer runs this install's Moxi", write, again)
+    assert verb(agent=False)[0] == 0
+    assert doctor.check_shim(account_places, policy).state == "off"
 
 
 # --- a real shim file -------------------------------------------------------------------------

@@ -60,6 +60,32 @@ def test_the_install_listener_has_both_hooks(capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_the_announcement_gives_the_short_line_and_the_daemons_words():
+    from moxi import units
+
+    from moxi_tunnel import module as announcement
+
+    assert announcement.SHORT_SUMMARY == "an address off the machine for a local service"
+    assert not hasattr(announcement, "SHOWN_ON")
+    assert announcement.ANNOUNCES == 6
+    daemon = announcement.DAEMONS["cloudflared"]
+    assert daemon["title"] == "Cloudflare tunnel daemon"
+    assert daemon["purpose"] == ("Runs cloudflared on tunnel's own file, so Cloudflare can "
+                                 "reach the local services that have a Cloudflare address.")
+    assert daemon["needed_by"] == ("The Cloudflare addresses stop answering until it runs "
+                                   "again.")
+    assert moxi.modules.words_schema_problem("DAEMONS['cloudflared']", "daemon", daemon,
+                                             6) is None
+    found = moxi.modules.load("tunnel")
+    assert found.state == "present", found.reason
+    assert found.short_summary == announcement.SHORT_SUMMARY
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in daemon.items() if k not in ("title", "purpose", "needed_by")}
+    assert bare == {"command": "moxi-tunnel-cloudflared", "doc": "the Cloudflare named tunnel",
+                    "switch": "cloudflare.enabled"}
+    assert units.digest(daemon) == units.digest(bare)
+
+
 def test_the_teardown_and_the_doctor_are_declared():
     found = moxi.modules.load("tunnel")
     assert found.teardown == "moxi_tunnel.uninstall:teardown"

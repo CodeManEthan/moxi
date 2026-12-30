@@ -84,6 +84,7 @@ class Approvals:
         assert module == "tracker"
         assert command[:2] == ("moxi", "tracker")
         assert "Remove " in question
+        self.question = question
         self.digest = digest
         return SimpleNamespace(outcome="asked", id="request-a")
 

@@ -11,6 +11,13 @@ for one whose changed paths put some back (`plain+slow`), from the tests the kit
 A run on a tree with changes of its own, or one that ran a finding's tests only, keeps
 no record: its times are not the commit's.
 
+The records are bounded: each write keeps the newest `KEPT_RECORDS` by the time they were
+last written, the one just written among them, and removes the rest. Both readers want a
+newest record: the comparison (below) the newest one on `main` it can compare with, and
+the pre-check's planning of shards the newest one on HEAD's line that holds a package
+(`moxi_dev.precheck`). An older one only stands in for a newer one that is missing; a
+reader that finds none compares nothing, and the pre-check plans one shard.
+
 Two checks can keep the same commit's record at once, from two worktrees of one clone.
 Each writes its own part file and replaces the record with it, and the read, merge and
 write hold a lock on `.lock` beside the records (`fcntl.flock`, or on Windows
@@ -49,6 +56,8 @@ except ImportError:
     msvcrt = None
 
 FORMAT = 1
+#: How many records a write keeps, newest first (module doc).
+KEPT_RECORDS = 50
 #: The share of tests, slowest first, whose part of the total the summary gives.
 SLOWEST = 0.05
 PHASES = ("setup", "call", "teardown")
@@ -231,7 +240,26 @@ def keep(records_dir: Path, commit: str, runs: Mapping[str, PackageRun]) -> Path
             with contextlib.suppress(OSError):
                 os.unlink(part)
             raise
+        remove_old(records_dir, path)
     return path
+
+
+def remove_old(records_dir: Path, kept: Path) -> None:
+    """Remove every record but the newest `KEPT_RECORDS` by their last write, `kept`
+    always among them; a record that refuses its removal (on Windows, one another check
+    has open) stays until a later write. The caller holds the lock."""
+    found = []
+    for record in records_dir.glob("*.json"):
+        if record == kept:
+            continue
+        try:
+            found.append((record.stat().st_mtime_ns, record.name, record))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    for _, _, record in found[KEPT_RECORDS - 1:]:
+        with contextlib.suppress(OSError):
+            record.unlink()
 
 
 def compare(runs: Mapping[str, PackageRun], record: Mapping[str, PackageRun]
