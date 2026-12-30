@@ -83,6 +83,12 @@ sessions = ["moxi-sessions>=0.2.13,<0.3"]
 # and `next` says the queue was not read. Without the launcher a waiting check stays
 # in the count, the pass has no jobs to read, and `next` lists no queue jobs.
 launcher = ["moxi-launcher>=0.1.6,<0.2"]
+# usage: with it, a build's commission saves the repo's usual usage ranges as its guess,
+# its landing or drop closes its group with the runs made for it and saves its result,
+# and `moxi rounds show` prints an open build's usual usage to a person. rounds reaches
+# it only through moxi.modules.load("usage", interface=24); without it, or with an older
+# one, nothing is saved or printed and every write goes through as it does without it.
+usage = ["moxi-usage>=0.2.3,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

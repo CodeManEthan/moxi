@@ -95,6 +95,10 @@ project's log can't be read (`SelfStartProjectUnreadable`).
 **Again after a drop.** A dropped build counts for nothing: its stage is commissioned
 again under the same id, with `existing` on the branch the drop kept or on a fresh
 branch once that one is deleted. Its worktree, if kept, is refused until it is gone.
+
+**Its usage.** Once the write is done and the lock let go, usage is told of the new
+build (`build_usage.after_write`): the repo's usual ranges as they stand are saved as its
+guess. A usage that is missing or fails saves no guess and leaves the commission as it is.
 """
 
 from __future__ import annotations
@@ -105,8 +109,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               fix_step, folders, freezing, index, kind_guards, level_asks, levels,
+from . import (acts, build_usage, builds, by_branch, claiming, commission_block,
+               design_block, ending, fix_step, folders, freezing, index, kind_guards, level_asks, levels,
                on_hold, open_builds, paths, places, pointers, private_files, sizing,
                skips, small_fixes, stages, start_kinds, stepping, steps, tracing,
                versions, write)
@@ -689,6 +693,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             f"operator as {asked}, and nothing is commissioned yet",
             f"after a yes to {asked}: {again}")])
     one = next(event for event in written.events if event["type"] == "build.commissioned")
+    build_usage.after_write(name, written.events, written.round_events)
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
                            verb="commission", caller_=caller_)
