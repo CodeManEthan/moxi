@@ -316,23 +316,13 @@ def _check(args, out: TextIO, *, fetch: probe.Fetch | None = None) -> int:
         return checks.ask(method, params)
 
     try:
-        steps = probe.run(found, ask=ask, fetch=fetch or probe.fetch, provider=snap.edge)
+        done = probe.check(found, ask=ask, fetch=fetch or probe.fetch, provider=snap.edge)
     except ipc.IpcError as exc:
         raise Refused(f"the connector stopped answering during the check: {exc}",
                       checks.RESTART) from None
-    passed = probe.passed([s for s in steps if s.name != "note"])
-    failed = next((s.name for s in steps if not s.passed), None)
-    try:
-        calllog.CallLog().write({"at": calllog.now(), "kind": "check", "url": found.url,
-                                 "passed": passed, "failed": failed,
-                                 "steps": {s.name: s.passed for s in steps
-                                           if s.name != "note"},
-                                 "unsigned_status": next(
-                                     (s.status for s in steps if s.name == "unsigned"),
-                                     None)},
-                                durable=True, collapse=None)
-    except Exception as exc:  # noqa: BLE001 - the check's answer stands without its row
-        print(f"The check's result couldn't be written to the call log: {exc}",
+    steps, passed = done.steps, done.passed
+    if done.row_error is not None:
+        print(f"The check's result couldn't be written to the call log: {done.row_error}",
               file=sys.stderr)
     if args.json:
         print(json.dumps({"url": found.url, "passed": passed,
