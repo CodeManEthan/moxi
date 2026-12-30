@@ -18,8 +18,9 @@ of the group dropped while its round stays open sends back every fix it holds th
 said to be back because its group's build was dropped; a later claim may take one of
 them into another group, and a fix is in one group at a time. When the dropped stage is
 commissioned again, the group holds again only those of its fixes no other group took,
-and the commission names the ones it left out (`left_out_lines`). A fix keeps the time it was added through every return. A name used once is never free
-again.
+and the commission names the ones it left out (`left_out_lines`). One it left out is
+never the group's again, so the group's landing does not make it fixed. A fix keeps the
+time it was added through every return. A name used once is never free again.
 
 **The plan** (`plan`) is what `moxi rounds fix group` prints and what the pass makes.
 A waiting fix is held, and named with why, while one of its packages has an open group
@@ -212,8 +213,9 @@ class Fix:
 class Claim:
     """A group as its `fix.grouped` claimed it: its `round_name`, `<project>/<slug>`, its
     `packages`, `branch` and the `names` of its fixes, when it was claimed, and how it
-    reads now (`outcome`: `OPEN`, `BUILDING`, `LANDED`, `ENDED` or `DROPPED`). `emptied` is one
-    that ended because every fix was sent back before its build was commissioned."""
+    reads now (`outcome`: `OPEN`, `BUILDING`, `LANDED`, `ENDED` or `DROPPED`). `emptied`
+    is one that ended because every fix was sent back before its build was
+    commissioned."""
 
     round_name: str
     packages: tuple[str, ...]
@@ -284,10 +286,11 @@ def _commissioned(events: Iterable[Mapping]) -> Mapping | None:
 def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing:
     """The list a project's log `events` holds, each group's round read by
     `outcome_of`. A group not commissioned yet that every one of its fixes was sent back
-    from reads `ENDED`. A claim takes a fix that waits, or one in another group that has
-    not landed: a claim is written only for fixes that wait (`_claim`), so the other
-    group's build was dropped then, though it may have been commissioned again since.
-    An event that names no fix the list holds, or that its fix's state does not take,
+    from reads `ENDED`. A claim takes a fix that waits, or one in another group, however
+    that group reads now: a claim is written only for fixes that wait (`_claim`), so
+    the other group's build was dropped when it was written. The fix is the new group's
+    from then on, though the other group's stage be commissioned again and land. An
+    event that names no fix the list holds, or that its fix's state does not take,
     changes nothing."""
     events = list(events)
     outcomes = {}
@@ -308,8 +311,7 @@ def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing
     def takes(one: Fix, round_name: str) -> bool:
         # Whether a claim of `round_name` takes `one` (see the docstring).
         return now_of(one) == WAITING or (
-            one.state == IN_GROUP and one.round_name != round_name
-            and outcomes.get(one.round_name) != LANDED)
+            one.state == IN_GROUP and one.round_name != round_name)
 
     for event in events:
         kind = event.get("type")
