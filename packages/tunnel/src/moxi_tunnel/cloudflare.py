@@ -150,14 +150,21 @@ _KEYS = {"the Cloudflare credentials path": "cloudflare.credentials"}
 def credentials_problem(path: str) -> str | None:
     """Why the credentials file can't be used, or None. Only its metadata is read: the file
     is never opened."""
+    why = _credentials_why(path)
+    return why[1] if why else None
+
+
+def _credentials_why(path: str) -> tuple[str, str] | None:
+    """`credentials_problem` as `(kind, text)`: `kind` is `missing`, `notfile` or
+    `owner`."""
     try:
         info = os.stat(path)
     except OSError as exc:
-        return f"the Cloudflare credentials {path} can't be found ({exc.strerror})"
+        return "missing", f"the Cloudflare credentials {path} can't be found ({exc.strerror})"
     if not stat.S_ISREG(info.st_mode):
-        return f"the Cloudflare credentials {path} is not a regular file"
+        return "notfile", f"the Cloudflare credentials {path} is not a regular file"
     if hasattr(os, "getuid") and info.st_uid != os.getuid():
-        return f"the Cloudflare credentials {path} belongs to another user"
+        return "owner", f"the Cloudflare credentials {path} belongs to another user"
     return None
 
 
@@ -277,21 +284,27 @@ def _scalar(text: str) -> object:
         return text.strip("'\"") or None
 
 
-def _writable(path: Path) -> None:
-    """Refuse a file whose mode or owner changed by hand: tunnel doesn't write over it."""
+def _unwritable(path: Path) -> tuple[str, str] | None:
+    """Why tunnel doesn't write over the file at `path`, as `(kind, text)`: `kind` is
+    `notfile`, `owner` or `mode`. None when there is no file or it is tunnel's to write."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        return
-    bad = None
+        return None
     if not stat.S_ISREG(info.st_mode):
-        bad = "it is not a regular file"
-    elif hasattr(os, "getuid") and info.st_uid != os.getuid():
-        bad = "it belongs to another user"
-    elif sys.platform != "win32" and stat.S_IMODE(info.st_mode) != 0o600:
-        bad = f"its mode is {stat.S_IMODE(info.st_mode):04o}, not 0600"
+        return "notfile", "it is not a regular file"
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return "owner", "it belongs to another user"
+    if sys.platform != "win32" and stat.S_IMODE(info.st_mode) != 0o600:
+        return "mode", f"its mode is {stat.S_IMODE(info.st_mode):04o}, not 0600"
+    return None
+
+
+def _writable(path: Path) -> None:
+    """Refuse a file whose mode or owner changed by hand: tunnel doesn't write over it."""
+    bad = _unwritable(path)
     if bad:
-        raise StepFailed(f"tunnel can't write {path}: {bad}",
+        raise StepFailed(f"tunnel can't write {path}: {bad[1]}",
                          f"chmod 600 {path}, or delete it, then {_REPAIR}", file=True)
 
 
@@ -482,10 +495,27 @@ def agreement(rec: Record | None = None) -> tuple[str, str]:
     `fail`, what disagrees). `fail` when the file differs from what the record renders,
     since a hostname is then served or dropped against the record; `warn` when only the
     switch, the unit's install state or the started digest disagrees."""
-    rec = rec if rec is not None else record.read()
+    found = _agreement(rec if rec is not None else record.read())
+    return found.state, found.detail
+
+
+@dataclass(frozen=True)
+class _Agreement:
+    """What `agreement` found: its state and detail, which way they disagree (`kind`),
+    the unit's state when that is the disagreement, and the refusal when the file can't
+    be rendered."""
+
+    state: str
+    detail: str
+    kind: str
+    unit: str | None = None
+    refused: Refused | None = None
+
+
+def _agreement(rec: Record) -> _Agreement:
     names = newer(rec)
     if names:
-        return "warn", newer_text(names)
+        return _Agreement("warn", newer_text(names), "newer")
     on_disk = read_file()
     on = switch_on()
     state = unit_state()
@@ -493,73 +523,251 @@ def agreement(rec: Record | None = None) -> tuple[str, str]:
         try:
             text = render_record(rec)
         except Refused as exc:
-            return "fail", f"cloudflared.yml can't be rendered: {exc.reason}"
+            return _Agreement("fail", f"cloudflared.yml can't be rendered: {exc.reason}",
+                              "unrendered", refused=exc)
         if on_disk.text != text:
             if on_disk.text is None:
-                return "fail", "cloudflared.yml is missing"
-            why = "was edited by hand" if on_disk.by_hand else "is behind the record"
-            return "fail", f"cloudflared.yml {why}"
+                return _Agreement("fail", "cloudflared.yml is missing", "missing")
+            if on_disk.by_hand:
+                return _Agreement("fail", "cloudflared.yml was edited by hand", "by_hand")
+            return _Agreement("fail", "cloudflared.yml is behind the record", "behind")
         if not on:
-            return "warn", f"{SWITCH} is off while a Cloudflare target is recorded"
+            return _Agreement("warn", f"{SWITCH} is off while a Cloudflare target is "
+                              "recorded", "switch_off")
         if state not in INSTALLED:
-            return "warn", f"the cloudflared unit is not installed ({state})"
+            return _Agreement("warn", f"the cloudflared unit is not installed ({state})",
+                              "not_installed", unit=state)
         if rec.cloudflared_started != on_disk.digest:
-            return "warn", "the cloudflared unit was not started on cloudflared.yml as it is"
-        return "ok", "cloudflared.yml, the switch and the unit agree with the record"
+            return _Agreement("warn", "the cloudflared unit was not started on "
+                              "cloudflared.yml as it is", "not_started")
+        return _Agreement("ok", "cloudflared.yml, the switch and the unit agree with the "
+                          "record", "ok")
     if on_disk.text is not None:
-        why = "edited by hand" if on_disk.by_hand else "left behind"
-        return "fail", f"cloudflared.yml is there ({why}) with no Cloudflare target"
+        if on_disk.by_hand:
+            return _Agreement("fail", "cloudflared.yml is there (edited by hand) with no "
+                              "Cloudflare target", "left_by_hand")
+        return _Agreement("fail", "cloudflared.yml is there (left behind) with no "
+                          "Cloudflare target", "left_behind")
     if on:
-        return "warn", f"{SWITCH} is on with no Cloudflare target"
+        return _Agreement("warn", f"{SWITCH} is on with no Cloudflare target", "switch_on")
     if state in INSTALLED:
-        return "warn", "the cloudflared unit is still installed with no Cloudflare target"
-    return "ok", "no Cloudflare target, no switch, no unit and no file"
+        return _Agreement("warn", "the cloudflared unit is still installed with no "
+                          "Cloudflare target", "still_installed")
+    return _Agreement("ok", "no Cloudflare target, no switch, no unit and no file", "ok")
+
+
+#: What `moxi tunnel repair` does for each way the `cloudflare in step` row disagrees
+#: that it puts right and that loses nothing the person wrote: the row's sentence, then
+#: the words for that command.
+_IN_STEP_REPAIRED = {
+    "missing": ("Tunnel's cloudflared.yml is gone though a Cloudflare address is recorded",
+                "Write the file again from the record and start cloudflared on it"),
+    "behind": ("Tunnel's cloudflared.yml was written for an earlier record, so it does "
+               "not hold what is recorded now",
+               "Write the file again from the record and restart cloudflared on it"),
+    "switch_off": ("Tunnel's Cloudflare switch is off though a Cloudflare address is "
+                   "recorded",
+                   "Turn the switch on, which installs the cloudflared unit and starts it "
+                   "on tunnel's file"),
+    "not_started": ("The cloudflared daemon may run on an older cloudflared.yml, as it was "
+                    "not started on this one",
+                    "Restart cloudflared on the file as it is now"),
+    "left_behind": ("Tunnel's cloudflared.yml is left over with no Cloudflare address "
+                    "recorded",
+                    "Delete the file, and turn the switch off if it is on"),
+    "switch_on": ("Tunnel's Cloudflare switch is still on with no Cloudflare address "
+                  "recorded",
+                  "Turn the switch off, which stops and removes the cloudflared unit"),
+    "still_installed": ("The cloudflared unit is still installed with no Cloudflare "
+                        "address recorded",
+                        "Remove the unit, which turning the switch off does"),
+}
+#: The repair command.
+REPAIR_COMMAND = ("moxi", "tunnel", "repair")
 
 
 def in_step_row() -> Row:
-    """The doctor's `cloudflare in step` row."""
-    rec = record.read()
-    state, detail = agreement(rec)
-    fix = None if state == "ok" else "upgrade moxi-tunnel" if newer(rec) else _REPAIR
-    return Row(MODULE, "cloudflare in step", state, detail, fix)
+    """The doctor's `cloudflare in step` row. Where `moxi tunnel repair` would put it
+    right and lose nothing, that is its command; where it would overwrite or delete a
+    file edited by hand, the command is in the words, with what it takes away."""
+    found = _agreement(record.read())
+    name = "cloudflare in step"
+    if found.kind == "ok":
+        return Row(MODULE, name, "ok", found.detail)
+    if found.kind in _IN_STEP_REPAIRED:
+        problem, words = _IN_STEP_REPAIRED[found.kind]
+        return Row(MODULE, name, found.state, found.detail, problem=problem,
+                   fix_words=words, fix_command=list(REPAIR_COMMAND))
+    if found.kind == "newer":
+        return Row(MODULE, name, found.state, found.detail,
+                   problem="A newer tunnel recorded a Cloudflare address, so this version "
+                           "leaves cloudflared.yml as it is",
+                   fix_words="Upgrade moxi-tunnel to the version that recorded it")
+    if found.kind == "unrendered":
+        # The refusal's own fix: the setting or the entry that stops the render.
+        return Row(MODULE, name, found.state, found.detail, found.refused.fix,
+                   problem="Tunnel can't write cloudflared.yml from its record and "
+                           "settings as they are")
+    if found.kind == "by_hand":
+        return Row(MODULE, name, found.state, found.detail,
+                   problem="Tunnel's cloudflared.yml was edited by hand, so what "
+                           "cloudflared serves may differ from the record",
+                   fix_words="Run moxi tunnel repair to write the file again from the "
+                             "record, which takes the hand edits out of it and keeps its "
+                             "old text only in tunnel's event log")
+    if found.kind == "left_by_hand":
+        return Row(MODULE, name, found.state, found.detail,
+                   problem="Tunnel's cloudflared.yml was edited by hand and is still there "
+                           "with no Cloudflare address recorded",
+                   fix_words="Run moxi tunnel repair to delete the file, which takes away "
+                             "the hand edits and keeps its old text only in tunnel's event "
+                             "log")
+    # The unit is not installed while a Cloudflare target is recorded.
+    if found.unit == "missing":
+        return Row(MODULE, name, found.state, found.detail,
+                   problem="The cloudflared unit is not installed though a Cloudflare "
+                           "address is recorded",
+                   fix_words="Install the unit and start cloudflared on tunnel's file",
+                   fix_command=list(REPAIR_COMMAND))
+    if found.unit == "nobackend":
+        return Row(MODULE, name, found.state, found.detail,
+                   problem="This system has no unit manager to run cloudflared, which a "
+                           "Cloudflare address needs",
+                   fix_words="Use the Tailscale provider for these targets on this system")
+    return Row(MODULE, name, found.state, found.detail,
+               problem="Tunnel could not tell whether the cloudflared unit is installed",
+               fix_words="Check again once the user's unit manager answers")
+
+
+@dataclass(frozen=True)
+class _Fault:
+    """One thing the `cloudflare` row found wrong: the `Problem` acts and the row's detail
+    give, and the row's sentence, its words and, when one command alone does it, that
+    command."""
+
+    found: Problem
+    problem: str
+    words: str
+    command: list[str] | None = None
 
 
 def setup_problems() -> list[Problem]:
     """The binary, the tunnel id, the credentials path and the file's mode."""
+    return [fault.found for fault in _setup_faults()]
+
+
+def _setup_faults() -> list[_Fault]:
     out = []
     values = settings.load()
     if find_binary() is None:
-        out.append(Problem("the cloudflared binary is not installed (not on PATH)",
-                           f"install cloudflared ({INSTALL}), or moxi config set tunnel "
-                           "cloudflare.binary <path>"))
-    for check in (lambda: check_tunnel_id(values["cloudflare.tunnel_id"]),
-                  lambda: _credentials(values["cloudflare.credentials"])):
-        try:
-            check()
-        except Refused as exc:
-            out.append(Problem(exc.reason, exc.fix or ""))
+        found = Problem("the cloudflared binary is not installed (not on PATH)",
+                        f"install cloudflared ({INSTALL}), or moxi config set tunnel "
+                        "cloudflare.binary <path>")
+        setting = values["cloudflare.binary"]
+        if setting:
+            out.append(_Fault(found, "The cloudflared program that tunnel's settings name "
+                                     "is not there",
+                              f"Install cloudflared at {setting}, or set where it is with "
+                              "moxi config set tunnel cloudflare.binary <path>"))
+        else:
+            out.append(_Fault(found, "The cloudflared program is not on this system's PATH, "
+                                     "so the Cloudflare tunnel can't run",
+                              f"Install cloudflared, from {INSTALL}, or set where it is "
+                              "with moxi config set tunnel cloudflare.binary <path>"))
+    tunnel_id = values["cloudflare.tunnel_id"]
     try:
-        _writable(config_path())
-    except StepFailed as exc:
-        out.append(Problem(exc.reason, exc.fix or ""))
+        check_tunnel_id(tunnel_id)
+    except Refused as exc:
+        found = Problem(exc.reason, exc.fix or "")
+        out.append(_Fault(found, "No Cloudflare tunnel id is set, so cloudflared can't tell "
+                                 "which tunnel to run" if not tunnel_id else
+                                 "The Cloudflare tunnel id in tunnel's settings is not a "
+                                 "tunnel id",
+                          "Set the id that cloudflared tunnel list shows, with moxi config "
+                          "set tunnel cloudflare.tunnel_id <id>"))
+    credentials = _credentials_fault(values["cloudflare.credentials"])
+    if credentials is not None:
+        out.append(credentials)
+    path = config_path()
+    bad = _unwritable(path)
+    if bad is not None:
+        try:
+            _writable(path)
+        except StepFailed as exc:
+            found = Problem(exc.reason, exc.fix or "")
+        kind = bad[0]
+        if kind == "mode":
+            out.append(_Fault(found, "Tunnel's cloudflared.yml no longer has mode 0600, so "
+                                     "tunnel won't write it",
+                              "Give the file mode 0600 again, then run moxi tunnel repair",
+                              ["chmod", "600", str(path)]))
+        elif kind == "owner":
+            out.append(_Fault(found, "Tunnel's cloudflared.yml belongs to another user, so "
+                                     "tunnel won't write it",
+                              f"Delete {path} or make it yours again, then run moxi tunnel "
+                              "repair, which writes it from the record"))
+        else:
+            out.append(_Fault(found, "Tunnel's cloudflared.yml is not a file, so tunnel "
+                                     "can't write it",
+                              f"Move {path} aside, then run moxi tunnel repair, which writes "
+                              "the file from the record"))
     return out
 
 
-def _credentials(value: object) -> None:
-    path = check_path(value, "the Cloudflare credentials path")
-    problem = credentials_problem(path)
-    if problem:
-        raise Refused(problem, "moxi config set tunnel cloudflare.credentials <path>")
+_SET_CREDENTIALS = "moxi config set tunnel cloudflare.credentials <path>"
+
+
+def _credentials_fault(value: object) -> _Fault | None:
+    try:
+        path = check_path(value, "the Cloudflare credentials path")
+    except Refused as exc:
+        found = Problem(exc.reason, exc.fix or "")
+        if value is None or str(value) == "":
+            return _Fault(found, "No Cloudflare credentials file is set, so cloudflared "
+                                 "can't run the tunnel",
+                          f"Set the path of the tunnel's credentials file with "
+                          f"{_SET_CREDENTIALS}")
+        return _Fault(found, "The Cloudflare credentials path in tunnel's settings holds a "
+                             "control character",
+                      f"Set the path again without it, with {_SET_CREDENTIALS}")
+    why = _credentials_why(path)
+    if why is None:
+        return None
+    kind, text = why
+    found = Problem(text, _SET_CREDENTIALS)
+    if kind == "missing":
+        return _Fault(found, "The Cloudflare credentials file can't be reached, so "
+                             "cloudflared can't run the tunnel",
+                      f"Put the tunnel's credentials file at {path}, where you can reach "
+                      f"it, or set where it is with {_SET_CREDENTIALS}")
+    if kind == "notfile":
+        return _Fault(found, "The Cloudflare credentials path is not a file, so cloudflared "
+                             "can't use it",
+                      f"Set the path of the tunnel's credentials file in place of {path}, "
+                      f"with {_SET_CREDENTIALS}")
+    return _Fault(found, "The Cloudflare credentials file belongs to another user, so "
+                         "tunnel won't use it",
+                  f"Make {path} yours, or set the path of a copy you own with "
+                  f"{_SET_CREDENTIALS}")
 
 
 def setup_row() -> Row:
-    """The doctor's `cloudflare` row."""
-    problems = setup_problems()
-    if not problems:
+    """The doctor's `cloudflare` row. One fault gives its own sentence and remedy; several
+    give one sentence and the words of each, and the detail names each."""
+    faults = _setup_faults()
+    if not faults:
         return Row(MODULE, "cloudflare", "ok", "cloudflared, the tunnel id and the "
                    "credentials are in place")
-    return Row(MODULE, "cloudflare", "fail", "; ".join(p.reason for p in problems),
-               problems[0].fix)
+    detail = "; ".join(f.found.reason for f in faults)
+    if len(faults) == 1:
+        (fault,) = faults
+        return Row(MODULE, "cloudflare", "fail", detail, problem=fault.problem,
+                   fix_words=fault.words, fix_command=fault.command)
+    words = "; ".join([faults[0].words] + [f.words[:1].lower() + f.words[1:]
+                                           for f in faults[1:]])
+    return Row(MODULE, "cloudflare", "fail", detail,
+               problem="Several things the Cloudflare tunnel needs are missing or wrong",
+               fix_words=words)
 
 
 def find_binary() -> str | None:
@@ -583,7 +791,11 @@ def health() -> Row:
         body = answer.read(4096).decode("utf-8", "replace")
     except (OSError, http.client.HTTPException) as exc:
         return Row(MODULE, DAEMON, "fail", f"cloudflared doesn't answer on {where} ({exc})",
-                   "moxi doctor tunnel, then moxi tunnel repair")
+                   problem="The cloudflared daemon does not answer on its metrics port, so "
+                           "it may not be running",
+                   fix_words="See what tunnel's doctor finds, then run moxi tunnel repair to "
+                             "start cloudflared again",
+                   fix_command=["moxi", "doctor", "tunnel"])
     finally:
         conn.close()
     if answer.status == 200:
@@ -594,7 +806,10 @@ def health() -> Row:
         more = f", {ready} connections to Cloudflare" if isinstance(ready, int) else ""
         return Row(MODULE, DAEMON, "ok", f"ready on {where}{more}")
     return Row(MODULE, DAEMON, "fail", f"cloudflared is not ready: {where} answered "
-               f"{answer.status}", "check the tunnel in the Cloudflare dashboard")
+               f"{answer.status}",
+               problem="The cloudflared daemon's metrics port answers, but cloudflared is "
+                       "not ready to serve",
+               fix_words="Check the tunnel and its connections in the Cloudflare dashboard")
 
 
 # -- the provider -------------------------------------------------------------------------
