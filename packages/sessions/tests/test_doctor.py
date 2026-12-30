@@ -11,7 +11,7 @@ import pytest
 from moxi_dev.testing import toml_string
 from conftest import write_config
 
-from moxi_sessions import archived, doctor
+from moxi_sessions import archived, doctor, source
 from moxi_sessions.testing import CodexRollout, OpenCodeDb, write_imports
 
 CONFIG_WORDS = "Show sessions' settings to see what is wrong with their file, then correct it"
@@ -460,6 +460,53 @@ def test_a_root_that_cannot_be_listed_warns(home):
     assert said(row) == (
         "Moxi cannot list the folder Claude Code keeps its sessions in, so they are not "
         "shown", "Check that your account may read the path the detail names", None)
+
+
+def test_chat_doctor_explains_upload_store_failures(home, own_config, monkeypatch):
+    path = source.root("chat")
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    row = doctor.check("chat")
+    assert (row.module, row.name, row.state) == ("sessions", "chat", "warn")
+    assert row.detail == f"the chat upload store {path} is not a directory"
+    assert said(row) == (
+        "The place Moxi keeps uploaded chats in is not a folder, so none is shown",
+        f"Look at what is at {path}. Moxi keeps uploaded chats in a folder there", None)
+
+    path.unlink()
+    path.mkdir()
+
+    def denied(named):
+        assert named == path
+        raise PermissionError("access denied")
+
+    access_words = "Check that your account may read the path the detail names"
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor, "os", SimpleNamespace(stat=denied))
+        row = doctor.check("chat")
+    assert row.state == "warn"
+    assert row.detail == f"the chat upload store {path} cannot be read: access denied"
+    assert said(row) == (
+        "Moxi cannot read the folder it keeps uploaded chats in, so they are not shown",
+        access_words, None)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor, "os", SimpleNamespace(stat=os.stat, scandir=denied))
+        row = doctor.check("chat")
+    assert row.state == "warn"
+    assert row.detail == f"the chat upload store {path} cannot be listed: access denied"
+    assert said(row) == (
+        "Moxi cannot list the folder it keeps uploaded chats in, so they are not shown",
+        access_words, None)
+
+    config = write_config(own_config, "[claude]\nunknown = 1\n")
+    row = doctor.check("chat")
+    assert row.state == "warn"
+    assert "the chat upload store cannot be named: the config file cannot be read" in row.detail
+    assert str(config) in row.detail
+    assert said(row) == (
+        "Sessions' settings cannot be read, so Moxi cannot tell where it keeps uploaded chats",
+        CONFIG_WORDS, "moxi config sessions")
 
 
 def test_an_opencode_database_without_the_columns_warns(home):
