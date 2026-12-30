@@ -1,4 +1,4 @@
-// What the gateway's pairing and sign-in pages share: their look, their frame (the top
+// What the gateway's pairing, sign-in and offline pages share: their look, their frame (the top
 // line with `Moxi` as text and the page's plain name, then one column), a few DOM helpers,
 // and the sign-in's last step. Those pages load before the phone holds a session, so they can
 // read no asset that needs one, theme.css included, and the policy allows no inline style:
@@ -37,8 +37,6 @@ body {
 .top .moxi { font-weight: 600; font-size: 16px; letter-spacing: .01em; }
 .top .name { font-size: 14px; line-height: 20px; color: ${colour("text-dim")}; }
 main { padding: 30px 0 16px; }
-h1 { margin: 0 0 16px; font-size: 1.4rem; }
-.buttons + .dim { margin-top: 16px; }
 p { margin: 0; padding: 0 2px; overflow-wrap: anywhere; }
 .say { font-size: 15px; line-height: 22px; }
 .say + .say { margin-top: 8px; }
@@ -54,7 +52,7 @@ input {
   font: inherit; font-size: 16px; width: 100%; height: 46px; padding: 0 12px;
   border: 1px solid ${colour("border-strong")}; border-radius: 7px; background: ${colour("bg-raised")}; color: inherit;
 }
-.buttons:empty, .lines:empty, .after:empty { display: none; }
+.lines:empty, .after:empty { display: none; }
 button {
   display: block; width: 100%; height: 46px; margin-top: 22px; padding: 0 16px; border-radius: 7px;
   font: 600 15px/1 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; cursor: pointer;

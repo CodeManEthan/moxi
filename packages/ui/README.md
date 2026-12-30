@@ -868,9 +868,9 @@ moxi ui gateway enable
 then open Settings, pick `ui`, press `Pair a phone` in its Phone group and scan the QR
 code. No domain, no key to type.
 
-The phone's pairing and sign-in pages load before it holds a session, so their look is
-built into their own script. Each has a top line with `Moxi` and the page's plain name
-(`Pair this phone`, `Sign in`), the title `<name> - Moxi`, one column at most 400 px wide,
+The phone's pairing, sign-in and offline pages load before it holds a session, so their
+look is built into their own script. Each has a top line with `Moxi` and the page's plain
+name (`Pair this phone`, `Sign in`, `Offline`), the title `<name> - Moxi`, one column at most 400 px wide,
 and the accent only on the button the page is for; a problem is said in heavy words, not
 in a colour. Each carries a `theme-color` per scheme, the default theme's background; the
 gateway's shell document carries the colour of the theme it is drawn in, one per scheme,
@@ -890,6 +890,16 @@ when finish's `reason` says it; a reload of that page offers the sign-in again, 
 paired anew that offered its old passkey. Any other refused passkey shows `Try again`,
 which runs the prompt with a new challenge. A browser with no passkeys says so, with the
 way to pair again at the desk.
+
+The gateway's worker shows the offline page in place of a page it couldn't load. When
+nothing answered it says `Can't reach the computer.`, and that the computer may be asleep
+or off, or the connection to it off; when the computer answered without Moxi, `The
+computer answered, but Moxi didn't.`, and that Moxi isn't running there or its phone
+access is off. Both name the whole host, and both say when Moxi last answered, when the
+worker knows, in the zone and clock of the last document it passed on, as `today 18:52`
+or `yesterday 18:52`. `Try again` loads the page again, and so does the page every 30
+seconds while it is open. A signed-in page that loses the computer says the same in one
+line under its top line.
 
 | `moxi ui gateway` | what it does |
 |---|---|

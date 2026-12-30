@@ -92,9 +92,9 @@ test("the offline page says the case the worker saw and when the gateway last an
 
   const { reach, last } = offlineInfo({ reach: "down", lastAnswered: "1700000000123" });
   const shown = bandText(reach, "box.example.test", last, SHOWN);
-  assert.match(shown, /answered, but Moxi isn't running or the gateway is off\. Moxi last answered at/);
+  assert.match(shown, /^The computer answered, but Moxi didn't\. Moxi isn't running on box\.example\.test, or its phone access is off\. Moxi last answered /);
   noRawTimes(shown, "12-hour");
-  assert.match(bandText("away", "box.example.test", null, SHOWN), /^Can't reach the computer \(box\.example\.test\)/);
+  assert.match(bandText("away", "box.example.test", null, SHOWN), /^Can't reach the computer\. box\.example\.test may be asleep/);
   assert.equal(RETRY_MS, 30_000);
 });
 
