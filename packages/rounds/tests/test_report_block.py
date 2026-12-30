@@ -583,6 +583,8 @@ FILL = {
     ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"major"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
+    ("[[finding]]", "picture"): '"rounds-390-shown.png"',
+    ("[[finding]]", "base"): '"base/rounds-390-shown.png"',
     ("[[finding]]", "goes"): '"fix"', ("", "exists"): '"searched"',
     ("[[finding]]", "missed"): '"src/queue.py:12"',
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',

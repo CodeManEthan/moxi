@@ -119,10 +119,10 @@ base picture, or the whole set where it has no compare), and the project's
 `render.brief` lines as `brief`; its `then` says what comes next while the step is owed
 (`render_step.move`): the judge's verdict on a set that waits for it, with the commit
 it was shot at as the report's head where the tip moved on since, after the line that
-names its failed base half and the command that tries it again where it has one, `moxi rounds render ROUND B<n> --at base` with a fix
-only for the findings that do not ask for base pictures (after the base run that failed,
-named with its two ways past, when the newest did), a fix first when the last render verdict read
-the tip, or the verb.
+names its failed base half and the command that tries it again where it has one; a fix
+first when the last render verdict read the tip or the set that serves it; or the verb,
+which for an open finding an older report marked `before` shoots both halves at the same
+tip for the judge to settle it.
 
 A tier's model is what the `models` setting names for the tier, as `model_of` gives
 it from `model_tiers.models_of`, the same reader that places a report's model in a
@@ -503,8 +503,11 @@ RENDER_CRITERIA = (
     "defect a reader works past, a changed module shot on empty data, and a page named "
     "that could not be shot (the index's missing); list what the index's clipped holds "
     "too",
-    "each finding carries page, the page's own name; add before = true where the page "
-    "had the defect before the build",
+    "each finding carries page, the page's own name, and picture, the file of the "
+    "picture it was seen in, as compare.json names it; a fault the base picture of the "
+    "same key shows too is old: in the report that raises it give it before = true, "
+    "base = that base picture's file, state no-action and a [[wait]] naming it; a fault "
+    "the build made worse, or one on a picture with no base picture, is the build's own",
     "each open finding carries goes: fix for a code fix a fixer makes, design for a "
     "change to the design, question for the operator, later for after the build (never "
     "on a blocker or a major)",
@@ -572,24 +575,6 @@ def _render(found: showing.Shown, step: steps.Step) -> dict:
     return said
 
 
-def _failed_base(run: Mapping, name: str, stage: str, repo: str) -> str:
-    """The line naming the run at the base `run` that took no set, and its two ways past:
-    fix the command, or the operator's skip of the step."""
-    code = run.get("exit_code")
-    if code is None:
-        why = "it did not end within render.timeout_s"
-    elif code != 0:
-        why = f"exit {code}"
-    elif run.get("problems"):
-        why = f"its index failed a check: {'; '.join(str(one) for one in run['problems'])}"
-    else:
-        why = "it wrote no index the judge can read"
-    return (f"the run at the base at line {run['n']} took no set ({why}), so no page of "
-            f"the findings marked before is answered there: fix projects.{repo}.render."
-            f"command, or the operator's skip: moxi rounds rule {name} "
-            f"{skips.item(render_step.RENDER, stage)} --record PTR; then run it again")
-
-
 def _failed_half(run: Mapping, half: Mapping, name: str, stage: str) -> str:
     """The line naming the run at line `run`'s whose base half `half` took no set: the
     tip's set is judged with every fault as the build's own, and the command that tries
@@ -629,20 +614,15 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
         failed = render_step.failed_base(move.run)
         if failed is not None:
             group["then"].insert(0, _failed_half(move.run, failed, name, stage))
-    elif move.what == render_step.BASE_RUN:
-        group["then"] = [f"moxi rounds render {name} {stage} --at base: the pages of "
-                         f"{', '.join(move.before)}, marked before, at the build's merge "
-                         "base, for the judge's re-check"]
-        if move.failed is not None:
-            group["then"].insert(0, _failed_base(move.failed, name, stage, build.repo))
-        if move.fix:
-            group["then"].append(f"a fix of {', '.join(move.fix)} only (not of the "
-                                 f"findings that ask for base pictures), then: {run}")
     elif move.what == render_step.FIX:
         group["then"] = [f"commit a fix of {', '.join(move.fix)} first: the last render "
                          f"verdict read {str(tip)[:12]}, so a set there shows the same "
                          f"pages (a minor or note: moxi rounds mark {name} <finding> "
                          "--fixed --commit SHA --no-behaviour-change); then: " + run]
+    elif move.before:
+        group["then"] = [f"{run}: it shoots both halves at the tip, so the judge's "
+                         f"re-check settles {', '.join(move.before)}, marked before by an "
+                         "older report, from the base picture of each one's own key"]
     else:
         group["then"] = [run]
 
