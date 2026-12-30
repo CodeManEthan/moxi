@@ -221,7 +221,7 @@ class FakeOpenCode2:
         self.requests: list = []           # (method, path, body) of every request
         self.events: list = []             # every event sent, in order
         self.answers: list = []            # (method, route, status, body) of each answer
-        self.plugins = [{"id": "moxi-turns-guards",
+        self.plugins = [{"id": "moxi.turns.guards",
                          "source": {"type": "local",
                                     "path": f"{WORK_DIR}/.opencode/plugins/"
                                             "moxi-turns-guards.js"},
@@ -229,8 +229,12 @@ class FakeOpenCode2:
                          "state": {"status": "active"}}]
         self.shells: dict = {}             # id -> Shell.Info
         self.openapi_answer = None         # (status, raw) in place of the description
-        self._fail_next: set = set()
-        self._interrupt: set = set()
+        self.hide_active = False           # the active list names no session
+        self.mute = False                  # events are kept, not sent
+        self.broken: set = set()           # "METHOD /route" that answer 500
+        self._fail_next: dict = {}         # session -> how many executions fail
+        self._finish_next: dict = {}       # session -> the next step's finish
+        self._interrupt: dict = {}         # session -> the interrupt's reason
         self._release = threading.Event()
         self._stop = threading.Event()
         self._seq = 0
@@ -336,9 +340,17 @@ class FakeOpenCode2:
         with self.lock:
             if kind != "server.heartbeat":
                 self.events.append(event)
-            for q in self.clients:
-                q.put(event)
+            if not self.mute:
+                for q in self.clients:
+                    q.put(event)
             self.changed.notify_all()
+
+    def drop_clients(self) -> None:
+        """Cut every open event stream."""
+        with self.lock:
+            clients, self.clients = self.clients, []
+        for q in clients:
+            q.put(None)
 
     def kinds(self, sid: str | None = None) -> list:
         with self.lock:
@@ -458,14 +470,21 @@ class FakeOpenCode2:
         self.post(sid, item)
         return item["id"]
 
-    def interrupt(self, sid: str) -> None:
+    def interrupt(self, sid: str, reason: str = "user") -> None:
+        """Esc in the window (`user`), or another interrupt's reason."""
         with self.lock:
-            self._interrupt.add(sid)
+            self._interrupt[sid] = reason
         self._release.set()
 
-    def fail_next(self, sid: str) -> None:
+    def fail_next(self, sid: str, times: int = 1) -> None:
+        """The next `times` executions fail before they deliver anything."""
         with self.lock:
-            self._fail_next.add(sid)
+            self._fail_next[sid] = times
+
+    def finish_next(self, sid: str, finish: str) -> None:
+        """The next step ends with `finish`."""
+        with self.lock:
+            self._finish_next[sid] = finish
 
     def release(self) -> None:
         self._release.set()
@@ -486,16 +505,16 @@ class FakeOpenCode2:
         self.emit("session.execution.started", {"sessionID": sid})
         outcome, reason, error = "succeeded", None, None
         with self.lock:
-            failing = sid in self._fail_next
-            self._fail_next.discard(sid)
+            failing = self._fail_next.get(sid, 0) > 0
+            if failing:
+                self._fail_next[sid] -= 1
         if failing:
             outcome = "failed"
             error = {"type": "AgentNotFound", "message": "Agent not found"}
         while not failing:
             with self.lock:
                 if sid in self._interrupt:
-                    self._interrupt.discard(sid)
-                    outcome, reason = "interrupted", "user"
+                    outcome, reason = "interrupted", self._interrupt.pop(sid)
                     break
             item = self._take(sid)
             if item is None:
@@ -514,11 +533,10 @@ class FakeOpenCode2:
                 self._release.clear()
             else:
                 time.sleep(self.step_s)
-            finish = "stop"
             with self.lock:
+                finish = self._finish_next.pop(sid, "stop")
                 if sid in self._interrupt:
-                    self._interrupt.discard(sid)
-                    outcome, reason = "interrupted", "user"
+                    outcome, reason = "interrupted", self._interrupt.pop(sid)
                     finish = "unknown"
             with self.lock:
                 self.store[sid]["messages"].append(
@@ -573,6 +591,8 @@ class FakeOpenCode2:
         route = self.route_of(segs)
         if f"{method} {route}" in self.missing:
             return self.reply_raw(h, 404, "not found")
+        if f"{method} {route}" in self.broken:
+            return self.reply_raw(h, 500, "broken")
         h.moxi_route = (method.lower(), route)
         return self.answer(h, method, segs, query, body)
 
@@ -617,7 +637,7 @@ class FakeOpenCode2:
             with self.lock:
                 return self.reply(h, 200, {"data": {
                     s["id"]: {"type": "running"} for s in self.store.values()
-                    if s["running"]}})
+                    if s["running"] and not self.hide_active}})
         if segs == ["api", "session"] and method == "POST":
             session = self.make_session(parent=(body or {}).get("parentID"))
             return self.reply(h, 200, {"data": self.info(session)})

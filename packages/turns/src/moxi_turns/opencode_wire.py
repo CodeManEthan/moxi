@@ -17,6 +17,7 @@ import random
 import re
 import string
 import time
+from dataclasses import dataclass
 
 #: The HTTP route a window looks at to learn whether its server still answers.
 HEALTH_1 = "/global/health"
@@ -30,6 +31,138 @@ def mint_message_id(n: int = 1) -> str:
     ms = int(time.time() * 1000)
     tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(14))
     return f"msg_{(ms * 0x1000 + n) & 0xFFFFFFFFFFFF:012x}{tail}"
+
+
+#: The mark in the id of everything turns' host puts in an OpenCode 2 inbox, so a sweep
+#: knows turns' own items, a killed host's included, from anybody else's.
+MARK = "moxiturns"
+
+
+def mint_marked_id() -> str:
+    """A message id in OpenCode's `msg_` format that carries turns' mark: 12 hex digits
+    of the time in milliseconds, the mark, then 8 base62 characters."""
+    ms = int(time.time() * 1000)
+    tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(8))
+    return f"msg_{(ms * 0x1000 + 1) & 0xFFFFFFFFFFFF:012x}{MARK}{tail}"
+
+
+def is_marked(item_id) -> bool:
+    """Whether an inbox item's id carries turns' mark (`mint_marked_id`)."""
+    return isinstance(item_id, str) and item_id.startswith("msg_") and \
+        item_id[16:16 + len(MARK)] == MARK
+
+
+@dataclass(frozen=True)
+class Fact:
+    """One raw event of OpenCode 2, as the host reads it.
+
+    `kind` is `busy` (an execution started), `idle` (it ended: `detail` its outcome,
+    `succeeded`, `failed` or `interrupted`, `reason` an interrupt's reason and `error`
+    a failure's words), `enqueued` (`id` an inbox item, `detail` its type), `delivered`
+    or `cancelled` (`id` an inbox item), `step` (`id` its reply, `detail` its finish,
+    `error` a failed step's words, `tokens` its use), `child` (`id` a session made under
+    `session`), `new session` (`id` a top-level session), `forked` (`id` a fork of
+    `session`), `compacted`, `compact failed` (`error`), or `ask` (`id` the request,
+    `reason` `permission` or `form`, `detail` what it asks). `session` is the session
+    the event is about."""
+
+    kind: str
+    session: str | None
+    id: str | None = None
+    detail: str | None = None
+    reason: str | None = None
+    error: str | None = None
+    tokens: dict | None = None
+
+
+def _words(error) -> str | None:
+    """The words of OpenCode 2's structured error, or None."""
+    if isinstance(error, dict):
+        said = error.get("message") or error.get("type")
+        return str(said) if said else None
+    return str(error) if error else None
+
+
+def fact_of(event) -> Fact | None:
+    """The fact one OpenCode 2 event says (`Fact`), or None for one the host doesn't
+    read. Its fields sit under `data`."""
+    if not isinstance(event, dict):
+        return None
+    kind, data = event.get("type"), event.get("data")
+    if not isinstance(kind, str) or not isinstance(data, dict):
+        return None
+    sid = data.get("sessionID") if isinstance(data.get("sessionID"), str) else None
+    if kind == "session.execution.started":
+        return Fact("busy", sid)
+    if kind.startswith("session.execution.") and kind != "session.execution.started":
+        outcome = kind.rsplit(".", 1)[1]
+        if outcome not in ("succeeded", "failed", "interrupted"):
+            return None
+        reason = data.get("reason") if isinstance(data.get("reason"), str) else None
+        return Fact("idle", sid, detail=outcome, reason=reason,
+                    error=_words(data.get("error")))
+    if kind in ("session.inbox.enqueued", "session.inbox.delivered",
+                "session.inbox.cancelled"):
+        item_id = data.get("inboxID")
+        if not isinstance(item_id, str):
+            return None
+        item = data.get("item") if isinstance(data.get("item"), dict) else {}
+        typed = item.get("type") if isinstance(item.get("type"), str) else None
+        return Fact(kind.rsplit(".", 1)[1], sid, id=item_id, detail=typed)
+    if kind in ("session.step.ended", "session.step.failed"):
+        finish = data.get("finish") if isinstance(data.get("finish"), str) else None
+        if kind == "session.step.failed" and finish is None:
+            finish = "error"
+        tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else None
+        return Fact("step", sid, id=data.get("assistantMessageID"), detail=finish,
+                    error=_words(data.get("error")), tokens=tokens)
+    if kind == "session.created":
+        parent = data.get("parentID") if isinstance(data.get("parentID"), str) else None
+        if sid is None:
+            return None
+        return Fact("child", parent, id=sid) if parent else Fact("new session", None,
+                                                                 id=sid)
+    if kind == "session.forked":
+        parent = data.get("parentID")
+        return Fact("forked", parent, id=sid) if sid and isinstance(parent, str) else None
+    if kind == "session.compaction.ended":
+        return Fact("compacted", sid)
+    if kind == "session.compaction.failed":
+        return Fact("compact failed", sid, error=_words(data.get("error")))
+    if kind == "permission.asked":
+        resources = data.get("resources")
+        what = str(data.get("action"))
+        if isinstance(resources, list) and resources:
+            what += f" ({', '.join(str(r) for r in resources)})"
+        request_id = data.get("id")
+        return Fact("ask", sid, id=request_id, reason="permission",
+                    detail=what) if isinstance(request_id, str) else None
+    if kind == "form.created":
+        form = data.get("form") if isinstance(data.get("form"), dict) else {}
+        owner, form_id = form.get("sessionID"), form.get("id")
+        if not isinstance(form_id, str) or not isinstance(owner, str):
+            return None
+        return Fact("ask", owner, id=form_id, reason="form",
+                    detail=str(form.get("title") or "a form"))
+    return None
+
+
+def outcome_2(execution: str | None, reason: str | None, finish: str | None, *,
+              stepped: bool) -> str:
+    """A turn's outcome on OpenCode 2: a failed execution is `error`; an interrupted one
+    `aborted` for the reason `user`, else `error`; a succeeded one follows its last
+    step's `finish`: `content-filter` is `refusal`, `error` or no step is `error`,
+    anything else `answer`. `execution` None reads a turn that ended at a delivery, by
+    its last step."""
+    if execution == "failed":
+        return "error"
+    if execution == "interrupted":
+        return "aborted" if reason == "user" else "error"
+    if not stepped or finish == "error":
+        return "error"
+    if finish == "content-filter":
+        return "refusal"
+    return "answer"
 
 
 def idle_from_status(status: int, body, session_id: str) -> bool:
@@ -201,6 +334,83 @@ class Wire2(Wire1):
         data = body.get("data") if isinstance(body, dict) else None
         return data if isinstance(data, dict) else None
 
+    events = "/api/event"
+    #: The sessions an execution runs in, `{"data": {id: {"type": "running"}}}`: the
+    #: host's idle check reads it where OpenCode 1's read the status.
+    status = "/api/session/active"
+    plugins = "/api/plugin"
+    shells = "/api/shell"
+
+    @staticmethod
+    def data(body):
+        """What an OpenCode 2 answer carries under `data`, or None."""
+        return body.get("data") if isinstance(body, dict) else None
+
+    @staticmethod
+    def idle(status: int, body, session_id: str) -> bool:
+        """Whether the active list says the session runs no execution: a 200 whose
+        `data` is an object with no entry for it."""
+        data = body.get("data") if status == 200 and isinstance(body, dict) else None
+        return isinstance(data, dict) and session_id not in data
+
+    @staticmethod
+    def running(status: int, body) -> set | None:
+        """The sessions the active list names, or None when it can't be read."""
+        data = body.get("data") if status == 200 and isinstance(body, dict) else None
+        return set(data) if isinstance(data, dict) else None
+
+    @staticmethod
+    def messages(sid: str, *, limit: int = 100, cursor: str | None = None) -> str:
+        """A session's messages, newest first, `limit` at a time."""
+        tail = f"&cursor={cursor}" if cursor else ""
+        return f"/api/session/{sid}/message?order=desc&limit={limit}{tail}"
+
+    @staticmethod
+    def children(sid: str) -> str:
+        return f"/api/session?parentID={sid}"
+
+    @staticmethod
+    def inbox(sid: str) -> str:
+        return f"/api/session/{sid}/inbox"
+
+    @staticmethod
+    def inbox_item(sid: str, item_id: str) -> str:
+        return f"/api/session/{sid}/inbox/{item_id}"
+
+    @staticmethod
+    def prompt(sid: str) -> str:
+        return f"/api/session/{sid}/prompt"
+
+    @staticmethod
+    def prompt_body(mid: str, text: str) -> dict:
+        """Always `queue`: a prompt the person typed in the same instant finishes
+        first and gets its own answer (OpenCode's own default is `steer`)."""
+        return {"id": mid, "text": text, "delivery": "queue"}
+
+    @staticmethod
+    def permission_reply_2(sid: str, request_id: str, decision: str,
+                           message: str | None) -> tuple:
+        """`(path, body)` of a permission ask's answer on OpenCode 2."""
+        body = {"decision": decision}
+        if message:
+            body["message"] = message
+        return f"/api/session/{sid}/permission/{request_id}/reply", body
+
+    @staticmethod
+    def form_cancel(sid: str, form_id: str, message: str) -> str:
+        """The path that deletes a form with `message`, which lets the model go on."""
+        from urllib.parse import quote
+
+        return f"/api/session/{sid}/form/{form_id}?message={quote(message)}"
+
+    @staticmethod
+    def mint_id() -> str:
+        return mint_marked_id()
+
+    is_ours = staticmethod(is_marked)
+    fact = staticmethod(fact_of)
+    outcome = staticmethod(outcome_2)
+
 
 #: What a start, a session, a delivery and a turn need of an OpenCode 2 server, each
 #: `(name, method, path)`; `/openapi.json` must list every one, or the host refuses it.
@@ -316,8 +526,10 @@ def wire_for(major: int | None) -> Wire1 | None:
 
 
 __all__ = [
+    "Fact",
     "HEALTH_1",
     "HEALTH_2",
+    "MARK",
     "NEEDED_EVENTS",
     "NEEDED_FIELDS",
     "NEEDED_ROUTES",
@@ -327,7 +539,11 @@ __all__ = [
     "blank_params",
     "check_openapi",
     "context_of",
+    "fact_of",
     "idle_from_status",
+    "is_marked",
+    "mint_marked_id",
     "mint_message_id",
+    "outcome_2",
     "wire_for",
 ]
