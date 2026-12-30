@@ -1,25 +1,47 @@
-"""rounds' link with projects: the remove refusal.
+"""rounds' link with projects (contribution interface 3): the remove refusal, the question
+an add puts, and what rounds lets go of when a project is removed.
 
-projects reads this module through its `moxi.projects` entry-point group (interface 1)
-and asks `refuse_remove(project)` before it removes a project. rounds answers with one
-sentence while a build of any round, open, finished or dropped, has that project as
-its repo: a build's record is the round's history, kept for good, and its repo is
-read by its project key. So a project is never removed from under the rounds that
-built in it.
+projects reads this module through its `moxi.projects` entry-point group.
 
-The answer reads every round's log in every project's rounds folder and nothing else:
-no write and no subprocess. A log that can't be read can't say whether a build of it
-names the project, so it refuses the remove too, and the sentence names it.
+**The remove refusal.** projects asks `refuse_remove(project)` before it removes a
+project. rounds answers with one sentence while a build of any round, open, finished or
+dropped, has that project as its repo: a build's record is the round's history, kept for
+good, and its repo is read by its project key. So a project is never removed from under
+the rounds that built in it. The answer reads every round's log in every project's
+rounds folder and nothing else: no write and no subprocess. A log that can't be read
+can't say whether a build of it names the project, so it refuses the remove too, and the
+sentence names it.
+
+**The question.** At an add, `questions(fields)` puts one: keep track of the project's
+work with rounds, yes or no, yes suggested. `answer` acts on it: yes puts the project's
+key in `tracked_projects`, no takes every spelling of it out of the list, keys matched in
+any case. An add with nobody to ask turns nothing on: projects prints the question's
+`later`, the command that adds the key. The question is not put at a set.
+
+**A removed project.** `on_removed(project)` takes every spelling of the project's key
+out of `tracked_projects`, so a new project of that name starts untracked. It leaves the
+project's own `[projects.<key>]` table, which is the person's. Where the list can't be
+read or written it returns the sentence that names what stayed and the command that
+clears it.
 """
 
 from __future__ import annotations
 
+from moxi.config import ConfigError
+
 from . import builds, folders, log
+from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError
 
 #: The version of projects' contribution contract this module implements.
-INTERFACE = 1
+INTERFACE = 3
+
+#: The question's key, and its two answers.
+TRACK = "track"
+YES, NO = "yes", "no"
+#: Who the list's changes are recorded as made by.
+BY = "rounds"
 
 
 def refuse_remove(project) -> str | None:
@@ -57,4 +79,45 @@ def refuse_remove(project) -> str | None:
     return "; ".join(said) or None
 
 
-__all__ = ["INTERFACE", "refuse_remove"]
+def _adding(key: str) -> str:
+    return f"moxi config set rounds {own.TRACKED} --add {key}"
+
+
+def _removing(key: str) -> str:
+    return f"moxi config set rounds {own.TRACKED} --remove {key}"
+
+
+def questions(fields):
+    """The one question of an add of the project `fields["key"]`."""
+    return [{"key": TRACK, "text": "Keep track of this project's work with rounds?",
+             "choices": [YES, NO], "suggested": YES, "later": _adding(fields["key"])}]
+
+
+def answer(project, key, value):
+    """Act on `value` for the question `key` about `project`, just added: yes puts its
+    key in `tracked_projects`, no takes it out. Returns what it did. Raises
+    `moxi.config.ConfigError` when the list can't be read or written."""
+    if key != TRACK:
+        return None
+    if value == YES:
+        own.track(project.key, by=BY)
+        return (f"{project.key} is tracked with rounds: a round opened there with no "
+                "flow named follows the flow track unless the project sets its own")
+    if own.untrack(project.key, by=BY):
+        return f"{project.key} is no longer tracked with rounds"
+    return None
+
+
+def on_removed(project) -> str | None:
+    """Take the key of `project`, just removed, off `tracked_projects`. Returns None, or
+    where the list can't be read or written the sentence that names what stayed and the
+    command that clears it."""
+    try:
+        own.untrack(project.key, by=BY)
+    except ConfigError as exc:
+        return (f"rounds' {own.TRACKED} may still hold {project.key} ({exc}); to take it "
+                f"off: {_removing(project.key)}")
+    return None
+
+
+__all__ = ["INTERFACE", "answer", "on_removed", "questions", "refuse_remove"]

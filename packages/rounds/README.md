@@ -430,6 +430,16 @@ moxi config set rounds tracked_projects --add KEY
 moxi config set rounds tracked_projects --remove KEY
 ```
 
+**At a project's add** rounds puts one question through projects: "Keep track of this
+project's work with rounds?", yes or no, yes suggested. Home's new-project form draws it
+as a tick box, ticked; a terminal add and the Projects page ask it too. Yes puts the key
+in the list, and no takes it out if it was there. An add with nobody to ask turns nothing
+on and prints the line with `moxi config set rounds tracked_projects --add KEY`. The
+question is not put at a set. When a project is removed, its key goes from the list too,
+so a new project of that name starts untracked; its own `[projects.<key>]` table is
+yours and stays. Where the list can't be changed, the remove stands and its answer names
+the command that takes the key off. Without projects, nothing asks.
+
 `track` has no design step, so in a project whose `small_fixes` is `"grouped"` its
 rounds meet what one at `fix` meets (see Small fixes): an opening is refused unless a
 group makes it, or `--broken` and `--proof` open it, and one whose checklist marks step

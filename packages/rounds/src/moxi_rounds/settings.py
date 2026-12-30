@@ -19,7 +19,9 @@ to the lines every build carries, it doesn't replace them. `role_brief` adds the
 way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
 A round opened with no flow named reads `new_round_flow`: the project's own `flow`, else
-`track` for a project in `tracked_projects` (`is_tracked`), else `defaults.flow`.
+`track` for a project in `tracked_projects` (`is_tracked`), else `defaults.flow`. `track`
+and `untrack` put a project's key in that list and take it out, the one write of rounds'
+config file here.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
@@ -474,6 +476,31 @@ def new_round_flow(settings, project: str) -> str:
     if is_tracked(settings, project):
         return TRACK
     return settings["defaults.flow"]
+
+
+def track(project: str, *, by: str) -> bool:
+    """Put `project` in `tracked_projects` unless the list holds it in some case; gives
+    whether it was put. Raises `ConfigError`, or `UnfencedTest` under a test whose
+    rounds config directory no Moxi variable places."""
+    from moxi import config
+
+    if is_tracked(load(), project):
+        return False
+    config.add_item(MODULE, TRACKED, project, by=by)
+    return True
+
+
+def untrack(project: str, *, by: str) -> list[str]:
+    """Take every spelling of `project` out of `tracked_projects`; gives the items taken
+    out. Raises as `track` does."""
+    from moxi import config
+
+    wanted = project.casefold()
+    found = [one for one in load()[TRACKED]
+             if isinstance(one, str) and one.casefold() == wanted]
+    for one in dict.fromkeys(found):
+        config.remove_item(MODULE, TRACKED, one, by=by)
+    return found
 
 
 def build_setting(settings, repo: str, key: str):

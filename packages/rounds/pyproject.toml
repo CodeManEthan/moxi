@@ -98,7 +98,8 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 rounds = "moxi_rounds.module"
 
-# projects asks this before it removes a project: no project goes while a build names it.
+# projects asks this before it removes a project (no project goes while a build names it),
+# puts its question at an add (is the project tracked with rounds) and tells it of a remove.
 [project.entry-points."moxi.projects"]
 rounds = "moxi_rounds.projects_link"
 
