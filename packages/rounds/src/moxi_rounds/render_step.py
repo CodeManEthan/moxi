@@ -82,7 +82,9 @@ product code (`_lay_tip_tests`): for each page shot at the base, the test the ti
 node id from its package's folder (`tests/test_x.py::test_y`), is found in the tip's tree
 under the folder of one of that index's runs' packages; where the base lacks that file,
 or the file lacks the test's function or class, the tip's file is written over the
-detached worktree before the command runs, and each file so laid is said.
+detached worktree before the command runs, and each file so laid is said. A file whose
+place in the detached worktree is a link, or whose folder there leads out of it by a link,
+is not laid, and is said so: the base run goes on without it.
 
 **The sets** live in the store `shots`, `<rounds data>/shots/<project>/<slug>/B<n>/<head,
 12 hex>/` (`set_dir`). After each run the build keeps its two newest sets by their
@@ -1122,20 +1124,36 @@ def _holds(text: str, names: Sequence[str]) -> bool:
     return True
 
 
+def _inside(place: Path, target: Path) -> bool:
+    """Whether a file written at `target` stays in the folder `place`: `target` is no
+    link, and its parent folder, links followed, lies under `place`'s own."""
+    if target.is_symlink():
+        return False
+    try:
+        return target.parent.resolve().is_relative_to(place.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: Path,
-                  pages: Sequence[str]) -> list[str]:
+                   pages: Sequence[str]) -> tuple[list[str], list[str]]:
     """Write into the detached worktree `place`, checked out at `base` from the repo at
     `root`, each test file of `tip` that the tip's set's index `tip_index` names for one
     of `pages` and that the base lacks, or holds without the test (the module's
-    docstring says how one is found). The repo paths written, in order; nothing where
-    the index can't be read or is not a tip's."""
+    docstring says how one is found). A file so replaced is the tip's whole, so the
+    base's other tests in it are then the tip's versions too. A file whose place in
+    the worktree is a link, or whose folder there leads out of `place` by a link, is
+    not written. The repo paths written and those refused, each in order; nothing
+    where the index can't be read or is not a tip's."""
+    laid: list[str] = []
+    refused: list[str] = []
     try:
         index = json.loads(tip_index.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return laid, refused
     if not isinstance(index, dict) or index.get("version") != INDEX_VERSION \
             or index.get("at") != AT_TIP:
-        return []
+        return laid, refused
     packages = [str(run["package"]) for run in index.get("runs") or ()
                 if isinstance(run, Mapping) and isinstance(run.get("package"), str)
                 and run["package"] and "/" not in run["package"]]
@@ -1144,7 +1162,6 @@ def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: P
              and isinstance(record.get("test"), str)}
     git = Git(root)
     listed: list[str] | None = None
-    laid: list[str] = []
     for page in pages:
         file_part, *test_names = str(tests.get(page) or "").split("::")
         parts = file_part.split("/")
@@ -1155,11 +1172,11 @@ def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: P
             try:
                 listed = git._run("ls-tree", "-r", "--name-only", "-z", tip)[1].split("\0")
             except GitError:
-                return laid
+                return laid, refused
         found = [path for path in listed for package in dict.fromkeys(packages)
                  if path == f"{package}/{file_part}"
                  or path.endswith(f"/{package}/{file_part}")]
-        if len(found) != 1 or found[0] in laid:
+        if len(found) != 1 or found[0] in laid or found[0] in refused:
             continue
         path = found[0]
         answer = git.answer("cat-file", "blob", f"{base}:{path}")
@@ -1169,11 +1186,15 @@ def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: P
             data = git._bytes("cat-file", "blob", f"{tip}:{path}")
         except GitError:
             continue
+        target = place.joinpath(*PurePosixPath(path).parts)
+        if not _inside(place, target):
+            refused.append(path)
+            continue
         from moxi import files
 
-        files.atomic_write(place.joinpath(*PurePosixPath(path).parts), data, mode=0o644)
+        files.atomic_write(target, data, mode=0o644)
         laid.append(path)
-    return laid
+    return laid, refused
 
 
 def _drop_worktree(root: Path, place: Path) -> None:
@@ -1275,11 +1296,16 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                     except GitError as exc:
                         raise RoundsError(f"the base {head[:12]} could not be checked out "
                                           f"in {cwd}: {exc.reason}", again) from None
-                    laid = _lay_tip_tests(found.root, cwd, tip=found.tip, base=head,
-                                         tip_index=tip_dir / INDEX_FILE, pages=found.pages)
+                    laid, refused = _lay_tip_tests(
+                        found.root, cwd, tip=found.tip, base=head,
+                        tip_index=tip_dir / INDEX_FILE, pages=found.pages)
                     if laid and say is not None:
                         say(f"the base {head[:12]} takes the tip's {', '.join(laid)}, which "
                             "it lacks, to shoot its pages")
+                    if refused and say is not None:
+                        say(f"the base {head[:12]} does not take the tip's "
+                            f"{', '.join(refused)}: its place there is a link or leads out "
+                            "of the base's tree, so its pages are shot without it")
                 output = _output_file(found.scratch)
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s,

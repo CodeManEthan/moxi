@@ -6,7 +6,9 @@
   where the base lacks the test the tip's set names for a page, or holds its file without
   that test, the tip's test file is written over the base's detached worktree before the
   render command runs, and the run says which files it laid. A finding marked `before`
-  on such a page can then be answered at the base.
+  on such a page can then be answered at the base. A file whose place in the base's
+  worktree is a link, or whose folder there leads out of it by a link, is not laid, and
+  the run says so.
 - When main turns green after a red spell whose owner has no running session, the
   director's notice says main is green, the spell is over and nothing is owed. It no
   longer names who likely owns the fix, asks to bring that lead back or to commission a
