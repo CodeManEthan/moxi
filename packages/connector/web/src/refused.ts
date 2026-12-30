@@ -193,7 +193,7 @@ export function droppedWords(dropped: readonly (string | null)[]): string {
   const unlabelled = dropped.length - labels.length;
   const parts: string[] = [];
   if (labels.length === 1) parts.push(`${labels[0]}'s code`);
-  else if (labels.length > 1) parts.push(`the codes of ${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`);
+  else if (labels.length > 1) parts.push(`the codes of ${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`);
   if (unlabelled === 1) parts.push("a code without a label");
   else if (unlabelled > 1) parts.push(`${unlabelled} codes without a label`);
   const verb = labels.length + unlabelled === 1 ? "was" : "were";
