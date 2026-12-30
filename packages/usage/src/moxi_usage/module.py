@@ -45,7 +45,8 @@
 #: `save_guess`, `save_result`, `group_records`, `repo_records`, and a repo's usual
 #: ranges, `usual_ranges` and `guess_group`, whether a result held (`held`) and the
 #: figures in points of an account's week (`week_rates`, `week_figures`,
-#: `range_figures`), with their types.
+#: `range_figures`), and a repo's record of guesses against results (`usage_record`),
+#: with their types.
 #: A caller that needs a name asks for the interface that adds it: a later number
 #: doesn't promise it, as 17 to 24 don't promise 16's names. One written against 1
 #: still loads.

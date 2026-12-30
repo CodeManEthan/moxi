@@ -75,9 +75,9 @@ and `GroupRun`. A caller that labels a run or reads a group's usage loads usage 
 Interface 24 is interface 23 plus the guess and the result saved for each opening of a
 group and the usual ranges of a repo, marked below: `save_guess`, `save_result`,
 `group_records`, `repo_records`, `usual_ranges`, `guess_group`, `held`,
-`HELD_STATES`, `week_rates`, `week_figures`, `range_figures`, `GroupRecord`,
-`GroupGuess`, `GroupResult`, `Held`, `UsualRange`, `UsualRanges`, `WeekFigure` and
-`WeekRate`. A caller that saves or reads them loads usage with `interface=24`.
+`HELD_STATES`, `week_rates`, `week_figures`, `range_figures`, `usage_record`,
+`GroupRecord`, `GroupGuess`, `GroupResult`, `Held`, `RecordEntry`, `UsageRecord`,
+`UsualRange`, `UsualRanges`, `WeekFigure` and `WeekRate`. A caller that saves or reads them loads usage with `interface=24`.
 
 Model facts (`moxi_usage.models`):
 
@@ -244,6 +244,11 @@ Guesses and results (under interface 24; `moxi_usage.usual`):
   it ran there, as `WeekFigure`s: one per account the runs ran on that has a weekly
   rate, the range's ends rounded outward to a tenth, and no values where the rate is
   not steady.
+* `usage_record(repo, *, now=None)`: the repo's record of guesses against results, as
+  `UsageRecord`: each closed opening as a `RecordEntry` (its record, how it held and
+  its figures), oldest first, and over the newest 40 judged how many were inside
+  (`share`), with how many landed openings from the oldest of those on were left out
+  as incomplete, how many of those were already above, and how many had no guess.
 * `group_records(group)` and `repo_records(repo)`: each opening with its repo, guess
   and result (`GroupRecord`), oldest first. The guess and the result are kept in the
   internal size and never shown: their `as_dict` holds no figure of it.
@@ -559,6 +564,8 @@ _HOMES: dict[str, str] = {
         "GroupResult",
         "HELD_STATES",
         "Held",
+        "RecordEntry",
+        "UsageRecord",
         "UsualRange",
         "UsualRanges",
         "WeekFigure",
@@ -569,6 +576,7 @@ _HOMES: dict[str, str] = {
         "repo_records",
         "save_guess",
         "save_result",
+        "usage_record",
         "usual_ranges",
         "week_figures",
     ), "usual"),
