@@ -112,18 +112,25 @@ class Repo:
         return git_cmd(self.bare, "rev-parse", "main").strip()
 
     def tree(self, commit: str = "main") -> dict[str, bytes]:
-        """Each file of `commit` and the digest of its bytes, read by one git."""
-        listing = git_cmd(self.bare, "ls-tree", "-r", "-z", "--name-only", commit)
-        rels = list(filter(None, listing.split("\0")))
-        asked = "".join(f"{commit}:{rel}\n" for rel in rels).encode("utf-8")
+        """Each file of `commit` and the digest of its bytes, read by one git. The bytes
+        are asked for by object id, since a name may hold a newline."""
+        listing = git_cmd(self.bare, "ls-tree", "-r", "-z", commit)
+        files = []
+        for entry in filter(None, listing.split("\0")):
+            # Each entry is "<mode> <type> <id>\t<path>".
+            head, rel = entry.split("\t", 1)
+            _, kind, object_id = head.split()
+            assert kind == "blob", (rel, kind)
+            files.append((rel, object_id))
+        asked = "".join(f"{object_id}\n" for _, object_id in files).encode("ascii")
         data = subprocess.run(["git", "-C", os.fspath(self.bare), "cat-file", "--batch"],
                               input=asked, capture_output=True, check=True).stdout
         out, at = {}, 0
-        for rel in rels:
+        for rel, object_id in files:
             # Each object comes as "<id> blob <size>\n", its bytes, and one "\n".
             head_end = data.index(b"\n", at)
-            _, kind, size = data[at:head_end].split()
-            assert kind == b"blob", (rel, kind)
+            got_id, kind, size = data[at:head_end].split()
+            assert (got_id, kind) == (object_id.encode("ascii"), b"blob"), (rel, got_id, kind)
             start = head_end + 1
             out[rel] = hashlib.sha1(data[start:start + int(size)]).hexdigest()
             at = start + int(size) + 1
@@ -185,6 +192,22 @@ def set_row(value: str, name: str = PROJECT) -> None:
 
 def clone() -> Path:
     return past_sessions.clone_dir(SESSIONS_REPO)
+
+
+def test_the_made_up_repo_s_tree_digests_each_file_s_own_bytes(tmp_path):
+    """A name with a space, a letter outside ASCII and, where the system allows one, a
+    newline: each digest is that of the file's own bytes."""
+    repo = Repo(tmp_path)
+    names = ["space name.txt", "caf\u00e9.txt", "plain.txt"]
+    if sys.platform != "win32":
+        names.append("line\nname.txt")
+    files = {name: f"bytes of {name!r}".encode() * (k + 1) for k, name in enumerate(names)}
+    for name, data in files.items():
+        repo.write(name, data)
+    repo.commit()
+    rows = repo.src.joinpath("sessions.jsonl").read_bytes()
+    files["sessions.jsonl"] = rows
+    assert repo.tree() == {name: hashlib.sha1(data).hexdigest() for name, data in files.items()}
 
 
 # -- the row's keys --------------------------------------------------------------------
