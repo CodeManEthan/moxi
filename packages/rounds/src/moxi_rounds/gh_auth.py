@@ -125,10 +125,13 @@ def _needs_keyring(argv: Sequence[str], env: Mapping[str, str], cwd) -> bool:
     hosts = _hosts(env, cwd)
     hostname = _option(argv, "--hostname")
     if list(argv[1:3]) == ["auth", "status"]:
-        # Auth status can enumerate stored accounts even with an environment token.
+        # Auth status can enumerate stored accounts even with an environment token;
+        # with --active it reads each host's active account alone.
+        on_disk = (_token_on_disk if any(word in ("--active", "-a") for word in argv[3:])
+                   else _all_users_on_disk)
         if hostname:
-            return not _all_users_on_disk(hosts.get(hostname))
-        return not hosts or not all(_all_users_on_disk(entry) for entry in hosts.values())
+            return not on_disk(hosts.get(hostname))
+        return not hosts or not all(on_disk(entry) for entry in hosts.values())
 
     default_host = env.get(GH_HOST_ENV) or (next(iter(hosts)) if len(hosts) == 1 else _GITHUB)
     repo = _option(argv, "--repo", "-R") or env.get(GH_REPO_ENV, "")
