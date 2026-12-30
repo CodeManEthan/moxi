@@ -1461,8 +1461,8 @@ def test_rows_of_every_kind_and_state_cut_off_no_text(seeded, shell_clock, ui_sh
     shown_without_the_topic(ui_page)
     as_rows(ui_page, listed)
     panel_of(ui_page)
-    ui_render(ui_page, module="services")
-    ui_render(ui_page, module="services", route="row/web")
+    ui_render(ui_page, module="services", fixed_text=True)
+    ui_render(ui_page, module="services", route="row/web", fixed_text=True)
 
 
 # --- themes -------------------------------------------------------------------------------

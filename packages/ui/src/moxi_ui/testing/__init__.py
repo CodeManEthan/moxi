@@ -98,7 +98,8 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     shown, hidden again and shown again; a deliberate overlay covering content is no cut
     (see `moxi_ui.testing.browser.check_clipped`).
 `ui_render`
-    `render(page, *, module, route="")`: a render test's look at `module`'s page at
+    `render(page, *, module, route="", fixed_text=False, clock_at=None)`: a render
+    test's look at `module`'s page at
     `route`, named `<module>` or `<module>:<route>`, in a test marked `render` (a test
     that takes it unmarked fails). `page` is a page a `ui_contexts` context opened, over
     the data the test seeded. Without `--ui-shots` it runs the clipped-text check on it
@@ -106,16 +107,20 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     page instead, unless `--ui-shot-pages` names others, when the test is skipped. For
     each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
     on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
-    below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at the
-    second the call began, before the shell document that hosts the shot loads. It opens
+    below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at
+    `clock_at` (seconds since the epoch), else at the second the call began, before the
+    shell document that hosts the shot loads; a test whose page draws where its seeded
+    times fall seeds them from the time it gives as `clock_at`. It opens
     the page through `navigate()` and shoots it with the shell's band shown, hidden and
     shown again, each top down in at most 3 viewport-high tiles. For each of
     `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
     and hidden. Each shot needs two consecutive takes with identical PNG bytes, settling
-    the page before each take and then writing its times of day, its lengths and
-    pytest's temp root in one fixed form (`moxi_ui.testing.browser.FixedText`), so two
-    runs of one commit draw the same text. Four takes without a match fail the test without
+    the page before each take. With `fixed_text=True` it then writes the page's times
+    of day, its lengths and pytest's temp root in one fixed form
+    (`moxi_ui.testing.browser.FixedText`), so two runs of one commit draw the same text;
+    without it the page is shot as it draws, for a page whose time or length is its
+    content. Moxi's own render tests pass it. Four takes without a match fail the test without
     publishing the page's pictures. A shot equal to one already kept is listed as
     `same_as`. It records what the clipped-text check finds at each shot
     (`read_clipped`) without failing the test. The PNGs, named from `shot_stem`, and
@@ -1069,7 +1074,8 @@ def ui_render(request: pytest.FixtureRequest,
 
     config = request.config
 
-    def render(page: Any, *, module: str, route: str = "") -> Any:
+    def render(page: Any, *, module: str, route: str = "", fixed_text: bool = False,
+               clock_at: float | None = None) -> Any:
         if request.node.get_closest_marker("render") is None:
             raise AssertionError("a test that takes ui_render is marked render "
                                  "(pytest.mark.render), so a shot run finds it")
@@ -1083,13 +1089,15 @@ def ui_render(request: pytest.FixtureRequest,
         shell = _SHELL_OF.get(page.context)
         if shell is None:
             raise AssertionError("ui_render takes a page a ui_contexts context opened")
-        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route)
+        return _shoot(request, tmp_path_factory, shell, shots_dir, name, module, route,
+                      fixed_text=fixed_text, clock_at=clock_at)
 
     return render
 
 
 def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory,
-           shell: Any, shots_dir: Path, name: str, module: str, route: str) -> dict[str, Any]:
+           shell: Any, shots_dir: Path, name: str, module: str, route: str, *,
+           fixed_text: bool, clock_at: float | None) -> dict[str, Any]:
     """`ui_render`'s shots of the page `name` on `shell`, staged under pytest's temp root
     for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
     from moxi.files import atomic_write
@@ -1102,8 +1110,8 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         raise AssertionError(f"another render test already shot {name} into {shots_dir}")
     stage_dir = tmp_path_factory.mktemp("ui-shots")
     open_context = request.getfixturevalue("ui_contexts")
-    clock_at = int(time.time())
-    fixed = FixedText(temp_dirs=(str(tmp_path_factory.getbasetemp()),))
+    clock_at = int(time.time()) if clock_at is None else clock_at
+    fixed = FixedText(temp_dirs=(str(tmp_path_factory.getbasetemp()),)) if fixed_text else None
     kept: dict[str, str] = {}
     shots: list[dict[str, Any]] = []
     clipped: list[dict[str, Any]] = []

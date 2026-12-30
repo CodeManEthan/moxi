@@ -649,7 +649,7 @@ def test_the_desk_with_three_boxes_its_states_meters_a_note_and_launches_renders
             page.screenshot(path=str(shot), full_page=True)
             shots.append(str(shot))
             if scheme == "light" and size is WIDE:
-                ui_render(page, module="ui")
+                ui_render(page, module="ui", fixed_text=True)
             page.close()
     assert len(shots) == 5
 

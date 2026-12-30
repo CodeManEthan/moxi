@@ -608,4 +608,4 @@ def test_panel_with_lead_questions_renders_at_phone_and_desktop_widths(
     monkeypatch.setattr(browser, "_open_page", open_panel)
     monkeypatch.setattr(browser, "_flip_band", flip_band_beside_panel)
     show(fixture_page)
-    ui_render(fixture_page, module="projects", route=route)
+    ui_render(fixture_page, module="projects", route=route, fixed_text=True)

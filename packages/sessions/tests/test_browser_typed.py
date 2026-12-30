@@ -130,4 +130,4 @@ def test_prompt_find_in_the_list(typed_shell, ui_contexts, ui_render, case):
         assert hint_px <= field_px
     elif case == "older":
         expect(view.get_by_text(re.compile(r"^You typed:"))).to_have_count(0)
-    ui_render(page, module="sessions", route=ROUTES[case])
+    ui_render(page, module="sessions", route=ROUTES[case], fixed_text=True)

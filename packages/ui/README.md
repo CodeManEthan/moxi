@@ -1036,15 +1036,20 @@ A render test is a module's look at one of its pages over long, real-looking dat
 every test run it runs the clipped-text check on that page. With `--ui-shots DIR` it shoots
 the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
 (`--ui-shot-widths`), at device pixel ratio 1, 844 px high below 768 px wide, 900 below
-1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
+1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot
+(at the second of the call, or at `clock_at=` seconds since the epoch, the time a test
+whose page draws where its seeded times fall seeds them from);
 with the shell's band of pages shown, hidden and shown again; top down in at most three
 viewport-high tiles; and again in the dark colour scheme at 1280 px
 (`--ui-shot-dark-widths`, empty for none), band shown and hidden. The kit waits for the
 page to settle before each take and keeps a shot once two consecutive takes have
 identical PNG bytes. The kit disables partial raster in Chromium so two takes of a still
-page produce the same picture. Just before each take it writes the page's text in fixed
-form, as `--fixed-text` does for `moxi ui shots` (below), with pytest's temp root as the
-run's temp folder, so two runs of one commit give the same pictures. If four takes produce no matching pair, the test fails
+page produce the same picture. With `fixed_text=True`, just before each take it writes
+the page's text in fixed form, as `--fixed-text` does for `moxi ui shots` (below), with
+pytest's temp root as the run's temp folder, so two runs of one commit give the same
+pictures. It is off unless asked for: without it a page is shot as it draws, for a page
+whose time or length is its content. Moxi's own render tests pass it. If four takes
+produce no matching pair, the test fails
 with the page, width, band and colour scheme and publishes no pictures of that page.
 Shots with equal bytes are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`.
 The stem comes from the page's name. The kit replaces runs of characters outside
@@ -1182,8 +1187,9 @@ Use it when the pictures are compared between two runs and no time or length is 
 page's content; leave it off where one is, such as opening hours or a track's length.
 The test kit's `shoot_page` (`moxi_ui.testing.browser`) does the same when given
 `fixed_text=FixedText(temp_dirs=...)`, and also writes each of `temp_dirs`, the folders
-the run's tests write under, as the one path `/tmp/test-run`, matched as given and
-resolved, with either slash. The runner has no temp folder of its own, so it writes
+the run's tests write under, as one path of exactly 100 characters (`FIXED_TEMP`,
+`/tmp/test-run-000...`), longer than the usual temp roots, so a path that clips still
+clips; each is matched as given and resolved, with either slash. The runner has no temp folder of its own, so it writes
 times and lengths only.
 
 ## Dependencies

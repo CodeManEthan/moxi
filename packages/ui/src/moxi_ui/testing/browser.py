@@ -841,8 +841,11 @@ def shot_stem(page_name: str) -> str:
     return stem
 
 
-#: The one path the run's temp folder reads as in fixed text (`FixedText`).
-FIXED_TEMP = "/tmp/test-run"
+#: The one path the run's temp folder reads as in fixed text (`FixedText`): exactly
+#: `FIXED_TEMP_CHARS` long, longer than the usual temp roots on Linux, macOS and Windows,
+#: so a path that clips at a width still clips once it reads this.
+FIXED_TEMP_CHARS = 100
+FIXED_TEMP = "/tmp/test-run-" + "0" * (FIXED_TEMP_CHARS - len("/tmp/test-run-"))
 #: The fewest digits a length's whole part has in fixed text, by its unit: each the
 #: widest the packages' formatters print. `ms` from the statusline's render time
 #: (`1234.5 ms`), `s` from sessions' request lengths under a minute (`59.9 s`), `m` and
