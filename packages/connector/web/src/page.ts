@@ -25,8 +25,10 @@ import {
 } from "./frame.ts";
 import type { GroupKey, GroupState, Open, OpenKind } from "./frame.ts";
 import { toggled } from "./frame.ts";
-import { parseSignins } from "./signins.ts";
-import type { Signins } from "./signins.ts";
+import {
+  ADD_A_SIGNIN, addOffered, addWays, endedRows, foldLine, liveRows, parseSignins, SHOWN_ONCE,
+} from "./signins.ts";
+import type { AddStep, EndedRow, SigninRow, Signins } from "./signins.ts";
 import {
   doorLines, faultViews, isOff, stateMark, parseDoor, proofLine, stateLine, TURN_ON_FIRST, turnOnSteps,
 } from "./words.ts";
@@ -46,6 +48,12 @@ const COPIED = "Copied";
 const COPIED_MS = 1500;
 const SERVICES = "Services";
 const SETTINGS_LINK = "Settings › connector";
+const SHOW = "Show";
+const HIDE = "Hide";
+const NAME = "Name";
+const USED = "Last used";
+const ABOUT = "About";
+const ENDED = "Ended";
 
 const STYLES = css`
   .moxi-summary strong { font-weight: 600; }
@@ -58,6 +66,12 @@ const STYLES = css`
   .fix, .step { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 4px 0 0; }
   .fix code, .step code { overflow-wrap: anywhere; }
   .steps { margin: 8px 0 0; padding-left: 20px; }
+  .signins { --moxi-row-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 1.4fr); }
+  .fold { margin: 8px 0 0; }
+  .add { margin: 8px 0; }
+  .add h3 { font-size: var(--moxi-font-size); margin: 12px 0 4px; }
+  .add ol { margin: 0; padding-left: 20px; }
+  .add li { margin: 4px 0; }
 `;
 
 export class ConnectorPage extends LitElement {
@@ -144,6 +158,9 @@ export class ConnectorPage extends LitElement {
     const kinds = new Set<OpenKind>();
     const door = this.#door?.value ?? null;
     if (door !== null && door.elsewhere === null && this.#door?.error === null) kinds.add("door");
+    const signins = this.#signins?.value ?? null;
+    if (signins !== null && this.#signins?.error === null && signins.ended.length > 0) kinds.add("signed-in");
+    if (addOffered(door) && this.#door?.error === null) kinds.add("add");
     return { kinds };
   }
 
@@ -202,8 +219,12 @@ export class ConnectorPage extends LitElement {
     const reader = key === "door" ? this.#door : this.#signins;
     const state = reader === null ? { kind: "waiting" as const }
       : groupState<unknown>(reader, this.#waited.waitedMs());
+    const add = key === "signed-in" && this.#openable().kinds.has("add");
     return html`<section class="moxi-section" data-group=${key}>
-      <div class="moxi-section-head"><h2>${titleOf(key)}</h2></div>
+      <div class="moxi-section-head"><h2>${titleOf(key)}</h2>${add ? html`<div class="moxi-section-acts"><button
+        type="button" class="moxi-button" data-action="add" aria-expanded=${this.#isOpen("add") ? "true" : "false"}
+        @click=${() => this.#toggle("add")}>${ADD_A_SIGNIN}</button></div>` : nothing}</div>
+      ${add && this.#isOpen("add") ? this.#add(this.#door?.value?.address ?? "") : nothing}
       ${this.#body(key, state)}
     </section>`;
   }
@@ -215,7 +236,59 @@ export class ConnectorPage extends LitElement {
       return html`<moxi-ui-notice kind="failure" data-line="error" summary=${state.error}></moxi-ui-notice>`;
     }
     if (key === "door") return this.#doorBody(state.value as Door);
-    return nothing;
+    return this.#signinsBody(state.value as Signins);
+  }
+
+  // -- Signed in ---------------------------------------------------------------------------
+
+  #signinsBody(signins: Signins): TemplateResult {
+    const rows = liveRows(signins, times);
+    const fold = foldLine(signins);
+    const shown = this.#isOpen("signed-in");
+    return html`${rows.length ? this.#table(rows.map((row) => this.#liveRow(row)), [NAME, ABOUT, USED], "live")
+        : nothing}
+      ${fold !== null ? html`<p class="fold dim" data-line="fold">${fold} · <button type="button" class="moxi-link"
+        data-action="show-ended" aria-expanded=${shown ? "true" : "false"}
+        @click=${() => this.#toggle("signed-in")}>${shown ? HIDE : SHOW}</button></p>` : nothing}
+      ${fold !== null && shown ? this.#table(endedRows(signins, times).map((row) => this.#endedRow(row)),
+                                             [NAME, ENDED], "ended") : nothing}`;
+  }
+
+  #table(rows: TemplateResult[], labels: string[], part: string): TemplateResult {
+    return html`<div class="moxi-box"><div class="moxi-table signins" role="table" data-part=${part}
+      style=${labels.length === 2 ? "--moxi-row-columns: minmax(0, 2fr) minmax(0, 4.4fr)" : ""}>
+      <div class="moxi-labels" role="row">${labels.map((label) => html`<div role="columnheader">${label}</div>`)}</div>
+      ${rows}
+    </div></div>`;
+  }
+
+  #liveRow(row: SigninRow): TemplateResult {
+    return html`<moxi-ui-row layout="table" name=${row.name} data-signin>
+      <div slot="cell" role="cell" data-label=${NAME}><span class="moxi-state"><moxi-ui-mark plain
+        state=${row.mark}></moxi-ui-mark></span> <span data-line="name">${row.name}</span></div>
+      <div slot="cell" role="cell" data-label=${ABOUT} data-line="about">${row.phrases.join(" · ")}</div>
+      <div slot="cell" role="cell" data-label=${USED} data-line="used">${row.fact}</div>
+    </moxi-ui-row>`;
+  }
+
+  #endedRow(row: EndedRow): TemplateResult {
+    return html`<moxi-ui-row layout="table" name=${row.name} data-ended>
+      <div slot="cell" role="cell" data-label=${NAME}><span class="moxi-state"><moxi-ui-mark plain
+        state="off"></moxi-ui-mark></span> <span data-line="name">${row.name}</span></div>
+      <div slot="cell" role="cell" data-label=${ENDED} data-line="ended">${row.ended}</div>
+    </moxi-ui-row>`;
+  }
+
+  #add(address: string): TemplateResult {
+    return html`<div class="add" data-part="add">${addWays(address).map((way, w) => html`<h3>${way.title}</h3>
+      <ol>${way.steps.map((step, i) => this.#addStep(step, `add:${w}:${i}`))}</ol>`)}
+      <p class="dim" data-line="shown-once">${SHOWN_ONCE}</p>
+    </div>`;
+  }
+
+  #addStep(step: AddStep, what: string): TemplateResult {
+    return html`<li data-step=${what}>${step.before}${step.copy !== null ? html` <code>${step.copy}</code>${
+      this.#copyButton(what, step.copy)}` : nothing}${step.after}</li>`;
   }
 
   // -- the Door ----------------------------------------------------------------------------
