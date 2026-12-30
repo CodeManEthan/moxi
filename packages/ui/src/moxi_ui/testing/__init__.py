@@ -1096,7 +1096,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     for `pytest_runtest_teardown` to move into `shots_dir`; returns its record."""
     from moxi.files import atomic_write
 
-    from .browser import _open_page, settled, shoot_page, shot_height, shot_stem
+    from .browser import _open_requested_page, settled, shoot_page, shot_height, shot_stem
 
     stem = shot_stem(name)
     staged = request.node.stash.setdefault(_STAGED, [])
@@ -1120,7 +1120,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         context.clock.set_fixed_time(clock_at)
         page = context.pages[0]
         _open_settled(page, LANDING_PATH)
-        _open_page(page, module, route, allow_desk_line=allow_desk_line)
+        _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
                                   kept=kept, again=theme == "light", require_stable=True)

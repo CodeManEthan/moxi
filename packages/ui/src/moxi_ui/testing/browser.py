@@ -665,7 +665,7 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
     if module is not None:
         _on_shell(page)
         if name == "page":
-            _open_page(page, module, route, allow_desk_line=allow_desk_line)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         else:
             settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
@@ -683,6 +683,14 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
         raise AssertionError(f"{what} reaches past the right edge at {width} px, cut off "
                              "where it doesn't scroll: " + "; ".join(seen["wide"]))
     return seen
+
+
+def _open_requested_page(page: Any, module: str, route: str, *, allow_desk_line: bool) -> None:
+    # Tests that supply their own opener can take just the page, module and route.
+    if allow_desk_line:
+        _open_page(page, module, route, allow_desk_line=True)
+    else:
+        _open_page(page, module, route)
 
 
 def _open_page(page: Any, module: str, route: str, *, allow_desk_line: bool = False) -> None:
@@ -757,7 +765,7 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
         # `_flip_band`): a band read before then holds the old width's state.
         page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
-            _open_page(page, module, route, allow_desk_line=allow_desk_line)
+            _open_requested_page(page, module, route, allow_desk_line=allow_desk_line)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
         for at, show in enumerate(states):
             if toggled and (at > 0 or _band_open(page)):
