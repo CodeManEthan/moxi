@@ -49,9 +49,16 @@ def line(*words: str) -> str:
     return pasted_line(list(words))
 
 
-#: The words that send the person to install slots again so its setup records tmux.
-TMUX_SETUP = ("Install slots again, which runs its setup and records where tmux is. If tmux "
-              f"is missing, install it first with {install_hint()}")
+def tmux_setup_words(kind: str) -> str:
+    return ("Install slots again, which runs its setup and records where tmux is. If tmux "
+            f"is missing, install it first with {install_hint(kind)}")
+
+
+TMUX_HAND_SET = (
+    "This tmux path was set by hand and setup keeps it as it is. Clear it, then run "
+    "moxi install slots to look up tmux on PATH. Or set the right path with "
+    "moxi config set slots tmux PATH"
+)
 
 
 def test_an_unsupported_os_shows_one_off_row(monkeypatch):
@@ -129,31 +136,45 @@ def test_slots_doctor_shows_the_configured_memory_limit(monkeypatch):
 
 
 @POSIX
-def test_the_tmux_row(fake_tmux, fence):
+@pytest.mark.parametrize("kind", [support.LINUX, support.MACOS])
+def test_the_tmux_row(fake_tmux, fence, monkeypatch, kind):
+    monkeypatch.setattr(support, "system", lambda *a: kind)
     row = doctor.tmux_row()
     assert row.state == "fail" and "not recorded" in row.detail
-    assert parts(row) == ("Slots has no record of where tmux is", TMUX_SETUP,
-                          line("moxi", "install", "slots"))
-    record("tmux", str(fence.short / "gone"))
-    row = doctor.tmux_row()
-    assert "not an executable file" in row.detail
-    assert parts(row) == ("The tmux that slots recorded can no longer be run", TMUX_SETUP,
+    assert parts(row) == ("Slots has no record of where tmux is", tmux_setup_words(kind),
                           line("moxi", "install", "slots"))
     record("tmux", str(fake_tmux("tmux 3.1")))
     row = doctor.tmux_row()
     assert row.state == "fail" and "tmux 3.1" in row.detail
     assert parts(row) == (
         "Slots needs tmux 3.2 or newer, and the tmux it recorded is not",
-        f"Install a newer tmux with {install_hint()}, then install slots again with moxi "
+        f"Install a newer tmux with {install_hint(kind)}, then install slots again with moxi "
         "install slots, so its setup records it", None)
-    record("tmux", str(write_tool(fence.short / "broken" / "tmux", "exit 2\n")))
-    row = doctor.tmux_row()
-    assert row.state == "fail" and "-V exited 2" in row.detail
-    assert parts(row) == ("The tmux that slots recorded did not answer when asked its "
-                          "version", TMUX_SETUP, line("moxi", "install", "slots"))
     path = fake_tmux("tmux 3.5a", where="new")
     record("tmux", str(path))
     assert doctor.tmux_row() == Row("slots", "tmux", "ok", f"{path} (tmux 3.5a)")
+
+
+@POSIX
+@pytest.mark.parametrize("by", [settings.SETUP_BY, "test"])
+def test_the_tmux_row_repairs_a_bad_path_by_who_set_it(fence, by):
+    if by == settings.SETUP_BY:
+        words = tmux_setup_words(support.LINUX)
+        command = line("moxi", "install", "slots")
+    else:
+        words = TMUX_HAND_SET
+        command = line("moxi", "config", "unset", "slots", "tmux")
+
+    record("tmux", str(fence.short / "gone" / "tmux"), by=by)
+    row = doctor.tmux_row()
+    assert row.state == "fail" and "not an executable file" in row.detail
+    assert parts(row) == ("The tmux that slots recorded can no longer be run", words, command)
+
+    record("tmux", str(write_tool(fence.short / "broken" / "tmux", "exit 2\n")), by=by)
+    row = doctor.tmux_row()
+    assert row.state == "fail" and "-V exited 2" in row.detail
+    assert parts(row) == (
+        "The tmux that slots recorded did not answer when asked its version", words, command)
 
 
 @pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])
@@ -553,6 +574,7 @@ def test_health_fails_with_no_answer(monkeypatch):
     assert parts(row) == ("The slots server does not answer", None, None)
 
 
+@POSIX
 def test_health_fails_when_tmux_cannot_be_run(monkeypatch):
     def broken(timeout):
         raise TmuxError("tmux could not be run (/x/tmux: gone)")
@@ -560,8 +582,29 @@ def test_health_fails_when_tmux_cannot_be_run(monkeypatch):
     monkeypatch.setattr(tmux, "ping", broken)
     row = health.check()
     assert row.state == "fail" and "/x/tmux: gone" in row.detail
-    assert parts(row) == ("Slots could not run tmux to ask after its server", TMUX_SETUP,
+    assert parts(row) == ("Slots could not run tmux to ask after its server",
+                          tmux_setup_words(support.LINUX),
                           line("moxi", "install", "slots"))
+
+
+@POSIX
+def test_health_fails_when_tmux_settings_cannot_be_read(monkeypatch):
+    def unreadable():
+        raise ConfigError("/c/slots.toml", None, "it is not TOML", "correct the file")
+
+    monkeypatch.setattr(settings, "current", unreadable)
+    row = health.check()
+    assert row.state == "fail" and "it is not TOML" in row.detail
+    assert parts(row) == ("Slots' settings cannot be read", None, None)
+    assert row.fix == "correct the file"
+
+
+@POSIX
+def test_health_fails_when_tmux_path_is_not_recorded():
+    row = health.check()
+    assert row.state == "fail" and "not recorded" in row.detail
+    assert parts(row) == ("Slots has no record of where tmux is",
+                          tmux_setup_words(support.LINUX), line("moxi", "install", "slots"))
 
 
 @POSIX

@@ -58,6 +58,8 @@ HOOK_FAILURES_DAYS = 7
 #: The command that installs slots again and runs its setup, which finds the platform's
 #: multiplexer and records where it is.
 INSTALL_AGAIN = ("moxi", "install", MODULE)
+SETTINGS_UNREADABLE = "Slots' settings cannot be read"
+TMUX_UNRECORDED = "Slots has no record of where tmux is"
 
 
 def tmux_setup_words() -> str:
@@ -66,6 +68,26 @@ def tmux_setup_words() -> str:
 
     return ("Install slots again, which runs its setup and records where tmux is. If tmux "
             f"is missing, install it first with {install_hint()}")
+
+
+def recorded_program_failure(key: str, program: str, detail: str, problem: str,
+                             *, setup_words: str, setup_wrote: bool) -> Row:
+    """Give the repair for a failed executable path according to how it was recorded."""
+    if setup_wrote:
+        return Row(MODULE, key, "fail", detail, problem=problem,
+                   fix_words=setup_words, fix_command=list(INSTALL_AGAIN))
+    return Row(MODULE, key, "fail", detail, problem=problem,
+               fix_words=(f"This {program} path was set by hand and setup keeps it as it is. "
+                          f"Clear it, then run moxi install {MODULE} to look up {program} on "
+                          f"PATH. Or set the right path with moxi config set {MODULE} {key} PATH"),
+               fix_command=["moxi", "config", "unset", MODULE, key])
+
+
+def _recorded_tmux_failure(detail: str, problem: str) -> Row:
+    from .setup import setup_wrote
+
+    return recorded_program_failure("tmux", "tmux", detail, problem,
+                                    setup_words=tmux_setup_words(), setup_wrote=setup_wrote())
 
 
 def system_row() -> Row:
@@ -111,8 +133,6 @@ def memory_cap_row() -> Row:
 
 
 def tmux_row() -> Row:
-    from moxi.config import ConfigError
-
     from .settings import current
     from .setup import install_hint
 
@@ -120,23 +140,21 @@ def tmux_row() -> Row:
         value = current()["tmux"]
     except ConfigError as exc:
         return Row(MODULE, "tmux", "fail", f"slots' config cannot be read: {exc}", exc.fix,
-                   problem="Slots' settings cannot be read")
+                   problem=SETTINGS_UNREADABLE)
     if not os.path.isabs(value):
         return Row(MODULE, "tmux", "fail",
                    f"tmux's path is not recorded (the setting reads {value!r})",
-                   problem="Slots has no record of where tmux is",
+                   problem=TMUX_UNRECORDED,
                    fix_words=tmux_setup_words(), fix_command=list(INSTALL_AGAIN))
     if not (os.path.isfile(value) and os.access(value, os.X_OK)):
-        return Row(MODULE, "tmux", "fail", f"the recorded tmux, {value}, is not an executable "
-                                           "file (moved or removed)",
-                   problem="The tmux that slots recorded can no longer be run",
-                   fix_words=tmux_setup_words(), fix_command=list(INSTALL_AGAIN))
+        return _recorded_tmux_failure(
+            f"the recorded tmux, {value}, is not an executable file (moved or removed)",
+            "The tmux that slots recorded can no longer be run")
     found = tmux.version(value)
     detail = f"{value} is {found.text}; slots needs tmux {tmux.FLOOR_TEXT} or newer"
     if not found.ran:
-        return Row(MODULE, "tmux", "fail", detail,
-                   problem="The tmux that slots recorded did not answer when asked its version",
-                   fix_words=tmux_setup_words(), fix_command=list(INSTALL_AGAIN))
+        return _recorded_tmux_failure(
+            detail, "The tmux that slots recorded did not answer when asked its version")
     if not found.ok:
         return Row(MODULE, "tmux", "fail", detail,
                    problem=f"Slots needs tmux {tmux.FLOOR_TEXT} or newer, and the tmux it "

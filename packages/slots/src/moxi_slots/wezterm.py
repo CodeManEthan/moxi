@@ -1176,6 +1176,13 @@ NEWER_WORDS = (f"Install WezTerm {FLOOR_TEXT} or newer, for example with winget 
                "records it")
 
 
+def _recorded_wezterm_failure(detail: str, problem: str) -> Row:
+    from .doctor import recorded_program_failure
+
+    return recorded_program_failure("wezterm", "WezTerm", detail, problem,
+                                    setup_words=SETUP_WORDS, setup_wrote=_setup_wrote_wezterm())
+
+
 def doctor_rows_wezterm() -> Iterator[Row]:
     """Every Windows doctor row."""
     from moxi import ipc
@@ -1198,18 +1205,15 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                       problem="Slots has no record of where WezTerm is",
                       fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
         elif not settings._is_runnable(value):
-            yield Row(places.MODULE, "wezterm", "fail",
-                      f"the recorded wezterm, {value}, is not an executable file",
-                      problem="The WezTerm that slots recorded can no longer be run",
-                      fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
+            yield _recorded_wezterm_failure(
+                f"the recorded wezterm, {value}, is not an executable file",
+                "The WezTerm that slots recorded can no longer be run")
         else:
             found = version(value)
             detail = f"{value} is {found.text}; slots needs WezTerm {FLOOR_TEXT} or newer"
             if not found.ran:
-                yield Row(places.MODULE, "wezterm", "fail", detail,
-                          problem=("The WezTerm that slots recorded did not answer when asked "
-                                   "its version"),
-                          fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
+                yield _recorded_wezterm_failure(
+                    detail, "The WezTerm that slots recorded did not answer when asked its version")
             elif not found.ok:
                 yield Row(places.MODULE, "wezterm", "fail", detail,
                           problem=(f"Slots needs WezTerm {FLOOR_TEXT} or newer, and the "
@@ -1233,10 +1237,9 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                               fix_words="Check slots again",
                               fix_command=["moxi", "doctor", places.MODULE])
                 elif features.unread is not None:
-                    yield Row(places.MODULE, "wezterm", "fail",
-                              f"{exe} ({found.text}): {features.unread}",
-                              problem="Slots could not ask the recorded WezTerm what it can do",
-                              fix_words=SETUP_WORDS, fix_command=list(doctor.INSTALL_AGAIN))
+                    yield _recorded_wezterm_failure(
+                        f"{exe} ({found.text}): {features.unread}",
+                        "Slots could not ask the recorded WezTerm what it can do")
                 elif features.missing:
                     yield Row(places.MODULE, "wezterm", "fail",
                               f"{exe} ({found.text}) is missing CLI subcommand(s) or "

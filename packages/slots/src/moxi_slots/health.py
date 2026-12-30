@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from moxi.doctor import Row
 
-from . import backend, places, server, support, tmux
+from . import backend, places, server, settings, support, tmux
 from .errors import TmuxError
 
 NAME = "health server"
@@ -31,15 +31,21 @@ def expected_pid() -> tuple[int | None, str]:
 
 def check_tmux() -> Row:
     """One row for the tmux server: ok when the server answers with the expected pid."""
-    from .doctor import INSTALL_AGAIN, tmux_setup_words
+    from . import doctor
 
     socket = places.socket()
     try:
         pid = tmux.ping(tmux.PING_TIMEOUT)
+    except settings.TmuxSettingsUnreadable as exc:
+        return Row(places.MODULE, NAME, "fail", str(exc), exc.fix,
+                   problem=doctor.SETTINGS_UNREADABLE)
+    except settings.TmuxPathUnrecorded as exc:
+        return Row(places.MODULE, NAME, "fail", str(exc), problem=doctor.TMUX_UNRECORDED,
+                   fix_words=doctor.tmux_setup_words(), fix_command=list(doctor.INSTALL_AGAIN))
     except TmuxError as exc:
         return Row(places.MODULE, NAME, "fail", str(exc),
                    problem="Slots could not run tmux to ask after its server",
-                   fix_words=tmux_setup_words(), fix_command=list(INSTALL_AGAIN))
+                   fix_words=doctor.tmux_setup_words(), fix_command=list(doctor.INSTALL_AGAIN))
     if pid is None:
         return Row(places.MODULE, NAME, "fail",
                    f"no tmux server answered on {socket} within {tmux.PING_TIMEOUT:g} s",

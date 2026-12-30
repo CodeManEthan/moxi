@@ -85,6 +85,12 @@ SETUP_WORDS = ("Install slots again, which runs its setup and records where WezT
 NEWER_WORDS = (f"Install WezTerm {wezterm.FLOOR_TEXT} or newer, for example with winget "
                "install wez.wezterm, then install slots again with moxi install slots, so its "
                "setup records it")
+HAND_SET_WORDS = (
+    "This WezTerm path was set by hand and setup keeps it as it is. Clear it, then run "
+    "moxi install slots to look up WezTerm on PATH. Or set the right path with "
+    "moxi config set slots wezterm PATH"
+)
+UNSET_WEZTERM = pasted_line(["moxi", "config", "unset", "slots", "wezterm"])
 
 
 # -- backend selection & socket length ---------------------------------------------------
@@ -1025,12 +1031,17 @@ def _doctor() -> dict[str, Row]:
     return _by_name(list(wezterm.doctor_rows_wezterm()))
 
 
+@pytest.mark.parametrize(("by", "words", "command"), [
+    (settings.SETUP_BY, SETUP_WORDS, INSTALL_AGAIN),
+    ("test", HAND_SET_WORDS, UNSET_WEZTERM),
+])
 def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_probe(
-        fence, monkeypatch):
+        fence, monkeypatch, by, words, command):
     def timeout_run(argv, timeout_s, env, stdin_data=None):
         raise subprocess.TimeoutExpired(argv, timeout_s)
 
     _doctor_world(fence, monkeypatch, run=timeout_run, info=False)
+    record("wezterm", settings.current()["wezterm"], by=by)
     row = _doctor()["wezterm"]
     assert row.state == "warn" and "try again" in row.detail and "missing" not in row.detail
     assert _parts(row) == ("WezTerm did not answer in time, so slots could not check what it "
@@ -1045,7 +1056,7 @@ def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_pr
     assert row.state == "fail" and "could not be run" in row.detail
     assert "missing" not in row.detail
     assert _parts(row) == ("Slots could not ask the recorded WezTerm what it can do",
-                           SETUP_WORDS, INSTALL_AGAIN)
+                           words, command)
 
     monkeypatch.setattr(wezterm, "_run", _help_run(omit="--no-paste"))
     row = _doctor()["wezterm"]
@@ -1054,20 +1065,24 @@ def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_pr
                            NEWER_WORDS, None)
 
 
-def test_doctor_wezterm_row_says_which_fault_its_recorded_path_has(fence, monkeypatch):
+@pytest.mark.parametrize(("by", "words", "command"), [
+    (settings.SETUP_BY, SETUP_WORDS, INSTALL_AGAIN),
+    ("test", HAND_SET_WORDS, UNSET_WEZTERM),
+])
+def test_doctor_wezterm_row_says_which_fault_its_recorded_path_has(
+        fence, monkeypatch, by, words, command):
     _doctor_world(fence, monkeypatch)
     record("wezterm", "wezterm.exe")
     row = _doctor()["wezterm"]
     assert row.state == "fail" and "not recorded" in row.detail
     assert _parts(row) == ("Slots has no record of where WezTerm is", SETUP_WORDS,
                            INSTALL_AGAIN)
-    record("wezterm", str(fence.short / "gone" / "wezterm.exe"))
+    record("wezterm", str(fence.short / "gone" / "wezterm.exe"), by=by)
     row = _doctor()["wezterm"]
     assert row.state == "fail" and "not an executable file" in row.detail
-    assert _parts(row) == ("The WezTerm that slots recorded can no longer be run", SETUP_WORDS,
-                           INSTALL_AGAIN)
+    assert _parts(row) == ("The WezTerm that slots recorded can no longer be run", words, command)
     exe, _ = _make_fake_wezterm(fence.short / "wbin")
-    record("wezterm", str(exe))
+    record("wezterm", str(exe), by=by)
     monkeypatch.setattr(wezterm, "version",
                         lambda p, **kw: wezterm.Version("wezterm 20200101-000000", ok=False))
     row = _doctor()["wezterm"]
@@ -1080,7 +1095,7 @@ def test_doctor_wezterm_row_says_which_fault_its_recorded_path_has(fence, monkey
     row = _doctor()["wezterm"]
     assert row.state == "fail" and "gave no answer" in row.detail
     assert _parts(row) == ("The WezTerm that slots recorded did not answer when asked its "
-                           "version", SETUP_WORDS, INSTALL_AGAIN)
+                           "version", words, command)
 
 
 def test_a_wezterm_that_does_not_answer_its_version_is_told_from_one_too_old(monkeypatch):
