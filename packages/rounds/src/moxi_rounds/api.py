@@ -226,7 +226,8 @@ def waiting() -> dict:
     `decisions` each major decision of an open round not yet ruled, as its entry;
     `builds` each open build to look at. `switches` each open switch of an open round
     that is the operator's, as `{"round", "id", "key", "what", "how", "needs", "stage",
-    "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
+    "answer", "pick", "step", "due", "by", "at", "asks", "once_done"}`: `pick` is the
+    lead's recommendation, `on` or `off`, None while none is on record; `asks` is `answer` for
     one that waits on the operator's on or off, due or not, `step` for a due step only
     the operator does, and `mark` when an answered-off install question only needs its
     mark; `once_done` is the command that answers it. It is read from
@@ -310,8 +311,8 @@ def operator_items() -> dict:
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
     `{"holder", "id", "text", "at"}`. `switches` holds each open switch that is the
     operator's, as `waiting()` lists them, as `{"project", "round", "id", "text", "at"}`
-    with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `step`,
-    `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
+    with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `pick`,
+    `step`, `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
     `how`. A switch is read from the log and the core, one `moxi config <module> show
     --json` per module in the listing; a key whose install question the core reads
     answered is listed only when the operator still owes its mark. `answered` holds the open questions the operator
@@ -376,8 +377,8 @@ def _wait_item(entry: dict) -> dict:
 
 
 #: The fields of a switch `operator_items()` keeps beside an item's own.
-_SWITCH_FIELDS = ("key", "what", "how", "needs", "stage", "answer", "step", "due", "by",
-                 "asks", "once_done")
+_SWITCH_FIELDS = ("key", "what", "how", "needs", "stage", "answer", "pick", "step", "due",
+                  "by", "asks", "once_done")
 
 
 def _switch_item(entry: dict) -> dict:

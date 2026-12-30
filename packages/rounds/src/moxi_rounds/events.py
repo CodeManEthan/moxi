@@ -98,7 +98,7 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # rows, each `{id, key, what, how, needs}` and the lead's `pick` where given. A build or retro report's `done_when` is
     # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
     # `until` and the waiting item's `wait` id for an answer that waits. A design
     # report's `exists` is its word that the code was searched for what the design
@@ -547,10 +547,10 @@ TYPES = _types(
     # an install question. An install step also carries its `kind` (`install`), the
     # `landing`, the build's `repo`, and the finishing environment's `prefix` and
     # `host`; a `manual` one, for a project deployed outside managed sources, names no
-    # environment.
+    # environment. `pick` is the lead's recommendation, `on` or `off`, where given.
     EventType("switch.recorded",
               ("id", "key", "what", "how", "needs", "stage", "install", "kind",
-               "landing", "repo", "prefix", "host", "manual"),
+               "landing", "repo", "prefix", "host", "manual", "pick"),
               required=("id", "how", "needs")),
     # The install sweep ran the install check a finish runs for a queue landing no
     # finish can follow (its build or its round dropped first): the `stage`, the
@@ -558,9 +558,9 @@ TYPES = _types(
     # `why` none is.
     EventType("install.checked", ("stage", "landing", "switch", "why"),
               required=("stage", "landing")),
-    # A switch was said again: the `stage` attached, `how` or `needs` restated, and
-    # `install` when the core read its key as an install question.
-    EventType("switch.changed", ("id", "stage", "how", "needs", "install"),
+    # A switch was said again: the `stage` attached, `how`, `needs` or the lead's
+    # `pick` restated, and `install` when the core read its key as an install question.
+    EventType("switch.changed", ("id", "stage", "how", "needs", "install", "pick"),
               required=("id",)),
     # A switch's step was marked: its `state` (`done`), which way it was turned
     # (`turn`, `on` or `off`), the pointer to where (`record`), whether the core `read`

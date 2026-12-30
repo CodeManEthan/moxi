@@ -697,8 +697,10 @@ class SwitchRow:
         return switches.rule_line(self.round, self.id)
 
     def data(self) -> dict:
+        """The row as the page reads it, in its fixed shape; the listing's own data
+        adds the lead's pick (`_switches_data`)."""
         body = dict(self.body)
-        for field in ("answered_by", "install", "turned"):
+        for field in ("answered_by", "install", "pick", "turned"):
             body.pop(field, None)
         body["how"] = self.how
         if self.asks == ASKS_MARK:
@@ -735,6 +737,12 @@ def _shown_modules(readable: Sequence[Project]) -> list[str]:
     return found
 
 
+def _switches_data(rows: Sequence) -> list[dict]:
+    """The rows as the listing gives them: each with the lead's pick, None while none is
+    on record."""
+    return [{**row.data(), "pick": row.body.get("pick")} for row in rows]
+
+
 def _switch_lines(rows: Sequence, now: str) -> list[str]:
     lines = []
     for row in rows:
@@ -747,6 +755,8 @@ def _switch_lines(rows: Sequence, now: str) -> list[str]:
         lines += [f"  {row.round} {row.id}: {said}",
                   *([] if row.asks == ASKS_MARK else
                     [f"    how: {row.how or 'not said'}"]),
+                  *([f"    {switches.pick_said(body)}"] if row.asks == ASKS_ANSWER
+                    else []),
                   f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
                   f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
                   f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "
@@ -834,7 +844,7 @@ WAITING: tuple[Kind, ...] = (
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
     Kind("builds", _builds_to_look_at, _builds_data, _build_lines),
-    Kind("switches", _switches, _builds_data, _switch_lines))
+    Kind("switches", _switches, _switches_data, _switch_lines))
 
 
 def _job(row) -> bool:

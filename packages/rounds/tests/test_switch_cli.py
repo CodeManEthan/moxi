@@ -61,7 +61,7 @@ def switch(*argv) -> int:
 
 
 def record(*more) -> int:
-    return switch("--key", KEY, "--how", HOW, "--needs", "lead", *more)
+    return switch("--key", KEY, "--how", HOW, "--needs", "lead", "--pick", "on", *more)
 
 
 def mark(*argv) -> int:
