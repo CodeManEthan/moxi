@@ -6,7 +6,9 @@
 // or its launch state while that is not known), the failure reason, the folder, the
 // request id, where it ran and its comms name, and for a live launch the session's state
 // cell. An ended launch whose joined `/api/sessions` entry says `resumable` carries
-// `resume`, the session id `Resume` opens Home's box on.
+// `resume`, the session id `Resume` opens Home's box on; an ended launch whose row says
+// `again` carries `again`, the request id `Run again` opens Home's box on. A row with no
+// `again`, from a launcher that sends none, has no `Run again`.
 //
 // The section stands last on the desk, under its own heading: `Launches`, today's count
 // and `the newest that ended`, with `All launches` and `Past sessions` at its right. With
@@ -69,6 +71,9 @@ export interface HomeLaunch {
   session: string | null;
   /** The session id `Resume` opens Home's box on; null when this launch cannot be resumed. */
   resume: string | null;
+  /** The request id `Run again` opens Home's box on; null when this launch cannot run
+   * again. */
+  again: string | null;
   /** Its session's pin key, `<harness>/<session id>`; null for a launch with no session id. */
   pin: string | null;
 }
@@ -129,6 +134,12 @@ export function resumeSession(item: LaunchItem, past: Past | undefined): string 
   return past.session_id;
 }
 
+/** The request id `Run again` opens Home's box on: only an ended launch whose row says
+ * the reader may run it again (`again`). */
+export function againRequest(item: LaunchItem): string | null {
+  return item.again && stateWord(item) === "ended" ? item.request : null;
+}
+
 export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
                            pasts?: ReadonlyMap<string, Past>): HomeLaunch {
   return {
@@ -149,6 +160,7 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
     where: [item.where, item.identity].filter((part) => part).join(" · "),
     session: item.live ? item.session : null,
     resume: resumeSession(item, pasts?.get(item.request)),
+    again: againRequest(item),
     pin: item.session ? pinKey(item.harness, item.session) : null,
   };
 }

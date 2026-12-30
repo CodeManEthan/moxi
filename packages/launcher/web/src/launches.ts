@@ -9,7 +9,13 @@
 // effort, and its state in a word; a failed one has its reason under it in the problem
 // colour. The running and starting ones are the tool boxes'. An ended launch that can be
 // resumed has `Resume` at the end of its line, open or not, which opens Home's box on that
-// session without launching anything itself. A launch known by a session id has ui's pin
+// session without launching anything itself. An ended launch whose row says the reader may
+// run it again has `Run again` after it, a link to the box on that launch
+// (`box/again/<request id>`), which shows what will run and sends nothing before its own
+// button is pressed; its accessible name holds the launch's name, as the pin's label does,
+// so no two links read the same. A row with no `again` draws no `Run again` and no error.
+// A plain press on either link goes there with no page load; one with a modifier key leaves
+// it to the browser, for a new tab. A launch known by a session id has ui's pin
 // control there too, `<moxi-ui-pin>` of kind `session`, shown while the row is hovered or
 // holds the focus; on the phone it draws nothing. A click on the line opens a launch: where it
 // ran and its comms name, its folder, `launch <request id>`, its reason, and for a live
@@ -89,8 +95,8 @@ export class LauncherLaunches extends LitElement {
     .name, .how { min-width: 0; overflow-wrap: anywhere; padding-right: 14px; }
     .word { white-space: nowrap; justify-self: end; }
     .word.problem, .problem { color: var(--moxi-error); }
-    /* Resume at the end of the line, beside the button that opens it, so pressing it
-       opens nothing. */
+    /* Resume and Run again at the end of the line, beside the button that opens it, so
+       pressing them opens nothing. */
     .act { grid-column: 6; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
            align-self: center; padding-left: 12px; }
     .act a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border: 1px solid var(--moxi-border-strong);
@@ -423,6 +429,12 @@ export class LauncherLaunches extends LitElement {
     navigate("ui", boxRoute("resume", session));
   }
 
+  #again(event: MouseEvent, request: string): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("ui", boxRoute("again", request));
+  }
+
   /** Tells Home the row's line, when it changed. */
   #tell(): void {
     const view = gateway() ? null : this.#view();
@@ -519,9 +531,11 @@ export class LauncherLaunches extends LitElement {
           model=${row.model ?? nothing}></moxi-ui-harness><span class="name" title=${row.title}>${row.name}</span><span
           class="how">${row.how}</span><span
           class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
-      </button>${row.resume || row.pin ? html`<span class="act">${row.resume ? html`<a
+      </button>${row.resume || row.again || row.pin ? html`<span class="act">${row.resume ? html`<a
           href=${boxPath("resume", row.resume)} data-act="resume"
-          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}${row.pin
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}${row.again
+          ? html`<a href=${boxPath("again", row.again)} data-act="again" aria-label=${`Run again ${row.name}`}
+          @click=${(event: MouseEvent) => this.#again(event, row.again as string)}>Run again</a>` : nothing}${row.pin
           ? html`<moxi-ui-pin kind="session" key=${row.pin} label=${row.name}></moxi-ui-pin>` : nothing}</span>` : nothing}
       ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}
       ${open ? html`<div class="open">
