@@ -540,8 +540,12 @@ a send or reply to a person other than the chat (the operator, or a binding of a
 kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
 refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
 was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
-`--posture` is never checked, nor is a person's own send, and a person's reply is handed
-to the module after it posts, with the way it was sent (`cli`, `tool` or `connector`).
+`--posture` is never checked, nor is a person's own send. A reply is handed to the
+module after it posts when a person sent it or it carries the operator's words (a
+message file's `said`, the tools' and the API's `words`), whoever sent it, with the way
+it was sent (`cli`, `tool` or `connector`); the module decides whether the words count
+as the operator's. An agent's reply without words is not handed to it, and one with
+words is still checked as an agent's send.
 What the module says of the reply, such as which question it marked answered, is in the
 answer to that send wherever it was sent from: `moxi comms reply` prints it, comms'
 `reply` and `send` tools show it and list it in `notes`, the chat's `send` with
