@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- OpenCode 2's sessions are listed and read. sessions finds OpenCode 2's store in
+  `opencode.db` by its own tables (`session_v2`, `session_message`, `session_part`)
+  and maps its rows into the one shape: each assistant message is one request, a
+  synthetic message (a subagent's result, a fork's notice) an injected user message, a
+  compaction a message, a request and, once it completed, a marker; a message or part
+  type the reader doesn't know is passed over as `other`. A database that also holds
+  OpenCode 1's tables lists the sessions of both, each once, and OpenCode 1's store
+  reads as before. The forward cursor keeps its marks for the second store apart, and a
+  cursor written before reads that store whole once. `moxi_sessions.testing` gains
+  `OpenCode2Db`, OpenCode 2.7.0's store column for column.
 - The strict reading of a tool call's shell text no longer refuses a command for the words
   it opens with, a long PowerShell command, a long word with a `${name:-default}` or many
   `${a[` subscripts: turns' shell reader reads each of these in time that grows with the

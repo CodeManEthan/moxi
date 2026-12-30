@@ -1,16 +1,25 @@
 """OpenCode's database: how its rows map into the one shape, read from one snapshot.
 
-OpenCode keeps its sessions in one SQLite database (`opencode.db`, in WAL mode): a
-`session` row per session, a `message` row per user or assistant message, and a `part`
-row per piece of a message (its text, a thought, a tool call, the start and finish of each
-model step). This module owns how those rows are read and what records they make. Which
-records count for anything is the caller's.
+OpenCode keeps its sessions in one SQLite database (`opencode.db`, in WAL mode), in one
+of two stores. OpenCode 1 writes a `session` row per session, a `message` row per user or
+assistant message, and a `part` row per piece of a message (its text, a thought, a tool
+call, the start and finish of each model step). OpenCode 2 writes a `session_v2` row per
+session, a `session_message` row per message of any type (each assistant message is one
+model step), and a `session_part` row per piece of an assistant message, keyed by its
+message and its `ordinal`. A database OpenCode 1 used before OpenCode 2 holds both stores,
+each with its own sessions. This module owns how those rows are read and what records
+they make. Which records count for anything is the caller's.
+
+**The stores** (`STORES`). The reader looks for `session_v2` first, then `session`, and
+reads every store it finds: a listing holds the sessions of both, each once (the 2.x row
+where both hold one id), and a session is read from the store that holds it. A database
+with neither table raises `UnknownSchema`.
 
 **The connection.** `connect` opens the database read only (`mode=ro`), with a 200 ms
 busy timeout and `isolation_level=None`, so the reader issues `BEGIN` and `COMMIT` itself.
 It never opens with `immutable=1`, which would read a live WAL database wrong. Its
-authorizer (`authorize`) allows exactly: `SELECT`; reads of `session`, `message` and
-`part`; `PRAGMA table_info` on those three; `BEGIN`, `COMMIT` and `ROLLBACK`; and the
+authorizer (`authorize`) allows exactly: `SELECT`; reads of the tables of both stores
+(`TABLES`); `PRAGMA table_info` on those; `BEGIN`, `COMMIT` and `ROLLBACK`; and the
 function `count`. It denies everything else, because the database also holds accounts and
 credentials, which sessions has no reason to read. A later reader that needs another table
 or function adds it to `TABLES` or `FUNCTIONS`, and the test kit runs every statement the
@@ -28,9 +37,10 @@ database opened but a read of it failed (locked past the busy timeout, or not a 
 at all). A database that is missing or cannot be opened raises plain `Unreadable`.
 
 **Order.** Records of one session come with its messages by `(time_created, id)` and each
-message's parts by `id`, the order OpenCode's own indexes give. A record's `at` is
-`{"table": t, "id": id}`, the row's own `id`, never its rowid: SQLite hands a rowid out
-again once the rows after it are deleted.
+message's parts by `id` (on 2.x: messages by `seq`, parts by `ordinal`), the order
+OpenCode's own indexes give. A record's `at` is `{"table": t, "id": id}`, the row's own
+`id`, never its rowid: SQLite hands a rowid out again once the rows after it are deleted.
+A 2.x part has no id of its own, so its `at` id is `<message id>:<ordinal>`.
 
 **The mapping** (`message_records`):
 
@@ -57,6 +67,29 @@ The `agent`, `mode`, `finish` and `error` an assistant message carries stay in t
 message's `extra`, and its booleans (`summary`) in `flags`. Records of a child session (a
 subagent's) carry the child's id as `agent_id` as well as `session_id`.
 
+**The 2.x mapping** (`message_records_2`), by the message row's `type`:
+
+* `user` is a **message** with the text it holds; `synthetic` (text OpenCode or the host
+  put in, a subagent's result, a fork's notice) is a user **message** that is `injected`.
+  Each opens a turn: its id is the `turn_id` of the rows after it, up to the next;
+* `assistant` is a **message** whose `text` joins its text parts, and is itself one
+  **request** (its `request_id` the message id): `start_time` its `time.created`, `time`
+  its `time.completed`, the tokens and `cost` its own, `final` once it is completed or
+  has a `finish`. Its tokens are counted as on 1.x. A `reasoning` part is a message with
+  `reasoning` true, a `tool` part a **tool_call**, and a **tool_result** once its state is
+  `completed` or `error` (the output its text content joined, or the error's message);
+* `compaction` is an assistant **message** (`raw_kind` `message/compaction`, its text the
+  summary) and a **request** once it carries tokens, and a **marker** `compaction` once
+  its `status` is `completed`;
+* any other type (`idle`, `system`, `skill`, `shell`, `agent-switched`, `model-switched`,
+  `location-switched`, or one this reader doesn't know) is **other**, `recognised` when
+  its type is in `KNOWN_MESSAGE_TYPES_2`, and so is a part of a type not in
+  `KNOWN_PART_TYPES_2`. A row whose `data` is not a JSON object is **malformed**.
+
+A 2.x subagent's session has its parent in `parent_id`, as on 1.x. A fork is a session of
+its own with no parent (its source is in `fork_session_id`, which is not a parent), so it
+lists and reads as a top-level session, as a 1.x fork does.
+
 **The forward cursor** (`since`, `Cursor`). The rule: the cursor never depends on a value
 SQLite may reuse, and a read returns, whole, every message whose row or any of whose parts
 is new or changed since the cursor, and no other message. OpenCode stamps `time_updated`
@@ -64,7 +97,9 @@ on every insert and update, so the cursor keeps the highest `time_updated` read 
 messages and parts, the ids of the rows stamped exactly that, and the highest message
 `id` read (OpenCode's message ids grow with time). A row stamped from a clock stepped back
 past the cursor is not seen until it changes again, unless it is a new message by `id`.
-`gone` counts the message rows read earlier that are no longer there.
+`gone` counts the message rows read earlier that are no longer there. A database with a
+2.x store keeps the same marks for that store apart (`Cursor.second`); a fork's copied
+messages carry ids that don't grow with time, and are found by their time.
 
 sqlite3 is imported on first use, so importing this module costs nothing until a read.
 """
@@ -85,10 +120,23 @@ from .shape import (BAD_STRUCTURE, NOT_OBJECT, OPENCODE, UNDECODABLE, UNKNOWN, V
                     ToolCall, ToolResult, tool_summary)
 
 #: The OpenCode versions whose rows the mapping was checked against.
-CHECKED_VERSIONS = ("1.18.34",)
+CHECKED_VERSIONS = ("1.18.34", "2.7.0")
+
+#: OpenCode 2's store.
+STORE_2 = "opencode-2"
+
+#: OpenCode 1's store.
+STORE_1 = "opencode-1"
+
+#: Each store's session, message and part tables, in the order the reader looks for the
+#: stores: OpenCode 2's first.
+STORES: Mapping[str, tuple[str, str, str]] = {
+    STORE_2: ("session_v2", "session_message", "session_part"),
+    STORE_1: ("session", "message", "part"),
+}
 
 #: The tables the reader reads, the only ones its authorizer lets it read.
-TABLES = ("session", "message", "part")
+TABLES = ("session", "message", "part", "session_v2", "session_message", "session_part")
 
 #: The SQL functions the authorizer lets the reader call.
 FUNCTIONS = frozenset({"count"})
@@ -104,6 +152,14 @@ COLUMNS: Mapping[str, tuple[str, ...]] = {
                 "time_updated", "time_compacting"),
     "message": ("id", "session_id", "time_created", "time_updated", "data"),
     "part": ("id", "message_id", "session_id", "time_created", "time_updated", "data"),
+    "session_v2": ("id", "parent_id", "title", "directory", "version", "model", "agent",
+                   "revert", "tokens_input", "tokens_output", "tokens_reasoning",
+                   "tokens_cache_read", "tokens_cache_write", "cost", "time_created",
+                   "time_updated", "time_compacting"),
+    "session_message": ("id", "session_id", "type", "seq", "time_created", "time_updated",
+                        "data"),
+    "session_part": ("message_id", "session_id", "ordinal", "type", "call_id",
+                     "time_created", "time_updated", "data"),
 }
 
 #: The session row's token and cost totals, as OpenCode adds them up.
@@ -117,6 +173,14 @@ BUSY_MS = 200
 KNOWN_PART_TYPES = frozenset({"text", "reasoning", "tool", "step-start", "step-finish",
                               "file", "agent", "subtask", "snapshot", "patch", "retry",
                               "compaction"})
+
+#: The message types OpenCode 2.7.0 writes.
+KNOWN_MESSAGE_TYPES_2 = frozenset({"user", "synthetic", "system", "skill", "shell",
+                                   "assistant", "compaction", "idle", "agent-switched",
+                                   "model-switched", "location-switched"})
+
+#: The part types OpenCode 2.7.0 writes in an assistant message.
+KNOWN_PART_TYPES_2 = frozenset({"text", "reasoning", "tool"})
 
 #: How a read back over a session ends: it always reaches the session's first record, as
 #: a file read back to its first line ends `start`.
@@ -518,6 +582,188 @@ def message_records(message: tuple, parts: Iterable[tuple], *, agent_id: str | N
     return out
 
 
+# --- 2.x rows into records --------------------------------------------------------------
+
+#: The 2.x message types that open a turn.
+_TURN_TYPES_2 = frozenset({"user", "synthetic"})
+#: The keys of a 2.x message's `data` the mapping names, by type; the rest go to `extra`.
+_NAMED_2 = {
+    "user": frozenset({"time", "text"}),
+    "synthetic": frozenset({"time", "text"}),
+    "assistant": frozenset({"time", "model", "content", "tokens", "cost"}),
+    "compaction": frozenset({"time", "model", "summary", "tokens", "cost"}),
+}
+_NAMED_PART_2 = frozenset({"type", "text", "id", "name", "state", "time"})
+
+
+def _part_id(prow: tuple) -> str:
+    """A 2.x part's id: its message's id and its ordinal."""
+    return f"{prow[0]}:{prow[2]}"
+
+
+def _tool_output(state: Mapping[str, Any]) -> Any:
+    """A 2.x tool's output: the text of its `content` joined; an error's message when it
+    failed with none; else None."""
+    content = state.get("content")
+    texts = [item["text"] for item in content
+             if isinstance(item, dict) and isinstance(item.get("text"), str)] \
+        if isinstance(content, list) else []
+    if texts or isinstance(content, list) and state.get("status") == "completed":
+        return "".join(texts)
+    error = state.get("error")
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    if isinstance(error, str):
+        return error
+    return None
+
+
+def _request_2(message: tuple, data: Mapping[str, Any], context: Mapping[str, Any],
+               *, keep_raw: bool) -> Request:
+    """A 2.x assistant or compaction message as its one request."""
+    mid, created = message[0], message[4]
+    when = data.get("time") if isinstance(data.get("time"), dict) else {}
+    tokens = data.get("tokens")
+    cache = tokens.get("cache") if isinstance(tokens, dict) else None
+    fresh, output = _count(tokens, "input"), _count(tokens, "output")
+    reasoning = _count(tokens, "reasoning")
+    read, written = _count(cache, "read"), _count(cache, "write")
+    final = _is_int(when.get("completed")) or isinstance(data.get("finish"), str) \
+        or data.get("status") in ("completed", "failed")
+    start = when.get("created") if _is_int(when.get("created")) else created
+    extra = {key: value for key, value in data.items()
+             if key not in ("time", "content", "tokens", "cost", "model", "summary")}
+    extra["message_time"] = _seconds(start)
+    return Request(
+        harness=OPENCODE, session_id=context["session_id"], agent_id=context["agent_id"],
+        at={"table": "session_message", "id": mid},
+        time=_seconds(when.get("completed")) if _is_int(when.get("completed")) else UNKNOWN,
+        turn_id=context["turn_id"], raw_kind=f"message/{message[2]}", extra=extra,
+        raw=_row(COLUMNS["session_message"], message, data) if keep_raw else None,
+        request_id=mid, model=context["model"], provider=context["provider"],
+        input_tokens=_sum(fresh, read, written) if final else UNKNOWN,
+        cache_read_input_tokens=read if final else UNKNOWN,
+        cache_creation_input_tokens=written if final else UNKNOWN,
+        output_tokens=_sum(output, reasoning) if final else UNKNOWN,
+        reasoning_output_tokens=reasoning if final else UNKNOWN,
+        cost_usd=_number(data, "cost") if final else UNKNOWN,
+        start_time=_seconds(start), sidechain=False, synthetic=False, final=final)
+
+
+def message_records_2(message: tuple, parts: Iterable[tuple], *, turn_id: Any,
+                      agent_id: str | None = None,
+                      keep_raw: bool = False) -> list[Record]:
+    """One 2.x message row and its part rows as records, in order: the message, its
+    parts' records by `ordinal`, its request, and a compaction marker last.
+
+    `message` is a row of `COLUMNS["session_message"]`, `parts` rows of
+    `COLUMNS["session_part"]` in `ordinal` order. `turn_id` is the id of the user or
+    synthetic message the row's turn opened with (`UNKNOWN` when none came before it); a
+    user or synthetic message is its own turn's. `agent_id` is the subagent's id for a child
+    session's rows.
+    """
+    mid, session_id, mtype, _seq, created, _updated, raw = message
+    data, why = _decode(raw)
+    at = {"table": "session_message", "id": mid}
+    if mtype in _TURN_TYPES_2:
+        turn_id = mid
+    common = {"harness": OPENCODE, "session_id": session_id, "agent_id": agent_id,
+              "at": at, "time": _seconds(created), "turn_id": turn_id}
+    if data is None:
+        return [Malformed(**common, raw_kind=f"message/{mtype}", raw=_bytes(raw), why=why)]
+    model = data.get("model") if isinstance(data.get("model"), dict) else {}
+    context = {"session_id": session_id, "agent_id": agent_id, "turn_id": turn_id,
+               "model": _text(model, "id") if model else UNKNOWN,
+               "provider": _text(model, "providerID") if model else UNKNOWN}
+    named = _NAMED_2.get(mtype, frozenset({"time"}))
+    flags = {key: value for key, value in data.items() if isinstance(value, bool)}
+    mcommon = {**common, "raw_kind": f"message/{mtype}",
+               "extra": {key: value for key, value in data.items()
+                         if key not in named and key not in flags},
+               "raw": _row(COLUMNS["session_message"], message, data) if keep_raw else None}
+    if mtype in ("user", "synthetic"):
+        text = data.get("text")
+        return [Message(**mcommon, role="user", text=text if isinstance(text, str) else "",
+                        content_kinds=("text",) if isinstance(text, str) else (),
+                        flags=flags, synthetic=False,
+                        injected=True if mtype == "synthetic" else UNKNOWN)]
+    if mtype not in ("assistant", "compaction"):
+        return [Other(**mcommon, recognised=mtype in KNOWN_MESSAGE_TYPES_2)]
+
+    texts: list[str] = []
+    kinds: list[str] = []
+    after: list[Record] = []
+    for prow in parts:
+        pdata, pwhy = _decode(prow[7])
+        pcommon = {"harness": OPENCODE, "session_id": session_id, "agent_id": agent_id,
+                   "at": {"table": "session_part", "id": _part_id(prow)},
+                   "time": _seconds(prow[5]), "turn_id": turn_id}
+        if pdata is None:
+            after.append(Malformed(**pcommon, raw_kind="part", raw=_bytes(prow[7]),
+                                   why=pwhy))
+            continue
+        ptype = pdata.get("type")
+        if not isinstance(ptype, str):
+            after.append(Malformed(**pcommon, raw_kind="part", raw=_bytes(prow[7]),
+                                   why=BAD_STRUCTURE))
+            continue
+        kinds.append(ptype)
+        pcommon["raw_kind"] = f"part/{ptype}"
+        pcommon["extra"] = {key: value for key, value in pdata.items()
+                            if key not in _NAMED_PART_2}
+        pcommon["raw"] = _row(COLUMNS["session_part"], prow, pdata) if keep_raw else None
+        if ptype == "text":
+            if isinstance(pdata.get("text"), str):
+                texts.append(pdata["text"])
+        elif ptype == "reasoning":
+            thought = pdata.get("text")
+            after.append(Message(**pcommon, role="assistant", reasoning=True,
+                                 text=thought if isinstance(thought, str) else "",
+                                 content_kinds=(ptype,), synthetic=False, injected=False))
+        elif ptype == "tool":
+            state = pdata.get("state")
+            if not isinstance(state, dict):
+                after.append(Malformed(**{**pcommon, "raw": _bytes(prow[7])},
+                                       why=BAD_STRUCTURE))
+                continue
+            name, tool_input = _text(pdata, "name"), state.get("input")
+            call_id = _text(pdata, "id")
+            after.append(ToolCall(**pcommon, call_id=call_id, name=name, input=tool_input,
+                                  summary=tool_summary(name, tool_input)))
+            output = _tool_output(state) if state.get("status") in ("completed",
+                                                                     "error") else None
+            if isinstance(output, str):
+                ended = pdata.get("time")
+                after.append(ToolResult(
+                    **{**pcommon, "time": _seconds(ended.get("completed"))
+                       if isinstance(ended, dict) else UNKNOWN},
+                    call_id=call_id, output=output,
+                    is_error=state.get("status") == "error",
+                    size_bytes=len(output.encode("utf-8", "replace"))))
+        else:
+            after.append(Other(**pcommon, recognised=ptype in KNOWN_PART_TYPES_2))
+
+    out: list[Record] = []
+    if mtype == "compaction":
+        summary = data.get("summary")
+        out.append(Message(**mcommon, role="assistant",
+                           text=summary if isinstance(summary, str) else "",
+                           content_kinds=tuple(kinds), flags=flags, synthetic=False,
+                           injected=True))
+    else:
+        out.append(Message(**mcommon, role="assistant", text="\n".join(texts),
+                           content_kinds=tuple(kinds), flags=flags, synthetic=False,
+                           injected=False))
+    out.extend(after)
+    if mtype == "assistant" or isinstance(data.get("tokens"), dict):
+        out.append(_request_2(message, data, context, keep_raw=keep_raw))
+    if mtype == "compaction" and data.get("status") == "completed":
+        out.append(Marker(**common, raw_kind="message/compaction", marker="compaction",
+                          fields={"trigger": data.get("reason", UNKNOWN),
+                                  "pre_tokens": UNKNOWN}))
+    return out
+
+
 # --- the session row --------------------------------------------------------------------
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -620,6 +866,8 @@ class Snapshot:
         self.conn = connect(self.path)
         self._checked: set[str] = set()
         self._parents: dict[str, str | None] = {}
+        self._held: dict[str, str] = {}
+        self._present: tuple[str, ...] | None = None
         try:
             self.query("BEGIN")
         except Unreadable:
@@ -678,70 +926,132 @@ class Snapshot:
                                     f"`{missing[0]}` column")
             self._checked.add(table)
 
+    # -- the stores ------------------------------------------------------------------
+
+    def stores(self) -> tuple[str, ...]:
+        """The stores the database holds (`STORES`' names, OpenCode 2's first): each one
+        whose session table is there. Raises UnknownSchema when neither is."""
+        if self._present is None:
+            present = tuple(store for store, (sessions, _m, _p) in STORES.items()
+                            if self.query(f"PRAGMA table_info({sessions})"))
+            if not present:
+                raise UnknownSchema("the OpenCode database has no `session` table")
+            self._present = present
+        return self._present
+
+    def require_stores(self) -> tuple[str, ...]:
+        """Every column the reader reads from each store the database holds exists, and
+        the stores. Raises UnknownSchema as `require` does, and when it holds neither."""
+        present = self.stores()
+        for store in present:
+            self.require(*STORES[store])
+        return present
+
+    def _sessions_of(self, store: str) -> str:
+        table = STORES[store][0]
+        self.require(table)
+        return table
+
+    def store_of(self, session_id: str) -> str | None:
+        """The store that holds the session's row, OpenCode 2's looked in first; None
+        when neither does."""
+        if session_id in self._held:
+            return self._held[session_id]
+        for store in self.stores():
+            table = self._sessions_of(store)
+            rows = self.query(f"SELECT parent_id FROM {table} WHERE id = ?", (session_id,))
+            if rows:
+                self._held[session_id] = store
+                self._parents[session_id] = rows[0][0]
+                return store
+        return None
+
+    def _reading(self, session_id: str) -> str:
+        """The store to read the session's rows from: the only one the database holds;
+        of two, the one holding its row, else the older one, which holds no rows for it
+        either."""
+        present = self.stores()
+        if len(present) == 1:
+            return present[0]
+        store = self.store_of(session_id)
+        return store if store is not None else present[-1]
+
     # -- sessions --------------------------------------------------------------------
 
     def has_session(self, session_id: str) -> bool:
-        self.require("session")
-        return bool(self.query("SELECT id FROM session WHERE id = ?", (session_id,)))
+        return self.store_of(session_id) is not None
 
     def session(self, session_id: str) -> SessionRow:
         """The session's row. Raises MissingSession when there is none."""
-        self.require("session")
-        rows = self.query(f"SELECT {', '.join(COLUMNS['session'])} FROM session "
-                          "WHERE id = ?", (session_id,))
-        if not rows:
-            raise MissingSession(session_id, self.path)
-        row = _session_row(rows[0])
-        self._parents[row.id] = row.parent_id
-        return row
+        for store in self.stores():
+            table = self._sessions_of(store)
+            rows = self.query(f"SELECT {', '.join(COLUMNS[table])} FROM {table} "
+                              "WHERE id = ?", (session_id,))
+            if rows:
+                row = _session_row(rows[0])
+                self._parents[row.id] = row.parent_id
+                self._held[row.id] = store
+                return row
+        raise MissingSession(session_id, self.path)
 
     def sessions(self, *, updated_since: float | None = None) -> list[SessionRow]:
-        """Every session row, oldest change first; with `updated_since` (epoch seconds)
-        only those changed after it."""
-        self.require("session")
-        sql = f"SELECT {', '.join(COLUMNS['session'])} FROM session"
-        args: tuple = ()
-        if updated_since is not None:
-            sql += " WHERE time_updated > ?"
-            args = (updated_since * 1000,)
-        rows = [_session_row(row) for row in self.query(sql + " ORDER BY time_updated, id",
-                                                        args)]
+        """Every session row of every store, each id once (OpenCode 2's row where both
+        hold it), oldest change first; with `updated_since` (epoch seconds) only those
+        changed after it."""
+        found: dict[str, SessionRow] = {}
+        for store in self.stores():
+            table = self._sessions_of(store)
+            sql = f"SELECT {', '.join(COLUMNS[table])} FROM {table}"
+            args: tuple = ()
+            if updated_since is not None:
+                sql += " WHERE time_updated > ?"
+                args = (updated_since * 1000,)
+            for raw in self.query(sql + " ORDER BY time_updated, id", args):
+                row = _session_row(raw)
+                if row.id not in found:
+                    found[row.id] = row
+                    self._held.setdefault(row.id, store)
+        rows = sorted(found.values(), key=_by_change)
         self._parents.update((row.id, row.parent_id) for row in rows)
         return rows
 
     def _agent_id(self, session_id: str) -> str | None:
         """The session's id when it is a child session, else None."""
         if session_id not in self._parents:
-            self.require("session")
-            rows = self.query("SELECT parent_id FROM session WHERE id = ?", (session_id,))
-            self._parents[session_id] = rows[0][0] if rows else None
+            if self.store_of(session_id) is None:
+                self._parents[session_id] = None
         return session_id if self._parents[session_id] is not None else None
 
     def _load_parents(self, session_ids: Iterable[str]) -> None:
         wanted = sorted(set(session_ids) - set(self._parents))
         if not wanted:
             return
-        self.require("session")
-        for chunk in _chunks(wanted):
-            for sid, parent in self.query(
-                    f"SELECT id, parent_id FROM session WHERE id IN ({_marks(len(chunk))})",
-                    chunk):
-                self._parents[sid] = parent
+        for store in self.stores():
+            table = self._sessions_of(store)
+            for chunk in _chunks([sid for sid in wanted if sid not in self._parents]):
+                for sid, parent in self.query(
+                        f"SELECT id, parent_id FROM {table} WHERE id IN "
+                        f"({_marks(len(chunk))})", chunk):
+                    self._parents[sid] = parent
+                    self._held.setdefault(sid, store)
         for sid in wanted:
             self._parents.setdefault(sid, None)
 
     def children(self, session_id: str) -> list[Child]:
         """The session's child sessions, oldest first. An empty list means the database
         was read and holds none."""
-        self.require("session", "part")
-        cols = ", ".join(COLUMNS["session"])
+        store = self._reading(session_id)
+        table, _messages, parts = STORES[store]
+        self.require(table, parts)
+        cols = ", ".join(COLUMNS[table])
         rows = [_session_row(row) for row in self.query(
-            f"SELECT {cols} FROM session WHERE parent_id = ? ORDER BY time_created, id",
+            f"SELECT {cols} FROM {table} WHERE parent_id = ? ORDER BY time_created, id",
             (session_id,))]
         if not rows:
             return []
-        depth, parent = self._depth(session_id)
-        calls = self._task_calls(session_id)
+        depth, parent = self._depth(session_id, table)
+        calls = (self._task_calls_2(session_id) if store == STORE_2
+                 else self._task_calls(session_id))
         return [Child(agent_id=row.id, session_id=row.id, agent_type=row.agent,
                       description=row.title, tool_use_id=calls.get(row.id),
                       spawn_depth=depth + 1,
@@ -749,11 +1059,11 @@ class Snapshot:
                       row=row)
                 for row in rows]
 
-    def _depth(self, session_id: str) -> tuple[int, str | None]:
+    def _depth(self, session_id: str, table: str = "session") -> tuple[int, str | None]:
         """How many parents above the session, and its own parent."""
         depth, seen, current, first = 0, {session_id}, session_id, UNKNOWN
         while True:
-            rows = self.query("SELECT parent_id FROM session WHERE id = ?", (current,))
+            rows = self.query(f"SELECT parent_id FROM {table} WHERE id = ?", (current,))
             parent = rows[0][0] if rows else None
             if first is UNKNOWN:
                 first = parent
@@ -779,11 +1089,32 @@ class Snapshot:
                 out.setdefault(child, data["callID"])
         return out
 
+    def _task_calls_2(self, session_id: str) -> dict[str, str]:
+        """On 2.x: child session id to the `id` of the parent's tool part whose
+        `state.metadata.sessionID` names it."""
+        out: dict[str, str] = {}
+        for (raw,) in self.query("SELECT data FROM session_part WHERE session_id = ? AND "
+                                 "type = 'tool' ORDER BY message_id, ordinal",
+                                 (session_id,)):
+            data, _why = _decode(raw)
+            if data is None:
+                continue
+            state = data.get("state")
+            meta = state.get("metadata") if isinstance(state, dict) else None
+            child = meta.get("sessionID") if isinstance(meta, dict) else None
+            if isinstance(child, str) and isinstance(data.get("id"), str):
+                out.setdefault(child, data["id"])
+        return out
+
     # -- records ---------------------------------------------------------------------
 
     def _parts(self, message_id: str) -> list[tuple]:
         return self.query(f"SELECT {', '.join(COLUMNS['part'])} FROM part "
                           "WHERE message_id = ? ORDER BY id", (message_id,))
+
+    def _parts_2(self, message_id: str) -> list[tuple]:
+        return self.query(f"SELECT {', '.join(COLUMNS['session_part'])} FROM session_part "
+                          "WHERE message_id = ? ORDER BY ordinal", (message_id,))
 
     def _messages(self, session_id: str, *, newest_first: bool = False) -> Iterator[tuple]:
         order = "DESC" if newest_first else ""
@@ -791,18 +1122,62 @@ class Snapshot:
                           f"WHERE session_id = ? ORDER BY time_created {order}, id {order}",
                           (session_id,))
 
+    def _messages_2(self, session_id: str, *, newest_first: bool = False) -> Iterator[tuple]:
+        order = "DESC" if newest_first else ""
+        return self.rows(f"SELECT {', '.join(COLUMNS['session_message'])} FROM "
+                         f"session_message WHERE session_id = ? ORDER BY seq {order}",
+                         (session_id,))
+
+    def _turn_2(self, session_id: str, seq: Any) -> Any:
+        """The id of the user or synthetic message the 2.x turn holding `seq` opened
+        with, else `UNKNOWN`."""
+        if not _is_int(seq):
+            return UNKNOWN
+        rows = self.query("SELECT id FROM session_message WHERE session_id = ? AND seq < ? "
+                          "AND type IN ('user', 'synthetic') ORDER BY seq DESC LIMIT 1",
+                          (session_id, seq))
+        return rows[0][0] if rows else UNKNOWN
+
+    def require_messages(self, session_id: str) -> str:
+        """The store the session's rows are read from (`_reading`), its message and part
+        columns checked. Raises UnknownSchema as `require` does."""
+        store = self._reading(session_id)
+        self.require(*STORES[store][1:])
+        return store
+
+    def groups(self, session_id: str, *, newest_first: bool = False,
+               keep_raw: bool = False,
+               skill_loads: bool = False) -> Iterator[tuple[str, list[Record]]]:
+        """Each message of the session as `(its id, its records)`, oldest first or newest
+        first, one message and its parts held at a time, from whichever store holds it.
+        `skill_loads` maps 1.x skill loads (`message_records`)."""
+        store = self.require_messages(session_id)
+        agent_id = self._agent_id(session_id)
+        if store == STORE_2:
+            turn: Any = UNKNOWN
+            for message in self._messages_2(session_id, newest_first=newest_first):
+                if message[2] in _TURN_TYPES_2:
+                    turn = message[0]
+                elif newest_first:
+                    turn = self._turn_2(session_id, message[3])
+                yield message[0], message_records_2(message, self._parts_2(message[0]),
+                                                    turn_id=turn, agent_id=agent_id,
+                                                    keep_raw=keep_raw)
+            return
+        for message in self._messages(session_id, newest_first=newest_first):
+            yield message[0], message_records(message, self._parts(message[0]),
+                                              agent_id=agent_id, keep_raw=keep_raw,
+                                              skill_loads=skill_loads)
+
     def records(self, session_id: str, *, kinds: Iterable[str] | None = None,
                 keep_raw: bool = False) -> Iterator[Record]:
         """Every record of the session, forward, one message and its parts held at a
         time. With `kinds`, only records of those kinds."""
-        self.require("message", "part")
         wanted = frozenset(kinds) if kinds is not None else None
         skill_loads = wanted is not None and "skill_load" in wanted
-        agent_id = self._agent_id(session_id)
-        for message in self._messages(session_id):
-            for record in message_records(message, self._parts(message[0]),
-                                          agent_id=agent_id, keep_raw=keep_raw,
-                                          skill_loads=skill_loads):
+        for _mid, mapped in self.groups(session_id, keep_raw=keep_raw,
+                                        skill_loads=skill_loads):
+            for record in mapped:
                 if wanted is None or record.kind in wanted:
                     yield record
 
@@ -818,8 +1193,20 @@ class Snapshot:
         """The session's newest request whose step has finished, else None. A step still
         open has no tokens yet, so it is passed over. Reads messages newest first and
         stops at the first that has one."""
-        self.require("message", "part")
+        store = self._reading(session_id)
+        self.require(*STORES[store][1:])
         agent_id = self._agent_id(session_id)
+        if store == STORE_2:
+            for message in self._messages_2(session_id, newest_first=True):
+                if message[2] not in ("assistant", "compaction"):
+                    continue
+                found = [record for record in message_records_2(
+                    message, (), turn_id=self._turn_2(session_id, message[3]),
+                    agent_id=agent_id, keep_raw=keep_raw)
+                    if record.kind == "request" and record.final]
+                if found:
+                    return found[-1]
+            return None
         for message in self._messages(session_id, newest_first=True):
             data, _why = _decode(message[4])
             if data is None or data.get("role") != "assistant":
@@ -830,6 +1217,12 @@ class Snapshot:
             if found:
                 return found[-1]
         return None
+
+
+def _by_change(row: SessionRow) -> tuple:
+    """A session row's place in a listing, oldest change first."""
+    updated = row.time_updated
+    return (updated if isinstance(updated, (int, float)) else float("-inf"), row.id)
 
 
 # --- the forward cursor -----------------------------------------------------------------
@@ -860,6 +1253,43 @@ def _is_int(value: Any) -> bool:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Mark:
+    """Where a forward read of one store got to: `t`, `t_messages`, `t_parts`, `m` and
+    `count` as `Cursor` names them. A 2.x part's id is `<message id>:<ordinal>`."""
+
+    t: int | None
+    t_messages: tuple[str, ...]
+    t_parts: tuple[str, ...]
+    m: str | None
+    count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"t": self.t, "t_messages": list(self.t_messages),
+                "t_parts": list(self.t_parts), "m": self.m, "count": self.count}
+
+    @classmethod
+    def from_dict(cls, obj: Any) -> Mark | None:
+        """A mark back from `to_dict`'s data, or None when a field is missing or not of
+        its type."""
+        if not isinstance(obj, dict):
+            return None
+        ok = (_is_int(obj.get("count"))
+              and "t" in obj and (obj["t"] is None or _is_int(obj["t"]))
+              and all(isinstance(obj.get(key), list)
+                      and all(isinstance(v, str) for v in obj[key])
+                      for key in ("t_messages", "t_parts"))
+              and "m" in obj and (obj["m"] is None or isinstance(obj["m"], str)))
+        if not ok:
+            return None
+        return cls(t=obj["t"], t_messages=tuple(obj["t_messages"]),
+                   t_parts=tuple(obj["t_parts"]), m=obj["m"], count=obj["count"])
+
+
+#: A store read to no row yet.
+_NO_MARK = Mark(t=None, t_messages=(), t_parts=(), m=None, count=0)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Cursor:
     """Where a forward read of the database (or of one session in it) got to.
 
@@ -871,6 +1301,8 @@ class Cursor:
     * `m`: the highest message `id` read, and `count` the number of message rows with
       `id <= m` at that read.
     * `session`: the session the cursor was read for, or None for the whole database.
+    * `second`: the same marks for the 2.x store (`Mark`), None when no read found one;
+      `t` to `count` above are the 1.x store's.
     """
 
     ino: int
@@ -883,18 +1315,28 @@ class Cursor:
     m: str | None
     count: int
     session: str | None
+    second: Mark | None = None
+
+    def first(self) -> Mark:
+        """The 1.x store's marks."""
+        return Mark(t=self.t, t_messages=self.t_messages, t_parts=self.t_parts, m=self.m,
+                    count=self.count)
 
     def to_dict(self) -> dict[str, Any]:
         """The cursor as JSON-ready data."""
-        return {"ino": self.ino, "size": self.size, "mtime_ns": self.mtime_ns,
-                "wal": list(self.wal) if self.wal is not None else None, "t": self.t,
-                "t_messages": list(self.t_messages), "t_parts": list(self.t_parts),
-                "m": self.m, "count": self.count, "session": self.session}
+        out = {"ino": self.ino, "size": self.size, "mtime_ns": self.mtime_ns,
+               "wal": list(self.wal) if self.wal is not None else None, "t": self.t,
+               "t_messages": list(self.t_messages), "t_parts": list(self.t_parts),
+               "m": self.m, "count": self.count, "session": self.session}
+        if self.second is not None:
+            out["second"] = self.second.to_dict()
+        return out
 
     @classmethod
     def from_dict(cls, obj: Any) -> Cursor | None:
         """A cursor back from `to_dict`'s data, or None when a field is missing or not
-        of its type, so a cursor the reader cannot trust restarts the read."""
+        of its type, so a cursor the reader cannot trust restarts the read. Data with no
+        `second` (a cursor of a reader that read 1.x alone) has none."""
         if not isinstance(obj, dict):
             return None
         wal = obj.get("wal")
@@ -910,10 +1352,15 @@ class Cursor:
               and "t" in obj and "m" in obj and "session" in obj and "wal" in obj)
         if not ok:
             return None
+        second = None
+        if obj.get("second") is not None:
+            second = Mark.from_dict(obj["second"])
+            if second is None:
+                return None
         return cls(ino=obj["ino"], size=obj["size"], mtime_ns=obj["mtime_ns"],
                    wal=tuple(wal) if wal is not None else None, t=obj["t"],
                    t_messages=tuple(obj["t_messages"]), t_parts=tuple(obj["t_parts"]),
-                   m=obj["m"], count=obj["count"], session=obj["session"])
+                   m=obj["m"], count=obj["count"], session=obj["session"], second=second)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -941,10 +1388,12 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
     With no cursor, every message is read. A cursor for another database file (its
     `ino`) or another session is dropped and the read starts over with `reset` true. When
     the database and its `-wal` file have the same sizes and modification times as the
-    cursor saw, nothing is read. Otherwise one read transaction selects every message
-    whose row is stamped after the cursor's `t` (or at `t` and not read then), every
-    message with an `id` above its `m`, and every message owning a part that meets the
-    same time test, and reads each whole. Raises Unreadable.
+    cursor saw, nothing is read. Otherwise one read transaction selects, in each store the
+    database holds, every message whose row is stamped after the cursor's `t` (or at `t`
+    and not read then), every message with an `id` above its `m`, and every message owning
+    a part that meets the same time test, and reads each whole: the 1.x store's records
+    first, then the 2.x store's. A read for one session reads only the store that holds
+    it. Raises Unreadable.
     """
     path = Path(path)
     ino, size, mtime_ns = _stat(path)
@@ -957,105 +1406,154 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
         return Since(records=(), cursor=cursor, reset=False, gone=0, read=False,
                      session=None)
     wanted = frozenset(kinds) if kinds is not None else None
-    scope = " AND session_id = ?" if session_id is not None else ""
-    scoped: tuple = (session_id,) if session_id is not None else ()
     with Snapshot(path) as snap:
-        snap.require("message", "part")
+        present = snap.stores()
         row = None
         if session_id is not None:
             try:
                 row = snap.session(session_id)
             except MissingSession:
                 row = None
-        cols = ", ".join(COLUMNS["message"])
-        if cursor is None or (cursor.t is None and cursor.m is None):
-            messages = snap.query(f"SELECT {cols} FROM message WHERE 1{scope}", scoped)
-        else:
-            messages = _changed(snap, cursor, cols, scope, scoped)
-        messages.sort(key=lambda message: (message[2], message[0]))
-        snap._load_parents(message[1] for message in messages)
-
+            present = (snap._reading(session_id),)
         records: list[Record] = []
-        t = cursor.t if cursor is not None else None
-        stamped: dict[str, set[str]] = {"message": set(), "part": set()}
-        if cursor is not None:
-            stamped["message"].update(cursor.t_messages)
-            stamped["part"].update(cursor.t_parts)
-        m = cursor.m if cursor is not None else None
-
-        def stamp(table: str, rid: str, updated: Any) -> None:
-            nonlocal t
-            if not _is_int(updated):
-                return
-            if t is None or updated > t:
-                t = updated
-                stamped["message"].clear()
-                stamped["part"].clear()
-            if updated == t:
-                stamped[table].add(rid)
-
-        for message in messages:
-            parts = snap._parts(message[0])
-            stamp("message", message[0], message[3])
-            for part in parts:
-                stamp("part", part[0], part[4])
-            if m is None or message[0] > m:
-                m = message[0]
-            agent_id = message[1] if snap._parents.get(message[1]) is not None else None
-            for record in message_records(message, parts, agent_id=agent_id,
-                                          keep_raw=keep_raw,
-                                          skill_loads=(wanted is not None
-                                                       and "skill_load" in wanted)):
-                if wanted is None or record.kind in wanted:
-                    records.append(record)
-
         gone = 0
-        if cursor is not None and cursor.m is not None:
-            left = snap.query(f"SELECT count(*) FROM message WHERE id <= ?{scope}",
-                              (cursor.m, *scoped))[0][0]
-            gone = max(0, cursor.count - left)
-        count = 0
-        if m is not None:
-            count = snap.query(f"SELECT count(*) FROM message WHERE id <= ?{scope}",
-                               (m, *scoped))[0][0]
-    new = Cursor(ino=ino, size=size, mtime_ns=mtime_ns, wal=wal, t=t,
-                 t_messages=tuple(sorted(stamped["message"])),
-                 t_parts=tuple(sorted(stamped["part"])), m=m, count=count,
-                 session=session_id)
+        first = cursor.first() if cursor is not None else None
+        second = cursor.second if cursor is not None else None
+        new_first, new_second = first, second
+        for store in reversed(STORES):
+            if store not in present:
+                continue
+            mark = first if store == STORE_1 else second
+            if cursor is not None and mark is None:
+                mark = _NO_MARK
+            got, new, lost = _read_store(snap, store, mark, session_id, wanted=wanted,
+                                         keep_raw=keep_raw)
+            records.extend(got)
+            gone += lost
+            if store == STORE_1:
+                new_first = new
+            else:
+                new_second = new
+    new_first = new_first or _NO_MARK
+    new = Cursor(ino=ino, size=size, mtime_ns=mtime_ns, wal=wal, t=new_first.t,
+                 t_messages=new_first.t_messages, t_parts=new_first.t_parts,
+                 m=new_first.m, count=new_first.count, session=session_id,
+                 second=new_second)
     return Since(records=tuple(records), cursor=new, reset=reset, gone=gone, read=True,
                  session=row)
 
 
-def _changed(snap: Snapshot, cursor: Cursor, cols: str, scope: str,
-             scoped: tuple) -> list[tuple]:
-    """The message rows the cursor has not seen in their current state: their own row
+def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str | None, *,
+                wanted: frozenset[str] | None, keep_raw: bool
+                ) -> tuple[list[Record], Mark, int]:
+    """One store's part of a forward read: its records, its new mark, and how many of its
+    message rows read earlier are gone."""
+    _sessions, messages_table, parts_table = STORES[store]
+    snap.require(messages_table, parts_table)
+    second = store == STORE_2
+    scope = " AND session_id = ?" if session_id is not None else ""
+    scoped: tuple = (session_id,) if session_id is not None else ()
+    cols = ", ".join(COLUMNS[messages_table])
+    if mark is None or (mark.t is None and mark.m is None):
+        messages = snap.query(f"SELECT {cols} FROM {messages_table} WHERE 1{scope}", scoped)
+    else:
+        messages = _changed(snap, mark, cols, scope, scoped, store=store)
+    if second:
+        messages.sort(key=lambda message: (message[4], message[3], message[0]))
+    else:
+        messages.sort(key=lambda message: (message[2], message[0]))
+    snap._load_parents(message[1] for message in messages)
+
+    records: list[Record] = []
+    t = mark.t if mark is not None else None
+    stamped: dict[str, set[str]] = {"message": set(), "part": set()}
+    if mark is not None:
+        stamped["message"].update(mark.t_messages)
+        stamped["part"].update(mark.t_parts)
+    m = mark.m if mark is not None else None
+
+    def stamp(table: str, rid: str, updated: Any) -> None:
+        nonlocal t
+        if not _is_int(updated):
+            return
+        if t is None or updated > t:
+            t = updated
+            stamped["message"].clear()
+            stamped["part"].clear()
+        if updated == t:
+            stamped[table].add(rid)
+
+    skill_loads = wanted is not None and "skill_load" in wanted
+    for message in messages:
+        agent_id = message[1] if snap._parents.get(message[1]) is not None else None
+        if second:
+            parts = snap._parts_2(message[0])
+            stamp("message", message[0], message[5])
+            for part in parts:
+                stamp("part", _part_id(part), part[6])
+            turn = (message[0] if message[2] in _TURN_TYPES_2
+                    else snap._turn_2(message[1], message[3]))
+            mapped = message_records_2(message, parts, turn_id=turn, agent_id=agent_id,
+                                       keep_raw=keep_raw)
+        else:
+            parts = snap._parts(message[0])
+            stamp("message", message[0], message[3])
+            for part in parts:
+                stamp("part", part[0], part[4])
+            mapped = message_records(message, parts, agent_id=agent_id, keep_raw=keep_raw,
+                                     skill_loads=skill_loads)
+        if m is None or message[0] > m:
+            m = message[0]
+        records.extend(record for record in mapped
+                       if wanted is None or record.kind in wanted)
+
+    gone = 0
+    if mark is not None and mark.m is not None:
+        left = snap.query(f"SELECT count(*) FROM {messages_table} WHERE id <= ?{scope}",
+                          (mark.m, *scoped))[0][0]
+        gone = max(0, mark.count - left)
+    count = 0
+    if m is not None:
+        count = snap.query(f"SELECT count(*) FROM {messages_table} WHERE id <= ?{scope}",
+                           (m, *scoped))[0][0]
+    new = Mark(t=t, t_messages=tuple(sorted(stamped["message"])),
+               t_parts=tuple(sorted(stamped["part"])), m=m, count=count)
+    return records, new, gone
+
+
+def _changed(snap: Snapshot, mark: Mark, cols: str, scope: str, scoped: tuple, *,
+             store: str = STORE_1) -> list[tuple]:
+    """The message rows the mark has not seen in their current state: their own row
     changed or new, or one of their parts changed or new."""
-    t = cursor.t if cursor.t is not None else -1
+    _sessions, messages_table, parts_table = STORES[store]
+    part_id = "(message_id || ':' || ordinal)" if store == STORE_2 else "id"
+    t = mark.t if mark.t is not None else -1
     time_test = (f"(time_updated > ? OR (time_updated = ? AND id NOT IN "
-                 f"({_marks(len(cursor.t_messages))})))")
+                 f"({_marks(len(mark.t_messages))})))")
     clauses = [time_test]
-    args: list[Any] = [t, t, *cursor.t_messages]
-    if cursor.m is not None:
+    args: list[Any] = [t, t, *mark.t_messages]
+    if mark.m is not None:
         clauses.append("id > ?")
-        args.append(cursor.m)
-    rows = snap.query(f"SELECT {cols} FROM message WHERE ({' OR '.join(clauses)}){scope}",
-                      (*args, *scoped))
+        args.append(mark.m)
+    rows = snap.query(f"SELECT {cols} FROM {messages_table} WHERE "
+                      f"({' OR '.join(clauses)}){scope}", (*args, *scoped))
     have = {row[0] for row in rows}
     owners = [mid for (mid,) in snap.query(
-        "SELECT DISTINCT message_id FROM part WHERE (time_updated > ? OR "
-        f"(time_updated = ? AND id NOT IN ({_marks(len(cursor.t_parts))}))){scope}",
-        (t, t, *cursor.t_parts, *scoped)) if mid not in have]
+        f"SELECT DISTINCT message_id FROM {parts_table} WHERE (time_updated > ? OR "
+        f"(time_updated = ? AND {part_id} NOT IN ({_marks(len(mark.t_parts))}))){scope}",
+        (t, t, *mark.t_parts, *scoped)) if mid not in have]
     for chunk in _chunks(owners):
-        rows.extend(snap.query(f"SELECT {cols} FROM message WHERE id IN "
+        rows.extend(snap.query(f"SELECT {cols} FROM {messages_table} WHERE id IN "
                                f"({_marks(len(chunk))})", chunk))
     return rows
 
 
 __all__ = [
-    "CHECKED_VERSIONS", "TABLES", "FUNCTIONS", "TRANSACTIONS", "COLUMNS", "TOTALS",
-    "BUSY_MS", "KNOWN_PART_TYPES", "BACK_ENDED",
+    "CHECKED_VERSIONS", "STORE_1", "STORE_2", "STORES", "TABLES", "FUNCTIONS",
+    "TRANSACTIONS", "COLUMNS", "TOTALS", "BUSY_MS", "KNOWN_PART_TYPES",
+    "KNOWN_MESSAGE_TYPES_2", "KNOWN_PART_TYPES_2", "BACK_ENDED",
     "Unreadable", "MissingSession", "UnknownSchema", "QueryFailed",
     "authorize", "connect",
-    "message_records", "SessionRow", "Child", "Snapshot",
-    "Cursor", "Since", "since",
+    "message_records", "message_records_2", "SessionRow", "Child", "Snapshot",
+    "Cursor", "Mark", "Since", "since",
 ]
