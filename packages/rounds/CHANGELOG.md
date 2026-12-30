@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The account of CI's refs on the remotes reads `sweep.armed` and `sweep.refs_armed`
+  itself, and removes no ref while either is false, whoever asks it to remove; only
+  the command `drop --leftovers --refs --remove` read them before.
 - A verb run by a user with no name to give is refused as a bad argument on Windows too,
   where `getpass.getuser` fails to import `pwd` when no variable names the user; it was
   a traceback, or a 500 from the page.
