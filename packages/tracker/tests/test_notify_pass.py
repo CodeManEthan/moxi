@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi import modules
 from moxi_tracker import cli, door, keys, notify, store
 
 HOUR_S = 3600
@@ -237,3 +238,34 @@ def test_a_report_through_the_door_runs_the_pass(comms, agent, clock, capsys):
         listener.server_close()
     tell, = comms.tells
     assert tell["text"].startswith("tracker, ask 1: the person arrived at home at ")
+
+
+def test_the_timer_is_declared_behind_the_switch():
+    found = modules.load("tracker")
+    timer = found.timers["notify"]
+    assert (timer["command"], timer["every"], timer["switch"]) == (
+        "moxi-tracker-notify", "5m", "notify.enabled")
+
+
+def test_the_timer_ends_and_tells_an_ask_while_no_report_comes(comms, agent, clock, capsys):
+    ask(capsys, "awake", "--within-hours", "1")
+    assert notify.main([]) == 0
+    assert capsys.readouterr().out == ""
+    clock.now = 1000 + HOUR_S
+    assert notify.main([]) == 0
+    assert capsys.readouterr().out == "told sample-agent of ask 1\n"
+    assert len(comms.tells) == 1
+    assert notify.main([]) == 0
+    assert capsys.readouterr().out == ""
+    assert len(comms.tells) == 1
+
+
+def test_the_timer_with_notifications_off_or_no_comms_says_so(settle, monkeypatch, capsys):
+    assert notify.main([]) == 0
+    assert capsys.readouterr().out == ("moxi-tracker-notify: notifications are off. Turn them "
+                                       f"on with {notify.ENABLE_COMMAND}\n")
+    settle("notify.enabled", "true")
+    monkeypatch.setattr(notify.modules, "load", lambda name, **kwargs: SimpleNamespace(
+        state="absent", ok=False, api=None, reason=""))
+    assert notify.main([]) == 0
+    assert "comms isn't installed" in capsys.readouterr().out

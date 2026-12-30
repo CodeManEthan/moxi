@@ -16,13 +16,18 @@ the pass, and so does the timer behind `notify.enabled`.
 
 from __future__ import annotations
 
+import argparse
 import os
 import sqlite3
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+from moxi import exit as codes
 from moxi import modules, times
+from moxi import store as sqlite_store
+from moxi.config import ConfigError
 from moxi.paths import UnfencedTest
 
 from . import answers, reports, settings, store
@@ -292,3 +297,26 @@ def standing(kind: str, place: str | None, value) -> str:
                 else "waits for the next start of driving")
     return ("waits for the next waking, after the next sleep" if value is False
             else "waits for the next waking")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`moxi-tracker-notify`: one pass, run by the timer behind `notify.enabled`."""
+    prog = "moxi-tracker-notify"
+    argparse.ArgumentParser(
+        prog=prog, description="End the asks whose change came or whose hours ran out, "
+                               "and tell each one once through comms.").parse_args(argv)
+    try:
+        if not settings.current()["notify.enabled"]:
+            print(f"{prog}: notifications are off. Turn them on with {ENABLE_COMMAND}")
+            return codes.OK
+        comms()
+        told = run_pass()
+    except Unavailable as exc:
+        print(f"{prog}: {exc}")
+        return codes.OK
+    except (ConfigError, OSError, sqlite3.Error, sqlite_store.StoreError) as exc:
+        print(f"{prog}: {exc}", flush=True)
+        return codes.ERROR
+    for ask in told:
+        print(f"told {ask.agent} of ask {ask.ask_id}")
+    return codes.OK

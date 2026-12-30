@@ -33,6 +33,11 @@ SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
 SETTINGS = "settings.toml"
+#: The timer the core writes once its switch is on: one pass that ends and tells asks.
+TIMERS = {"notify": {"command": "moxi-tracker-notify", "args": [], "every": "5m",
+                     "switch": "notify.enabled",
+                     "doc": "end the asks whose change came or whose hours ran out, "
+                            "and tell each agent once"}}
 STORES = {
     "reports": {"root": "data", "path": "reports.db", "kind": "sqlite", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
