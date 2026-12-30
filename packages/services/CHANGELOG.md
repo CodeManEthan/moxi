@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A daemon's stop reads the daemon again for up to 5 seconds while it still reads
+  running, so a stop on macOS, which launchd answers while the process is closing, no
+  longer exits 1 with `not stopped` though it worked.
 - The background-shell reminder's mark has a shorter name, so on Windows a deep state
   folder no longer puts its path past 260 characters, where the mark could not be
   written and the reminder came at every background shell.
