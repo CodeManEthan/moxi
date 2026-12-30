@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The cloud check's sender takes what it sends as one description, `cloud_place.SendKind`:
+  its record types, its settings table, its count file, its ticket's word at the quiet
+  gate and the words it says. The steps every cloud sender shares (a request's sends and
+  state, the read of a booking to give away, the answer to a start) are in
+  `cloud_place`, and a booking is judged only as a request of its own kind. A check
+  records, reads, writes and says what it did before, in the same files.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and
