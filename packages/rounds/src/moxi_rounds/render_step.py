@@ -28,60 +28,80 @@ ancestor of it, the commits can't be read and the step is owed.
 `steps.Seen.render`; `logged` gives the log-only reading `numbers` counts time by.
 
 **The verb** (`render`, `moxi rounds render`) runs the project's
-`projects.<key>.render.command` at the build's tip in its worktree, through the write
-path, with the round's lock held only to read and to append:
+`projects.<key>.render.command` twice, at the build's tip `S` and at its merge base `M`,
+both in the build's kept worktree, and compares the two halves, through the write path,
+with the round's lock held only to read and to append:
 
 1. Under the lock, each refusing with nothing run: the build of the stage is open; the
    rule owes the step at the tip (open render findings never refuse it); the project
-   sets `render.command`; the worktree was made on this machine, is there, has the
-   build's branch checked out and holds nothing uncommitted; its recorded scratch folder
-   is there or, when absent, is recreated empty with its marker; the build has work (it
-   reads `building` or `merged`); no commit from the tip not on the target's head holds a
-   private file of the repo. The tip `T` is read then.
+   sets `render.command`; the worktree was made on this machine and is there; its
+   recorded scratch folder is there or, when absent, is recreated empty with its
+   marker; the build has work (it reads `building` or `merged`); no commit from the tip
+   not on the target's head holds a private file of the repo. The tip `S`, the head of
+   the build's branch, and `M`, the merge base of `S` and the target's head (the
+   build's base where git gives no single one), are read then. The build's own worktree
+   is not read further: it may hold uncommitted work, and nothing of it is shot.
 2. With the round's lock released, the machine's check lock is taken, as a check takes
-   it; only once it is held is the set's folder emptied (at the base, its `base` folder,
-   and the base's worktree made), so a run refused for a busy lock changes nothing on
-   disk. The run declares the project's `render.memory_mib` and `render.workers` to the
-   line, so it may start beside running checks by the line's own rules
-   (`check_line.decide`); with no `memory_mib` it runs only alone. Both are the live
-   settings' whatever the commission recorded, since they say what a run needs of this
-   machine. Its peaks are kept under its own step, so with `check_lock.by_package` its
-   need comes from them or from what it declares, never from a check's. With the core's
-   `memory_cap.checks` on, a run that declares `memory_mib` runs under a cap of that size
-   (`checking.check_cap`), planned before the place is asked for; one that declares none
-   runs under no cap of its own.
-   The command runs in the worktree with its output in `render-<n>.log` in the
-   scratch folder, under `render.timeout_s`. Its words are split with no shell and
-   filled from the table's own `{memory_mib}` and `{workers}` (`command_of`) and from
-   `checking.PLACEHOLDERS` and `RENDER_PLACEHOLDERS` (`fill`): `{root}` is
-   the folder it runs in, `{shots}` the set's folder, `{widths}`, `{dark_widths}` and
-   `{pages}` comma-joined, `{max_pages}` the sample's cap, `{since}` `A`, and
-   `{shot_at}` `tip`.
-3. Under the lock again: the tip must still be `T` and the worktree clean, or nothing
-   is recorded. The index is read (`index_problems`); a valid one is copied into the
-   round's folder as `shots-B<n>-<head, 12 hex>.json` with the set's folder under
-   `folder`; and `render.ran` is appended (`shot_at`, the argv, `T`, the exit code,
-   the folder, the page count, the missing pages, and the index's problems).
+   it; only once it is held is the set's folder emptied and the kept worktree moved, so
+   a run refused for a busy lock changes nothing on disk. The run declares the
+   project's `render.memory_mib` and `render.workers` to the line, so it may start
+   beside running checks by the line's own rules (`check_line.decide`); with no
+   `memory_mib` it runs only alone. Both are the live settings' whatever the
+   commission recorded, since they say what a run needs of this machine, and they cover
+   one half at a time, since the halves run one after the other. Its peaks are kept
+   under its own step, so with `check_lock.by_package` its need comes from them or from
+   what it declares, never from a check's. With the core's `memory_cap.checks` on, a run
+   that declares `memory_mib` runs under a cap of that size (`checking.check_cap`),
+   planned before the place is asked for; one that declares none runs under no cap of
+   its own.
+   The kept worktree, `WORKTREE` in the scratch folder, is a detached worktree of the
+   repo, made once and moved to each half's commit (`check_out`); one that is gone is
+   made again, a stale registration pruned. The tip half runs there at `S` into the
+   set's folder; then, where it took a set that lists pages, the base half is readied
+   (`prepare_base`, the one place that does so) and runs there at `M` into the set's
+   `base` folder, asked for the pages the tip's index lists. Each half's output goes to
+   a `render-<n>.log` of its own in the scratch folder, under `render.timeout_s`. Its
+   words are split with no shell and filled from the table's own `{memory_mib}` and
+   `{workers}` (`command_of`) and from `checking.PLACEHOLDERS` and
+   `RENDER_PLACEHOLDERS` (`fill`): `{root}` is the kept worktree, `{tip}` the half's
+   commit (`S`, or `M` at the base), `{shots}` the half's folder, `{widths}`,
+   `{dark_widths}` and `{pages}` comma-joined, `{max_pages}` the sample's cap, `{since}`
+   `A` at the tip and `M` at the base, and `{shot_at}` `tip` or `base`. A half whose
+   index is valid gets its `HALF_FILE`, naming `S` and `M`; the compare reads a half
+   only with those two commits (`half_problem`), so a half of another run is never
+   compared. With both halves taken, `compare` reads each picture by the bytes of its
+   tiles, keyed by page, data, width, band and theme, into `COMPARE_FILE` in the set's
+   folder.
+3. Under the lock again: `S` must still be on the build's branch line, the head of the
+   branch or an ancestor of it, whatever was committed meanwhile; a rewritten branch
+   records nothing and says so. The tip's valid index is copied into the round's folder
+   as `shots-B<n>-<S, 12 hex>.json` with the set's folder under `folder`, the base's as
+   `shots-B<n>-<S, 12 hex>-base.json` and the compare as
+   `shots-B<n>-<S, 12 hex>-compare.json`; and `render.ran` is appended (`shot_at`
+   `tip`, the argv, `S`, the exit code, the folder, the page count, the missing pages
+   and the index's problems, all of the tip half; `merge_base`, `M`; `base_half`, what
+   the base half did, None where it was not run; and `compare`, how many pictures read
+   each of `COMPARE_WORDS`, None with no compare). A base half that failed leaves the
+   tip's set standing, with no compare.
 
-A run that exits non-zero, or whose index is missing or fails a check, takes no set.
+A run whose tip half exits non-zero, or whose index is missing or fails a check, takes
+no set and shoots no base.
 A set that lists no page and no missing page, taken while no render finding is open,
 is an empty set: the last render verdict at its tip. The pages asked for by name
 (`asked`) are the stage's `render_pages`, the recorded `render.pages` and the page each
 open render finding names.
 
 **At the base** (`at_base`): the pages of the open render findings marked `before`
-are shot at the build's merge base with its target (the build's base where git gives
-no single one), in a detached worktree made in the scratch folder for the run and
-removed after it, into the set's `base` folder, `{root}` the detached worktree,
-`{tip}` and `{since}` the merge base and `{shot_at}` `base`; the base index is checked
-as any
-and copied as `shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot_at =
-"base"`.
+are shot at the build's merge base alone, in the kept worktree, into the set's `base`
+folder, `{root}` the kept worktree, `{tip}` and `{since}` the merge base and `{shot_at}`
+`base`; the base index is checked as any and copied as
+`shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot_at = "base"`.
 
 **The sets** live in the store `shots`, `<rounds data>/shots/<project>/<slug>/B<n>/<head,
 12 hex>/` (`set_dir`). After each run the build keeps its two newest sets by their
 `render.ran` lines and the folder just written, and the rest of its folders go.
-`remove_sets` removes a build's whole folder when the build ends (finish and drop).
+`remove_sets` removes a build's whole folder when the build ends (finish and drop), and
+`remove_worktree` its kept worktree, before its scratch folder goes.
 A folder that can't be removed is named with why and stays.
 
 **The base pictures** (`asking_base`): an open render finding marked `before` asks for
@@ -168,8 +188,21 @@ THEME_WORDS = ("light", "dark")
 MAX_TILES = 3
 #: A run's output file in the build's scratch folder.
 OUTPUT = "render-{n}.log"
-#: The detached worktree a base run makes in the build's scratch folder.
-BASE_WORKTREE = "render-base"
+#: The detached worktree both halves of a run are shot in, in the build's scratch
+#: folder: kept between the runs of one build and moved to each half's commit.
+WORKTREE = "render-worktree"
+#: The file each half writes in its folder: the two commits of the run it was shot in
+#: (`tip`, `merge_base`) and where it was shot (`at`).
+HALF_FILE = "half.json"
+#: The compare of a set's two halves, in the tip's folder, the contract the judge reads.
+COMPARE_FILE = "compare.json"
+COMPARE_VERSION = 1
+#: What the compare says of a picture: its tiles' bytes are the same at both halves, they
+#: differ, the base has no picture of its key, or only the base has one.
+SAME, DIFFERS, NEW, GONE = "same", "differs", "new", "gone"
+COMPARE_WORDS = (SAME, DIFFERS, NEW, GONE)
+#: What a picture's key is made of, in its order.
+KEY_FIELDS = ("page", "data", "width", "band", "theme")
 
 
 @dataclass(frozen=True)
@@ -665,6 +698,11 @@ def copy_name(stage: str, head: str, *, base: bool = False) -> str:
     return f"shots-{stage}-{head[:12]}{'-base' if base else ''}.json"
 
 
+def compare_name(stage: str, head: str) -> str:
+    """The name of a set's compare copy in the round's folder."""
+    return f"shots-{stage}-{head[:12]}-compare.json"
+
+
 def command_of(settings, repo: str) -> list[str] | None:
     """The words of the project `repo`'s `render.command`, `{memory_mib}` and `{workers}`
     filled from the same table as a check's are (`settings.fill_figures`); None when it
@@ -898,6 +936,109 @@ def index_problems(shots_dir: Path, expected: Expected) -> tuple[dict | None, li
     return data, said
 
 
+# -- the compare -----------------------------------------------------------------------
+
+def write_half(shots_dir: Path, *, at: str, tip: str, merge_base: str) -> None:
+    """Write the half file of the half shot `at` the tip or the base into its folder
+    `shots_dir`: the run's two commits."""
+    from moxi import files
+
+    files.atomic_write(shots_dir / HALF_FILE, json.dumps(
+        {"at": at, "tip": tip, "merge_base": merge_base}, indent=2) + "\n", mode=0o644)
+
+
+def half_problem(shots_dir: Path, *, at: str, tip: str, merge_base: str) -> str | None:
+    """Why the half in `shots_dir` is not the half `at` the tip or the base of the run
+    at `tip` and `merge_base`, or None when it is: a half counts only with the same two
+    commits."""
+    path = shots_dir / HALF_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return f"the half in {shots_dir} has no {HALF_FILE} that can be read: {exc}"
+    wanted = {"at": at, "tip": tip, "merge_base": merge_base}
+    if not isinstance(data, dict) or any(data.get(key) != value
+                                         for key, value in wanted.items()):
+        got = data if isinstance(data, dict) else {}
+        return (f"the half in {shots_dir} was shot at {str(got.get('at'))} with the tip "
+                f"{str(got.get('tip'))[:12]} and the merge base "
+                f"{str(got.get('merge_base'))[:12]}, not at {at} with {tip[:12]} and "
+                f"{merge_base[:12]}")
+    return None
+
+
+def _pictures(index: Mapping) -> dict[tuple, tuple[str, ...]]:
+    """Each picture of the valid index `index` by its key (`KEY_FIELDS`, then how many
+    of that key came before it on the page), with the names of its tiles (a shot's
+    `files`, or the one its `same_as` names)."""
+    found: dict[tuple, tuple[str, ...]] = {}
+    for page in index.get("pages") or ():
+        seen: dict[tuple, int] = {}
+        for shot in page.get("shots") or ():
+            key = (page.get("page"), page.get("data"), shot.get("width"),
+                   shot.get("band"), shot.get("theme"))
+            count = seen.get(key, 0)
+            seen[key] = count + 1
+            tiles = shot.get("files") if "files" in shot else [shot.get("same_as")]
+            found[(*key, count)] = tuple(str(one) for one in tiles)
+    return found
+
+
+def _bytes_of(shots_dir: Path, tiles: Sequence[str]) -> tuple[bytes, ...] | None:
+    """The bytes of each tile in `shots_dir`, or None when one can't be read."""
+    try:
+        return tuple((shots_dir / one).read_bytes() for one in tiles)
+    except OSError:
+        return None
+
+
+def compare(tip_dir: Path, tip_index: Mapping, base_dir: Path, base_index: Mapping, *,
+            name: str, stage: str, tip: str, merge_base: str) -> dict:
+    """The compare of the set's two halves, each a valid index (`tip_index`,
+    `base_index`) in its folder: each picture by its key, `same` where every tile's
+    bytes are the same at both halves, else `differs`, `new` where only the tip has its
+    key and `gone` where only the base has it, with its tiles (`files`) and the base's
+    (`base_files`, each a path in the tip's folder); and how many of each (`counts`).
+    Nothing but the bytes is compared."""
+    tips, bases = _pictures(tip_index), _pictures(base_index)
+    where = base_dir.relative_to(tip_dir).as_posix()
+    pictures = []
+    for key in [*tips, *(one for one in bases if one not in tips)]:
+        files, base_files = tips.get(key), bases.get(key)
+        if files is None:
+            said = GONE
+        elif base_files is None:
+            said = NEW
+        else:
+            mine, theirs = _bytes_of(tip_dir, files), _bytes_of(base_dir, base_files)
+            said = SAME if mine is not None and mine == theirs else DIFFERS
+        picture = dict(zip(KEY_FIELDS, key[:len(KEY_FIELDS)], strict=True))
+        if key[-1]:
+            picture["again"] = key[-1]
+        picture["compare"] = said
+        if files is not None:
+            picture["files"] = list(files)
+        if base_files is not None:
+            picture["base_files"] = [f"{where}/{one}" for one in base_files]
+        pictures.append(picture)
+    counts = {word: sum(1 for one in pictures if one["compare"] == word)
+              for word in COMPARE_WORDS}
+    return {"version": COMPARE_VERSION, "round": name, "stage": stage, "tip": tip,
+            "merge_base": merge_base, "counts": counts, "pictures": pictures}
+
+
+def read_compare(shots_dir: Path) -> dict | None:
+    """The compare in the set's folder `shots_dir`, or None where there is none that can
+    be read (a set taken before the compare was made has none)."""
+    try:
+        data = json.loads((shots_dir / COMPARE_FILE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != COMPARE_VERSION:
+        return None
+    return data
+
+
 # -- the verb --------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -910,7 +1051,12 @@ class Rendered:
     set), its `missing` and the index's `problems`, whether it is an `empty` set, the
     folders it `removed` and those it `kept` though they were to go, the `event`
     written, the after-append callbacks that `failed`, and its memory cap's figure and
-    end (`cap`, as `checking.cap_fields` gives them; empty for a run with no cap)."""
+    end (`cap`, as `checking.cap_fields` gives them; empty for a run with no cap); and
+    of a run of both halves, the merge base (`merge_base`), what the base half did
+    (`base_half`, as `render.ran` keeps it; None where it was not run), how many
+    pictures read each word of the compare (`compare`, None with no compare) and the
+    compare's copy in the round's folder (`compare_copy`). The tip half's argv, exit
+    code, duration, output and cap are the run's own."""
 
     name: str
     stage: str
@@ -932,6 +1078,10 @@ class Rendered:
     event: dict = field(default_factory=dict)
     failed: tuple = ()
     cap: Mapping = field(default_factory=dict)
+    merge_base: str | None = None
+    base_half: Mapping | None = None
+    compare: Mapping | None = None
+    compare_copy: Path | None = None
 
     @property
     def has_set(self) -> bool:
@@ -1010,17 +1160,6 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
     found.root = Path(root)
     git = Git(root)
     try:
-        here = Git(worktree)
-        checked = here.checked_out()
-        if checked != build.branch:
-            found.unmet.append(Unmet(
-                f"the worktree {worktree} has {checked or 'a detached head'} checked out, "
-                f"not {build.branch}, the branch of {stage}",
-                f"git -C {worktree} switch {build.branch}"))
-        if here.has_changes():
-            found.unmet.append(Unmet(
-                f"the worktree {worktree} holds changes not committed, and a set is shot "
-                "of a commit", "commit them, or put them away, then run it again"))
         tip = git.branch(build.branch)
         if tip is None:
             found.unmet.append(Unmet(f"the branch {build.branch} of {stage} is not in "
@@ -1056,8 +1195,8 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
             f"{stage} owes no render step at {tip[:12]}: {is_owed.why}", show))
         return found
     found.since = is_owed.since or build.base
+    found.base = bases[0] if len(bases) == 1 else build.base
     if at_base:
-        found.base = bases[0] if len(bases) == 1 else build.base
         found.pages = finding_pages(state, build, before=True)
         if not found.pages:
             found.unmet.append(Unmet(
@@ -1086,18 +1225,9 @@ def _widths(found: _Look, key: str, settings) -> tuple[int, ...]:
 
 def _clear_set(shots_dir: Path, *, at_base: bool) -> None:
     """Empty the set's folder `shots_dir` for a run, making it where it is not there:
-    the base's folder whole, or the tip's all but its base folder."""
+    the base's folder whole for a run at the base alone, else the whole set."""
     if shots_dir.exists():
-        if at_base:
-            shutil.rmtree(shots_dir)
-        else:
-            for one in shots_dir.iterdir():
-                if one.name == BASE_DIR:
-                    continue
-                if one.is_dir():
-                    shutil.rmtree(one)
-                else:
-                    one.unlink()
+        shutil.rmtree(shots_dir)
     shots_dir.mkdir(parents=True, exist_ok=True)
 
 
@@ -1114,13 +1244,85 @@ def _drop_worktree(root: Path, place: Path) -> None:
             pass
 
 
+def check_out(root: Path, place: Path, commit: str) -> None:
+    """Put the kept worktree at `place`, of the repo at `root`, at `commit`, detached:
+    moved there with every tracked file as the commit has it and no untracked file left
+    (ignored ones, the build's output, stay), or made again, a stale registration
+    pruned, where it is gone or can't be moved. Raises `GitError` when it can't be made."""
+    if (place / ".git").exists():
+        try:
+            here = Git(place)
+            here._run("checkout", "--quiet", "--force", "--detach", commit)
+            here._run("clean", "--quiet", "--force", "-d")
+            return
+        except GitError:
+            pass
+    if place.exists():
+        _drop_worktree(root, place)
+    try:
+        Git(root)._run("worktree", "prune")
+    except GitError:
+        pass
+    Git(root)._run("worktree", "add", "--quiet", "--detach", str(place), commit)
+
+
+def prepare_base(root: Path, place: Path, merge_base: str) -> None:
+    """Make the kept worktree at `place`, of the repo at `root`, ready for the base
+    half: `merge_base` checked out (`check_out`). Every step that readies the base half
+    is here and nowhere else. Raises `GitError` when it can't be made."""
+    check_out(root, place, merge_base)
+
+
+def remove_worktree(root: Path, scratch: Path) -> None:
+    """Remove the kept worktree of a build whose scratch folder is `scratch`, of the
+    repo at `root`, where it is there: once the build has ended."""
+    place = scratch / WORKTREE
+    if place.exists():
+        _drop_worktree(root, place)
+
+
+@dataclass(frozen=True)
+class _Half:
+    """One half's run: where it was shot (`at`), its commit, argv, exit code, duration,
+    output file, folder, its index as read (None with no set) and the index's problems,
+    and its memory cap's fields."""
+
+    at: str
+    head: str
+    argv: list[str]
+    exit_code: int | None
+    duration_s: float
+    output: Path
+    shots_dir: Path
+    index: dict | None
+    problems: list[str]
+    cap: Mapping
+
+    @property
+    def has_set(self) -> bool:
+        return self.exit_code == 0 and not self.problems and self.index is not None
+
+
+def _half_record(half: _Half | None) -> dict | None:
+    """What `render.ran` keeps of the base half: None where it was not run."""
+    if half is None:
+        return None
+    return {"head": half.head, "argv": [str(one) for one in half.argv],
+            "exit_code": half.exit_code, "folder": places.contract_home(half.shots_dir),
+            "pages": None if not half.has_set else len(half.index.get("pages") or ()),
+            "missing": [] if not half.has_set else [
+                dict(one) for one in half.index.get("missing") or ()],
+            "problems": list(half.problems), "output": places.contract_home(half.output)}
+
+
 def render(name: str, stage: str, *, by: str, at_base: bool = False,
            max_pages: int | None = None, settings=None, wait: bool = True,
            say: Callable[[str], None] | None = None, wait_s: float | None = None,
            at: str | None = None, env=None) -> Rendered:
     """Run the project's render command for the build of `stage` in the round `name`
-    at its tip, and record the run (the module's docstring says how); with `at_base`,
-    shoot the pages of its open `before` findings at its merge base instead.
+    at its tip and at its merge base, compare the two halves, and record the run (the
+    module's docstring says how); with `at_base`, shoot the pages of its open `before`
+    findings at its merge base alone instead.
     `max_pages` is the sample's cap for this run, in place of the recorded one.
     `wait` says whether to wait for a place of the machine's check lock while none can be
     taken, and `say` gets the waiting lines.
@@ -1156,111 +1358,174 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         if found.scratch_line and say is not None:
             say(found.scratch_line)
         build = found.build
-        head = found.base if at_base else found.tip
         tip_dir = set_dir(home.project, slug, stage, found.tip, env)
-        shots_dir = tip_dir / BASE_DIR if at_base else tip_dir
-        cwd = found.scratch / BASE_WORKTREE if at_base else found.worktree
+        cwd = found.scratch / WORKTREE
         recorded_render = found.render or {}
         cap = max_pages if max_pages is not None else recorded_render.get(
             "max_pages", own.render_settings(settings, build.repo)["max_pages"])
-        values = {**checking.values(name, build, root=cwd, tip=head),
-                  "shots": str(shots_dir),
-                  "widths": ",".join(str(one) for one in _widths(found, "widths", settings)),
-                  "dark_widths": ",".join(str(one) for one in
-                                          _widths(found, "dark_widths", settings)),
-                  "pages": ",".join(found.pages), "max_pages": str(cap),
-                  "since": head if at_base else found.since, "shot_at": shot_at}
-        argv = fill(found.words, values)
+        widths = _widths(found, "widths", settings)
+        dark_widths = _widths(found, "dark_widths", settings)
         live = own.render_settings(settings, build.repo)
         timeout_s = float(live["timeout_s"])
         memory_mib = own.memory_mib(live)
         fix = f"fix projects.{build.repo}.render.command, then {again}"
+
+        def argv_of(half_at: str, head: str, shots_dir: Path, pages: Sequence[str],
+                    since: str) -> list[str]:
+            values = {**checking.values(name, build, root=cwd, tip=head),
+                      "shots": str(shots_dir), "widths": ",".join(map(str, widths)),
+                      "dark_widths": ",".join(map(str, dark_widths)),
+                      "pages": ",".join(pages), "max_pages": str(cap), "since": since,
+                      "shot_at": half_at}
+            return fill(found.words, values)
+
+        first_argv = (argv_of(AT_BASE, found.base, tip_dir / BASE_DIR, found.pages,
+                              found.base) if at_base
+                      else argv_of(AT_TIP, found.tip, tip_dir, found.pages, found.since))
         try:
             plan = None if memory_mib is None else checking.check_cap(memory_mib, env=env)
         except OSError as exc:
-            raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
-                              f"{found.worktree}: {exc}", fix) from None
+            raise RoundsError(f"the command {shlex.join(first_argv)} could not be started "
+                              f"in {cwd}: {exc}", fix) from None
         fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
                   "repo": build.repo}
-        added = False
+
+        def shoot_half(taken, half_at: str, head: str, shots_dir: Path, argv: list[str],
+                       pages: Sequence[str], since: str) -> _Half:
+            output = _output_file(found.scratch)
+            code, duration_s = checking.run_held(
+                taken, argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
+                cap=plan)
+            index, problems = None, []
+            if code == 0:
+                expected = Expected(round=name, stage=stage, head=head, since=since,
+                                    at=half_at, widths=widths, dark_widths=dark_widths,
+                                    pages=tuple(pages))
+                index, problems = index_problems(shots_dir, expected)
+                if index is not None and not problems:
+                    write_half(shots_dir, at=half_at, tip=found.tip,
+                               merge_base=found.base)
+            return _Half(half_at, head, argv, code, duration_s, output, shots_dir,
+                         index, problems, checking.cap_fields(plan, code, output))
+
         try:
             with check_line.slot(checking.lock_file(env), fields, memory_mib=memory_mib,
                                  workers=own.workers(live), root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
                                  say=say, available=check_line.available_mib) as taken:
-                _clear_set(shots_dir, at_base=at_base)
                 if at_base:
-                    if cwd.exists():
-                        _drop_worktree(found.root, cwd)
-                    added = True
+                    _clear_set(tip_dir / BASE_DIR, at_base=True)
                     try:
-                        Git(found.root)._run("worktree", "add", "--quiet", "--detach",
-                                             str(cwd), str(head))
+                        prepare_base(found.root, cwd, found.base)
                     except GitError as exc:
-                        raise RoundsError(f"the base {head[:12]} could not be checked out "
-                                          f"in {cwd}: {exc.reason}", again) from None
-                output = _output_file(found.scratch)
-                code, duration_s = checking.run_held(
-                    taken, argv, cwd=cwd, output=output, timeout_s=timeout_s,
-                    fix=fix, cap=plan)
+                        raise RoundsError(f"the base {found.base[:12]} could not be checked "
+                                          f"out in {cwd}: {exc.reason}", again) from None
+                    return (shoot_half(taken, AT_BASE, found.base, tip_dir / BASE_DIR,
+                                       first_argv, found.pages, found.base), None, None)
+                _clear_set(tip_dir, at_base=False)
+                try:
+                    check_out(found.root, cwd, found.tip)
+                except GitError as exc:
+                    raise RoundsError(f"the tip {found.tip[:12]} could not be checked out "
+                                      f"in {cwd}: {exc.reason}", again) from None
+                tip_half = shoot_half(taken, AT_TIP, found.tip, tip_dir, first_argv,
+                                      found.pages, found.since)
+                listed = tuple(str(one.get("page")) for one in
+                               (tip_half.index or {}).get("pages") or ())
+                if not (tip_half.has_set and listed):
+                    return tip_half, None, None
+                base_dir = tip_dir / BASE_DIR
+                base_dir.mkdir()
+                try:
+                    prepare_base(found.root, cwd, found.base)
+                except GitError as exc:
+                    output = _output_file(found.scratch)
+                    output.write_text(f"the base {found.base[:12]} could not be checked "
+                                      f"out in {cwd}: {exc.reason}\n", encoding="utf-8")
+                    return tip_half, _Half(AT_BASE, found.base, [], None, 0.0, output,
+                                           base_dir, None, [], {}), None
+                base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
+                base_half = shoot_half(taken, AT_BASE, found.base, base_dir, base_argv,
+                                       listed, found.base)
+                compared = None
+                if base_half.has_set:
+                    problem = (half_problem(tip_dir, at=AT_TIP, tip=found.tip,
+                                            merge_base=found.base)
+                               or half_problem(base_dir, at=AT_BASE, tip=found.tip,
+                                               merge_base=found.base))
+                    if problem is None:
+                        compared = compare(tip_dir, tip_half.index, base_dir,
+                                           base_half.index, name=name, stage=stage,
+                                           tip=found.tip, merge_base=found.base)
+                        from moxi import files
+
+                        files.atomic_write(tip_dir / COMPARE_FILE,
+                                           json.dumps(compared, indent=2) + "\n",
+                                           mode=0o644)
+                    else:
+                        base_half = _Half(AT_BASE, found.base, base_half.argv,
+                                          base_half.exit_code, base_half.duration_s,
+                                          base_half.output, base_dir, None, [problem],
+                                          base_half.cap)
+                return tip_half, base_half, compared
         except check_line.NotFree as exc:
             raise Refused([Unmet(exc.words, f"run it again once those are done: {again}")]
                           ) from None
-        finally:
-            if added:
-                _drop_worktree(found.root, cwd)
-        return (argv, code, duration_s, output, shots_dir, head,
-                checking.cap_fields(plan, code, output))
 
     def event(view, result):
         found = first[0]
-        argv, code, duration_s, output, shots_dir, head, cap = result
+        half, base_half, compared = result
+        git = Git(found.root)
         try:
-            now = checking.read_tip(found.worktree, found.build.branch)
+            now = git.branch(found.build.branch)
+            on_line = now is not None and (now == found.tip
+                                           or git.is_ancestor(found.tip, now))
         except GitError as exc:
-            raise Refused([Unmet(f"the worktree {found.worktree} can't be read after the "
-                                 f"run, so nothing is recorded: {exc.reason}", again)]
+            raise Refused([Unmet(f"the branch {found.build.branch} can't be read after "
+                                 f"the run, so nothing is recorded: {exc.reason}", again)]
                           ) from None
-        moved = []
-        if now.tip != found.tip:
-            moved.append(Unmet(
-                f"the tip of {found.build.branch} moved from {found.tip[:12]} to "
-                f"{(now.tip or 'nothing')[:12]} while the render command ran, so nothing "
-                "is recorded: the commit that was shot is not known", again))
-        if not now.clean:
-            moved.append(Unmet(
-                f"the worktree {found.worktree} changed while the render command ran, so "
-                "nothing is recorded: what was shot is not the commit",
-                f"commit or put away the changes, then {again}"))
-        if moved:
-            raise Refused(moved)
+        if not on_line:
+            raise Refused([Unmet(
+                f"the branch {found.build.branch} was rewritten while the render command "
+                f"ran: {found.tip[:12]}, the commit that was shot, is no longer on its "
+                f"line to {(now or 'nothing')[:12]}, so nothing is recorded", again)])
+        from moxi import files
+
         pages = None
         missing: list = []
-        problems: list[str] = []
         copy = None
-        if code == 0:
-            expected = Expected(round=name, stage=stage, head=head,
-                                since=head if at_base else found.since, at=shot_at,
-                                widths=_widths(found, "widths", settings),
-                                dark_widths=_widths(found, "dark_widths", settings),
-                                pages=found.pages)
-            data, problems = index_problems(shots_dir, expected)
-            if data is not None and not problems:
-                pages = len(data.get("pages") or ())
-                missing = [dict(one) for one in data.get("missing") or ()]
-                copy = home.round_dir(slug) / copy_name(stage, found.tip, base=at_base)
-                from moxi import files
-
-                files.atomic_write(copy, json.dumps(
-                    {**data, "folder": places.contract_home(shots_dir)}, indent=2) + "\n",
-                    mode=0o644)
+        round_dir = home.round_dir(slug)
+        if half.has_set:
+            pages = len(half.index.get("pages") or ())
+            missing = [dict(one) for one in half.index.get("missing") or ()]
+            copy = round_dir / copy_name(stage, found.tip, base=at_base)
+            files.atomic_write(copy, json.dumps(
+                {**half.index, "folder": places.contract_home(half.shots_dir)},
+                indent=2) + "\n", mode=0o644)
+        if base_half is not None and base_half.has_set:
+            files.atomic_write(round_dir / copy_name(stage, found.tip, base=True),
+                               json.dumps({**base_half.index,
+                                           "folder": places.contract_home(
+                                               base_half.shots_dir)}, indent=2) + "\n",
+                               mode=0o644)
+        compare_copy = None
+        if compared is not None:
+            compare_copy = round_dir / compare_name(stage, found.tip)
+            files.atomic_write(compare_copy, json.dumps(
+                {**compared, "folder": places.contract_home(half.shots_dir)},
+                indent=2) + "\n", mode=0o644)
         empty = (not at_base and pages == 0 and not missing
                  and not open_findings(view.state, found.build))
-        done.append((copy, empty, duration_s, output, cap))
-        return write.Entry(RAN, {
-            "stage": stage, SHOT_AT: shot_at, "argv": checking.recorded_argv(argv),
-            "tip": found.tip, "exit_code": code, "folder": places.contract_home(shots_dir),
-            "pages": pages, "missing": missing, "problems": problems})
+        done.append((copy, empty, half, base_half, compared, compare_copy))
+        fields = {"stage": stage, SHOT_AT: shot_at,
+                  "argv": checking.recorded_argv(half.argv), "tip": found.tip,
+                  "exit_code": half.exit_code,
+                  "folder": places.contract_home(half.shots_dir), "pages": pages,
+                  "missing": missing, "problems": list(half.problems)}
+        if not at_base:
+            fields |= {"merge_base": found.base, "base_half": _half_record(base_half),
+                       "compare": None if compared is None else dict(compared["counts"])}
+        return write.Entry(RAN, fields)
 
     done: list = []
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
@@ -1268,19 +1533,23 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                            **({} if wait_s is None else {"wait_s": wait_s}))
     found = first[0]
     one = written.events[-1]
-    copy, empty, duration_s, output, cap = done[-1]
+    copy, empty, half, base_half, compared, compare_copy = done[-1]
     shots_dir = Path(places.expand_home(str(one["folder"])))
     removed, kept = (), ()
     if not at_base:
         removed, kept = _prune(states.fold(list(written.round_events)), found.build,
-                               shots_dir, env=env)
+                               shots_dir.parent if shots_dir.name == BASE_DIR
+                               else shots_dir, env=env)
     return Rendered(name=name, stage=stage, shot_at=shot_at, tip=found.tip,
                     head=found.base if at_base else found.tip,
                     argv=tuple(one["argv"]), exit_code=one["exit_code"],
-                    duration_s=duration_s, output=output, shots_dir=shots_dir, copy=copy,
-                    pages=one["pages"], missing=tuple(one["missing"] or ()),
+                    duration_s=half.duration_s, output=half.output, shots_dir=shots_dir,
+                    copy=copy, pages=one["pages"], missing=tuple(one["missing"] or ()),
                     problems=tuple(one["problems"] or ()), empty=empty, removed=removed,
-                    kept=kept, event=one, failed=written.failed, cap=cap)
+                    kept=kept, event=one, failed=written.failed, cap=half.cap,
+                    merge_base=found.base, base_half=one.get("base_half"),
+                    compare=None if compared is None else dict(compared["counts"]),
+                    compare_copy=compare_copy)
 
 
 __all__ = [
@@ -1291,18 +1560,25 @@ __all__ = [
     "BAND_WORDS",
     "BASE_DIR",
     "BASE_RUN",
-    "BASE_WORKTREE",
+    "COMPARE_FILE",
+    "COMPARE_VERSION",
+    "COMPARE_WORDS",
     "CONTRACT",
     "DATA_WORDS",
+    "DIFFERS",
     "Expected",
     "FIX",
+    "GONE",
+    "HALF_FILE",
     "INDEX_FILE",
     "INDEX_VERSION",
     "JUDGE",
     "KEPT_SETS",
+    "KEY_FIELDS",
     "MAX_TILES",
     "Move",
     "NAMED_FILES",
+    "NEW",
     "NO_PAGES",
     "OUTPUT",
     "Owed",
@@ -1312,18 +1588,24 @@ __all__ = [
     "RENDER_PLACEHOLDERS",
     "RUN",
     "Rendered",
+    "SAME",
     "SHOTS",
     "SHOT_AT",
     "THEME_WORDS",
     "WHY_WORDS",
+    "WORKTREE",
     "asked",
     "asking_base",
     "asking_for",
     "build_dir",
+    "check_out",
     "command_of",
+    "compare",
+    "compare_name",
     "copy_name",
     "fill",
     "finding_pages",
+    "half_problem",
     "index_problems",
     "is_base_set",
     "is_empty_set",
@@ -1338,11 +1620,15 @@ __all__ = [
     "owed_item",
     "owed_question",
     "owed_said",
+    "prepare_base",
+    "read_compare",
     "recorded",
     "remove_sets",
+    "remove_worktree",
     "render",
     "runs",
     "set_dir",
     "store_dir",
+    "write_half",
     # keep-sorted end
 ]
