@@ -1,7 +1,9 @@
 """A self relaunch run while turns gives its session the person's standing ask: the
 two signs of a person (a client's activity at the pane, a turn no delivery opened within
-the window) hold it no more, and every other hold stays, at the wait. Each case runs with
-the ask and without it, against the fakes of `test_relaunch_job`."""
+the window) hold it no more, and every other hold stays, at the wait and at the exit
+dialog; an ask that ended in between counts no more; and `--status` says a run is asked
+for by the person. Each case runs with the ask and without it, against the fakes of
+`test_relaunch_job`."""
 
 from __future__ import annotations
 
@@ -11,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from moxi_launcher import job, oldcode, relaunch, store
-from test_relaunch_job import (SID, FakeSession, FakeSlots, Result, TalkedTo, after_turn,
-                               arm, asked_in, facts, go, open_turn, waits)
+from test_relaunch_job import (SID, DrawingSlots, FakeSession, FakeSlots, Result, TalkedTo,
+                               after_turn, arm, asked_in, facts, go, open_turn, waits)
 from test_relaunch_job import checks, conn  # noqa: F401  (the fixtures, used by name)
 
 pytestmark = pytest.mark.touches("packages/launcher/src/moxi_launcher/job.py",
@@ -264,3 +266,105 @@ def test_the_ask_is_offered_by_turns_at_its_interface(monkeypatch):
     monkeypatch.setattr("moxi.modules.load", load)
     assert job.person_ask(Asked(after_turn(4)), SID) is None
     assert seen == [("turns", job.ASK_INTERFACE)]
+
+
+# -- the exit dialog ----------------------------------------------------------------------
+
+
+def client_pane():
+    return pane(client_at=time.time() + 3600)
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+def test_a_client_at_the_dialog_holds_only_a_run_not_asked_for(conn, asked):
+    session = Asked(after_turn(4, ended_at=time.time() - 600),
+                    ask=(lambda now: ASKED_AT) if asked else no_ask)
+    slots_api = DrawingSlots(then=client_pane())
+    got = go(conn, arm(conn), session=session, slots_api=slots_api)
+    if asked:
+        assert got.outcome == "relaunched" and ("answer", "3", 0) in slots_api.calls
+    else:
+        assert got.outcome == "exit-pending" and got.run.word == "person"
+        assert "answer" not in slots_api.names()
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+def test_copy_mode_at_the_dialog_still_holds_a_run_asked_for(conn, asked):
+    session = Asked(after_turn(4, ended_at=time.time() - 600),
+                    ask=(lambda now: ASKED_AT) if asked else no_ask)
+    slots_api = DrawingSlots(then=pane(copy_mode=True))
+    got = go(conn, arm(conn), session=session, slots_api=slots_api)
+    assert got.outcome == "exit-pending" and got.run.word == "person"
+    assert "copy mode" in got.run.detail and "answer" not in slots_api.names()
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not-asked"])
+def test_a_new_turn_at_the_dialog_still_holds_a_run_asked_for(conn, asked):
+    session = Asked(after_turn(4, ended_at=time.time() - 600),
+                    ask=(lambda now: ASKED_AT) if asked else no_ask)
+    slots_api = DrawingSlots()
+    # A turn came while the dialog drew itself.
+    slots_api.draw = lambda: setattr(session, "now", after_turn(5))
+    got = go(conn, arm(conn), session=session, slots_api=slots_api)
+    assert got.outcome == "exit-pending" and got.run.word == "turn"
+    assert "answer" not in slots_api.names()
+
+
+def test_an_ask_that_ended_before_the_dialog_counts_no_more(conn):
+    # The wait read the ask; the person then sent a line of their own, which ended it,
+    # and is at the pane when the dialog is up.
+    asks = iter([ASKED_AT])
+    session = Asked(after_turn(4, ended_at=time.time() - 600),
+                    ask=lambda now: next(asks, None))
+    slots_api = DrawingSlots(then=client_pane())
+    run = arm(conn)
+    got = go(conn, run, session=session, slots_api=slots_api)
+    assert got.outcome == "exit-pending" and got.run.word == "person"
+    assert "a client was active" in got.run.detail
+    assert "answer" not in slots_api.names()
+    assert [kind for kind, _ in kinds(conn, run, relaunch.ASKED, relaunch.ASK_ENDED)] == [
+        relaunch.ASKED, relaunch.ASK_ENDED]
+
+
+# -- --status -----------------------------------------------------------------------------
+
+
+def status_of(conn, run, *events):
+    store.add_run_event(conn, run.run_id, "wait",
+                        {"word": "draft", "detail": "a draft is in the prompt box"})
+    for kind, detail in events:
+        store.add_run_event(conn, run.run_id, kind, detail)
+    return relaunch.status(run.run_id, conn=conn, slots_api=FakeSlots())
+
+
+def test_status_says_a_run_is_asked_for_by_the_person(conn):
+    run = arm(conn)
+    result = status_of(conn, run, (relaunch.ASKED, {"asked_at": ASKED_AT}))
+    [waiting] = [line for line in result.lines if line.startswith("waiting on:")]
+    assert waiting.startswith("waiting on: draft: a draft is in the prompt box (since ")
+    assert "; asked for by the person at " in waiting
+    assert result.data["asked_at"] == ASKED_AT
+
+
+def test_status_says_nothing_of_an_ask_that_ended(conn):
+    run = arm(conn)
+    result = status_of(conn, run, (relaunch.ASKED, {"asked_at": ASKED_AT}),
+                       (relaunch.ASK_ENDED, {"asked_at": ASKED_AT}))
+    assert not any("asked for by the person" in line for line in result.lines)
+    assert result.data["asked_at"] is None
+
+
+def test_status_says_nothing_of_an_ask_once_the_run_ended(conn):
+    run = arm(conn)
+    store.add_run_event(conn, run.run_id, relaunch.ASKED, {"asked_at": ASKED_AT})
+    store.end_run(conn, run.run_id, "relaunched", word="relaunched")
+    result = relaunch.status(run.run_id, conn=conn, slots_api=FakeSlots())
+    assert not any("asked for by the person" in line for line in result.lines)
+    assert result.data["asked_at"] is None
+
+
+def test_status_of_a_run_asked_for_past_its_wait_says_so_on_a_line(conn):
+    run = arm(conn)
+    store.add_run_event(conn, run.run_id, relaunch.ASKED, {"asked_at": ASKED_AT})
+    result = relaunch.status(run.run_id, conn=conn, slots_api=FakeSlots())
+    assert any(line.startswith("asked for by the person at ") for line in result.lines)
