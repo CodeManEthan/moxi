@@ -35,6 +35,8 @@ class Fact:
     confirmed: float
     doubted: bool = False
     fix: Fix | None = None
+    #: The stored report whose reading or word completed the change.
+    by: int | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,8 @@ class _FactRun:
         self._since = 0.0
         self._recent: deque[Sample] = deque()
         self._independent = False
+        #: The stored report being read.
+        self.by: int | None = None
 
     def _reset(self) -> None:
         self._proposed = None
@@ -104,7 +108,7 @@ class _FactRun:
         self._independent = False
 
     def _change(self, reading: Value, at: float, since: float, fix: Fix | None) -> None:
-        self.fact = Fact(reading, since, at, at, fix=fix)
+        self.fact = Fact(reading, since, at, at, fix=fix, by=self.by)
         self.changes.append(Change(self.name, self.fact))
         self._reset()
 
@@ -213,6 +217,7 @@ def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits:
             break
         if stored.too_far_ahead:
             continue
+        place.by = driving.by = asleep.by = stored.report_id
         # A report is a reading only for the facts its key gave when it arrived.
         fix = usable_fix(stored, limits["accuracy_max_m"])
         if stored.counts_for("place"):
