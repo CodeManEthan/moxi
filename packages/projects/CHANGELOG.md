@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The page server can make a project's GitHub repo with `gh`, on github.com only:
+  `GET /api/github-account` gives the account `gh` is signed in to, or null,
+  `GET /api/github-name` whether it has a repo of a name, and `POST /api/github-create`
+  makes ACCOUNT/NAME, private or public, and connects the project's folder as `origin`
+  without pushing, within 25 seconds, telling a refusal, a repo made but not connected,
+  no answer in time and a folder connected already apart. `gh` is found on the server's
+  PATH or the recorded terminal's, and runs off a locked desktop keyring. A link module
+  may offer `mark_public(project, github)`, which the act calls for a public repo when
+  asked, to switch on the module's check there.
 - Home's Add project form opens on `A new folder`: the parent, filled from
   `projects_dir` and changed for one project or saved with `Make this my default`, and
   one `Name` that is the folder's and the project's. It says when the parent will be made
