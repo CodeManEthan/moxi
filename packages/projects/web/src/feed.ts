@@ -124,6 +124,9 @@ export interface RemoveStatus {
   fix: string | null;
   sentences: string[];
   exit_code: number | null;
+  /** What a remove that was made could not clear of what is kept under the project's
+   * key; only the remove's own answer has any. */
+  warnings: string[];
 }
 
 /** One thing a remove would be refused with now: projects' own (the associated agents) or a
@@ -291,10 +294,11 @@ export function parseRemoveStatus(data: unknown): RemoveStatus | null {
   if (!isObj(data) || !isStr(data.job) || !isStr(data.project) || !isStr(data.created)
       || (data.state !== "removed" && data.state !== "refused") || !isStr(data.key)
       || !isStrOrNull(data.reason) || !isStrOrNull(data.fix) || !isStrings(data.sentences)
-      || (data.exit_code !== null && !isInt(data.exit_code))) return null;
+      || (data.exit_code !== null && !isInt(data.exit_code))
+      || (data.warnings !== undefined && !isStrings(data.warnings))) return null;
   return { job: data.job, project: data.project, created: data.created, state: data.state,
            key: data.key, reason: data.reason, fix: data.fix, sentences: [...data.sentences],
-           exit_code: data.exit_code };
+           exit_code: data.exit_code, warnings: [...(data.warnings ?? [])] };
 }
 
 /** `/api/remove-check`'s value, or null when it isn't one. */

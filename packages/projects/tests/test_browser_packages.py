@@ -16,7 +16,11 @@ The tests verify:
   doesn't; a page without the mark draws the boxes off with the note and writes nothing,
   rounds included; a list that can't be written leaves the project and says so;
 - a package installed later is ticked;
-- the longest summary stands whole at 390 px, under the name and over the whole width.
+- the longest summary stands whole at 390 px, under the name and over the whole width;
+- Edit on the project's page lists every package, rounds among them, ticked and unticked
+  as the project's list holds them, with its two lines below; a save sends the whole list
+  back, the names the page doesn't show among them; without the mark the boxes are off;
+- a remove that can't let go of what a package keeps draws its warning.
 """
 
 from __future__ import annotations
@@ -70,6 +74,15 @@ def questions(fields):
 
 
 def answer(project, key, value):
+    return None
+
+
+def on_removed(project):
+    import os
+    site = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.exists(os.path.join(site, "keeps")):
+        return (f"rounds still tracks {{project.key}}; fix: moxi config set rounds "
+                f"tracked_projects --remove {{project.key}}")
     return None
 '''
 
@@ -207,7 +220,7 @@ def shell(ui_shells, site):
 @pytest.fixture
 def page(shell, site, ui_contexts):
     plan(site, "boxes", "recall", "rounds")
-    for name in ("unmarked", "refuse-set"):
+    for name in ("unmarked", "refuse-set", "keeps"):
         flag(site, name, enabled=False)
     page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
     page.goto("/m/ui/")
@@ -328,3 +341,73 @@ def test_the_longest_summary_stands_whole_at_390_px_under_the_name(shell, page, 
     assert box["height"] > name["height"] * 1.5
     assert words.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
     ui_clip_check(page, widths=(PHONE_PX,), height=844, toggle_band=False)
+
+
+# --- Edit on the project's page ------------------------------------------------------------
+
+def write_kept(shell, text: str) -> None:
+    path = paths.Layout("projects").config_dir(shell.env) / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def edit_of(page, key: str):
+    page.goto(f"/m/projects/open/{key}")
+    item = page.locator(f'#moxi-panel > moxi-projects-page moxi-ui-row[data-key="{key}"]')
+    expect(item).to_have_attribute("open", "")
+    item.locator('[data-part="foot"]').get_by_role("button", name="Edit").click()
+    aside = page.locator('#moxi-panel > moxi-projects-page moxi-projects-panel [data-part="panel"]')
+    expect(aside).to_have_attribute("data-panel", "edit")
+    expect(aside.locator('[data-part="packages"]')).to_be_visible()
+    return aside
+
+
+def test_edit_lists_every_package_as_the_list_holds_it_and_saves_it_whole(shell, page):
+    write_kept(shell, '[packages.left_out_by_project]\nzebra-mid = ["recall", "audio"]\n')
+    aside = edit_of(page, "zebra-mid")
+    rows = _rows(aside)
+    assert [name for name, _words in rows] == ["boxes", "recall", "rounds"]
+    assert rows[:2] == [["boxes", LONG], ["recall", "searches your past sessions"]] and rows[2][1]
+    expect(aside.get_by_role("checkbox", name=re.compile(r"^boxes"))).to_be_checked()
+    expect(aside.get_by_role("checkbox", name=re.compile(r"^recall"))).not_to_be_checked()
+    expect(aside.get_by_role("checkbox", name=re.compile(r"^rounds"))).to_be_checked()
+    expect(aside.locator('[data-line="next-start"]')).to_have_text("It counts from an agent's next start.")
+    expect(aside.locator('[data-line="not-launched"]')).to_have_text(
+        "An agent you start without Moxi's launcher is still told about all of them.")
+    save = aside.get_by_role("button", name="Save")
+    expect(save).to_be_disabled()
+    aside.get_by_role("checkbox", name=re.compile(r"^recall")).check()
+    aside.get_by_role("checkbox", name=re.compile(r"^rounds")).uncheck()
+    expect(save).to_be_enabled()
+    with page.expect_request(lambda asked: asked.url.endswith("/api/packages-set")) as sent:
+        save.click()
+    assert sent.value.post_data_json == {"key": "zebra-mid", "left_out": ["rounds", "audio"]}
+    expect(aside).to_have_count(0)
+    assert kept(shell)["zebra-mid"] == ["rounds", "audio"]
+    # Opened again, it shows the list as kept now.
+    aside = edit_of(page, "zebra-mid")
+    expect(aside.get_by_role("checkbox", name=re.compile(r"^rounds"))).not_to_be_checked()
+    expect(aside.get_by_role("checkbox", name=re.compile(r"^recall"))).to_be_checked()
+
+
+def test_edit_without_the_mark_draws_the_boxes_off(shell, site, page):
+    flag(site, "unmarked", enabled=True)
+    aside = edit_of(page, "delta.web")
+    for name in ("boxes", "recall", "rounds"):
+        expect(aside.get_by_role("checkbox", name=re.compile(f"^{name}"))).to_be_disabled()
+    expect(aside.locator('[data-line="packages-note"]')).to_contain_text("moxi ui open")
+    expect(aside.get_by_role("button", name="Save")).to_be_disabled()
+
+
+def test_a_remove_that_cant_let_go_draws_its_warning(shell, site, page):
+    flag(site, "keeps", enabled=True)
+    page.goto("/m/projects/remove/alpha-old")
+    panel = page.locator("#moxi-panel > moxi-projects-page")
+    step = panel.locator('moxi-ui-row[data-key="alpha-old"] [data-part="remove"]')
+    expect(step).to_have_attribute("data-state", "ask")
+    step.get_by_role("button", name="Remove from Moxi").click()
+    gone = panel.locator('[data-part="removed"]')
+    expect(gone.locator('[data-line="removed"]')).to_contain_text("alpha-old was removed from Moxi.")
+    expect(gone.locator('[data-line="remove-warning"]')).to_have_text(
+        "Warning: rounds still tracks alpha-old; fix: moxi config set rounds tracked_projects "
+        "--remove alpha-old")

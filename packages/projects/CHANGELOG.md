@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Edit on the Projects page lists which packages the project's agents are told about,
+  rounds among them, ticked unless the project's list leaves it out, and says that it
+  counts from an agent's next start and that an agent started without Moxi's launcher is
+  still told about all of them. Save writes the whole list, the names it holds that the
+  page doesn't show kept. `/api/packages` gives that whole list as `left_out`. A remove
+  that couldn't clear what a package kept under the project now shows each warning under
+  its line.
 - Home's Add project form has, under More settings, which packages the new project's
   agents are told about at a start: one tick box per package that has a text there, with
   the words ui's page shows for it, every one ticked at first. A package that asks its own
