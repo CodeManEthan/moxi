@@ -6,13 +6,18 @@ Blank lines and a fence (```) are skipped. Its first line is `state: ...`, kept 
 written (`done`, `left`, `blocked: <why>`). Then come key lines, each optional, in any
 order and as often as needed: `left:` (work the brief asks for that was not done) and
 `owed:` (work that is not the job's but must happen for the build to count). A key may
-stand under a list mark, in bold or with a capital (`- **Owed:** ...`). Each key line
-is one item; the lines straight under it, with no blank line between, are its wrapped
-text, and list items there are items of their own. Under a key with no value, its list
-may follow a blank line. A value of `none` alone is nothing, and takes no wrapped text:
-`none of the runs were made` is an item. A `files:` line is not the count: it is kept as
-typed, in `files_typed`, and named. The key lines end at the first line that is none of
-these; what follows is prose.
+stand under a list mark, in bold or with a capital (`- **Owed:** ...`); only what
+stands around the key is taken off, and the value is kept as typed. Each key line is
+one item; the lines straight under it, with no blank line between, are its wrapped
+text, and list items there are items of their own. A line that reads as a key of its
+own (`proof: ...`) is no wrapped text unless it stands indented under its item, and
+neither is a line of prose straight under an empty `owed:` (a sentence with no
+backtick) or any unindented line straight under an empty `left:`: such a line ends the
+item, and a key line after it is still read. Under a key with no value, its list may
+follow a blank line. A value of `none` alone is nothing, and takes no wrapped
+text: `none of the runs were made` is an item. A `files:` line is not the count: it is
+kept as typed, in `files_typed`, and named. The key lines end at the first line that is
+none of these; what follows is prose.
 
 **The count** is read from git, never typed: every path the build's tip differs in
 from its merge-base with the target (`Git.numstat`), less the paths the repo's
@@ -61,6 +66,11 @@ _STAGE = re.compile(r"B[1-9][0-9]*")
 _KEY = re.compile(r"([a-z]+):\s*(.*)\Z")
 #: A list mark at a line's start: `-`, `*`, `+`, or a number and `.` or `)`.
 _MARK = re.compile(r"(?:[-*+]|[0-9]+[.)])\s+")
+#: A line that reads as a key of its own: a lower-case word, a colon, then a space or
+#: nothing (`proof: 152 passed`).
+_OTHER_KEY = re.compile(r"[a-z]+:(?:\s|\Z)")
+#: A line of prose: a capital first, a sentence's end last, and no backtick.
+_PROSE = re.compile(r"[A-Z][^`]*[.!?]\Z")
 #: A key line after the state line: the key, bare or in bold (`**owed:**`,
 #: `**owed**:`, `__owed:__`), any case, then its value.
 _ITEM_KEY = re.compile(
@@ -116,7 +126,8 @@ def _section(text: str) -> tuple[list[str], str]:
 def _key_line(line: str) -> tuple[str, str] | None:
     """The key of `KEYS` and the value a stripped `line` holds, its list mark and bold
     taken off and the key lower-cased; None for a line that is no key line."""
-    found = _ITEM_KEY.match(_MARK.sub("", line, count=1))
+    marked = _MARK.match(line)
+    found = _ITEM_KEY.match(line[marked.end():] if marked else line)
     if found is None:
         return None
     key = (found.group("k1") or found.group("k2")).lower()
@@ -134,6 +145,7 @@ def _items(lines: list[str]) -> dict[str, list[str]]:
     key = None          # the key the line before belongs to
     open_ = False       # whether a line straight under it continues it
     awaits = False      # an empty key whose list may follow a blank line
+    indent = 0          # how far the line of the open item stands in
     for raw in lines:
         one = raw.strip()
         if not one or one.startswith("```"):
@@ -145,6 +157,7 @@ def _items(lines: list[str]) -> dict[str, list[str]]:
             kept[key].append(value)
             open_ = not (key != "files" and value and _is_none(value))
             awaits = not value
+            indent = len(raw) - len(raw.lstrip())
             continue
         marked = _MARK.match(one)
         if key is not None and marked and (open_ or awaits):
@@ -155,6 +168,12 @@ def _items(lines: list[str]) -> dict[str, list[str]]:
             else:
                 items.append(item)
             open_ = True
+            indent = len(raw) - len(raw.lstrip())
+            continue
+        if open_ and len(raw) - len(raw.lstrip()) <= indent and (
+                _OTHER_KEY.match(one) or not kept[key][-1] and (
+                    key == "left" or key == "owed" and _PROSE.match(one))):
+            open_ = awaits = False      # not its text; a key line after it still reads
             continue
         if key is not None and open_ and not one.startswith("#"):
             items = kept[key]

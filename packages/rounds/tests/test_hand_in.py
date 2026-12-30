@@ -105,6 +105,74 @@ def test_left_and_files_read_in_the_same_shapes_and_the_state_line_as_before():
     assert hand_in.parse("- state: done\nowed: the Windows run\n") is None
 
 
+_INSIDE = ("the run `moxi remote run far -- uv run pytest` on the far box (far-2)",
+           "step 2) the switch, then 21. the docs", "9 + 2 generated - 1 one-line",
+           "the run * that one, ce24ee7d77)")
+
+
+@pytest.mark.parametrize("key", ["owed", "left", "files"])
+@pytest.mark.parametrize("value", _INSIDE)
+@pytest.mark.parametrize("front", ["", "- ", "* ", "1. ", "2) ", "- **", "**"])
+def test_a_value_is_kept_as_typed_whatever_mark_shaped_run_it_holds(key, value, front):
+    said = (f"{front}{key}:** {value}" if front.endswith("**")
+            else f"{front}{key}: {value}")
+    block = hand_in.parse(f"state: done\n{said}\n\nAll done.\n")
+    got = {"owed": block.owed, "left": block.left, "files": block.files_typed}[key]
+    assert got == value
+    if key == "owed":
+        assert block.owed_lines == (value,)
+
+
+def test_a_value_ending_in_a_mark_shaped_run_and_a_list_item_holding_one_are_kept():
+    block = hand_in.parse("state: done\nowed: the Windows run (far-2)\n"
+                          "owed: the run (far-2) and the macOS run\nowed:\n"
+                          "- a run -- with 2) and + inside\nleft: the docs (part 2)\n")
+    assert block.owed_lines == ("the Windows run (far-2)",
+                                "the run (far-2) and the macOS run",
+                                "a run -- with 2) and + inside")
+    assert block.left == "the docs (part 2)"
+
+
+@pytest.mark.parametrize(("lines", "owed"), [
+    (["owed: the scoped check", "proof: the suite, 152 passed"], ("the scoped check",)),
+    (["- owed: the scoped check", "proof: 152 passed", "owed: the Windows run"],
+     ("the scoped check", "the Windows run")),
+    (["owed: the scoped check", "proof: 152 passed", "and the lint passed"],
+     ("the scoped check",)),
+    (["owed:", "- the scoped check", "note: it waits on the lead"], ("the scoped check",)),
+    (["owed: the scoped check, whose", "  proof: line is read there"],
+     ("the scoped check, whose proof: line is read there",)),
+    (["owed:", "- the scoped check", "  note: on the far box"],
+     ("the scoped check note: on the far box",)),
+    (["owed: the run at", "https://example.invalid/runs"],
+     ("the run at https://example.invalid/runs",)),
+    (["owed:", "All slices are in."], ()),
+    (["owed:", "The runs are made. The docs are kept."], ()),
+    (["owed:", "Windows run on the far box: `uv run pytest`."],
+     ("Windows run on the far box: `uv run pytest`.",)),
+    (["owed:", "the Windows run of the start lines"],
+     ("the Windows run of the start lines",)),
+    (["owed:", "  The Windows run is owed."], ("The Windows run is owed.",)),
+])
+def test_another_key_or_prose_under_an_empty_owed_is_not_owed_text(lines, owed):
+    block = hand_in.parse("\n".join(["state: done", *lines, ""]))
+    assert block.owed_lines == owed
+
+
+@pytest.mark.parametrize(("lines", "left", "owed"), [
+    (["left:", "All slices are in.", "owed: the Windows run"], "", "the Windows run"),
+    (["left:", "the README part"], "", ""),
+    (["left:", "- the README part"], "the README part", ""),
+    (["left:", "  the README part"], "the README part", ""),
+    (["left: the README part", "proof: none of it"], "the README part", ""),
+    (["left:", "", "- the README part", "owed: the Windows run"], "the README part",
+     "the Windows run"),
+])
+def test_prose_or_another_key_under_left_makes_up_no_leftover(lines, left, owed):
+    block = hand_in.parse("\n".join(["state: left", *lines, ""]))
+    assert (block.left, block.owed) == (left, owed)
+
+
 def test_a_report_with_no_hand_in_section_reads_as_before():
     text = "# B1 build\n\nOwed: the Windows run.\n\n- owed: the macOS run\n"
     assert hand_in.parse(text) is None
