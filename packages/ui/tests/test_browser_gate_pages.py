@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 #: The widths a gate page is read at, in CSS px.
 WIDTHS = (360, 400)
 #: The gate pages, path to plain name.
-NAMES = {"/pair": "Pair this phone", "/signin": "Sign in"}
+NAMES = {"/offline": "Offline", "/pair": "Pair this phone", "/signin": "Sign in"}
 
 
 @pytest.fixture(scope="module", params=["full", "small"])
@@ -130,7 +130,11 @@ def test_each_gate_page_has_the_top_line_its_plain_name_one_column_and_a_theme_c
         gate, phone, width):
     for path, name in NAMES.items():
         page, errors = phone(width)
-        page.goto(path)
+        if path == "/offline":
+            # The gateway sends a navigation there to sign-in: the worker shows it.
+            _as_the_worker_makes_it(page, "away", None)
+        else:
+            page.goto(path)
         page.locator("main > *").first.wait_for()
         _framed(page, name, width)
         metas = _theme_colours(page)

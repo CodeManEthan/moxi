@@ -177,7 +177,7 @@ test("each gate page gets a theme colour per scheme, the default theme's bg", ()
   const tokens = JSON.parse(readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
   const [{ light, dark }] = Object.values(tokens.$themes);
   const bg = tokens.bg.$extensions.moxi.sets;
-  assert.deepEqual(GATE_PAGES, ["pair.html", "signin.html"]);
+  assert.deepEqual(GATE_PAGES, ["offline.html", "pair.html", "signin.html"]);
   for (const page of GATE_PAGES) {
     const source = readFileSync(new URL(`../${page}`, import.meta.url), "utf8");
     const built = gatePage(source, tokens, page);
@@ -211,7 +211,7 @@ test("the pages' colours are tokens.json's, the default theme's light set's and 
 });
 
 test("the pages load their scripts from their own paths and hold no inline script or style", () => {
-  for (const [page, script] of [["pair.html", "/pair.js"], ["signin.html", "/signin.js"]]) {
+  for (const [page, script] of [["offline.html", "/offline.js"], ["pair.html", "/pair.js"], ["signin.html", "/signin.js"]]) {
     const text = readFileSync(new URL(`../${page}`, import.meta.url), "utf8");
     const scripts = [...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1, page);

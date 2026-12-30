@@ -899,7 +899,8 @@ access is off. Both name the whole host, and both say when Moxi last answered, w
 worker knows, in the zone and clock of the last document it passed on, as `today 18:52`
 or `yesterday 18:52`. `Try again` loads the page again, and so does the page every 30
 seconds while it is open. A signed-in page that loses the computer says the same in one
-line under its top line.
+line under its top line. The worker's copy of the page is built with the other gate
+pages, with the same `theme-color` metas.
 
 | `moxi ui gateway` | what it does |
 |---|---|
