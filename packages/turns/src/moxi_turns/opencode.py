@@ -49,7 +49,10 @@ window's `/new` during the create) is followed after. A create that fails settle
 `failed`. An ask the server refused or left unanswered settles `failed` naming the
 window: the host stays on the old session, which the window still shows, and sends
 nothing further to either session; the new, empty session stays in OpenCode's
-database.
+database. On OpenCode 2 no route asks a window to show another session: the host
+follows the new session, takes what it put in the old one's inbox out, and asks the
+window to `move` (`opencode_host.OpenCodeWindow.move`), which closes it and opens it
+again on the new session; that close is the host's own and doesn't end the session.
 
 **Compaction.** `compact` posts `POST /session/:id/summarize` with the model of the
 session's last assistant message, or the launch's `model` option; with neither it fails
@@ -61,7 +64,10 @@ is OpenCode's `NotFoundError` is the session gone, not the route: the command fa
 the endpoint ends, as when the session's messages read 404. The server's
 `session.compacted` raises
 `Ready(compact)`, which settles it in the core. OpenCode has no `exit` and no
-background shells to stop.
+background shells to stop. On OpenCode 2 it posts `POST /api/session/:id/compact {}`,
+which needs no model; `session.compaction.ended` raises `Ready(compact)` and
+`session.compaction.failed` settles the command failed with OpenCode's words. A server
+whose description has no compact route offers no `compact`.
 
 **The tie.** A turn is one run of the session's loop, from its busy status to its idle.
 Its turn id is the id of the user message that opened it (the host's message id for a
@@ -796,6 +802,9 @@ class OpenCodeHarness(Harness):
         self._stream_no = 0
         #: One sweep at a time.
         self._sweeping = threading.RLock()
+        #: The compaction this host asked for on OpenCode 2, `(request id, session)`,
+        #: until its end or its failure is read; None when none is asked.
+        self._compacting: tuple[str, str] | None = None
 
     # -- life ----------------------------------------------------------------------------
 
@@ -953,6 +962,8 @@ class OpenCodeHarness(Harness):
                                   f"{', '.join(missing)}, which turns needs. {way_on}")
         with self._lock:
             self.off = frozenset(off)
+            if "compact" in self.off:
+                self.can = self.can - {"compact"}
         if off:
             log.warning("OpenCode %s has no route for %s: turned off", self.version,
                         ", ".join(off))
@@ -2051,6 +2062,7 @@ class OpenCodeHarness(Harness):
         hold_given_up = None
         hold_gone = False
         compacted = False
+        compact_failed = None
         ask = None
         with self._lock:
             sid = self.session_id
@@ -2104,6 +2116,12 @@ class OpenCodeHarness(Harness):
                 ended = fact
             elif fact.kind == "compacted":
                 compacted = True
+                if self._compacting is not None and self._compacting[1] == sid:
+                    self._compacting = None
+            elif fact.kind == "compact failed":
+                if self._compacting is not None and self._compacting[1] == sid:
+                    compact_failed = (self._compacting[0], fact.error)
+                    self._compacting = None
             self._changed.notify_all()
         if lost is not None:
             self.endpoint.lost(*lost)
@@ -2117,6 +2135,10 @@ class OpenCodeHarness(Harness):
             self._execution_ended(ended)
         if compacted:
             self._ready_event("compact", sid)
+        if compact_failed is not None:
+            request_id, error = compact_failed
+            self.endpoint.command_settled(request_id, Failed(
+                f"OpenCode's compaction failed: {error or 'it gave no reason'}"))
         if ask is not None:
             threading.Thread(target=self._answer_ask, args=ask, daemon=True,
                              name="turns-opencode-ask").start()
@@ -2900,23 +2922,33 @@ class OpenCodeHarness(Harness):
         except (Unreachable, NoAnswer) as exc:
             failed = f"creating the new session: {exc}"
         else:
-            if code == 200 and isinstance(made, dict) and isinstance(made.get("id"), str) \
-                    and made["id"]:
-                new_id = made["id"]
+            record = self.wire.session_of(made) if code == 200 else None
+            if record is not None and isinstance(record.get("id"), str) and record["id"]:
+                new_id = record["id"]
             else:
                 failed = f"creating the new session answered {code}"
         if new_id is not None:
             with self._lock:
                 self._own_sessions.add(new_id)
-            failed = self._select(http, new_id)
+            if self.wire.major == 1:
+                failed = self._select(http, new_id)
         if failed is not None:
             noted = self._end_create()
             self.endpoint.command_settled(request.id, Failed(failed))
             self._follow_noted(noted)
             return
         with self._lock:
+            given_up, hold_given_up = self._post, self._hold_post
             lost_id = self._follow_locked(new_id)
-        if lost_id is not None:
+            window = self.window
+        if self.wire.major == 2:
+            # No route asks OpenCode 2's window to show another session: it closes
+            # and opens again on the new one, a close of the host's own.
+            self._let_go(sid, lost_id, given_up, hold_given_up)
+            move = getattr(window, "move", None)
+            if move is not None:
+                move(new_id)
+        elif lost_id is not None:
             self.endpoint.lost(lost_id, "moved")
         noted = self._end_create()
         self._ready_event("clear", new_id, on_raised=lambda: self.endpoint.command_settled(
@@ -2944,6 +2976,7 @@ class OpenCodeHarness(Harness):
         """The host's own create is over: the sessions noted meanwhile."""
         with self._lock:
             noted, self._created_noted = self._created_noted or [], None
+            self._changed.notify_all()
             return [n for n in noted if n not in self._own_sessions]
 
     def _follow_noted(self, noted: Sequence[str]) -> None:
@@ -2964,6 +2997,9 @@ class OpenCodeHarness(Harness):
             sid, http, ready = self.session_id, self.http, self._ready
         if not ready or http is None or not sid:
             self.endpoint.command_settled(request.id, Refused("loading"))
+            return
+        if self.wire.major == 2:
+            self._compact_2(request, http, sid)
             return
         model = self._model(http, sid)
         if model is None:
@@ -3018,6 +3054,59 @@ class OpenCodeHarness(Harness):
         detail = str(answer or "").strip()[:300] or "(no body)"
         self.endpoint.command_settled(
             request.id, Failed(f"the OpenCode server answered {code}: {detail}"))
+
+    def _compact_2(self, request: CommandRequest, http: Http, sid: str) -> None:
+        """OpenCode 2's compaction: `POST /api/session/ID/compact {}` into an idle
+        session, which needs no model. `session.compaction.ended` raises
+        `Ready(compact)`, which settles it in the core; `.failed` settles it failed with
+        OpenCode's words. Every other road settles here."""
+        if self.endpoint.command_entering(request.id) is not None:
+            return
+        try:
+            status, body = http.json("GET", self.wire.status)
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the session's status could not be read before /compact: %s", exc)
+            self.endpoint.command_settled(request.id, Refused("loading"))
+            return
+        with self._lock:
+            busy = self._turn_id is not None or self._busy or self._post is not None
+            if not busy and self.wire.idle(status, body, sid) and sid == self.session_id:
+                self._compacting = (request.id, sid)
+            else:
+                busy = True
+        if busy:
+            self.endpoint.command_settled(request.id, Refused("busy-turn"))
+            return
+        try:
+            code, answer = http.request("POST", self.wire.compact(sid),
+                                        self.wire.compact_body)
+        except Unreachable as exc:
+            log.warning("/compact found no server: %s", exc)
+            self._compact_over(request.id)
+            self.endpoint.command_settled(request.id, Refused("loading"))
+            return
+        except NoAnswer as exc:
+            # The server may have taken it: its end or failure settles the command, or
+            # the core's bound does.
+            log.warning("/compact had no answer: %s", exc)
+            return
+        if 200 <= code < 300:
+            return
+        self._compact_over(request.id)
+        detail = str(answer or "").strip()[:300] or "(no body)"
+        if code == 404 and _not_found_error(answer):
+            self.endpoint.command_settled(request.id, Failed(
+                f"the OpenCode server refused with 404 ({MEANINGS[404]}): {detail}"))
+            self._fatal(404, detail)
+            return
+        self.endpoint.command_settled(
+            request.id, Failed(f"the OpenCode server answered {code}: {detail}"))
+
+    def _compact_over(self, request_id: str) -> None:
+        """The compaction `request_id` asked for is no longer awaited."""
+        with self._lock:
+            if self._compacting is not None and self._compacting[0] == request_id:
+                self._compacting = None
 
     def _model(self, http: Http, sid: str) -> tuple[str, str] | None:
         """The model to compact with: the session's last assistant message's, else the
@@ -3170,6 +3259,10 @@ class OpenCodeHarness(Harness):
                 return "busy"
             if self.session_id != sid:
                 return "offline"        # moved meanwhile: the next look posts there
+            if two and self._created_noted is not None:
+                # The host's own clear runs: its new session exists first, and mail
+                # goes there.
+                return "offline"
             if two and self._blocked_locked(sid):
                 # An item given up may still wait there, and a post would start it.
                 self._reconcile_wanted = True

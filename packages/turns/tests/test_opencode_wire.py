@@ -143,13 +143,13 @@ def test_a_refused_version_starts_no_server(turns_env, tmp_path, text):
     assert read == ["/x/opencode"] and world.made == 0
 
 
-def test_on_opencode_2_the_harness_names_its_store_and_offers_no_clear_or_compact(tmp_path):
+def test_on_opencode_2_the_harness_names_its_store_and_offers_clear_and_compact(tmp_path):
     h = opencode.OpenCodeHarness(tmp_path, version=lambda _binary: "opencode v2.7.0")
     assert h.cache_store is None
     h._pick_wire("/x/opencode")
     assert isinstance(h.wire, Wire2) and h.version == "2.7.0"
     assert h.cache_store == "opencode-2"
-    assert {"clear", "compact"}.isdisjoint(h.can) and "deliver" in h.can
+    assert {"clear", "compact", "deliver"} <= h.can and h.can == Wire1.can
     one = opencode.OpenCodeHarness(tmp_path, version=lambda _binary: "1.19.6")
     one._pick_wire("/x/opencode")
     assert one.cache_store is None and one.can == Wire1.can

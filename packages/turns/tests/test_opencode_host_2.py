@@ -21,7 +21,7 @@ from moxi_turns import opencode, opencode_plugin
 from moxi_turns.opencode_server import Http
 from moxi_turns.opencode_host import OpenCodeWindow
 from moxi_turns.opencode_wire import Wire2, check_openapi, is_marked, mint_marked_id
-from moxi_turns.results import Agent, Lost, Started
+from moxi_turns.results import Agent, Failed, Lost, Ran, Refused, Started
 
 TRIED = "The newest version turns was tried on is 2.7.0: npm install -g @opencode/cli@2.7.0"
 
@@ -748,9 +748,199 @@ def test_child_sessions_are_subagents_running_while_active(host2):
     assert entry == Agent(child, "subagent", "running", None, "child")
 
 
-def test_clear_and_compact_are_unsupported_on_2(host2):
-    s, h, world = host2()
-    assert "clear" not in h.can and "compact" not in h.can
+# -- clear and compact ----------------------------------------------------------------
+
+COMMANDS = {"MOXI_TURNS_COMMANDS": "clear,compact"}
+
+
+def _drain(q):
+    import queue
+
+    out = []
+    while True:
+        try:
+            out.append(q.get_nowait())
+        except queue.Empty:
+            return out
+
+
+def _readies(events, source, *, count=1):
+    seen = []
+    until(lambda: seen.extend(_drain(events)) or len(
+        [e for e in seen if type(e).__name__ == "Ready" and e.source == source]) >= count)
+    time.sleep(0.2)
+    seen.extend(_drain(events))
+    return [e for e in seen if type(e).__name__ == "Ready" and e.source == source]
+
+
+def _command(h, monkeypatch, name):
+    """Run the harness's own `name` command as the core hands it; its results."""
+    from moxi_turns.harness import CommandRequest
+
+    settled = []
+    real = h.endpoint.command_settled
+    monkeypatch.setattr(h.endpoint, "command_settled",
+                        lambda request_id, result: (settled.append(result),
+                                                    real(request_id, result)))
+    return CommandRequest(f"t-{name}", name), settled
+
+
+def test_clear_and_compact_are_offered_on_2(host2):
+    s, h, world = host2(env=COMMANDS)
+    assert {"clear", "compact"} <= h.can
+
+
+def test_a_server_with_no_compact_route_offers_no_compact(host2):
+    host2.world.missing = ("POST /api/session/{sessionID}/compact",)
+    s, h, world = host2(env=COMMANDS)
+    assert "compact" not in h.can and "clear" in h.can
+
+
+def test_clear_on_2_with_no_window_moves_to_a_new_session_and_mail_goes_there(host2):
+    s, h, world = host2(env=COMMANDS)
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    old = h.session_id
+    events = watching(s)
+    ran = s.command("clear", timeout_s=10)
+    new = h.session_id
+    assert new != old and ran == Ran(new)
+    assert [e.session_id for e in _readies(events, "clear")] == [new]
+    assert s.refresh()["session_id"] == new
+    assert s.deliver("after clear", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert prompts(world.fake)[-1]["text"] == "after clear"
+    assert [m["text"] for m in world.fake.messages(new) if m["type"] == "user"] == [
+        "after clear"]
+    assert [m["text"] for m in world.fake.messages(old) if m["type"] == "user"] == [
+        "hello"]
+    assert not h.endpoint.is_gone
+
+
+class MovingWindow:
+    """A window stand-in that keeps each `move`."""
+
+    def __init__(self):
+        self.moves = []
+
+    def move(self, session_id):
+        self.moves.append(session_id)
+
+    def stop(self):
+        pass
+
+
+def test_clear_on_2_with_a_window_creates_the_session_then_moves_the_window(
+        host2, monkeypatch):
+    s, h, world = host2(env=COMMANDS)
+    window = MovingWindow()
+    h.window = window
+    old = h.session_id
+    events = watching(s)
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)
+    new = h.session_id
+    assert new != old and settled == [Ran(new)]
+    assert window.moves == [new]
+    assert new in world.store
+    # The host's own session is followed once, not again as the window's `/new`.
+    assert [e.session_id for e in _readies(events, "clear")] == [new]
+    assert not any(path.endswith("/tui/select-session") for _, path, _ in
+                   world.fake.requests)
+
+
+def test_mail_handed_in_during_a_clear_goes_to_the_new_session_once(host2):
+    s, h, world = host2(env=COMMANDS)
+    old = h.session_id
+    world.fake.fault("POST /api/session", "hold")
+    done = []
+    thread = threading.Thread(target=lambda: done.append(s.command("clear", timeout_s=10)))
+    thread.start()
+    assert world.fake.holding.wait(5)
+    d = s.deliver("during clear")
+    time.sleep(0.3)
+    world.fake.let_go()
+    thread.join(10)
+    new = h.session_id
+    assert done == [Ran(new)] and new != old
+    assert d.wait_ended(5).outcome == "answer"
+    texts = [(sid, m["text"]) for sid in (old, new) for m in world.fake.messages(sid)
+             if m["type"] == "user"]
+    assert texts == [(new, "during clear")]
+    assert len(prompts(world.fake)) == 1
+
+
+def test_a_clear_on_2_meets_a_busy_session_and_refuses(host2, monkeypatch):
+    s, h, world = host2(env=COMMANDS, auto=False)
+    world.fake.type_prompt(h.session_id, "long answer")
+    assert until(lambda: h._turn_id is not None)
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)
+    assert settled == [Refused("busy-turn")]
+    world.fake.release()
+
+
+def compacts(fake):
+    return [body for method, path, body in fake.requests
+            if method == "POST" and path.endswith("/compact")]
+
+
+def test_compact_on_2_posts_with_no_model_and_ends_with_ready(host2):
+    s, h, world = host2(env=COMMANDS)
+    events = watching(s)
+    assert s.command("compact", timeout_s=10) == Ran(None)
+    assert compacts(world.fake) == [{}]
+    assert [e.session_id for e in _readies(events, "compact")] == [h.session_id]
+    assert s.facts().turn_number == 0 and not s.facts().turn_open
+    assert s.deliver("after compact", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+def test_a_failed_compaction_on_2_settles_failed_with_opencodes_words(host2):
+    s, h, world = host2(env=COMMANDS)
+    world.fake.fail_compact(h.session_id, "the context could not be summarized")
+    result = s.command("compact", timeout_s=10)
+    assert isinstance(result, Failed)
+    assert "the context could not be summarized" in result.reason
+    assert s.deliver("after", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+def test_compact_on_2_meets_a_busy_session_and_refuses(host2, monkeypatch):
+    s, h, world = host2(env=COMMANDS, auto=False)
+    world.fake.type_prompt(h.session_id, "long answer")
+    assert until(lambda: h._turn_id is not None)
+    request, settled = _command(h, monkeypatch, "compact")
+    h._compact(request)
+    assert settled == [Refused("busy-turn")] and compacts(world.fake) == []
+    world.fake.release()
+
+
+def test_compact_on_2_the_server_turns_down_fails_with_its_answer(host2):
+    s, h, world = host2(env=COMMANDS)
+    world.fake.fault("POST /api/session/{sessionID}/compact", "500")
+    result = s.command("compact", timeout_s=10)
+    assert isinstance(result, Failed) and "500" in result.reason
+    assert h._compacting is None
+
+
+def test_mail_posted_during_a_compaction_on_2_is_delivered_after_it_once(host2):
+    s, h, world = host2(env=COMMANDS, auto=False)
+    sid = h.session_id
+    events = watching(s)
+    done = []
+    thread = threading.Thread(target=lambda: done.append(s.command("compact",
+                                                                    timeout_s=10)))
+    thread.start()
+    assert until(lambda: "session.inbox.delivered" in world.fake.kinds(sid))
+    d = s.deliver("during compaction")
+    time.sleep(0.3)
+    world.fake.release()                        # the compaction ends
+    thread.join(10)
+    assert done == [Ran(None)]
+    assert until(lambda: prompts(world.fake))
+    world.fake.release()
+    assert d.wait_ended(5).outcome == "answer"
+    assert [m["text"] for m in world.fake.messages(sid) if m["type"] == "user"] == [
+        "during compaction"]
+    assert len(prompts(world.fake)) == 1
+    assert len(_readies(events, "compact")) == 1
 
 
 def test_a_resume_opencode_2_doesnt_know_says_so(turns_env, tmp_path):
@@ -937,8 +1127,8 @@ def windowed2(turns_env, tmp_path, monkeypatch):
     world = World2()
     made = []
 
-    def make():
-        h = harness2(tmp_path, world, binary=str(binary))
+    def make(**kw):
+        h = harness2(tmp_path, world, binary=str(binary), **kw)
         opencode._run(h, window=OpenCodeWindow(h, fd=slave, binary=str(binary)))
         made.append(h)
         return h, world, records
@@ -973,6 +1163,49 @@ def test_the_window_on_2_opens_on_the_session_and_again_when_its_server_is_lost(
     (records / "quit-window").touch()
     assert h.endpoint.wait_closed(PROC_WAIT_S)
     assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
+
+
+@LINUX
+def test_clear_on_2_closes_the_window_and_opens_it_on_the_new_session(
+        windowed2, monkeypatch):
+    h, world, records = windowed2(env=COMMANDS)
+    assert until(lambda: _windows(records))
+    old = h.session_id
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)
+    new = h.session_id
+    assert new != old and settled == [Ran(new)]
+    assert until(lambda: len(_windows(records)) == 2)
+    first, second = _windows(records)
+    assert (first["session"], second["session"]) == (old, new)
+    assert second["url"] == first["url"] == world.fake.url
+    time.sleep(0.3)
+    assert not h.endpoint.is_gone           # the host's own close ends nothing
+    assert len(world.servers) == 1
+    (records / "quit-window").touch()
+    assert h.endpoint.wait_closed(PROC_WAIT_S)
+    assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
+
+
+@LINUX
+def test_a_window_the_person_closes_as_the_clear_moves_it_still_ends_the_session(
+        windowed2, monkeypatch):
+    from moxi_turns import opencode_host
+
+    h, world, records = windowed2(env=COMMANDS)
+    assert until(lambda: _windows(records))
+    window = h.window
+    # The window's loop looks again only when woken: the person's close and the
+    # clear's move then meet at one look.
+    monkeypatch.setattr(opencode_host, "WINDOW_POLL", 60.0)
+    time.sleep(0.5)
+    (records / "quit-window").touch()
+    assert until(lambda: window.proc.poll() is not None)
+    request, settled = _command(h, monkeypatch, "clear")
+    h._clear(request)
+    assert h.endpoint.wait_closed(PROC_WAIT_S)
+    assert h.endpoint.gone_reason == "the OpenCode window closed with status 0"
+    assert len(_windows(records)) == 1
 
 
 def test_the_window_on_2_names_the_server_and_the_session():

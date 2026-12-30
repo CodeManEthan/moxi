@@ -22,7 +22,8 @@ and each `--instruction-file` appends one OpenCode instruction path after it.
 **The window.** Without `--no-window` the host runs `opencode attach <url> --session
 <id>` in its own terminal (`OpenCodeWindow`), with the server's password in its
 environment, and ends when the person closes it. A window whose server was lost closes,
-and opens again on the server the host starts in its place.
+and opens again on the server the host starts in its place. On OpenCode 2, whose window
+no route can move, Moxi's clear closes the window and opens it on the new session.
 
 **Permission asks.** A host with a window leaves its session's asks to the person in
 it. A host with no window answers every ask of its session and its child sessions at
@@ -169,7 +170,8 @@ class OpenCodeWindow:
     watchdog ends it when the host goes. A window that exits while its server still
     answers was closed by the person, and the session ends
     (`OpenCodeHarness.window_closed`); one whose server went, or was replaced, opens
-    again on the new server."""
+    again on the new server, and one asked to `move` opens again on the session it
+    names (OpenCode 2's clear)."""
 
     def __init__(self, harness, *, fd=None, binary: str | None = None):
         from .codex_window import Terminal, terminal_fd
@@ -186,6 +188,12 @@ class OpenCodeWindow:
         self._thread: threading.Thread | None = None
         self._take_back_lock = threading.Lock()
         self._taken_back = False
+        #: The session the window shows, as its last open named it.
+        self.session: str | None = None
+        #: The session `move` asked the window to show, until it opens on it.
+        self._move_to: str | None = None
+        #: Wakes the loop before its poll is up: a stop or a move.
+        self._wake = threading.Event()
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
@@ -193,8 +201,22 @@ class OpenCodeWindow:
         self._thread.start()
         return self
 
+    def move(self, session_id: str) -> None:
+        """Show `session_id`: the window closes and opens again on it, as on a replaced
+        server. It is the host's own close, not the person's: the session goes on. A
+        window that had already exited when the loop looks was closed by the person, and
+        that still ends the session."""
+        self._move_to = session_id
+        self._wake.set()
+
+    def _moving(self) -> bool:
+        """Whether a `move` names a session other than the one the window shows."""
+        target = self._move_to
+        return target is not None and target != self.session
+
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             from moxi import proc as moxi_proc
@@ -218,7 +240,9 @@ class OpenCodeWindow:
             except (OSError, ValueError) as exc:
                 self.harness.window_failed(f"the OpenCode window did not start: {exc}")
                 return
+            moved = False
             while not self._stop.is_set():
+                # An exit comes first: one the host didn't cause is the person's.
                 if _exited(proc):
                     break
                 if self._replaced(url):
@@ -226,12 +250,21 @@ class OpenCodeWindow:
                              "closes and opens again", url)
                     self._end(proc)
                     break
-                self._stop.wait(WINDOW_POLL)
+                if self._moving():
+                    log.info("the window on session %s closes and opens again on "
+                             "session %s", self.session, self._move_to)
+                    self._end(proc)
+                    moved = True
+                    break
+                self._wake.wait(WINDOW_POLL)
+                self._wake.clear()
             if self._stop.is_set():
                 self._end(proc)
             self._take_back()
             if self._stop.is_set():
                 return
+            if moved:
+                continue
             if self._replaced(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
                          "when the server is back", url)
@@ -276,7 +309,8 @@ class OpenCodeWindow:
         binary = self.binary or harness.binary or resolve_binary(env.get("PATH"))
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
-        argv = harness.wire.window_argv(binary, url, harness.session_id)
+        session = harness.session_id
+        argv = harness.wire.window_argv(binary, url, session)
         with self._take_back_lock:
             self._taken_back = False
         self.terminal.save()
@@ -291,6 +325,9 @@ class OpenCodeWindow:
         proc = moxi_proc.spawn(argv, lifeline="watch", cwd=harness.cwd, env=env,
                                stdout=out, stderr=out)
         self.proc = proc
+        self.session = session
+        if self._move_to == session:
+            self._move_to = None
         self.opened += 1
         log.info("window pid %s opened on session %s at %s", proc.pid,
                  harness.session_id, url)
