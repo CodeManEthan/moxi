@@ -314,12 +314,16 @@ def test_a_refusal_is_an_error_result_with_its_code(rig, planner, reviewer, tool
     got = send(tools, ["reviewer"], "x" * 20000)
     assert got.is_error and got.structured_content["refusal"] == "too-long"
     assert "Nothing was sent." in text_of(got)
+    assert got.structured_content["message"] == text_of(got)
 
 
 def test_never_bound_names_new_name_and_new_name_goes_through(rig, planner, tools):
     got = send(tools, ["nobody-yet"], "hello")
     assert got.is_error and got.structured_content["refusal"] == "never-bound"
     assert "new_name: true" in text_of(got) and "the agents tool" in text_of(got)
+    # The structured part alone, all a Codex model is handed, carries the sentence and
+    # its cure.
+    assert got.structured_content["message"] == text_of(got)
     assert "--" not in text_of(got)
     again = send(tools, ["nobody-yet"], "hello", new_name=True)
     assert again.structured_content["outcome"] == "sent", text_of(again)
