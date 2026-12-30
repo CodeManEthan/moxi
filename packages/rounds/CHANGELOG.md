@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A question put through comms now keeps whom it was put to, and a chat app identity of
+  the Moxi connector holds the ones put to it. Three settings, each off as shipped, let
+  those holds go back on the operator's list, still open: `notices.chat_quiet_minutes`
+  after the app has been quiet that long (with `notices.timer` on), `asking.held_max`
+  past that many held, and `asking.set_aside`, a new `set-aside` kind of the connector's
+  `answer` that takes the operator's exact words. Each agent that put one is told once,
+  as held mail that asks nothing. Needs comms' interface 16 for the first two.
 - `moxi rounds render` shoots each build twice in one run, at its tip and at its merge
   base, and compares the two picture by picture. For a project with a `render.command`
   a run takes about twice as long. Both halves run in a worktree kept in the build's

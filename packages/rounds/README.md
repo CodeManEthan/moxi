@@ -2399,7 +2399,9 @@ options and the gate). rounds:
   ones;
 - once the message is posted, records each new question from `comms:<message id>`,
   asked by the sender, holding no stage and with no options, and writes a `question.put`
-  event with the same pointer on each question put by ref.
+  event with the same pointer on each question put by ref. Where comms names the send's
+  recipients, each put carries them (`to`), and each new question gets a put of its own
+  beside its `question.asked`, written by the sender.
 
 A send's `--see PTR` gives each new question it asks those references: rounds checks
 their shapes and count before the post, as `ask` does, lists them once after the new
@@ -2413,6 +2415,40 @@ pointer `comms:<reply id>`, and the one told gets the question, the reply's id a
 `rule` command. If it put several, each still open gets a replied mark, and the one told
 gets the questions and the step: pair each answer the reply gives with `rule`, and leave
 a question it doesn't answer as it is.
+
+### Questions a chat app holds
+
+A question put to a name the Moxi connector's chat app acts as (comms' `chat_activity`
+names them) is held by that app identity: rounds keeps who put it, and lets the hold go
+by itself, so a question left over after a call goes back on the operator's list. Each
+question stays open there, answered or ruled only as before; nothing is refused, listed
+by itself or asked of anyone. Three settings turn it on, each off as shipped:
+
+- `notices.chat_quiet_minutes`: once the app has been quiet that long, counted from the
+  later of its last completed call and the last mail handed to it, with no call in
+  flight, every question it was handed goes back, the ones in its last answer too. One
+  quiet spell lets go once. The notice pass checks it every 15 minutes, only while
+  `notices.timer` is on.
+- `asking.held_max`: past that many held, the oldest the app has had a later call to act
+  on go back. Checked at each put, after each completed call of the chat, and on the
+  pass.
+- `asking.set_aside`: the connector's `answer` takes `set-aside`, with the operator's
+  exact words in `said`, one entry per question: every app's hold of it ends, and it
+  stays open for any agent to put again. A question no app holds is left as it is, with
+  an `ignored` receipt.
+
+A question whose text comms never handed to the app (pushed, cleared unread, or only
+counted in a ring) is never let go by quiet or count. Each agent that put a question
+let go is told once, in one message for that agent's questions of the release: the ids,
+why and when, and that they are open on the list. It asks nothing and takes no reply. It
+goes as comms' held mail under rounds' send-only name, so it wakes no cold session, and
+only from a process outside every session (the notice pass, the connector after a call,
+the connector at a set-aside); a release at a put, inside the putter's session, writes
+the message as owed and sends nothing. Before every try the questions are read again: one
+answered, closed or put again since is left out, and a message with none left is not
+sent. The record of the holds let go is `app-holds.jsonl` in rounds' state folder. It all
+needs comms' interface 16; with an older comms, or none, nothing is let go by quiet or
+count, and set-aside still works.
 
 ## Rulings
 
@@ -4680,6 +4716,11 @@ directories):
   `locks/project-renders` and `locks/round-renders` for their generated files, and
   `locks/sweep.lock` for the sweep. They hold nothing but the pid of the process writing,
   and are never in a rounds folder, so none is backed up or pushed.
+- `app-holds.jsonl` in its state directory: the record of the questions a chat app held
+  that were let go, each with the message each putter is owed (see "Questions a chat
+  app holds"). Nothing rebuilds it. `app-holds-cache.json` in its cache directory is
+  what the held set read of each log, read again where a log changed; deleting it loses
+  nothing.
 - `cloud-sessions/<project>.json` in its state directory: a row for each cloud session this
   machine has going for the project's checks, which only bounds how many go at once
   (`cloud_check.at_once`). A row names the request it is for (the round, the stage and

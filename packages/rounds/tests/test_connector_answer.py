@@ -73,8 +73,8 @@ def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
     assert "when a lead can be told" in tool.description
     answer = tool.input_schema["properties"]["answers"]["items"]["properties"]
     assert answer["kind"]["enum"] == [
-        "pick", "accept", "reject", "on", "off", "park", "unpark", "done", "answered-by",
-        "words", "correct", "explain"]
+        "pick", "accept", "reject", "on", "off", "park", "unpark", "done", "set-aside",
+        "answered-by", "words", "correct", "explain"]
     assert "Required for pick" in answer["choice"]["description"]
     assert "Required for answered-by" in answer["ruling"]["description"]
     assert "Required for words, correct, and explain" in answer["words"]["description"]
@@ -863,3 +863,63 @@ def test_every_command_the_connector_prints_is_taken_and_the_rest_say_why(kit): 
     [once] = [one for one in receipts if not one.get("command")]
     assert once["item"] == flow and corrections.kind_of("flow:full").again is False
     assert once["reason"].startswith(f"{flow} is a change of flow") and once["reason"] in message
+
+
+# -- set-aside -------------------------------------------------------------------------------
+
+def held_by_the_app(item, message_id, by="asker-1"):
+    from moxi_rounds import asks
+
+    asks.put(ROUND, item, record=f"comms:{message_id}", by=by, to=["claude-app"])
+
+
+def test_set_aside_is_refused_while_its_setting_is_off(kit, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    held_by_the_app("Q1", 7001)
+    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside",
+                               "said": "skip it"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused"
+    assert "answer doesn't take set-aside" in result.text
+    assert app_holds.read_journal() == []
+
+
+def test_set_aside_ends_the_apps_hold_and_leaves_the_question_open(
+        kit, write_config, monkeypatch):  # noqa: F811
+    from moxi_rounds import app_holds
+
+    write_config("[asking]\nset_aside = true\n")
+    monkeypatch.setattr(app_holds, "comms_api", lambda: None)
+    held_by_the_app("Q1", 7002, by="first-agent")
+    held_by_the_app("Q2", 7003, by="first-agent")
+    before = len(events())
+    comms = Comms()
+
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "set-aside", "said": "skip that one"},
+        {"item": f"{ROUND} Q2", "kind": "set-aside", "said": "and that"},
+        {"item": f"{ROUND} Q3", "kind": "set-aside", "said": "this too"}])
+
+    receipts = result.structured["receipts"]
+    assert [one["state"] for one in receipts] == ["recorded", "recorded", "ignored"]
+    assert f"{ROUND} Q1: {connector.SET_ASIDE_DONE}" in result.text
+    assert f"{ROUND} Q3: {connector.SET_ASIDE_IGNORED}" in result.text
+    (row,) = app_holds.read_journal()
+    assert row["reason"] == app_holds.SET_ASIDE
+    assert row["said"] == {f"{ROUND}:Q1": "skip that one", f"{ROUND}:Q2": "and that"}
+    assert row["record"].startswith("page:connector/")
+    assert row["putters"] == {"first-agent": [f"{ROUND}:Q1", f"{ROUND}:Q2"]}
+    assert len(events()) == before and comms.sent == []
+    assert app_holds.held(["claude-app"]) == []
+
+
+def test_set_aside_needs_the_users_words(kit, write_config):  # noqa: F811
+    write_config("[asking]\nset_aside = true\n")
+    held_by_the_app("Q1", 7004)
+
+    result = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "set-aside"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused" and "exact words" in receipt["reason"]
