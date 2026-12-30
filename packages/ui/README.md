@@ -262,7 +262,8 @@ While a module announces a kind of pin, the left side is there with a Pinned sec
 its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put
 them in another order, and `Remove`. Each pin's row is drawn by its kind's block, and the
 closed side's strip shows an item for each pin with its state and its count. The section
-hears the pins on the push stream, and the phone reads them and changes none.
+hears the pins on the push stream. The phone mounts no side panel, so it shows no pins
+and changes none.
 
 ## The row of a list
 
