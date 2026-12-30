@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Home's add window no longer closes at the hand-over (`moxi-projects-added`): the form
+  sends `moxi-projects-add-ended` once per add, when everything the press started has
+  ended, an add with no answer included, and the window closes then unless there are
+  lines to read. While the GitHub repo is made it says so, its fields are off and Cancel
+  reads Close. Escape, a click outside or Close hide it at once; the repo is still made,
+  and the outcome shows under Home's Projects heading with a Close button.
 - Home's Add project form has `Also make a GitHub repo for it`, off unless ticked, shown
   only while `gh` is signed in to github.com and there is a Git repo to connect. Ticked,
   `Private` is picked and `Public` is one click; with `Public`, a second tick, on at
