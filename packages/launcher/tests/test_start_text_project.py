@@ -2,7 +2,8 @@
 `start_text_off`, which can only add to it; `start_text_off = []` brings none back; the
 launcher's own entry in a project's list is passed over and the launch goes on; every road
 (a run, a queued run, a child, a resume and a relaunch) reads the list as it is then; and
-a projects too old, none, or one whose config can't be read leaves nothing out."""
+a projects too old, none, or one whose config can't be read leaves nothing out. A preview
+names what comes from the project, and the passed-over launcher in one line."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from moxi.paths import Layout
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness
-from moxi_launcher import api, catalog, fork, presets, start_text, store
+from moxi_launcher import api, catalog, cli, fork, presets, start_text, store
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import common
 
@@ -28,8 +29,9 @@ ROW, PROJECT_ROW = start_text.ROW, start_text.PROJECT_ROW
 OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def no_turns(monkeypatch):
+    """The installed turns hidden, for a launch: a test that previews keeps it."""
     fake_turns.hide(monkeypatch)
 
 
@@ -46,8 +48,9 @@ def work(tmp_path) -> Path:
 
 
 @pytest.fixture
-def no_exec(monkeypatch):
-    """The terminal's start stood in for: records what it was handed."""
+def no_exec(monkeypatch, no_turns):
+    """The terminal's start stood in for, with turns hidden: records what it was
+    handed."""
     seen = []
     starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
         {"command": command, "argv": argv, "env": env}))
@@ -306,3 +309,61 @@ def test_an_older_projects_launches_as_before(work, harness, no_exec, project, m
 
 def test_the_row_is_no_catalog_row():
     assert PROJECT_ROW not in catalog.launcher()
+
+
+# -- what a preview says -------------------------------------------------------------------
+
+
+def composed(values, *, key="Kestrel"):
+    return SimpleNamespace(values={"project": key, **values}, harness="claude",
+                           mode="print", target="terminal")
+
+
+@pytest.fixture
+def reached(monkeypatch):
+    monkeypatch.setattr(start_text, "reached", lambda composition: True)
+    monkeypatch.setattr(start_text, "turns_takes_it", lambda: True)
+
+
+@pytest.mark.parametrize(("values", "said"), [
+    ({PROJECT_ROW: ["machines"]}, "start text off: from project Kestrel: machines"),
+    ({ROW: [], PROJECT_ROW: ["machines"]}, "start text off: from project Kestrel: machines"),
+    ({ROW: ["notes", "machines"], PROJECT_ROW: ["machines", "memory"]},
+     "start text off: notes; from project Kestrel: machines, memory"),
+    ({ROW: ["notes"]}, "start text off: notes"),
+    ({PROJECT_ROW: ["launcher"]}, None),
+    ({ROW: []}, None),
+])
+def test_a_preview_names_what_comes_from_the_project(reached, values, said):
+    assert start_text.line(composed(values)) == said
+
+
+def test_a_preview_where_no_start_text_reaches_has_nothing_to_take_away(monkeypatch):
+    monkeypatch.setattr(start_text, "reached", lambda composition: False)
+    assert start_text.line(composed({PROJECT_ROW: ["machines"]})) == start_text.NOTHING
+
+
+def test_the_passed_over_launcher_is_one_line():
+    assert start_text.passed_line(composed({PROJECT_ROW: ["launcher", "machines"]})) == (
+        "project Kestrel leaves out launcher, which is passed over: its text tells the "
+        "agent who it is and what it was started for")
+    assert start_text.passed_line(composed({PROJECT_ROW: ["machines"]})) is None
+    assert start_text.passed_line(composed({ROW: ["machines"]})) is None
+
+
+@pytest.mark.parametrize("own", [None, []])
+def test_moxi_launcher_preview_in_the_project_says_it_leaves_machines_out(
+        work, project, monkeypatch, capsys, own):
+    project.leave_out("machines", "launcher")
+    if own is not None:
+        presets.path().parent.mkdir(parents=True, exist_ok=True)
+        presets.path().write_text(f"[defaults]\n{ROW} = []\n", encoding="utf-8")
+    monkeypatch.chdir(work)
+    assert cli.main(["preview"]) == 0
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    assert "start text off: from project Kestrel: machines" in out
+    assert [line for line in out if line.startswith("project Kestrel leaves out")] == [
+        start_text.PASSED.format(key="Kestrel", name="launcher")]
+    [env_line] = [line for line in out if line.strip().startswith(f"{OFF_ENV}=")]
+    assert json.loads(env_line.split("=", 1)[1].strip("'")) == ["machines"]

@@ -25,8 +25,10 @@ project's list is passed over (`PASSED`), and the launch goes on. With a project
 for it, or none, the project leaves nothing out; a config it can't read leaves nothing out
 either, with a warning that says why (`UNREAD`).
 
-A preview says what is off (`line`), which leaves out a text that stays, or that this
-launch gets no start text at all (`reached`).
+A preview says what is off (`line`), the project's names apart from the launch's own
+(`PROJECT_OFF`), which leaves out a text that stays, or that this launch gets no start text
+at all (`reached`); and, in one line, a launcher's entry its project's list names, passed
+over (`passed_line`).
 """
 
 from __future__ import annotations
@@ -62,6 +64,8 @@ OLD_COMMS = ("start_text_off needs a newer moxi-comms; comms' start text, or wha
 #: What a preview says is off, and what it says where no start text reaches the session.
 OFF = "start text off: {names}"
 NOTHING = "start text off: nothing to take away here"
+#: How a preview's `OFF` names what the launch's project leaves out, after the launch's own.
+PROJECT_OFF = "from project {key}: {names}"
 #: What a launch says when its project's list can't be read, and when the list names the
 #: launcher's own text.
 UNREAD = ("the packages project {key} leaves out can't be read, so it leaves none out: "
@@ -224,20 +228,44 @@ def reached(composition) -> bool:
 
 def line(composition) -> str | None:
     """What a preview of `composition` says of the start texts it goes without: the names
-    as the row has them, or `NOTHING` where no start text reaches the session. A text that
-    stays is not named, since `warnings` tells of it: every text with a turns too old, and
-    comms' with a comms too old where its own wrapper writes it. None when that leaves no
-    name, and when the row names none."""
-    found = names(composition.values)
-    if not found:
+    of the launch's own row as it has them, then those its project leaves out after
+    `PROJECT_OFF`, a name both hold named once, under the project; or `NOTHING` where no
+    start text reaches the session. A text that stays is not named, since `warnings` tells
+    of it: every text with a turns too old, and comms' with a comms too old where its own
+    wrapper writes it. None when that leaves no name, and when neither list names one."""
+    if not names(composition.values):
         return None
     if not reached(composition):
         return NOTHING
     if not turns_takes_it():
         return None
-    if "comms" in found and _comms_wrapper_writes(composition) and comms_too_old():
-        found = tuple(name for name in found if name != "comms")
-    return OFF.format(names=", ".join(found)) if found else None
+    project = project_names(composition.values)
+    own = tuple(name for name in own_names(composition.values) if name not in project)
+    if ("comms" in (*own, *project) and _comms_wrapper_writes(composition)
+            and comms_too_old()):
+        own = tuple(name for name in own if name != "comms")
+        project = tuple(name for name in project if name != "comms")
+    parts = [", ".join(own)] if own else []
+    if project:
+        key = _project_key(composition.values)
+        parts.append(PROJECT_OFF.format(key=key, names=", ".join(project)))
+    return OFF.format(names="; ".join(parts)) if parts else None
+
+
+def passed_line(composition) -> str | None:
+    """The one line a preview of `composition` gives where its project's list names the
+    launcher's own entry, which the launch passes over (`PASSED`); None where it doesn't."""
+    from .children import START_ENTRY
+
+    if START_ENTRY not in _once(composition.values.get(PROJECT_ROW)):
+        return None
+    key = _project_key(composition.values)
+    return PASSED.format(key=key, name=START_ENTRY)
+
+
+def _project_key(values: Mapping[str, object]) -> str:
+    """The key of the launch's project as its values hold it (`project`)."""
+    return str(values.get("project") or "") or "?"
 
 
 def _start_list(turns, env: Mapping[str, str] | None) -> frozenset[str] | None:
@@ -259,6 +287,7 @@ __all__ = [
     "OLD_TURNS",
     "PASSED",
     "PROJECTS_INTERFACE",
+    "PROJECT_OFF",
     "PROJECT_ROW",
     "ROW",
     "TURNS_INTERFACE",
@@ -270,6 +299,7 @@ __all__ = [
     "line",
     "names",
     "own_names",
+    "passed_line",
     "project_names",
     "project_off",
     "reached",

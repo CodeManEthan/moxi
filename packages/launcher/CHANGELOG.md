@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A launch in a project goes without the start text of each package the project leaves
+  out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
+  launch's own list only adds to the project's. A resume, a relaunch, a queued run and a
+  child read the project's list as it is then. `moxi launcher preview` names what comes
+  from the project, the page's start count shows such a text with no switch, and
+  `launcher` in a project's list is passed over with one line in the preview.
 - When you add a project on Home, the launch box shows it at once, with its lead filled
   in as the agent's name: press the button to start the lead. A seat or a project preset
   applied before comes off, and a name you typed there gives way to the lead; with no
