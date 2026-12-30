@@ -32,7 +32,10 @@ socket asked for up to `SWITCH_WAIT` seconds, done only when nobody listens; `lo
 `config`, `units`, `still-on`, `unknown`, `raised`); and `address` (tunnel's record read
 as the Door reads it: an entry removed, answering yes, none `skipped`, one that can't be
 read `record`). When tunnel's remove raises, the record is read again before a code is
-chosen, and an entry that is gone is `done` with the code `gone`.
+chosen, and an entry that is gone is `done` with the code `gone`, but for a Cloudflare one
+whose removal itself failed (`unit`); else, first match: `locked` or `busy`, `half` (the
+entry is left `removing`), `unread`, `kept`, `refused`, `raised`. `ADDRESS_FIXES` gives
+the commands that work in each of those states.
 
 The status answer is `{job, act, phase, outcome, code, refusal, passed, failed,
 unsigned_status, steps}`; `phase` is `running`, `done`, `failed`, `refused`, or `unknown`
@@ -101,9 +104,29 @@ LOCKED = "locked"
 CONFIG = "config"
 UNITS = "units"
 STILL_ON = "still-on"
-#: The address step's codes: tunnel's record can't be read; the entry was gone already.
+#: The address step's codes, in the order the first match is taken once tunnel's remove
+#: raised and the record was read again; `gone` is a done step's, the entry gone already.
 RECORD = "record"
+UNIT = "unit"
+BUSY = "busy"
+HALF = "half"
+UNREAD = "unread"
+KEPT = "kept"
+ADDRESS_REFUSED = "refused"
 GONE = "gone"
+#: The commands that work in the state each address code is given in, in order: each
+#: ends that state, or names what does.
+ADDRESS_FIXES: dict[str, tuple[str, ...]] = {
+    ADDRESS_REFUSED: (reads.TUNNEL_DOCTOR, reads.TUNNEL_REMOVE),
+    BUSY: (reads.TUNNEL_REMOVE,),
+    HALF: (reads.TUNNEL_REPAIR,),
+    KEPT: (reads.TUNNEL_REMOVE,),
+    LOCKED: (reads.TUNNEL_REMOVE,),
+    RAISED: (reads.TUNNEL_DOCTOR,),
+    RECORD: (reads.TUNNEL_DOCTOR,),
+    UNIT: (reads.TUNNEL_REPAIR,),
+    UNREAD: (reads.TUNNEL_REMOVE,),
+}
 #: How long the switch step asks the control socket before it gives up, in seconds.
 SWITCH_WAIT = 5.0
 #: How often it asks again.
@@ -294,13 +317,47 @@ def _yes(lines: list[str]) -> bool:
     return True
 
 
-def address_failure(exc: BaseException) -> dict[str, Any]:
-    """The address step after tunnel's remove raised `exc`: the record is read again
-    first, and an entry that is gone is done."""
-    if reads.tunnel_read() == reads.NONE:
-        return _step("address", DONE, GONE)
-    log.error("shut off's address removal failed (%s)", type(exc).__name__, exc_info=exc)
-    return _step("address", FAILED, RAISED)
+def _names(exc: BaseException) -> set[str]:
+    """The class names of `exc` and its bases: tunnel's errors are known by name, since
+    the connector reaches tunnel only through its interface."""
+    return {cls.__name__ for cls in type(exc).__mro__}
+
+
+#: tunnel's errors the address table names, and the core's lock timeout.
+_KNOWN = {"ApplyError", "Busy", "LockTimeout", "ReadError", "Refused"}
+
+
+def address_failure(exc: BaseException, before: Any) -> dict[str, Any]:
+    """The address step after tunnel's remove raised `exc` over entry `before`: the record
+    is read again first, then the first row of the address table that matches."""
+    names = _names(exc)
+    after = reads.tunnel_read()
+    unexpected = not names & _KNOWN
+    if after == reads.UNREADABLE:
+        code = RECORD
+    elif after == reads.NONE:
+        if getattr(before, "provider", None) == "cloudflare" and (
+                "ApplyError" in names or unexpected):
+            code = UNIT
+        else:
+            return _step("address", DONE, GONE)
+    elif "LockTimeout" in names:
+        code = LOCKED
+    elif "Busy" in names:
+        code = BUSY
+    elif str(getattr(after, "state", "")) == "removing":
+        code = HALF
+    elif "ReadError" in names:
+        code = UNREAD
+    elif "ApplyError" in names:
+        code = KEPT
+    elif "Refused" in names:
+        code = ADDRESS_REFUSED
+    else:
+        code = RAISED
+    if code in (RAISED, UNIT, RECORD):
+        log.error("shut off's address removal failed (%s)", type(exc).__name__, exc_info=exc)
+    return _step("address", FAILED, code)
 
 
 def address_step() -> dict[str, Any]:
@@ -315,7 +372,7 @@ def address_step() -> dict[str, Any]:
     try:
         tunnel.api.remove(*origins.TARGET, confirm=_yes)
     except Exception as exc:  # noqa: BLE001 - every raise is read again, then coded
-        return address_failure(exc)
+        return address_failure(exc, found)
     return _step("address", DONE)
 
 
@@ -372,10 +429,11 @@ def status(call: Any) -> dict[str, Any]:
     return reads._answer(**status_of(job))
 
 
-__all__ = ["ALREADY", "BY", "CHANGED_BY", "CONFIG", "DONE", "FAILED", "GONE", "JOBS", "JOB_ID",
-           "LOCKED", "NO_ADDRESS", "NO_ANSWER", "OFF", "PASSED", "RAISED", "RECORD", "REFUSED",
+__all__ = ["ADDRESS_FIXES", "ADDRESS_REFUSED", "ALREADY", "BUSY", "BY", "CHANGED_BY",
+           "CONFIG", "DONE", "FAILED", "GONE", "HALF", "JOBS", "JOB_ID", "KEPT", "LOCKED",
+           "NO_ADDRESS", "NO_ANSWER", "OFF", "PASSED", "RAISED", "RECORD", "REFUSED",
            "REUSED", "REVOKED", "RUNNING", "SHUT_STEPS", "SKIPPED", "STATUS", "STILL_ON",
-           "SWITCH_POLL", "SWITCH_WAIT", "UNITS", "UNKNOWN", "UNREADABLE", "WRITE",
-           "address_failure", "address_step", "check", "check_again", "refuse_elsewhere",
-           "revoke", "revoke_one", "revoke_step", "shut_off", "shut_off_route", "status",
-           "status_of", "switch_step"]
+           "SWITCH_POLL", "SWITCH_WAIT", "UNIT", "UNITS", "UNKNOWN", "UNREAD", "UNREADABLE",
+           "WRITE", "address_failure", "address_step", "check", "check_again",
+           "refuse_elsewhere", "revoke", "revoke_one", "revoke_step", "shut_off",
+           "shut_off_route", "status", "status_of", "switch_step"]
