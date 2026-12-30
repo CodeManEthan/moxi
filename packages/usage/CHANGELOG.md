@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
+  level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
 - Group usage reads openings and runs together and marks figures as lower bounds
   when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
   reopened group open.
