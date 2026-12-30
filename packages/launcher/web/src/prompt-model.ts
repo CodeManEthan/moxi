@@ -348,10 +348,10 @@ export function placeButton(pick: Pick, agent: string | null, home: string, know
     name = slug;
   }
   if (pick.kind === "scratch") {
-    whole = SCRATCH;
+    whole = SCRATCH_SAYS;
     name = SCRATCH;
   }
-  const word = pick.kind === "scratch" ? "Folder" : face.word;
+  const word = face.word;
   const own = agent !== null && pick.kind === "project" && face.word === "Agent" && pick.key === agent;
   const icon = agent !== null ? "session" : pick.kind === "project" ? "project" : "home";
   const said = `Where it works: ${word} ${whole}`;
@@ -1047,7 +1047,7 @@ export function refusalWords(found: { code?: string; problem: string; hint: stri
 }
 
 /** Home's line for a preset row's `Launch` while the line above the box names no place yet. */
-export const NO_PLACE = "Choose where the agent starts on the line above the box, then launch.";
+export const NO_PLACE = "Choose where the agent starts in the box, then launch.";
 
 /** Home's line for a preset row's `Launch` when the launch form for the preset could not be
  * read; `why` is what the read met, "" when it said nothing. */

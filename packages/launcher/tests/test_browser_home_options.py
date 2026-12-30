@@ -219,7 +219,7 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
 _LOOSE = """(box, panel) => {
   const frame = box.getBoundingClientRect();
   const right = Math.min(frame.right, panel.getBoundingClientRect().left);
-  const parts = [...box.querySelectorAll("*"), ...box.getRootNode().querySelectorAll(".where > *")];
+  const parts = [...box.querySelectorAll("*"), ...box.getRootNode().querySelectorAll(".above > *")];
   return parts.map((part) => [part, part.getBoundingClientRect()])
     .filter(([, at]) => at.width > 0 && (at.left < Math.max(frame.left, 0) - 0.5 || at.right > right + 0.5))
     .map(([part, at]) => [part.className || part.localName, at.left, at.right, frame.left, right]);
@@ -270,10 +270,10 @@ def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fak
     panel = open_options(piece)
     expect_box_at(piece, STRIP + CLEAR)
     # Names longer than the narrowest column holds in one row.
-    piece.locator(".where .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
+    piece.locator(".above .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
     piece.locator(".chip").evaluate("el => el.append(' a longer model')")
     assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
-    line, box = piece.locator(".where").bounding_box(), piece.locator(".box").bounding_box()
+    line, box = piece.locator(".above").bounding_box(), piece.locator(".box").bounding_box()
     assert line["height"] > 40 and line["y"] + line["height"] + 10 == box["y"], (line, box)
     go = piece.locator(".go").bounding_box()
     chip = piece.locator(".chip").bounding_box()

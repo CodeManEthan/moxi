@@ -222,7 +222,6 @@ def pick_preset(piece, kind: str, key: str) -> None:
 def pick_place(piece, key: str) -> None:
     """The project `key` picked from the places on the line above the box."""
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
 
 
@@ -263,7 +262,7 @@ def flagged(argv: list[str], flag: str) -> list[str]:
 
 def test_home_opens_with_no_preset_and_a_project_picked_applies_none(page):
     piece = kit.open_home(page)
-    expect(piece.locator(".where .k")).to_have_text(["Project", "Project preset", "Seat preset"])
+    expect(piece.locator(".above .k")).to_have_text(["Project preset", "Seat preset"])
     expect(piece.locator(".where .face")).to_have_text("proj-a▾")
     # proj-a has a project preset of its own; Home opens with none applied all the same.
     expect_faces(piece, "none", "none")
@@ -387,8 +386,8 @@ def test_shift_enter_on_a_running_seat_opens_its_session_and_a_seat_not_running_
 def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command_line(page, harness):
     piece = kit.open_home(page)
     pick_preset(piece, "seat", "seat:planner")
-    # The seat's home is the line's place now.
-    expect(piece.locator(".where .face")).to_have_text("proj-b▾")
+    # The seat's home is the place now, and the button names the seat's agent beside it.
+    expect(piece.locator(".where .face")).to_have_text("planner in proj-b▾")
     expect_faces(piece, "none", "planner")
     kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     expect(piece.locator(".opt")).to_have_text("Options")
@@ -406,7 +405,7 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
     assert flagged(argv, "--model") == ["opus"] and flagged(argv, "--effort") == ["high"], argv
     # A project picked while the seat is applied is only the place: the seat stays.
     pick_place(piece, "proj-a")
-    expect(piece.locator(".where .face")).to_have_text("proj-a▾")
+    expect(piece.locator(".where .face")).to_have_text("planner in proj-a▾")
     expect_faces(piece, "none", "planner")
     kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     piece.locator("textarea").fill("say the word planner again")
@@ -445,7 +444,7 @@ def test_a_rows_launch_with_no_place_says_why_and_a_place_picked_later_launches_
     page = ui_contexts(fresh, viewport=DESK).pages[0]
     page.goto("/m/ui/")
     piece = kit.home_prompt(page)
-    expect(piece.locator(".where .face")).to_have_text("choose▾")
+    expect(piece.locator(".where .face")).to_have_text("Agent or project▾")
     asked = []
     page.on("request", lambda request: asked.append(request.url) if request.url.endswith(PREVIEW) else None)
     go = piece.locator(".go")
@@ -453,7 +452,7 @@ def test_a_rows_launch_with_no_place_says_why_and_a_place_picked_later_launches_
     menu = open_palette(piece, "seat")
     menu.locator('.pr[data-preset="seat:pilot"]').get_by_role("button", name="Launch pilot").click()
     refused = piece.locator('.said [data-line="refused"]')
-    expect(refused).to_have_text("Choose where the agent starts on the line above the box, then launch.")
+    expect(refused).to_have_text("Choose where the agent starts in the box, then launch.")
     expect_faces(piece, "none", "pilot")
     expect(go).to_be_disabled()
     # A folder picked on the line gives the button its place, and the earlier press stays

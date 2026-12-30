@@ -159,7 +159,7 @@ def fill_face(piece):
 def expect_project(piece, key: str) -> None:
     """The line above the box names the project `key`."""
     expect(piece.locator(".where")).to_have_attribute("data-word", "Project")
-    expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
+    expect(piece.locator(".where .face")).to_have_text(re.compile(rf"(^|\s){re.escape(key)}▾$"))
 
 
 def expect_lead_filled(piece) -> None:
@@ -325,11 +325,9 @@ def test_the_lead_goes_before_the_name_the_key_last_launched_under(page, shell):
     assert body["values"]["identity"] == "brook-lead" and body["values"]["project"] == "brook", body
     # Picked by hand afterwards, the project fills as its last launch says.
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator('[data-menu="where"] .prow[data-place="key:orchard"]').click()
     expect_project(piece, "orchard")
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] [data-tab="project"]').click()
     piece.locator('[data-menu="where"] .prow[data-place="key:brook"]').click()
     expect_project(piece, "brook")
     expect_lead_filled(piece)
@@ -358,7 +356,7 @@ def test_a_box_on_a_session_to_resume_stays_as_it_is(page, shell):
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=resume]")).to_be_visible()
     expect(piece.locator(".go")).to_be_enabled()
-    face = piece.locator(".where .face").inner_text()
+    face = piece.locator(".where .face").text_content()
     piece.locator("textarea").fill(BRIEF)
     added(page, shell, "brook", "brook-lead")
     settled(piece)
@@ -377,7 +375,7 @@ def test_a_box_on_an_earlier_launch_stays_as_it_is(page, shell):
     piece = kit.home_prompt(page)
     expect(piece.locator("[data-box=again]")).to_be_visible()
     expect(piece.locator('.box [data-line="past"]')).to_be_visible()
-    face = piece.locator(".where .face").inner_text()
+    face = piece.locator(".where .face").text_content()
     added(page, shell, "brook", "brook-lead")
     settled(piece)
     expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")
@@ -392,7 +390,7 @@ def test_an_event_whose_detail_cant_be_read_is_passed_over(page, shell):
     page.on("pageerror", lambda error: broken.append(str(error)))
     piece = kit.open_home(page)
     piece.locator("textarea").fill(BRIEF)
-    face = piece.locator(".where .face").inner_text()
+    face = piece.locator(".where .face").text_content()
     root = add_project(shell, "brook", "--lead", "brook-lead")
     good = detail_of("brook", root, "brook-lead")
     for detail in (None, "brook", 3, [], {}, {"project": None}, {"project": "brook"},
@@ -459,7 +457,7 @@ def test_a_launcher_without_projects_takes_no_project(small_shell, ui_contexts):
     page.on("pageerror", lambda error: broken.append(str(error)))
     piece = kit.open_home(page)
     expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")
-    face = piece.locator(".where .face").inner_text()
+    face = piece.locator(".where .face").text_content()
     piece.locator("textarea").fill(BRIEF)
     root = Path(small_shell.env["HOME"]) / "work" / "brook"
     page.evaluate(SEND, detail_of("brook", root, "brook-lead"))
