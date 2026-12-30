@@ -112,9 +112,17 @@ message id the host mints and keeps as its own, so no loop runs, no turn opens a
 turn takes the id. A busy session, or a post that fails, keeps the answer as start
 context for the next delivery.
 
-**The report.** After each server start the host asks OpenCode, under the server's
-environment and in its directory, where its database is (`opencode db path`) and its
-merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. `cache_source`
+**The version.** Before each server start the host reads `opencode --version` and picks
+its wire (`opencode_wire`) by the major number: 1 or 2. A version that can't be read, and
+any other major, is refused before a server starts, with the way on; so is a major that
+changed since the session's first start, which ends the session. A server that ends
+before it listens fails the launch with the last lines it printed, the host's password
+masked.
+
+**The report.** On OpenCode 1, after each server start the host asks OpenCode, under the
+server's environment and in its directory, where its database is (`opencode db path`)
+and its merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. On
+OpenCode 2 it asks neither, and names its store (`cache_store`, "opencode-2"). `cache_source`
 is the path and `agent_model` the default agent's model (`default_agent_model`); the
 `session` answer carries each that was read, and a read that failed leaves its key out.
 
@@ -184,11 +192,14 @@ EXPERIMENTAL = True
 BINARY = "opencode"
 #: Where OpenCode's installer puts the binary when it is not on PATH.
 INSTALL_DIR = Path("~/.opencode/bin")
-#: The OpenCode versions turns is measured on.
-MEASURED = "1.18 to 1.19"
-#: How to install an OpenCode 1.x, the major version turns' plugin and host speak.
+#: The newest OpenCode 2 turns' host was tried on; a newer 2.x runs all the same.
+NEWEST_TRIED = "2.7.0"
+#: How to install an OpenCode 1.x.
 _OPENCODE_INSTALL = ["npm", "install", "-g", "opencode-ai@1"]
 INSTALL_1X = " ".join(_OPENCODE_INSTALL)
+#: How to install an OpenCode 2.x, the way on from a version the host refuses.
+_OPENCODE_INSTALL_2 = ["npm", "install", "-g", "@opencode/cli@2"]
+INSTALL_2X = " ".join(_OPENCODE_INSTALL_2)
 #: Seconds `opencode --version` may take.
 VERSION_TIMEOUT_S = 10.0
 #: The top-level config keys turns owns.
@@ -262,6 +273,37 @@ MEANINGS = {400: "a request the server refuses", 401: "the server password did n
 
 class OpenCodeOffline(OSError):
     """The server, or the session, could not be reached."""
+
+
+class OpenCodeRefused(OpenCodeOffline):
+    """The host doesn't run this OpenCode: the reason says what is wrong and the way on.
+    No retry mends it."""
+
+
+def unknown_major_words(version: str) -> str:
+    """The refusal of a major version turns doesn't run."""
+    return (f"turns can't run OpenCode {version}; it runs 1.x and 2.x. Install a 2.x: "
+            f"{INSTALL_2X}")
+
+
+def unreadable_words(binary: str, text: str | None) -> str:
+    """The refusal of a binary whose version can't be read."""
+    said = f"it printed {text!r}" if text else "it printed nothing"
+    return f"{binary} didn't say its version; {said}. Install a 2.x: {INSTALL_2X}"
+
+
+def pick_wire(binary: str, text: str | None):
+    """The wire for the version line `text` of `binary`; raises `OpenCodeRefused` for a
+    version that can't be read and for a major turns doesn't run."""
+    from .opencode_wire import wire_for
+
+    number = version_number(text)
+    if number is None:
+        raise OpenCodeRefused(unreadable_words(binary, text))
+    wire = wire_for(major_version(number))
+    if wire is None:
+        raise OpenCodeRefused(unknown_major_words(number))
+    return wire
 
 
 def backoff_delays(rng=random):
@@ -494,7 +536,7 @@ class OpenCodeHarness(Harness):
                  binary: str | None = None, server_factory=None, backoff_factory=None,
                  silence: float | None = None, resume: str | None = None,
                  fork: str | None = None, asks: str | None = None,
-                 watched: bool = False, reader=None):
+                 watched: bool = False, reader=None, version=None):
         if resume is not None and fork is not None:
             raise ValueError("a launch resumes a session or forks one, not both")
         for flag, value in (("resume", resume), ("fork", fork)):
@@ -541,6 +583,14 @@ class OpenCodeHarness(Harness):
         self._silence = silence
         #: Runs `opencode` for the report's reads, `run_opencode`'s form.
         self._reader = reader or run_opencode
+        #: Reads the binary's version line, `version_text`'s form, before each server
+        #: start.
+        self._version = version or version_text
+        #: The OpenCode version the server runs, as the last start read it.
+        self.version: str | None = None
+        #: The kind of store the session is kept in, named for a reader of its cache:
+        #: "opencode-2" on OpenCode 2, None on 1.
+        self.cache_store: str | None = None
         #: OpenCode's database path, as the last server start's read found it; None
         #: when that read failed.
         self.cache_source: str | None = None
@@ -694,6 +744,7 @@ class OpenCodeHarness(Harness):
         if binary is None:
             raise OpenCodeOffline("no opencode binary resolves (`opencode` on PATH, or "
                                   f"{INSTALL_DIR}/opencode)")
+        self._pick_wire(binary)
         if self.server is not None:
             self.server.stop()
         from .opencode_plugin import points as plugin_points
@@ -709,10 +760,34 @@ class OpenCodeHarness(Harness):
         self.server = server.start()
         url = server.wait_listening()
         if not url:
-            raise OpenCodeOffline(f"the opencode server never said where it listens "
-                                  f"(exit {server.returncode})")
+            last = list(getattr(server, "last_lines", ()) or ())
+            said = ("; its last lines:\n" + "\n".join(last)) if last else ""
+            raise OpenCodeOffline(f"the OpenCode {self.version} server never said where "
+                                  f"it listens (exit {server.returncode}){said}")
         self.http = Http(url, self.password)
-        self._read_report(binary)
+        if self.wire.major == 1:
+            # OpenCode 2's `db path` is gone and its `debug config` starts a background
+            # service that stays: on 2.x the host asks neither.
+            self._read_report(binary)
+
+    def _pick_wire(self, binary: str) -> None:
+        """Read the binary's version and pick the wire by its major. Raises
+        `OpenCodeRefused` for a version the host doesn't run, and for a major that
+        changed since the session's first server start."""
+        text = self._version(binary)
+        wire = pick_wire(binary, text)
+        number = version_number(text)
+        if self.server is not None and wire.major != self.wire.major:
+            raise OpenCodeRefused(
+                f"{binary} is OpenCode {number} now, a major version other than the "
+                f"{self.version} this session started on; start the session again")
+        log.info("OpenCode %s at %s: wire %d", number, binary, wire.major)
+        with self._lock:
+            self.version = number
+            if self.server is None:
+                self.wire = wire
+                self.can = wire.can
+                self.cache_store = "opencode-2" if wire.major == 2 else None
 
     def _read_report(self, binary: str) -> None:
         """Ask OpenCode, under the server's environment, for the database path and the
@@ -827,6 +902,13 @@ class OpenCodeHarness(Harness):
                     self.reconcile()
                 self._delays = None
                 self.trouble = None
+            except OpenCodeRefused as exc:
+                if self._stop.is_set():
+                    return
+                self.trouble = str(exc)
+                log.error("%s", exc)
+                self.endpoint.on_gone(str(exc))
+                return
             except (OpenCodeOffline, Unreachable, NoAnswer) as exc:
                 if self._stop.is_set():
                     return
@@ -1972,45 +2054,45 @@ _UNREAD = object()
 
 
 def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
-    """The binary row, read against the OpenCode versions turns is measured on."""
+    """The binary row: ok for an OpenCode 1.x or 2.x, the host's two wires, saying when a
+    2.x is newer than the newest turns was tried on; a fail for any other major and for
+    a version that can't be read, with the host's own refusal."""
     name = "OpenCode binary (experimental host)"
-    words = "Install OpenCode 1, the version turns can run sessions with"
+    words = "Install OpenCode 2, a version turns can run sessions with"
     if text is _UNREAD:
         text = version_text(binary)
     if major is _UNREAD:
         major = major_version(text)
-    if major == 1:
-        return moxi_doctor.Row(MODULE, name, "ok", f"{binary}, OpenCode {text}")
-    if major is not None and major >= 2:
-        version = version_number(text) or text
-        return moxi_doctor.Row(
-            MODULE, name, "fail",
-            f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
-            f"yet; turns' guards still hold there through its plugin; turns is "
-            f"measured on OpenCode {MEASURED}",
-            problem="Turns cannot run sessions on OpenCode 2 yet, though its guards "
-            "can work there",
-            fix_words=words, fix_command=_OPENCODE_INSTALL)
-    if major is not None:
-        said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
-        problem = "This OpenCode is older than the 1.x versions turns was tested with"
-    elif text is None:
-        said = f"{binary} didn't say its version (`opencode --version` failed)"
-        problem = "OpenCode did not report a version, so turns cannot tell whether it can run sessions with it"
+    number = version_number(text)
+    if major in (1, 2) and number is not None:
+        detail = f"{binary}, OpenCode {text}"
+        if major == 2 and _newer(number, NEWEST_TRIED):
+            detail += (f"; newer than {NEWEST_TRIED}, the newest OpenCode 2 turns was "
+                       f"tried on")
+        return moxi_doctor.Row(MODULE, name, "ok", detail)
+    if number is not None:
+        said = unknown_major_words(number)
+        problem = "Turns runs sessions on OpenCode 1.x and 2.x only"
     else:
-        said = f"{binary} printed {text!r} for its version, with no version number"
-        problem = "Turns found no version it can read in OpenCode's answer"
-    return moxi_doctor.Row(MODULE, name, "warn",
-                           f"{said}; turns is measured on OpenCode {MEASURED}",
-                           problem=problem, fix_words=words,
-                           fix_command=_OPENCODE_INSTALL)
+        said = unreadable_words(binary, text)
+        problem = ("OpenCode did not report a version turns can read, so turns does not "
+                   "run sessions with it")
+    return moxi_doctor.Row(MODULE, name, "fail", said, problem=problem, fix_words=words,
+                           fix_command=_OPENCODE_INSTALL_2)
+
+
+def _newer(number: str, than: str) -> bool:
+    def key(text: str) -> tuple:
+        return tuple(int(part) for part in text.split("."))
+
+    return key(number) > key(than)
 
 
 def rows() -> list[moxi_doctor.Row]:
     """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
-    is `off`; when installed, its version (`version_text`) is ok on 1.x, fails on 2 or
-    later because turns' host doesn't run on OpenCode 2 yet, and warns when it can't be
-    read; and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
+    is `off`; when installed, its version (`version_text`) is ok on 1.x and 2.x and fails
+    on any other major or when it can't be read (`_binary_row`); and turns' guards plugin
+    in the user's plugin folder (`opencode_plugin.row`)."""
     from .opencode_plugin import row
 
     binary = resolve_binary()
