@@ -2,13 +2,14 @@
 
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from lookup_service import STAND_IN_KEY, Service
 
 from moxi import cli as core_cli
-from moxi import terminal
-from moxi_tracker import lookup, providers
+from moxi import modules, terminal
+from moxi_tracker import lookup, notify, providers
 from moxi_tracker.access import TRACKER_ACCESS_ENV
 
 
@@ -56,3 +57,46 @@ def looking(service, settle, monkeypatch, capsys):
     monkeypatch.setattr(lookup.time, "sleep", waits.append)
     service.waits = waits
     return service
+
+
+class StandInComms:
+    """comms' teller as the tracker uses it: each tell is kept here, and sends nothing."""
+
+    def __init__(self):
+        self.tells = []
+        self.retried = []
+        self.records = {}
+
+    def tell(self, module, name, key, to, text, **options):
+        self.tells.append({"module": module, "name": name, "key": tuple(key), "to": to,
+                           "text": text, **options})
+        return self.records.setdefault(tuple(key), SimpleNamespace(
+            key=tuple(key), state="sent", sends=(SimpleNamespace(state="sent", code=None,
+                                                                 why=""),), why=""))
+
+    def retry_told(self, module, **options):
+        self.retried.append(module)
+        return ()
+
+    def told_records(self, module, *, key=None, prefix=None):
+        found = self.records.get(tuple(key)) if key is not None else None
+        return () if found is None else (found,)
+
+
+@pytest.fixture
+def comms(monkeypatch):
+    """A stand-in comms that `moxi_tracker.notify` loads in place of the installed one."""
+    stand_in = StandInComms()
+    found = SimpleNamespace(state=modules.PRESENT, ok=True, api=stand_in, reason="")
+    real_load = modules.load
+    monkeypatch.setattr(notify.modules, "load", lambda name, **kwargs: (
+        found if name == "comms" else real_load(name, **kwargs)))
+    return stand_in
+
+
+@pytest.fixture
+def agent(monkeypatch, settle):
+    """A switched-on agent named sample-agent, with notifications on."""
+    settle("notify.enabled", "true")
+    monkeypatch.setenv(TRACKER_ACCESS_ENV, "on")
+    monkeypatch.setenv("MOXI_COMMS_NAME", "sample-agent")

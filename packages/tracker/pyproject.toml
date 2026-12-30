@@ -22,6 +22,8 @@ classifiers = [
 dependencies = ["moxi>=0.1.16,<0.2"]
 
 [project.optional-dependencies]
+# An agent's ask to be told once of a change is sent through comms' teller.
+comms = ["moxi-comms>=0.3.4,<0.4"]
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The door's address away from home comes from tunnel. Without it the door is reachable
 # on this computer only.
