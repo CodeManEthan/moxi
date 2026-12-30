@@ -37,8 +37,9 @@ harness as described in
 The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
 lists the other modules.
 
-fleet is on turns' default `start.order`, last. If you set `start.order` yourself, add
-`fleet` to your list; turns' doctor names an installed module whose start row is off it.
+fleet is on turns' default `start.order`, after `machines`. If you set `start.order`
+yourself, add `fleet` to your list; turns' doctor names an installed module whose start
+row is off it.
 
 ## Launching the fleet lead
 
