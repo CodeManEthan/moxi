@@ -3,7 +3,7 @@
 Run from the repository's root as
 `uv run --locked moxi-dev check [--full] [--with-dependents] [--base REV]
 [--finding L<n>] [--package NAME... | --leave-out NAME...]
-[--test-file FILE... | --leave-out-test-file FILE...]`, or as
+[--test-file FILE... | --leave-out-test-file FILE...] [--part K/2 --receipt PATH]`, or as
 `uv run --locked moxi-dev check --static` for step 2 alone, as
 `uv run --locked moxi-dev check --only STEP [PATH...]` for one step alone, or as
 `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]
@@ -341,6 +341,48 @@ keeps the named package from the wider pick and runs only its package steps; a n
 pick does not hold stops the check with exit 2. `--leave-out` takes the wider pick.
 `--test-file` and `--leave-out-test-file` refuse each other, and each refuses a check
 without exactly one `--package` (a usage error, exit 2).
+
+The receipt. `--part K/2 --receipt PATH` runs one of the two parts of a check: the same
+plan as the check without it (the pick, the dependent files, the whole-tree steps, the
+stamps and the lint), with every suite and every session of dependent files given the
+kit's `MOXI_TEST_PART=K/2` (`moxi_dev.testing`, Selection), so each keeps every second
+test of what the rest of its selection leaves, in pytest's own collected order, from the
+Kth on. The two parts of one tree, base and selection hold each test of the check once.
+Nothing stands on a line pass (`MOXI_ROUNDS_PASSED` is not read), and the check keeps no
+durations record and reads no delta: a part's times are not the commit's. `--part`
+takes `1/2` or `2/2` and needs `--receipt`, `--receipt` needs `--part`, and neither goes
+with `--static`, `--only` or `--pick`; every other form is a usage error (exit 2)
+before anything runs. The summary line names the part after the packages.
+
+The receipt at PATH is JSON (`Receipt`), replaced whole at each write (a part file
+beside it, then a rename), so a kill in the middle of a write leaves the last one: it
+has `format` 1, `tip` (HEAD's commit), `base` (the commit `--base`, else `main`,
+names), `part`, `packages` (the pick's folders), `steps` (the lock's, each whole-tree
+step's, the stamps', the web's, the sync's and the lint's results, by the summary's
+words), `complete` and `sessions`. It is first written once the packages are picked,
+with `sessions` null; then, before the first session runs, with every session of the
+plan, the touched suites and then the dependent files' sessions; then again as each
+session ends, and once more as the check ends, however it ends. Each session has its
+`package`, its `role` (`suite`, or `readers` for dependent files), its `files` (the
+sorted file arguments, as paths with `/`), its `selector` (whether changed paths lift
+tiers, the findings, the tiers left out, the marker expression, null for the package's
+own `-m`, the part, the tiers and the timed hold) and `browser` (`run`, `left out` when
+Chromium can't start, or null when the session runs no browser tests); and, once it
+ends, from what the kit says in its durations file (`durations.load_part`): `collected`
+(the tests before the cut), `digest` (the SHA-256 of the UTF-8 JSON array of their ids
+in order), `selected`, `ran`, `omitted` (the tests of a tier left out), `agree` (every
+xdist worker collected the same), `empty` (the half proves empty, below), `exit` and
+`cut` (ended at its bound, `exit` null). `complete` is true only when every session of
+the plan ran to its end (pytest's exit 0, 1 or 5) with its collection, every worker
+agreeing, and ran every test it selected; a run cut or interrupted in the middle, a
+check that stopped before its sessions, or a session whose run said nothing of its
+collection reads false. `complete` says the coverage, not the result: a failed test
+reads in `exit`.
+
+A session whose pytest ends with exit 5 (no test) passes as `none` under `--part` when
+its collection proves an empty half: one test or more collected before the cut, none
+selected, and the stride of K/2 giving this part none. Without that proof exit 5 is
+what it is in every other check.
 """
 
 from __future__ import annotations
@@ -369,7 +411,8 @@ from moxi.paths import REAL_PLACES_ENV, publish_real_places
 from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, readers, reads, refs,
                ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                        LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                        LEAVE_OUT_ENV, PARENT_PID_ENV, PART_ENV, SELECTION_ENV,
+                        STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
                         durations_journals)
 from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
@@ -1078,6 +1121,8 @@ class Result:
     #: The memory scope's field (`moxi_dev.scope`): what the scope held, how it ended,
     #: or why there was none.
     memory: str = "not run"
+    #: `K/2` under `--part`, None otherwise.
+    part: str | None = None
     seconds: float = 0.0
     code: int = 0
 
@@ -1136,7 +1181,8 @@ class Result:
             + (" ended at its bound" if name in self.cut else "")
             for name, ok, secs in self.reader_suites)
         reader_text = f"readers: {reader_results} | " if reader_results else ""
-        return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
+        part = f"part {self.part} | " if self.part else ""
+        return (f"moxi-dev check: commit {self.commit} | packages: {names} | {part}{skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
@@ -1147,6 +1193,102 @@ class Result:
                 f"timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
+
+
+#: The receipt's format (`Receipt`).
+RECEIPT_FORMAT = 1
+#: pytest's exit codes of a session that ran to its end: passed, failed, no test.
+ENDED = (0, 1, NO_TESTS)
+#: The parts `--part` takes: `K/2`, K 1 or 2.
+PARTS = 2
+_PART = re.compile(r"([0-9]+)/([0-9]+)")
+
+
+def part_of(raw: str) -> tuple[int, int]:
+    """The one-based part `--part` names, `K/2` with K 1 or 2; CheckError for any other
+    form, with the reason."""
+    found = _PART.fullmatch(raw.strip())
+    k, n = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+    if n != PARTS or not 1 <= k <= n:
+        raise CheckError(f"--part takes K/{PARTS} with K from 1 to {PARTS}; it is {raw!r}")
+    return k, n
+
+
+#: The common steps a receipt gives the status of, by the summary's own words.
+RECEIPT_STEPS = ("lock", "tags", "refs", "names", "ruff", "release", "pronouns", "machine",
+                 "shown_times", "starts", "reads", "stamps", "web", "sync")
+
+
+@dataclass
+class Receipt:
+    """What one part of a check (`--part K/2`) ran, kept as JSON at `path` (module doc,
+    The receipt). Each `write` replaces the file whole, so a kill in the middle of one
+    leaves the last one standing."""
+
+    path: Path
+    tip: str
+    base: str
+    part: tuple[int, int]
+    packages: list[str]
+    #: Each session's entry, listed from the full plan before the first runs; None until
+    #: the plan is made.
+    sessions: list[dict] | None = None
+
+    def body(self, result: Result) -> dict:
+        steps = {name: getattr(result, name) for name in RECEIPT_STEPS}
+        steps["lint"] = result.lint_text()
+        return {"format": RECEIPT_FORMAT, "tip": self.tip, "base": self.base,
+                "part": "/".join(map(str, self.part)), "packages": list(self.packages),
+                "steps": steps, "complete": self.is_complete(),
+                "sessions": self.sessions}
+
+    def is_complete(self) -> bool:
+        """Whether every session of the plan ran to its end (pytest's exit 0, 1 or 5) and
+        said what it collected, every xdist worker agreeing, and ran every test it
+        selected."""
+        if self.sessions is None:
+            return False
+        return all(one["exit"] in ENDED and one["digest"] is not None and one["agree"]
+                   and one["ran"] is not None and one["ran"] == one["selected"]
+                   for one in self.sessions)
+
+    def write(self, result: Result) -> None:
+        """Replace the receipt with what `result` holds now; CheckError when it can't be
+        written."""
+        text = json.dumps(self.body(result), indent=1, sort_keys=True) + "\n"
+        part = self.path.with_name(f"{self.path.name}.{os.getpid()}.part")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text(text, encoding="utf-8")
+            os.replace(part, self.path)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                part.unlink()
+            raise CheckError(f"could not write the receipt {self.path} ({exc})") from exc
+
+
+def session_entry(package: Package, role: str, files: Sequence[str],
+                  selector: Mapping[str, object], browser: str | None) -> dict:
+    """A receipt's entry for one session before it runs: what it is and how it selects;
+    its collection and exit read None until it ends."""
+    return {"package": package.dir, "role": role,
+            "files": sorted(PurePath(one).as_posix() for one in files),
+            "selector": dict(selector), "browser": browser,
+            "collected": None, "digest": None, "selected": None, "ran": None,
+            "omitted": {}, "agree": True, "empty": False, "exit": None, "cut": False}
+
+
+def empty_half(found: Mapping[str, object] | None, part: tuple[int, int] | None) -> bool:
+    """Whether a run's collection (`durations.load_part`) proves that `part` of it holds
+    no test: a collection of one test or more, the run's part, and none selected where
+    the stride of K/N gives none."""
+    if found is None or part is None or not found.get("agree"):
+        return False
+    collected, selected = found.get("collected"), found.get("selected")
+    k, n = part
+    return (isinstance(collected, int) and collected > 0 and selected == 0
+            and found.get("part") == f"{k}/{n}" and found.get("digest") is not None
+            and len(range(k - 1, collected, n)) == 0)
 
 
 def _commit(root: Path) -> str:
@@ -1228,6 +1370,7 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
           named: Sequence[str] = (), left_out: Sequence[str] = (),
           test_files: Sequence[str] = (), left_out_files: Sequence[str] = (),
           with_dependents: bool = False, packages: Sequence[str] = (),
+          part: tuple[int, int] | None = None, receipt: Path | None = None,
           env: Mapping[str, str] | None = None, run: Run | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
@@ -1243,14 +1386,21 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
     (`--test-file`), `left_out_files` all of its files but those (`--leave-out-test-file`);
     give at most one of them. With `packages`, keep only those folders of the pick, a
     name it doesn't pick being a `CheckError`, and run only the package steps; this is
-    the merge queue's `--with-dependents --package` mode."""
+    the merge queue's `--with-dependents --package` mode. With `part` (`--part K/2`),
+    every suite and session of dependent files keeps that part of its tests, nothing
+    stands on a line pass or keeps a durations record, and the `receipt` file says what
+    ran (module doc, The receipt)."""
+    if (part is None) != (receipt is None):
+        raise ValueError("a part and its receipt go together")
     env = os.environ if env is None else env
     run = run or _run
     plan = plan or lint.plan
     probe = probe or chromium_probe
     sweep = sweep or _sweep
     started = time.monotonic()
-    result = Result(is_temp_chosen=not static)
+    result = Result(is_temp_chosen=not static,
+                    part=None if part is None else "/".join(map(str, part)))
+    kept: Receipt | None = None
     with _signals_end_the_check():
         try:
             if not static:
@@ -1290,10 +1440,17 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             if packages:
                 chosen = only_named(chosen, packages)
             result.packages = [package.dir for package in chosen]
+            if part is not None and receipt is not None:
+                planned = Receipt(receipt, tip=_git(root, "rev-parse", "HEAD").strip(),
+                                  base=_git(root, "rev-parse", "--verify",
+                                            f"{base or 'main'}^{{commit}}").strip(),
+                                  part=part, packages=list(result.packages))
+                planned.write(result)
+                kept = planned
             standing: Mapping[str, passes.Standing] = {}
             listed: Mapping[str, tuple[str, ...]] = {}
             if (changed is not None and not findings and not packages and given is None
-                    and PASSED_ENV in env):
+                    and PASSED_ENV in env and part is None):
                 standing, listed = _standing(root, env[PASSED_ENV], base or "main",
                                              chosen, members, result)
             steps = _Steps(root, members, workers, env, run, plan, result,
@@ -1305,7 +1462,8 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                                                  or packages or findings or file_args)),
                            with_dependents=with_dependents, is_named=given is not None,
                            probe=probe, suite_bound_s=bound_s,
-                           sweep=lambda: _swept(sweep), standing=standing, listing=listed)
+                           sweep=lambda: _swept(sweep), standing=standing, listing=listed,
+                           part=part, receipt=kept)
             if steps.all(chosen, whole_tree=not packages):
                 result.code = 0
             else:
@@ -1318,6 +1476,12 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
         finally:
             if not static:
                 _swept(sweep)
+            if kept is not None:
+                try:
+                    kept.write(result)
+                except CheckError as exc:
+                    print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+                    result.code = 2
         result.seconds = time.monotonic() - started
         return result
 
@@ -1407,6 +1571,10 @@ class _Steps:
     #: Whether the check failed only for packages whose test run it ended at their bound
     #: (`cut`): set by `all` once the suites have run, False otherwise.
     is_bound_only: bool = False
+    #: `--part K/2`: the part of each session's tests this check runs, None for all.
+    part: tuple[int, int] | None = None
+    #: The receipt `--receipt` keeps, written as the sessions are planned and end.
+    receipt: Receipt | None = None
 
     def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
@@ -1514,6 +1682,8 @@ class _Steps:
             env[CHANGED_ENV] = str(listed)
         if self.findings:
             env[FINDING_ENV] = ",".join(self.findings)
+        if self.part is not None:
+            env[PART_ENV] = "/".join(map(str, self.part))
         return env
 
     def suites(self, chosen: Sequence[Package], venv: Path,
@@ -1536,7 +1706,14 @@ class _Steps:
         runs: dict[str, tuple[bool | None, dict | None]] = {}
         result.timed = 0
         browsers = self.browsers(chosen, venv, suite_env)
-        for package in (*chosen, *(p for p in self.packages if p.dir in added)):
+        order = [*chosen, *(p for p in self.packages if p.dir in added)]
+        if self.receipt is not None:
+            # Listed whole before the first session runs: a run cut in the middle leaves
+            # a receipt that reads incomplete.
+            self.receipt.sessions = [self.planned(package, added.get(package.dir, ()),
+                                                  browsers) for package in order]
+            self.receipt.write(result)
+        for at, package in enumerate(order):
             reader_files = added.get(package.dir, ())
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
@@ -1586,12 +1763,14 @@ class _Steps:
                                               chosen_temp.get("why")))
             tests = durations.load_run(where)
             held = durations.load_held(where)
+            found = durations.load_part(where) if self.part is not None else None
             passed: bool | None = code == 0
             if self.findings and tests is None and code in (0, NO_TESTS):
                 print(f"moxi-dev check: {package.dir}: its tests don't load "
                       f"moxi_dev.testing, so --finding can't choose them", flush=True)
                 passed = False
-            elif code == NO_TESTS and (self.findings or held or files):
+            elif code == NO_TESTS and (self.findings or held or files
+                                       or empty_half(found, self.part)):
                 passed = None
             suite_results = result.reader_suites if reader_files else result.suites
             suite_results.append((package.dir, passed, time.monotonic() - began))
@@ -1601,6 +1780,9 @@ class _Steps:
                 # A run of some files is no record of the package's suite.
                 runs[package.dir] = (passed, tests)
             result.timed += len(held)
+            if self.receipt is not None and self.receipt.sessions is not None:
+                self.ended(self.receipt.sessions[at], code, found)
+                self.receipt.write(result)
         if self.findings and not ran and ok:
             names = ", ".join(self.findings)
             if result.timed:
@@ -1626,6 +1808,37 @@ class _Steps:
         self.timings({name: one for name, (_, one) in timed.items()},
                      {name: one for name, (passed, one) in timed.items() if passed})
         return ok
+
+    def planned(self, package: Package, reader_files: Sequence[readers.File],
+                browsers: Mapping[str, tuple[Sequence[str], Mapping[str, str]]]) -> dict:
+        """A receipt's entry for a session the plan holds (`session_entry`): its package,
+        role, files and the selection it runs under, and whether its browser tests run."""
+        if reader_files:
+            role, files = "readers", [one.file for one in reader_files]
+            marks, extra = _READER_MARKS, {LEAVE_OUT_ENV: "browser"}
+            browser = None
+        else:
+            args, extra = browsers.get(package.dir, ((), {}))
+            role, files = "suite", list(self.file_args)
+            marks = args[1] if len(args) == 2 else None    # None: the package's own -m
+            browser = (None if not package.browser
+                       else "left out" if package.dir in self.result.no_browser else "run")
+        left_out = sorted(one for one in extra.get(LEAVE_OUT_ENV, "").split(",") if one)
+        selector = {"changed": self.changed is not None, "findings": list(self.findings),
+                    "leave_out": left_out, "marks": marks,
+                    "part": "/".join(map(str, self.part or (1, 1))),
+                    "tiers": suite_tiers(self.changed) or "plain", "timed": "hold"}
+        return session_entry(package, role, files, selector, browser)
+
+    def ended(self, entry: dict, code: int | None, found: Mapping[str, object] | None
+              ) -> None:
+        """Complete a receipt's `entry` for a session that ended with `code` (None: cut at
+        its bound), from what its run said of its collection (`durations.load_part`)."""
+        entry.update(exit=code, cut=code is None)
+        if found is not None:
+            entry.update({name: found.get(name) for name in
+                          ("collected", "digest", "selected", "ran", "omitted", "agree")})
+            entry["empty"] = empty_half(found, self.part)
 
     def suite_workers(self, package: Package) -> list[str]:
         """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
@@ -1713,7 +1926,8 @@ class _Steps:
         if records_dir is None:
             return
         clean = not result.commit.endswith("+dirty")
-        whole = not self.findings and not self.file_args
+        # A part's times are half a suite's: no record and no delta (module doc).
+        whole = not self.findings and not self.file_args and self.part is None
         if passed and clean and whole:
             head = _git(self.root, "rev-parse", "HEAD").strip()
             try:
@@ -2016,6 +2230,14 @@ def _parser() -> argparse.ArgumentParser:
                         help="with exactly one --package, run every test file of its "
                              "suite but this one, by its name in the package's tests "
                              "folder; give it once for each file")
+    parser.add_argument("--part", metavar="K/2",
+                        help="run part K of 2 of every suite and session of dependent "
+                             "files, by the test kit's MOXI_TEST_PART, with no line-pass "
+                             "reuse and no durations record; needs --receipt")
+    parser.add_argument("--receipt", metavar="PATH",
+                        help="with --part, write what the part ran to PATH as JSON: the "
+                             "sessions of the plan, each one's collection before the cut "
+                             "and what it ran")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, "
                              "release, pronoun, machine-text, shown-time, starts and read "
@@ -2184,6 +2406,18 @@ def main(argv: list[str]) -> int:
         _parser().error("--package cannot be combined with --static, --only or --pick")
     if args.ignore and not args.pick:
         _parser().error("--ignore goes only with --pick")
+    if args.part is not None and args.receipt is None:
+        _parser().error("--part needs --receipt: a part's run is read by its receipt")
+    if args.receipt is not None and args.part is None:
+        _parser().error("--receipt goes only with --part")
+    if args.part is not None and (args.static or args.only or args.pick):
+        _parser().error("--part cannot be combined with --static, --only or --pick: "
+                        "they run no tests")
+    if args.part is not None:
+        try:
+            part_of(args.part)
+        except CheckError as exc:
+            _parser().error(str(exc))
     if args.static or args.only:
         try:
             capped = _static_outer(argv)
@@ -2247,6 +2481,14 @@ def _static_outer(argv: Sequence[str]) -> int | None:
     return 128 - code if code < 0 else code
 
 
+def _part_args(args: argparse.Namespace) -> dict:
+    """The check's `part` and `receipt` from `--part` and `--receipt`, the receipt's path
+    made absolute from the folder the check was started in."""
+    if args.part is None:
+        return {}
+    return {"part": part_of(args.part), "receipt": Path(args.receipt).absolute()}
+
+
 def _say(text: str) -> None:
     print(text, flush=True)
 
@@ -2284,7 +2526,8 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
         result = check(root, full=args.full, base=args.base, target=args.target,
                        finding=args.finding, with_dependents=args.with_dependents,
                        named=named, left_out=args.leave_out, test_files=args.test_file,
-                       left_out_files=args.leave_out_test_file, packages=picked, env=env)
+                       left_out_files=args.leave_out_test_file, packages=picked, env=env,
+                       **_part_args(args))
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
         return result.code
@@ -2338,7 +2581,8 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     result = check(root, full=args.full, base=args.base, target=args.target,
                    finding=args.finding, with_dependents=args.with_dependents,
                    named=named, left_out=args.leave_out, test_files=args.test_file,
-                   left_out_files=args.leave_out_test_file, packages=picked)
+                   left_out_files=args.leave_out_test_file, packages=picked,
+                   **_part_args(args))
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
         count = scope.end_leftovers(cgroup_dir, keep=os.getpid())
