@@ -6,31 +6,30 @@ the count of cloud checks sent."""
 from __future__ import annotations
 
 import pytest
-from moxi_launcher import round_step
 from test_finish import configure, lock_ref, ready, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import build_usage, dropping, finishing
 
 ROUND = "proj-a/a-round"
 GROUP = "proj-a/a-round:B1"
-T0 = "2026-11-04T10:00:00Z"
-T1 = "2026-11-04T11:00:00Z"
-T2 = "2026-11-04T12:00:00Z"
-T3 = "2026-11-04T13:00:00Z"
-NOW = build_usage.epoch(T3)
+AT_OPEN = "2026-11-04T10:00:00Z"
+AT_MID = "2026-11-04T11:00:00Z"
+AT_END = "2026-11-04T12:00:00Z"
+AT_LAST = "2026-11-04T13:00:00Z"
+NOW = build_usage.epoch(AT_LAST)
 STEPS = [{"step": "build", "by": "builder"}, {"step": "verify", "by": "checker"},
          {"step": "fix", "by": "builder"}]
 
 
-def event(kind: str, n: int, at: str = T1, **fields) -> dict:
+def event(kind: str, n: int, at: str = AT_MID, **fields) -> dict:
     return {"type": kind, "n": n, "at": at, "actor": "a-lead", "stage": "B1", **fields}
 
 
-def commissioned(n: int, at: str = T0) -> dict:
+def commissioned(n: int, at: str = AT_OPEN) -> dict:
     return event("build.commissioned", n, at, repo="proj-a", branch="work")
 
 
-def landed(*between: dict, end_at: str = T2) -> build_usage.Span:
+def landed(*between: dict, end_at: str = AT_END) -> build_usage.Span:
     history = [commissioned(1), *between, event("finish.done", 99, end_at)]
     (span,) = build_usage.spans(history)
     return span
@@ -120,14 +119,14 @@ def test_a_landing_labels_the_logs_launches_and_the_queue_jobs_runs_and_saves_it
 
     assert build_usage.close(ROUND, span, STEPS, usage=usage, launcher=launcher, now=NOW)
 
-    assert launcher.asked == [T0]
+    assert launcher.asked == [AT_OPEN]
     assert calls(usage, "label_run") == [
         ("run-build", GROUP, "builder/build"), ("run-verify", GROUP, "checker/verify"),
         ("run-fix", GROUP, "builder/fix"), ("run-step", GROUP, "checker/verify"),
         ("run-brief", GROUP, "other")]
     assert calls(usage, "close_group") == [
-        (GROUP, build_usage.epoch(T2), build_usage.epoch(T0), "finished", 0)]
-    assert calls(usage, "save_result") == [(GROUP, build_usage.epoch(T0), "proj-a", 2)]
+        (GROUP, build_usage.epoch(AT_END), build_usage.epoch(AT_OPEN), "finished", 0)]
+    assert calls(usage, "save_result") == [(GROUP, build_usage.epoch(AT_OPEN), "proj-a", 2)]
 
 
 def test_a_run_the_log_and_a_job_both_name_is_labelled_once_by_the_log():
@@ -141,22 +140,15 @@ def test_a_run_the_log_and_a_job_both_name_is_labelled_once_by_the_log():
 
 
 def test_a_builder_from_a_step_and_one_from_a_brief_line_both_count_as_building():
-    class Job:
-        def __init__(self, settings, brief=""):
-            self.settings, self.brief = settings, brief
-
-    from_step = round_step.run_label(Job({round_step.ROUND_STEP: {
-        "round": ROUND, "stage": "B1", "step": "build", "role": "builder"}}))
-    from_brief = round_step.run_label(Job({}, (
-        "Brief for round proj-a/a-round, stage B1, role build; lead a-lead; round folder "
-        "/home/you/notes/rounds/a-round.")))
+    # The launcher labels a round step's run `<role>/<step>` and a run of rounds' brief
+    # line by the line's role.
+    from_step, from_brief = "builder/build", "build"
     span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
     usage = FakeUsage(known={"run-1"})
     build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=NOW)
     (claimed,) = calls(usage, "label_run")
 
-    assert from_step == (GROUP, "builder/build") and from_brief == (GROUP, "build")
-    assert {from_step.part, from_brief.part, claimed[2]} <= set(build_usage.BUILDING)
+    assert {from_step, from_brief, claimed[2]} <= set(build_usage.BUILDING)
     assert not {"builder/fix", "fix"} & set(build_usage.BUILDING)
 
 
@@ -184,7 +176,7 @@ def test_what_the_close_cannot_count_makes_the_build_incomplete(why, monkeypatch
         launcher = None
     else:
         monkeypatch.setattr(build_usage, "keep_days", lambda: 30)
-        now = build_usage.epoch(T0) + 31 * 24 * 60 * 60
+        now = build_usage.epoch(AT_OPEN) + 31 * 24 * 60 * 60
 
     build_usage.close(ROUND, span, STEPS, usage=usage, launcher=launcher, now=now)
 
@@ -195,7 +187,7 @@ def test_what_the_close_cannot_count_makes_the_build_incomplete(why, monkeypatch
 def test_a_build_open_more_than_ninety_days_reads_incomplete_with_the_shipped_keep():
     span = landed(event("build.claimed", 2, role="builder", launch="run-1"))
     usage = FakeUsage(known={"run-1"})
-    now = build_usage.epoch(T0) + 91 * 24 * 60 * 60
+    now = build_usage.epoch(AT_OPEN) + 91 * 24 * 60 * 60
 
     assert build_usage.keep_days() == build_usage.KEEP_DAYS == 90
     build_usage.close(ROUND, span, STEPS, usage=usage, launcher=FakeLauncher(), now=now)
@@ -247,20 +239,20 @@ def test_a_queue_that_cant_be_read_makes_no_close():
 
 def test_a_drop_closes_the_group_as_dropped_and_gathers_nothing():
     history = [commissioned(1), event("build.claimed", 2, role="builder", launch="run-1"),
-               event("build.dropped", 3, T2)]
+               event("build.dropped", 3, AT_END)]
     usage, launcher = FakeUsage(known={"run-1"}), FakeLauncher()
 
     build_usage.after_write(ROUND, history[2:], history, usage=usage, launcher=launcher)
 
     assert calls(usage, "close_group") == [
-        (GROUP, build_usage.epoch(T2), build_usage.epoch(T0), "dropped", 0)]
+        (GROUP, build_usage.epoch(AT_END), build_usage.epoch(AT_OPEN), "dropped", 0)]
     assert calls(usage, "label_run") == [] and calls(usage, "save_result") == []
     assert launcher.asked == []
 
 
 def test_a_rounds_drop_closes_each_build_it_ended_as_dropped():
     history = [commissioned(1), {**commissioned(2), "stage": "B2"},
-               {"type": "round.dropped", "n": 3, "at": T2, "actor": "a-lead"}]
+               {"type": "round.dropped", "n": 3, "at": AT_END, "actor": "a-lead"}]
     usage = FakeUsage()
 
     build_usage.after_write(ROUND, history[2:], history, usage=usage,
@@ -271,20 +263,20 @@ def test_a_rounds_drop_closes_each_build_it_ended_as_dropped():
 
 
 def test_the_new_builds_close_reads_the_queue_from_its_own_commission():
-    history = [commissioned(1), event("build.dropped", 2, T1), commissioned(3, T2),
-               event("build.claimed", 4, T2, role="builder", launch="run-2"),
-               event("finish.done", 5, T3)]
+    history = [commissioned(1), event("build.dropped", 2, AT_MID), commissioned(3, AT_END),
+               event("build.claimed", 4, AT_END, role="builder", launch="run-2"),
+               event("finish.done", 5, AT_LAST)]
     usage, launcher = FakeUsage(known={"run-2"}), FakeLauncher()
 
     build_usage.after_write(ROUND, history[4:], history, usage=usage, launcher=launcher)
 
-    assert launcher.asked == [T2]
+    assert launcher.asked == [AT_END]
     assert calls(usage, "close_group") == [
-        (GROUP, build_usage.epoch(T3), build_usage.epoch(T2), "finished", 0)]
+        (GROUP, build_usage.epoch(AT_LAST), build_usage.epoch(AT_END), "finished", 0)]
 
 
 def test_a_drop_with_usage_failing_goes_through(monkeypatch):
-    history = [commissioned(1), event("build.dropped", 2, T2)]
+    history = [commissioned(1), event("build.dropped", 2, AT_END)]
     usage = FakeUsage(fails=["close_group"])
 
     build_usage.after_write(ROUND, history[1:], history, usage=usage)

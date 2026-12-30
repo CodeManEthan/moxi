@@ -49,6 +49,18 @@ nothing. A build already closed is left as it is, so
 a pass that is stopped or fails part way is taken up again by the next one and closes
 nothing twice.
 
+**The line in `moxi rounds show`** (`show_lines`), for people only: one line per open
+build with the range saved as its guess, in points of each account's week the repo's
+builds ran on, "if it all ran there", "cloud checks not counted"; "usual usage not known
+yet" while the range rests on too few builds, "<account>: rate not steady yet" where usage
+gives no figure, and "no guess was saved" for a build with none. It is printed only to a
+reader with no launch stamp, usage's `CLI_ENV` or the launcher's request id: a person at
+the terminal or a session a person opened by hand. No launched agent gets it, whatever its
+usage level, and it is in no data rounds gives: not in the round's JSON, its read API,
+the connector, a brief, a commission block, a start text or a queue message. Reading the
+lines also closes the round's landed builds of the last `PASS_DAYS` days that usage has
+no result of, as a close that failed is made again.
+
 The calls are made after the round's write, outside its lock, and never raise but the
 test fence's refusal: a usage that is missing, older or failing leaves the round's own
 write as it is, and at a commission no guess is saved.
@@ -56,14 +68,15 @@ write as it is, and at a commission no guess is saved.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from moxi import modules
 
-from . import flows, log
+from . import flows, log, queue_read
 from . import state as states
 from .errors import UnfencedTest
 
@@ -315,7 +328,7 @@ def jobs_of(name: str, span: Span, *, launcher) -> tuple[dict, ...] | None:
     Raises where the read fails."""
     if launcher is None:
         return None
-    rows = launcher.stage_jobs(log.stamp(span.opened_at))
+    rows = queue_read.stage_jobs_of(launcher, log.stamp(span.opened_at))
     found = []
     for row in rows:
         row = dict(row) if isinstance(row, Mapping) else dict(vars(row))
@@ -414,6 +427,83 @@ def after_landing(name: str, stage: str, *, settings=None, usage=None,
         return
 
 
+#: The words of the line, as the page says them.
+NOT_KNOWN = "usual usage not known yet"
+NO_GUESS = "no guess was saved"
+NOT_COUNTED = "cloud checks not counted"
+
+
+def is_person(env: Mapping[str, str] | None = None, *, usage) -> bool:
+    """Whether the reader of `env` (this process's when None) has no launch stamp: no
+    usage level (`CLI_ENV`) and no launcher request id."""
+    from . import acts
+
+    source = os.environ if env is None else env
+    stamp = getattr(usage, "CLI_ENV", None)
+    if not isinstance(stamp, str) or not stamp or stamp in source:
+        return False
+    return acts.launch_id(source) is None
+
+
+def _point(value: float) -> str:
+    return "under 0.1" if value < 0.1 else f"{value:.1f}"
+
+
+def usual_words(record, ranges, rates, *, usage) -> str:
+    """The words of one open build's usual usage, from its saved guess (`record`), the
+    accounts its repo's builds ran on (`ranges`) and the accounts' weekly rates."""
+    if record is None or record.guess is None:
+        return NO_GUESS
+    whole = record.guess.whole
+    if not whole.is_known:
+        return NOT_KNOWN
+    said = []
+    for one in usage.range_figures(replace(ranges, whole=whole), rates):
+        if one.low is None or one.high is None:
+            said.append(f"{one.account_name}: {one.reason or 'rate not steady yet'}")
+        else:
+            said.append(f"usually {_point(one.low)} to {_point(one.high)} of the 100 "
+                        f"points of {one.account_name}'s week, if it all ran there")
+    if not said:
+        said.append("no account its builds ran on has a weekly rate yet")
+    return "; ".join([*said, NOT_COUNTED])
+
+
+def show_lines(name: str, history, *, usage=None, launcher=None,
+               env: Mapping[str, str] | None = None, now: float | None = None) -> list[str]:
+    """The usual usage lines of the round `name`'s open builds, its log being `history`,
+    for a reader with no launch stamp; none for a launched agent and without usage.
+    Never raises but the test fence's refusal."""
+    try:
+        usage = usage_api() if usage is None else usage
+        if usage is None or not is_person(env, usage=usage):
+            return []
+        history = list(history)
+        found = spans(history)
+        at = time.time() if now is None else now
+        late = [one for one in found if one.ended == FINISHED and one.closed_at is not None
+                and one.closed_at >= at - PASS_DAYS * _DAY_S]
+        if late:
+            steps = flow_steps(history)
+            launcher = launcher_api() if launcher is None else launcher
+            for one in late:
+                close(name, one, steps, usage=usage, launcher=launcher, now=at)
+        lines, rates = [], None
+        for one in found:
+            if one.ended is not None:
+                continue
+            if rates is None:
+                rates = usage.week_rates()
+            ranges = usage.usual_ranges(one.repo, parts=BUILDING)
+            words = usual_words(_record(usage, name, one), ranges, rates, usage=usage)
+            lines.append(f"usual usage {one.stage}: {words}")
+        return lines
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a usage that fails prints nothing
+        return []
+
+
 @dataclass(frozen=True)
 class Passed:
     """What one run of the one pass did: whether it ran (`ran`, false once its mark is
@@ -477,8 +567,10 @@ def first_pass(*, settings=None, usage=None, launcher=None, now: float | None = 
                         failed += 1
         marked = not failed and not unread
         if marked:
+            from moxi import files
+
             mark.parent.mkdir(parents=True, exist_ok=True)
-            mark.write_text(log.stamp(at) + "\n", encoding="utf-8")
+            files.atomic_write(mark, log.stamp(at) + "\n", mode=0o644)
         return Passed(ran=True, closed=closed, failed=failed, unread=unread,
                       marked=marked)
     except UnfencedTest:
@@ -541,6 +633,9 @@ __all__ = [
     "INTERFACE",
     "KEEP_DAYS",
     "LAUNCHER_INTERFACE",
+    "NOT_COUNTED",
+    "NOT_KNOWN",
+    "NO_GUESS",
     "OTHER",
     "PASS_DAYS",
     "PASS_MARK",
@@ -557,12 +652,15 @@ __all__ = [
     "gather",
     "group",
     "guess",
+    "is_person",
     "jobs_of",
     "keep_days",
     "launcher_api",
     "pass_mark",
+    "show_lines",
     "spans",
     "step_part",
     "usage_api",
+    "usual_words",
     # keep-sorted end
 ]

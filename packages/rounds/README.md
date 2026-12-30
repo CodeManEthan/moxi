@@ -7462,6 +7462,30 @@ line counts where `moxi-rounds/SKILL.md` stands in the skills folder of the agen
 the launch's `skills` setting keeps it. The count writes nothing, starts no program and
 logs nothing.
 
+## A build's usage
+
+With usage installed (the `usage` extra), rounds tells usage of each build. At its
+commission the usual usage ranges of its repo, as they stand, are saved as its guess.
+At its landing its group, `<round>:<stage>`, is closed with every agent run made for it,
+from the round's log and from the launcher's queue jobs tied to the build, and what it
+used is saved beside the guess; at a drop it is closed as dropped. A build that
+can't be counted whole (a claim by a session that was no queue run, a run usage has no
+record of, a queue that no longer holds its jobs) is saved incomplete. The notice
+timer's pass makes one pass, once, over the builds landed in the 90 days before it.
+`moxi usage points record` lists each guess beside its result.
+
+`moxi rounds show` prints a line for each open build, to a person only, never to an
+agent the launcher started:
+
+```text
+usual usage B3: usually 0.1 to 0.5 of the 100 points of Backup's week, if it all ran there; cloud checks not counted
+```
+
+It reads `usual usage not known yet` while the repo has too few complete builds,
+`<account>: rate not steady yet` where usage gives no figure, and `no guess was saved`
+for a build with none. The figure is in no data rounds gives: not in `--json`, its read
+API, the connector, a brief or a queue message. Without usage nothing is saved or printed.
+
 ## Install
 
 Linux, Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and git 2.17 or later.
