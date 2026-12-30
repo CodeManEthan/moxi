@@ -3179,7 +3179,7 @@ export class LauncherPrompt extends LitElement {
         class="face" aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label=${face.label}
         title=${face.title === "" ? nothing : face.title} ?disabled=${this.#onPast} @click=${this.#toggleWhere}><moxi-ui-icon
         name=${face.icon} aria-hidden="true"></moxi-ui-icon>${face.lead === "" ? nothing : html`<span class="lead">${
-        face.lead}</span>`}${this.#folder(face.dim, face.name)}<span class="v" aria-hidden="true">▾</span></button>${
+        face.lead}</span>`}<span>${this.#folder(face.dim, face.name)}</span><span class="v" aria-hidden="true">▾</span></button>${
         open ? this.#whereMenu(pick) : nothing}</span></span>`;
   }
 
@@ -3234,8 +3234,8 @@ export class LauncherPrompt extends LitElement {
     const words = PALETTES[kind];
     const face = presetFace(this.preset, kind);
     const open = this.menu === (kind === "project" ? "projects" : "seats");
-    return html`${kind === "project" ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span
-      class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span class="k">${words.trigger}</span><span
+    return html`<span class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span
+      class="k">${words.trigger}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="pre" aria-haspopup="dialog"
         aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`} ?disabled=${this.#onPast || this.#cloud}
         @click=${() => this.#togglePalette(kind)}>${face.dim ? html`<span class="p">${face.name}</span>` : face.name}<span
