@@ -20,7 +20,9 @@ The tests verify:
 - Edit on the project's page lists every package, rounds among them, ticked and unticked
   as the project's list holds them, with its two lines below; a save sends the whole list
   back, the names the page doesn't show among them; without the mark the boxes are off;
-- a remove that can't let go of what a package keeps draws its warning.
+- a remove that can't let go of what a package keeps draws its warning;
+- render tests shoot the form with More settings open and the project's Edit, each with
+  a ticked and an unticked package and the longest summary.
 """
 
 from __future__ import annotations
@@ -411,3 +413,49 @@ def test_a_remove_that_cant_let_go_draws_its_warning(shell, site, page):
     expect(gone.locator('[data-line="remove-warning"]')).to_have_text(
         "Warning: rounds still tracks alpha-old; fix: moxi config set rounds tracked_projects "
         "--remove alpha-old")
+
+
+# --- the pictures --------------------------------------------------------------------------
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_form_with_more_settings_open_renders_at_phone_and_desktop_widths(
+        shell, page, ui_contexts, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
+    def open_more(page, _module, _route):
+        page.goto("/m/ui/")
+        _dialog, add = _open_more(page, "pictured")
+        add.get_by_role("checkbox", name=re.compile(r"^recall")).uncheck()
+        expect(add.locator('[data-package="boxes"] [data-line="words"]')).to_have_text(LONG)
+        add.locator('[data-part="packages"]').scroll_into_view_if_needed()
+
+    monkeypatch.setattr(browser, "_open_page", open_more)
+    # The open modal makes the shell's band button inert.
+    monkeypatch.setattr(browser, "_flip_band", lambda _page, *, show: None)
+    open_more(page, "ui", "")
+    ui_render(page, module="ui", route="#projects-add-packages")
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_edit_with_the_list_renders_at_phone_and_desktop_widths(shell, page, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    write_kept(shell, '[packages.left_out_by_project]\n"Beta_1.2" = ["recall"]\n')
+    flip_band = browser._flip_band
+
+    def open_edit(page, _module, _route):
+        aside = edit_of(page, "Beta_1.2")
+        expect(aside.get_by_role("checkbox", name=re.compile(r"^recall"))).not_to_be_checked()
+        expect(aside.locator('[data-package="boxes"] [data-line="words"]')).to_have_text(LONG)
+        aside.locator('[data-part="packages"]').scroll_into_view_if_needed()
+
+    def flip_band_beside_panel(page, *, show):
+        # The panel covers the band's button when it fills the screen.
+        if page.viewport_size["width"] > 400:
+            flip_band(page, show=show)
+
+    monkeypatch.setattr(browser, "_open_page", open_edit)
+    monkeypatch.setattr(browser, "_flip_band", flip_band_beside_panel)
+    open_edit(page, "projects", "")
+    ui_render(page, module="projects", route="edit/Beta_1.2")
