@@ -364,3 +364,43 @@ def test_a_completed_call_goes_to_the_providers_callback_and_its_failure_changes
     assert call["seq"] < done.completed[ME].seq
     assert wait_until(lambda: "the asks provider's completed failed" in caplog.text)
     assert first.structured == second.structured and not second.is_error
+
+
+# --------------------------------------------------------------------------- held mail
+
+@pytest.fixture
+def console(rig):
+    from moxi_comms import reserved, secrets
+
+    reserved.reconcile(declared={"launcher": ["console"]}, chain=secrets.from_config(),
+                       clock=rig.clock)
+    return rig
+
+
+def test_send_as_held_sends_held_mail_and_refuses_to_steer_it(console):
+    from moxi_comms import api
+
+    result = api.send_as("launcher", "console", ["main@proj-a"], "two are open",
+                         held=True)
+    assert result.outcome == "sent", result.lines()
+    first = console.record.get_message(result.message_id).content.splitlines()[0]
+    assert "[held]" in first and "[no reply]" in first
+    plain = api.send_as("launcher", "console", ["main@proj-a"], "relaunch failed")
+    assert "[held]" not in console.record.get_message(plain.message_id).content
+    steered = api.send_as("launcher", "console", ["main@proj-a"], "x", held=True,
+                          steer=True)
+    assert steered.message_id is None
+    assert steered.refusal.code == "interrupt-with-held"
+
+
+def test_tell_held_goes_through_the_held_send_with_its_text_read_afresh(console,
+                                                                       monkeypatch):
+    from moxi_comms import api, teller
+
+    monkeypatch.setattr(teller, "_session_place", lambda: None)
+    told = api.tell("launcher", "console", ("held", "1"), ["main@proj-a"],
+                    "two are open", held=True, retry_reserved=True,
+                    recheck=lambda told, fields: api.Fresh("one is open"))
+    assert told.state == "sent" and told.text == "one is open"
+    message = console.record.get_message(told.sends[0].message_id).content
+    assert "[held]" in message.splitlines()[0] and "one is open" in message
