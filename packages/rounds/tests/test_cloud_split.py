@@ -398,12 +398,14 @@ def test_the_ordinary_rules_apply_after_the_coverage_rule():
 
 # -- the record --------------------------------------------------------------------------------
 
-def part_push(tree, repo, tmp_path, bare, branch: str, data: dict) -> str:  # noqa: F811
-    """What a part's session pushes: the seed (the tip's tree on the tip) and on top of it
-    the part's file alone."""
+def part_push(tree, repo, tmp_path, bare, branch: str, data: dict, *,  # noqa: F811
+              seeded: bool = False) -> str:
+    """What a part's session pushes: the seed (the tip's tree on the tip), unless the
+    branch is `seeded` already, and on top of it the part's file alone."""
     from test_check_in_cloud import lane_push
 
-    lane_push(tree, branch)
+    if not seeded:
+        lane_push(tree, branch)
     clone = tmp_path / f"part-{len(list(tmp_path.glob('part-*')))}"
     repo.git("clone", "-q", "--branch", branch, str(bare), str(clone))
     session_repo = type(repo)(clone)
@@ -525,3 +527,75 @@ def test_an_older_rounds_reads_the_outcome_with_parts_as_an_ordinary_check(
     decides = checking.deciding(state, "B1", tip=tree.rev())
     assert (decides["exit_code"], decides["by"]) == (0, checking.BY_CLOUD)
     assert cloud_check.why_not(state, "B1", tip=tree.rev()) is None
+
+
+# -- reading a part's branch by its commit id ------------------------------------------------
+
+def test_two_readers_of_different_parts_in_one_worktree_each_read_their_own_part(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    [one, two] = asked["parts"]
+    heads = [part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2")),
+             part_push(tree, repo, tmp_path, bare, two["branch"], part_data(asked, "2/2"))]
+    real, second = cloud_check._git, []
+
+    def git(argv, cwd, **options):
+        answer = real(argv, cwd, **options)
+        if "fetch" in argv and argv[-1] == f"refs/heads/{one['branch']}" and not second:
+            # The second waiter's fetch lands between the first's fetch and its read.
+            second.append(cloud_split.read_part(tree.root, asked, two, remote="origin"))
+        return answer
+
+    monkeypatch.setattr(cloud_check, "_git", git)
+    first = cloud_split.read_part(tree.root, asked, one, remote="origin")
+
+    assert len(second) == 1
+    assert (first.state, first.head, first.data["part"]) == (cloud_check.RESULT, heads[0],
+                                                             "1/2")
+    assert (second[0].state, second[0].head, second[0].data["part"]) == (
+        cloud_check.RESULT, heads[1], "2/2")
+    assert not (tree.root / ".git" / "FETCH_HEAD").exists()
+
+
+def test_a_branch_that_moves_between_its_listing_and_its_fetch_reads_pending_then_its_result(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    from test_check_in_cloud import lane_push
+
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    one = asked["parts"][0]
+    seed = lane_push(tree, one["branch"])
+    real, moved = cloud_check._git, []
+
+    def git(argv, cwd, **options):
+        answer = real(argv, cwd, **options)
+        if "ls-remote" in argv and not moved:
+            moved.append(part_push(tree, repo, tmp_path, bare, one["branch"],
+                                   part_data(asked, "1/2"), seeded=True))
+        return answer
+
+    monkeypatch.setattr(cloud_check, "_git", git)
+    before = cloud_split.read_part(tree.root, asked, one, remote="origin")
+    after = cloud_split.read_part(tree.root, asked, one, remote="origin")
+
+    assert (before.state, before.head) == (cloud_check.PENDING, seed)
+    assert (after.state, after.head) == (cloud_check.RESULT, moved[0])
+
+
+def test_a_head_the_fetch_did_not_bring_is_a_failed_read_never_unusable(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    asked = split_request(path, tree.rev(), repo.rev("main"))
+    one = asked["parts"][0]
+    part_push(tree, repo, tmp_path, bare, one["branch"], part_data(asked, "1/2"))
+    real = cloud_check._git
+
+    def git(argv, cwd, **options):
+        if "fetch" in argv:
+            return 0, ""
+        return real(argv, cwd, **options)
+
+    monkeypatch.setattr(cloud_check, "_git", git)
+    with pytest.raises(cloud_check.ReadFailed, match="not in the repo"):
+        cloud_split.read_part(tree.root, asked, one, remote="origin")
