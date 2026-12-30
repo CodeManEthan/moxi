@@ -103,6 +103,10 @@ REQUEUES = "requeues"
 REQUEUE_AT = "requeue_at"
 #: The key a re-queued run's end records its cause under (`requeue.py`).
 RUN_MARK = "requeued"
+#: The mark of a run that ended at its launch before its harness started, so it began no
+#: agent session: true where set, and absent on every other run and on rows written
+#: before the mark existed.
+NEVER_STARTED = "never_started"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -478,8 +482,10 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
     cause, a cause not counted included; `requeue_at` is the earliest time such a job may
     run again, None for a job that doesn't wait re-queued or whose wait has no time.
-    `run_ids` are the request ids of the job's agent runs, oldest first: a command job's
-    runs start no agent session, and it has none. `brief_round` and `brief_stage` are the
+    `run_ids` are the request ids of the job's agent runs, oldest first: the runs that
+    began an agent session, or may have. A run marked `NEVER_STARTED`, one that ended at
+    its launch before its harness started, is no agent run and is left out; a command
+    job's runs start no agent session, and it has none. `brief_round` and `brief_stage` are the
     round and stage of rounds' fixed line in a brief of a job with no round step
     (`round_step.brief_round`), None for a job with a round step or no such line.
     """
@@ -532,10 +538,13 @@ def _runs_of(text: str | None) -> list[Mapping[str, Any]]:
 
 
 def _run_ids(runs: Sequence[Mapping[str, Any]], request_id: str | None) -> list[str]:
-    """Each run's request id once, oldest first; the row's own `request_id`, its newest
-    launch, stands for a newest run that records none."""
+    """Each run's request id once, oldest first, but for a run marked `NEVER_STARTED`;
+    the row's own `request_id`, its newest launch, stands for a newest run that records
+    none."""
     ids: list[str] = []
     for n, run in enumerate(runs):
+        if run.get(NEVER_STARTED) is True:
+            continue
         ident = run.get("request_id") or (request_id if n == len(runs) - 1 else None)
         if isinstance(ident, str) and ident and ident not in ids:
             ids.append(ident)
@@ -1021,9 +1030,9 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
            **changes: Any) -> Job | None:
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
-    names columns (`settings` and `runs` as values, written as JSON); `settings` may be a
-    function, given the settings on the row read in this transaction and returning the new
-    ones, so a write made since the caller's read is not undone. A change of `state` to an
+    names columns (`settings` and `runs` as values, written as JSON); each of the two may
+    be a function, given the settings or runs on the row read in this transaction and
+    returning the new ones, so a write made since the caller's read is not undone. A change of `state` to an
     end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
@@ -1052,6 +1061,8 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
+                if name == "runs" and callable(value):
+                    value = value([dict(run) for run in job.runs])
                 if name == "settings":
                     given = dict(value(job.settings) if callable(value) else value)
                     settings = {k: v for k, v in given.items()
@@ -1669,6 +1680,7 @@ __all__ = [
     "NEEDS_NOTHING",
     "NEEDS_TENDER",
     "NEEDS_VALUES",
+    "NEVER_STARTED",
     "NewEvent",
     "NewJob",
     "OPEN",

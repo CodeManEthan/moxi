@@ -2243,11 +2243,14 @@ and `requeue_at`, the earliest time such a job may run again: None for any other
 for a quota card's re-queue, which sets no time, and once `queue release` let it go.
 Both go once the job launches or ends.
 From interface 19 it holds `run_ids`, the request ids of the job's agent runs, oldest
-first, the ids usage keeps their records by (a command job starts no agent session and has
-none), and `brief_round` and `brief_stage`, the round and stage of rounds' fixed line in
-the brief of a job with no round step: a job tied to its build by that line alone has
-None for `round`, `stage` and `step` and its build there. Both are None for a job with a
-round step or no such line.
+first, the ids usage keeps their records by: each run that began an agent session, or may
+have, also one usage holds no record of. A run that ended at its launch before its harness
+started (a refusal, a fault at usage's begin, a harness that could not be started) began no
+session and is left out, and a command job starts none and has none. It also holds
+`brief_round` and `brief_stage`, the round and stage of rounds' fixed line in the brief of
+a job with no round step: a job tied to its build by that line alone has None for
+`round`, `stage` and `step` and its build there. Both are None for a job with a round step
+or no such line.
 
 The read opens an existing launch log read-only and does not migrate it. With no launch
 log, or one from before the queue existed, it returns an empty tuple and creates no file

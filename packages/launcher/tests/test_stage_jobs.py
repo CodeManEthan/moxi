@@ -215,6 +215,31 @@ def test_each_job_gives_its_agent_run_ids_oldest_first():
     assert rows == {"two": ["r1", "r2"], "unrecorded": ["r3"], "none": [], "command": []}
 
 
+def test_a_run_that_ended_at_its_launch_before_its_harness_started_is_no_agent_run():
+    never = {queue_store.NEVER_STARTED: True}
+    add("then-ran", state="done", ended_at=AFTER, request_id="r2",
+        runs=[{"n": 1, "request_id": "r1", **never},
+              {"n": 2, "request_id": "r2", "end": {"outcome": "done"}}])
+    add("never", state="failed", ended_at=AFTER, request_id="r3",
+        runs=[{"n": 1, "request_id": "r3", **never}])
+    add("unrecorded", state="failed", ended_at=AFTER, request_id="r4",
+        runs=[{"n": 1, **never}])
+    rows = {row["job_id"]: row["run_ids"] for row in api.stage_jobs(SINCE)}
+    assert rows == {"then-ran": ["r2"], "never": [], "unrecorded": []}
+
+
+def test_a_run_whose_session_started_is_an_agent_run_with_no_usage_record():
+    # A launch that failed once its harness had started, a run settled with no usage
+    # record, and a row written before the mark existed are each kept.
+    add("failed-at-once", state="failed", ended_at=AFTER, request_id="r1",
+        runs=[{"n": 1, "request_id": "r1"}])
+    add("no-record", state="done", ended_at=AFTER, request_id="r2",
+        runs=[{"n": 1, "request_id": "r2", "end": {"outcome": "done"}}])
+    add("running", state="running", request_id="r3", runs=[{"n": 1, "request_id": "r3"}])
+    rows = {row["job_id"]: row["run_ids"] for row in api.stage_jobs(SINCE)}
+    assert rows == {"failed-at-once": ["r1"], "no-record": ["r2"], "running": ["r3"]}
+
+
 def test_a_job_tied_by_rounds_brief_line_alone_is_read_with_its_round_and_stage():
     add("lined", brief=ROUND_LINE, state="done", ended_at=AFTER,
         runs=[{"n": 1, "request_id": "r1"}])
