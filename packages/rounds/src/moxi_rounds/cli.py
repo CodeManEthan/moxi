@@ -1369,12 +1369,14 @@ def _fix_group(args, out) -> int:
 
 def _small_fixes_note(name: str) -> list[str]:
     """The line naming a group's note of its small fixes, when the round's folder holds
-    one."""
+    one, then a line for each fix the group left out since a build of it was dropped
+    (`small_fixes.left_out_lines`)."""
     from . import folders, small_fixes
 
     project, slug = folders.split(name)
     found = folders.home(project).round_dir(slug) / small_fixes.NOTE_FILE
-    return [f"small fixes: {found}"] if found.exists() else []
+    return [*([f"small fixes: {found}"] if found.exists() else []),
+            *small_fixes.left_out_lines(name)]
 
 
 # -- later -------------------------------------------------------------------------------
