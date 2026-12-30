@@ -146,8 +146,9 @@ from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
-               finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
-               quiet, rebuilding, removal, render_step, sweeping, write)
+               finish_lock, finished, folders, gitreads, landed, log, open_builds, places,
+               questions, quiet, rebuilding, removal, render_step, sweeping, telling,
+               write)
 from . import later as put_off
 from . import settings as own
 from . import state as states
@@ -632,6 +633,9 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     undone and its retry reuses the step, closed or not. The check never refuses the
     write. The item of what the landed build leaves is appended to the project's log
     before `finish.done` (`_left_entries`); why it could not be made goes in `unmade`.
+    Before the write the project's first use of finished lines is recorded where it is
+    not yet (`finished.first_use`), and after a write that finished the build a round
+    that is ready with no line asks for one (`finished.ask`).
     Returns the write and the line naming the step or why there is none."""
     from . import install_steps
 
@@ -670,10 +674,14 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
         entries.append(done)
         return entries
 
+    home = folders.Home(where.project, where.rounds_dir)
+    finished.first_use(home, by=by)
     written = write.record(where, by=by, gates=[after], event=event, wait_s=wait_s,
                            at=at, env=env, with_project=True)
     if _done_event(written) is None:
         unmade.clear()
+    else:
+        finished.ask(name, by=by, settings=settings, comms=telling.LOAD)
     return written, install_steps.finish_line(written.events, outcome, done=DONE)
 
 

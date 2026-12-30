@@ -1353,6 +1353,8 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "finish.action": _kept,
     "finish.done": _kept,
     "finish.kept": _kept,
+    "finished.asked": _kept,
+    "finished.began": _kept,
     "finished.line": _kept,
     "install.checked": _kept,
     "lock.cleared": _kept,

@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 49
+DERIVED = 50
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -189,6 +189,10 @@ LATER = "later"
 #: under `<stage>:<landing>` (`install_steps.unchecked`), so the install sweep finds it
 #: in an ended round with no log read.
 UNCHECKED = "unchecked"
+#: And a round's finished line, under `line`, while it is ready or is to ask for its
+#: sentence (`finished.item`), and in a project's own log its first use of the list,
+#: under `began`, with the rounds ready then (`finished.began_item`).
+FINISHED = "finished"
 
 
 def _step(folded: state.State):
@@ -248,6 +252,14 @@ def _times(folded: state.State):
     return build_times.items(folded)
 
 
+def _finished(folded: state.State):
+    # The finished lines' module writes through the write path, which updates the
+    # index: it too is loaded when a log is first read.
+    from . import finished
+    yield from finished.item(folded)
+    yield from finished.began_item(folded)
+
+
 def _unchecked(folded: state.State):
     # The install sweep records its check through the write path, which updates the
     # index: it too is loaded when a log is first read.
@@ -272,7 +284,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
     BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later,
-    UNCHECKED: _unchecked}
+    UNCHECKED: _unchecked, FINISHED: _finished}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -925,7 +937,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN", "TIMES", "LATER",
+           "SPAN", "TIMES", "LATER", "UNCHECKED", "FINISHED",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "wait_rounds", "usable",
            "disagreements"]

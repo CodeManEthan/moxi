@@ -1575,23 +1575,69 @@ def _installed(args, out) -> int:
 # -- finished ----------------------------------------------------------------------------
 
 def _declare_finished(verbs) -> None:
-    said = ("Record a round's finished line, the one sentence that tells the operator "
-            "what they can use once its work has landed and is installed: --line TEXT, "
-            "at most 320 characters, or quiet for a round that changes nothing they "
-            "use. It works from the round's opening on, before any commission, and "
-            "also after the round closed or was dropped; a later line replaces it.")
+    said = ("List the finished rounds ready to use, or with --line record a round's "
+            "finished line, the one sentence that tells the operator what they can use "
+            "once its work has landed and is installed: --line TEXT, at most 320 "
+            "characters, or quiet for a round that changes nothing they use. The line "
+            "works from the round's opening on, before any commission, and also after "
+            "the round closed or was dropped; a later line replaces it. The list reads "
+            "the rounds of every project, or of PROJECT, and consumes nothing; the "
+            "rounds ready when it was first read are not listed until --backfill "
+            "admits one.")
     parser = verbs.add_parser("finished", help=said, description=said)
-    parser.add_argument("round", metavar="ROUND",
-                        help="the round's name, <project>/<slug>")
-    parser.add_argument("--line", metavar="TEXT", required=True,
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="with --line, the round's name, <project>/<slug>; without, "
+                             "the project to keep the list to")
+    parser.add_argument("--line", metavar="TEXT",
                         help="the sentence, or quiet")
+    parser.add_argument("--backfill", action="store_true",
+                        help="admit a round that was ready when the list was first "
+                             "read, with --line and --record")
+    parser.add_argument("--record", metavar="PTR",
+                        help="with --backfill, the pointer that says why its line is "
+                             "owed")
+    parser.add_argument("--historical", action="store_true",
+                        help="also list the rounds ready when the list was first read")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the list as JSON")
     _writes(parser)
 
 
 def _finished(args, out) -> int:
-    """`finished ROUND --line TEXT`: record the round's finished line."""
+    """`finished [PROJECT]`: list the ready lines; `finished ROUND --line TEXT`: record
+    the round's finished line; with `--backfill --record PTR`, admit a historical
+    round."""
+    import json
+
     from . import finished
 
+    if args.line is None:
+        for flag, given in (("--backfill", args.backfill),
+                            ("--record", args.record is not None)):
+            if given:
+                raise BadArgument(f"{flag} goes with --line",
+                                  "moxi rounds finished ROUND --backfill --line TEXT "
+                                  "--record PTR")
+        found = finished.listed(args.round, by=_actor(args))
+        if args.as_json:
+            out.write(json.dumps(found.data(), indent=2, sort_keys=False) + "\n")
+        else:
+            out.write(finished.listed_as_text(found, historical=args.historical))
+        return codes.OK
+    if args.round is None or "/" not in args.round:
+        raise BadArgument("--line records the line of one round",
+                          "moxi rounds finished <project>/<slug> --line TEXT")
+    for flag, given in (("--historical", args.historical), ("--json", args.as_json)):
+        if given:
+            raise BadArgument(f"{flag} is for the list", f"leave {flag} out")
+    if args.backfill:
+        event = finished.backfill(args.round, args.line, record=args.record or "",
+                                  by=_actor(args))
+        print(f"admitted {args.round}: {event['line']}", file=out)
+        return codes.OK
+    if args.record is not None:
+        raise BadArgument("--record goes with --backfill",
+                          f"moxi rounds finished {args.round} --line TEXT")
     event = finished.write_line(args.round, args.line, by=_actor(args))
     print(f"finished line of {args.round}: {event['line']}", file=out)
     return codes.OK

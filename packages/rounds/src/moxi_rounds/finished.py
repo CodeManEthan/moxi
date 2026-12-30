@@ -23,13 +23,44 @@ with `--finished-line TEXT` added. A program that calls `commissioning.commissio
 without a sentence (the self-start, any later caller) goes ahead, and its missing
 sentence is recorded. A round whose first commission is already on record is refused
 nowhere. Finish, the queue and the lander never read it.
+
+**When it is due** (`ready`). A round is ready once it has a landing of its own (a
+`finish.done` after a merge that put the build on its target, or the lander's
+`queue.landed` with its landing), the current build of every build stage still in its
+plan has landed, no install step is open and no queue landing waits for its install
+check. A dropped round's unlanded work is withdrawn: its landed work counts once its
+installs are done. A stage that left the plan owes no landing; a child round's stage is
+that round's to tell. A waiting item, a retro or a close holds nothing.
+
+**The list** (`listed`, `moxi rounds finished [PROJECT]`). Each ready round that is not
+`quiet`, oldest first, with its sentence, or where none came its description, labelled
+as the description and, for a dropped round, as `Landed part of`; and each switch still
+open, as rounds reads it now. It reads the index, ended rounds included, and consumes
+nothing.
+
+**Historical rounds.** The first time a project's list is read, or its request sweep
+runs, the rounds already ready then are recorded as historical (`began`, one
+`finished.began` event in the project's own log). They are not listed and not asked for
+a sentence, until the lead admits one with `finished ROUND --backfill --line TEXT
+--record PTR` (`backfill`), which lists it under `Also available`.
+
+**The one request.** A round that went ahead without a sentence (a program's first
+commission, the self-start's) asks its lead and the queue keeper for one once, at that
+commission; a round commissioned before the upgrade, with no `finished.line` at all,
+asks once when it becomes ready (`ask`). One send under one key for the round, through
+comms, to each name once, and a `finished.asked` event once it went; without comms the
+list keeps the request.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
 from . import state as states
 from . import write
-from .errors import BadArgument, Unmet
+from .errors import BadArgument, RoundsError, UnfencedTest, Unmet
 
 #: The event of a sentence, and the design's key for it.
 EVENT = "finished.line"
@@ -49,6 +80,16 @@ FINISHED = "finished"
 DESIGN = "design"
 BACKFILL = "backfill"
 SOURCES = (BACKFILL, COMMISSION, DESIGN, FINISHED)
+#: The event of the one request for a missing sentence, in the round's log, and the
+#: event of a project's first use, in its own log, with the rounds ready then.
+ASKED = "finished.asked"
+BEGAN = "finished.began"
+#: The first segment of the request's teller key.
+ASK_KEY = "finished line"
+#: The words a list puts before a round's description, where no sentence came, and
+#: before it for a dropped round.
+DESCRIPTION = "the round's description"
+PART_OF = "Landed part of"
 
 
 def problem(text: object) -> str | None:
@@ -165,7 +206,555 @@ def write_line(name: str, text: str, *, by: str, settings=None,
     return written.events[-1]
 
 
+# -- when the line is due ----------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Ready:
+    """A round whose line is due: when it became so (`at`, the newest landing or
+    install record it waited for), its `landings` and whether it was `dropped`."""
+
+    at: str
+    landings: int
+    dropped: bool
+
+
+def _landed(state: states.State) -> dict[int, str]:
+    """The line of each build of the round with a landing of its own on record, and the
+    time of the first: a `finish.done` after a merge action that put it on its target,
+    or the lander's `queue.landed` with its landing."""
+    from . import builds
+    from .gitreads import is_id
+
+    latest: dict[str, int] = {}
+    merged: set[int] = set()
+    found: dict[int, str] = {}
+    for event in state.history:
+        kind, stage = event["type"], event.get("stage")
+        if not isinstance(stage, str):
+            continue
+        if kind == "build.commissioned" and isinstance(event.get("n"), int):
+            latest[stage] = event["n"]
+            continue
+        n = latest.get(stage)
+        if n is None:
+            continue
+        if (kind == "finish.action" and event.get("kind") == builds.MERGE
+                and event.get("state") in builds.LANDED and is_id(event.get("landing"))):
+            merged.add(n)
+        elif (kind == "finish.done" and n in merged) or (
+                kind == "queue.landed" and is_id(event.get("landing"))):
+            found.setdefault(n, event["at"])
+    return found
+
+
+def ready(state: states.State) -> Ready | None:
+    """The round's readiness, or None while its line is not due (see the module's
+    docstring)."""
+    from . import builds, ending, install_steps, switches
+    from . import stages as planned
+
+    landed = _landed(state)
+    if not landed:
+        return None
+    dropped = ending.how(state) == "dropped"
+    if not dropped:
+        current = {one.stage: one for one in builds.builds(state)}
+        for stage in planned.in_plan(state):
+            if stage.round is not None or not stage.repo:
+                continue
+            build = current.get(stage.id)
+            if build is None or build.n not in landed:
+                return None
+    if any(one.kind == switches.INSTALL for one in switches.open_of(state)):
+        return None
+    if install_steps.unchecked(state):
+        return None
+    installs = {one.id for one in switches.of_round(state) if one.kind == switches.INSTALL}
+    at = max(landed.values())
+    for event in state.history:
+        if (event["type"] == install_steps.CHECKED
+                or (event["type"].startswith("switch.") and event.get("id") in installs)):
+            at = max(at, event["at"])
+    return Ready(at=at, landings=len(landed), dropped=dropped)
+
+
+def pre_upgrade(state: states.State) -> bool:
+    """Whether the round's first commission is on record with no `finished.line`: it
+    was commissioned before the sentence was asked for."""
+    return not first_commission(state) and not any(
+        event["type"] == EVENT for event in state.history)
+
+
+def asked(state: states.State) -> bool:
+    """Whether the request for the round's sentence went out."""
+    return any(event["type"] == ASKED for event in state.history)
+
+
+def needs_line(state: states.State) -> bool:
+    """Whether the round went ahead without a sentence, by a program's commission or
+    before the upgrade, and none is recorded since."""
+    return recorded(state) is None and (missing_recorded(state) or pre_upgrade(state))
+
+
+def owes_ask(state: states.State) -> bool:
+    """Whether the round is to ask for its sentence now: none is recorded, none was
+    asked, and it went ahead without one (`missing_recorded`), or it was commissioned
+    before the upgrade and is ready. A historical round is the caller's to leave
+    out."""
+    if recorded(state) is not None or asked(state):
+        return False
+    if missing_recorded(state):
+        return True
+    return pre_upgrade(state) and ready(state) is not None
+
+
+def item(state: states.State):
+    """The index's item of the round's line, `("line", body)`, for a round that is
+    ready or is to ask for its sentence; nothing for any other. The body holds when it
+    became ready (`ready_at`, None while not ready), `dropped`, the sentence and its
+    source, the description, whether it still needs its sentence and asks for it now
+    or since (`ask`), and whether the request went (`asked`)."""
+    found = ready(state)
+    asks = needs_line(state) and (found is not None or missing_recorded(state))
+    if found is None and not asks:
+        return
+    said = recorded(state)
+    yield "line", {
+        "ready_at": None if found is None else found.at,
+        "dropped": False if found is None else found.dropped,
+        "line": None if said is None else said["line"],
+        "source": None if said is None else said["source"],
+        "by": None if said is None else said["by"],
+        "description": state.description, "ask": asks, "asked": asked(state)}
+
+
+def began_item(state: states.State):
+    """The index's item of a project's own log once its first use is on record:
+    `("began", {"at", "historical"})`."""
+    for event in state.history:
+        if event["type"] == BEGAN:
+            yield "began", {"at": event["at"],
+                            "historical": list(event.get("historical") or ())}
+            return
+
+
+# -- historical rounds -------------------------------------------------------------------
+
+def _home_index(home):
+    """The index's summaries of the project `home`: its own log's, and its rounds'."""
+    from . import index
+    return (index.read(home.project, home.rounds_dir),
+            index.rounds(home.project, home.rounds_dir))
+
+
+def historical_of(own) -> tuple[str, ...] | None:
+    """The slugs of the rounds recorded as historical in the project whose own log's
+    summary is `own`, or None while the project's first use is not on record."""
+    from . import index
+    for one in own.of(index.FINISHED):
+        return tuple(one.body.get("historical") or ())
+    return None
+
+
+def began(home, *, by: str) -> tuple[str, ...]:
+    """The slugs of the project `home`'s historical rounds, recording them first at its
+    first use: each round ready then, in one `finished.began` event of the project's
+    own log. A second first use that lost the race records nothing. What makes a round
+    ready runs it first (a finish, the install sweep), so that round is not taken for
+    historical."""
+
+    if not home.rounds_dir.is_dir():
+        # A project with no rounds folder has no round ready, and its first use is left
+        # for one that has: no log is made for it here.
+        return ()
+    from . import index
+
+    held = historical_of(index.read(home.project, home.rounds_dir))
+    if held is not None:
+        return held
+    found = index.rounds(home.project, home.rounds_dir)
+    ready_now = sorted(summary.slug for summary in found
+                       if summary.slug is not None and summary.unreadable is None
+                       and any(one.body.get("ready_at") for one in
+                               summary.of(index.FINISHED)))
+
+    def event(view, _result):
+        if any(one["type"] == BEGAN for one in view.project_events):
+            return None
+        return write.Entry(BEGAN, {"historical": ready_now}, log=write.PROJECT)
+
+    written = write.record(write.Where(home.project, home.rounds_dir), by=by,
+                           event=event)
+    if written.events:
+        return tuple(ready_now)
+    for one in written.project_events:
+        if one["type"] == BEGAN:
+            return tuple(one.get("historical") or ())
+    return tuple(ready_now)
+
+
+def first_use(home, *, by: str) -> None:
+    """`began` for a caller that may make a round ready, before it does: what can't be
+    read or written is left for the next use, and stops nothing."""
+    try:
+        began(home, by=by)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- the first use is taken again by the next caller
+        pass
+
+
+# -- the list ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Line:
+    """One round's line as the list gives it: the round's `name`, the `text` shown, the
+    sentence or the description (`description`: no sentence came, so the round's own
+    description stands for it), its `source` and author (`by`), when it became `ready`,
+    whether it was `dropped`, whether it is a historical round the lead admitted
+    (`also`), and each switch still open, `N<n>: <what> (<state>)`."""
+
+    name: str
+    text: str
+    ready: str
+    description: bool = False
+    source: str | None = None
+    by: str | None = None
+    dropped: bool = False
+    also: bool = False
+    switches: tuple[str, ...] = ()
+
+    def data(self) -> dict:
+        return {"round": self.name, "text": self.text, "ready": self.ready,
+                "description": self.description, "source": self.source, "by": self.by,
+                "dropped": self.dropped, "also": self.also,
+                "switches": list(self.switches)}
+
+
+@dataclass(frozen=True)
+class Listed:
+    """What `moxi rounds finished` lists: the ready `lines`, oldest first, then those
+    admitted from the historical ones; the rounds still to `ask` for a sentence, each
+    `(name, asked)`; the historical rounds not admitted (`historical`), shown on
+    request; how many ready rounds are `quiet`; and a line for each log or project
+    that can't be read."""
+
+    project: str | None
+    lines: tuple[Line, ...] = ()
+    ask: tuple[tuple[str, bool], ...] = ()
+    historical: tuple[str, ...] = ()
+    quiet: int = 0
+    unreadable: tuple[str, ...] = ()
+
+    def data(self) -> dict:
+        return {"project": self.project, "lines": [one.data() for one in self.lines],
+                "ask": [{"round": name, "asked": was} for name, was in self.ask],
+                "historical": list(self.historical), "quiet": self.quiet,
+                "unreadable": list(self.unreadable)}
+
+
+def _switch_said(body) -> str:
+    """An open switch as the list gives it: its id, what it is and its state."""
+    state = "waits for its answer" if body.get("needs") == "operator" and not body.get(
+        "answer") else f"off, its step owed by the {body.get('needs')}"
+    return f"{body.get('what') or body.get('key') or 'a switch'} ({state})"
+
+
+def _text(body, *, dropped: bool) -> tuple[str, bool]:
+    """The text a ready round's line shows, and whether it is the description."""
+    if body.get("line"):
+        return str(body["line"]), False
+    description = str(body.get("description") or "").strip() or "no description"
+    if dropped:
+        return f"{PART_OF}: {description}", True
+    return f"{DESCRIPTION}: {description}", True
+
+
+def of_summaries(own, found, *, historical: tuple[str, ...] | None = None
+                 ) -> tuple[list[Line], list[tuple[str, bool]], list[str], int]:
+    """The lines, the requests, the historical rounds not admitted and the count of
+    quiet ones among the index's summaries `found` of one project whose own log's
+    summary is `own`. `historical` overrides what `own` records."""
+    from . import index
+
+    held = set(historical_of(own) or () if historical is None else historical)
+    lines: list[Line] = []
+    asks: list[tuple[str, bool]] = []
+    left: list[str] = []
+    quiet = 0
+    for summary in found:
+        if summary.slug is None or summary.unreadable is not None:
+            continue
+        for one in summary.of(index.FINISHED):
+            body = one.body
+            old = summary.slug in held
+            admitted = body.get("source") == BACKFILL
+            if body.get("ask") and not old:
+                asks.append((summary.name, bool(body.get("asked"))))
+            if not body.get("ready_at"):
+                continue
+            if old and not admitted:
+                left.append(summary.name)
+                continue
+            if body.get("line") == QUIET:
+                quiet += 1
+                continue
+            text, from_description = _text(body, dropped=bool(body.get("dropped")))
+            lines.append(Line(
+                name=summary.name, text=text, ready=str(body["ready_at"]),
+                description=from_description, source=body.get("source"),
+                by=body.get("by"), dropped=bool(body.get("dropped")), also=old,
+                switches=tuple(f"{item.id}: {_switch_said(item.body)}"
+                               for item in summary.of(index.SWITCH)
+                               if item.body.get("kind") != "install")))
+    return lines, asks, left, quiet
+
+
+def listed(project: str | None = None, *, settings=None, by: str = "rounds",
+           refresh: bool = True) -> Listed:
+    """The ready lines of every project, or of `project` alone, recording each
+    project's historical rounds at its first use (`began`). Reads the index, ended
+    rounds included, and records nothing else. Raises what `listing` raises for a
+    project that can't be listed."""
+    from . import listing
+
+    homes, unplaced, settings = listing._homes(project, settings, refresh=refresh)
+    lines: list[Line] = []
+    asks: list[tuple[str, bool]] = []
+    left: list[str] = []
+    quiet = 0
+    unreadable = list(unplaced)
+    for home in homes:
+        try:
+            held = began(home, by=by)
+            own, found = _home_index(home)
+        except UnfencedTest:
+            raise
+        except RoundsError as exc:
+            unreadable.append(f"{home.project}: {exc.reason}")
+            continue
+        unreadable += [summary.unreadable.reason for summary in found
+                       if summary.unreadable is not None]
+        more, asking, old, quiet_here = of_summaries(own, found, historical=held)
+        lines += more
+        asks += asking
+        left += old
+        quiet += quiet_here
+    lines.sort(key=lambda one: (one.also, one.ready, one.name))
+    return Listed(project=None if project is None else homes[0].project,
+                  lines=tuple(lines), ask=tuple(asks), historical=tuple(left),
+                  quiet=quiet, unreadable=tuple(unreadable))
+
+
+def listed_as_text(found: Listed, *, historical: bool = False) -> str:
+    """The list as lines, ending in a line break."""
+    from moxi import times
+
+    where = "" if found.project is None else f" in {found.project}"
+    current = [one for one in found.lines if not one.also]
+    also = [one for one in found.lines if one.also]
+    out = [f"finished, ready to use{where}:"]
+    out += _lines_said(current, times) if current else ["  none"]
+    if also:
+        out += ["", "Also available:", *_lines_said(also, times)]
+    if found.quiet:
+        out += ["", f"quiet, not listed: {found.quiet}"]
+    if found.ask:
+        out += ["", "rounds that need their finished line:"]
+        out += [f"  {name}{' (asked)' if was else ''}: moxi rounds finished {name} "
+                f"--line {TEXT_WORD}" for name, was in found.ask]
+    if historical:
+        out += ["", "ready before the list was first read, not listed (admit one with "
+                    f"moxi rounds finished ROUND --backfill --line {TEXT_WORD} "
+                    "--record PTR):"]
+        out += [f"  {name}" for name in found.historical] or ["  none"]
+    if found.unreadable:
+        out += ["", "logs that can't be read, whose rounds are not listed:",
+                *(f"  {one}" for one in found.unreadable)]
+    return "\n".join(out) + "\n"
+
+
+def _lines_said(lines: list[Line], times) -> list[str]:
+    out = []
+    for one in lines:
+        out.append(f"  {one.name}: {one.text}")
+        out.append(f"    ready since {times.moment(one.ready)}")
+        for switch in one.switches:
+            out.append(f"    still open: {switch}; moxi rounds list --waiting gives "
+                       "its step")
+    return out
+
+
+def pending(found) -> int:
+    """How many lines the projects `found` (each a listing's `Project`) list now, from
+    the index alone and recording nothing; a project whose first use is not on record
+    counts none."""
+    from . import index
+
+    count = 0
+    for project in found:
+        try:
+            own = index.read(project.home.project, project.home.rounds_dir)
+        except UnfencedTest:
+            raise
+        except RoundsError:
+            continue
+        held = historical_of(own)
+        if held is None:
+            continue
+        lines, _asks, _left, _quiet = of_summaries(own, project.rounds, historical=held)
+        count += len(lines)
+    return count
+
+
+# -- the request for a missing sentence --------------------------------------------------
+
+def request_text(name: str, *, ready_now: bool) -> str:
+    """The request for the round `name`'s sentence."""
+    why = ("is ready, landed and installed, and has no finished line: until one comes, "
+           "the operator's list shows its description" if ready_now else
+           "was commissioned without its finished line")
+    return (f"{name} {why}. Write the one sentence on what the operator can use once it "
+            f"lands and where, at most {MOST} characters, or {QUIET} for a round that "
+            f"changes nothing they use: moxi rounds finished {name} --line {TEXT_WORD}")
+
+
+def ask(name: str, *, by: str, settings=None, comms: Any = None,
+        say: Callable[[str], None] = lambda _line: None) -> bool:
+    """Ask the lead of the round `name` and the queue keeper, each once, for the
+    round's sentence, when it owes the request (`owes_ask`) and is not historical.
+    One send under the key `(ASK_KEY, name)`, then `finished.asked`. `comms` is comms'
+    API, `telling.LOAD` to load it; without comms, or with nobody to tell, nothing is
+    sent or recorded, and the list keeps the request. Returns whether it went. Raises
+    `UnfencedTest`; anything else is said through `say` and sends nothing."""
+    from . import folders, telling
+    from . import settings as own
+
+    try:
+        settings = own.load() if settings is None else settings
+        project, slug = folders.split(name)
+        home = folders.home(project, settings)
+        where = write.Where(home.project, home.rounds_dir, slug)
+        state = write.look(where).state
+        if not owes_ask(state):
+            return False
+        api = telling.comms_api() if comms is telling.LOAD else comms
+        if api is None:
+            return False
+        from . import leads
+        lead = leads.of(state, home.lead)
+        names = [str(lead["name"])] if lead is not None else []
+        try:
+            names.append(str(api.queue_owner() or ""))
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- an unreadable owner reads as none
+            pass
+        names = list(dict.fromkeys(one for one in names if one))
+        if not names or slug in began(home, by=by):
+            return False
+        api.tell(telling.MODULE, telling.SENDER, (ASK_KEY, name), names,
+                 request_text(name, ready_now=ready(state) is not None), split=True,
+                 retry_reserved=True, fields={"round_name": name})
+
+        def event(view, _result):
+            if asked(view.state):
+                return None
+            return write.Entry(ASKED, {"to": names})
+
+        write.record(where, by=by, event=event)
+        return True
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the request never stops what asked it
+        say(f"the request for {name}'s finished line was not sent: {exc}")
+        return False
+
+
+def ask_owed(*, by: str, settings=None, comms: Any = None,
+             say: Callable[[str], None] = lambda _line: None) -> list[str]:
+    """Send each request the index says is owed (`ask`), in every project, and return
+    the rounds asked. A project's historical rounds are passed over without a read of
+    their logs."""
+    from . import folders, index
+    from . import settings as own
+
+    settings = own.load() if settings is None else settings
+    homes, _failed = folders.homes(settings)
+    sent = []
+    for home in homes:
+        try:
+            found = index.rounds(home.project, home.rounds_dir)
+            held = set(historical_of(index.read(home.project, home.rounds_dir)) or ())
+        except UnfencedTest:
+            raise
+        except RoundsError:
+            continue
+        for summary in found:
+            if (summary.slug is None or summary.unreadable is not None
+                    or summary.slug in held):
+                continue
+            if any(one.body.get("ask") and not one.body.get("asked")
+                   for one in summary.of(index.FINISHED)):
+                if ask(summary.name, by=by, settings=settings, comms=comms, say=say):
+                    sent.append(summary.name)
+    return sent
+
+
+# -- the admission of a historical round --------------------------------------------------
+
+def backfill(name: str, text: str, *, record: str, by: str, settings=None,
+             wait_s: float = write.WAIT_S, at: str | None = None) -> dict:
+    """Admit the historical round `name` to the list with the sentence `text` and the
+    pointer `record` that says why a line is owed. Refused unless the pointer has one
+    of the pointers' shapes, the round is ready, its landings and installs on record,
+    and it was recorded historical. Returns the event written."""
+    from . import folders
+    from . import settings as own
+
+    line = checked(text, f"moxi rounds finished {name} --backfill --line {TEXT_WORD} "
+                         "--record PTR")
+    if not isinstance(record, str) or not record.strip():
+        raise BadArgument("a backfill needs the pointer that says why its line is owed",
+                          f"moxi rounds finished {name} --backfill --line {TEXT_WORD} "
+                          "--record PTR")
+    settings = own.load() if settings is None else settings
+    project, slug = folders.split(name)
+    home = folders.home(project, settings)
+    held = began(home, by=by)
+
+    def gate(view):
+        from . import pointers
+
+        bad = pointers.unmet(record.strip(), f"moxi rounds finished {name} --backfill "
+                             f"--line {TEXT_WORD} --record PTR",
+                             names="why the round's line is owed")
+        if bad is not None:
+            return bad
+        if ready(view.state) is None:
+            return Unmet(f"{name} is not ready: a backfill needs its landing and every "
+                         "install it owes on record",
+                         f"moxi rounds show {name}")
+        if slug not in held:
+            return Unmet(f"{name} was not ready when the list was first read, so it is "
+                         "listed when ready and needs no backfill",
+                         f"moxi rounds finished {name} --line {TEXT_WORD}")
+        return None
+
+    written = write.record(
+        write.Where(home.project, home.rounds_dir, slug), by=by, gates=[gate],
+        event=lambda view, result: write.Entry(
+            EVENT, {"line": line, "by": by, "source": BACKFILL,
+                    "record": record.strip()}),
+        wait_s=wait_s, at=at)
+    return written.events[-1]
+
+
 __all__ = ["EVENT", "KEY", "QUIET", "MOST", "OPTION", "TEXT_WORD", "SOURCES",
            "COMMISSION", "FINISHED", "DESIGN", "BACKFILL", "problem", "checked",
            "recorded", "missing_recorded", "designed", "first_commission",
-           "typed_unmet", "at_commission", "write_line"]
+           "typed_unmet", "at_commission", "write_line", "ASKED", "BEGAN", "ASK_KEY",
+           "DESCRIPTION", "PART_OF", "Ready", "ready", "pre_upgrade", "asked", "needs_line", "owes_ask",
+           "item", "began_item", "historical_of", "began", "first_use", "Line", "Listed",
+           "of_summaries", "listed", "listed_as_text", "pending", "request_text", "ask",
+           "ask_owed", "backfill"]

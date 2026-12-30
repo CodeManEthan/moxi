@@ -152,21 +152,42 @@ def test_a_program_calling_commission_without_a_sentence_goes_ahead_and_records_
     assert finished.missing_recorded(state_of(round_dir))
 
 
+class Keeper:
+    """comms' teller as the request for a sentence uses it."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def queue_owner(self):
+        return "keeper"
+
+    def tell(self, _module, _name, key, to, text, **_options):
+        self.calls.append((tuple(key), list(to), text))
+
+
 def test_the_self_start_commissions_without_a_sentence_and_records_that(fix_dir):
+    told = Keeper()
     commissioning.commission(FIX, repo="proj-a", branch="work", builder="coder",
-                             by="starter", self_start=True)
+                             by="starter", self_start=True, comms=told)
     [line] = logged(fix_dir, finished.EVENT)
     assert line["missing"] is True and line["self_start"] is True
+    assert [(key, to) for key, to, _text in told.calls] == [
+        ((finished.ASK_KEY, FIX), ["keeper"])]
+    assert f"moxi rounds finished {FIX} --line TEXT" in told.calls[0][2]
+    assert [one["to"] for one in logged(fix_dir, finished.ASKED)] == [["keeper"]]
 
 
 def test_the_self_start_commissions_a_designed_round_without_a_sentence(round_dir):
     frozen(round_dir)
+    told = Keeper()
     commissioning.commission(ROUND, "B1", builder="coder", by="starter",
-                             self_start=True)
+                             self_start=True, comms=told)
     [line] = logged(round_dir, finished.EVENT)
     assert line["missing"] is True and line["self_start"] is True
-    # Its second stage records nothing more.
+    # Its second stage records nothing more, and asks nothing more.
     assert finished.at_commission(state_of(round_dir), given=None, by="starter") == []
+    assert finished.ask(ROUND, by="starter", comms=told) is False
+    assert len(told.calls) == 1 and len(logged(round_dir, finished.ASKED)) == 1
 
 
 def test_a_round_whose_first_commission_is_on_record_is_refused_nowhere(
