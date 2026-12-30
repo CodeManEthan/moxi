@@ -2456,9 +2456,11 @@ def remove(job_id: str, *, end: bool = False,
                              "its session still runs); it is removed then")
                 return Said(tuple(lines), {"outcome": "ending", "job": new.as_json()})
         text = f"queue: {job.chain}: {job.job_id} ended removed."
+        usage_ended = _usage_ended(conn, job, env=env) if "ended" in detail else None
         new = queue_store.update(conn, job.seq, expect=tuple(
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
+            **({"runs": usage_ended} if usage_ended is not None else {}),
             events=[queue_store.NewEvent("removed", detail),
                     *tick.notices(conn, job, text, f"removed:{job.seq}",
                                   needs=queue_store.NEEDS_NOTHING)])
@@ -2471,6 +2473,40 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def _usage_ended(conn, job: queue_store.Job, *,
+                 env: Mapping[str, str] | None = None) -> list[dict[str, Any]] | None:
+    """The runs of `job`, whose run `remove` ended, with its last run's usage record
+    ended `removed` as a run's settling ends it, so its tokens are read like any other
+    run's; a fault of usage is kept on the run as `usage_error`. None where there is
+    nothing to end: the job has moved on, its last run began no usage record or its
+    record has ended, or usage is not installed."""
+    import time
+
+    from . import usage_client
+
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.ended or not now.runs:
+        return None
+    runs = [dict(run) for run in now.runs]
+    run = runs[-1]
+    handle = run.get("usage_job")
+    if not isinstance(handle, Mapping) or run.get("usage_result") is not None:
+        return None
+    usage_api = usage_client.api()
+    if usage_api is None:
+        return None
+    request_id = run.get("request_id") or now.request_id
+    row = store.get(conn, request_id) if request_id else None
+    try:
+        run["usage_result"] = usage_client.finish(
+            usage_api, handle, time.time(), "removed",
+            row.session_id if row is not None else None, env=env)
+        run.pop("usage_error", None)
+    except Exception as exc:  # noqa: BLE001 -- usage owns this boundary; the remove goes on
+        run["usage_error"] = str(exc) or type(exc).__name__
+    return runs
 
 
 def _settled_by_hand(conn, job: queue_store.Job) -> queue_store.Job | None:
