@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- On macOS a second install whose unit changed no longer leaves the service stopped:
+  each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
+  waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
+  longer fails with `5: Input/output error`. At that bound the step fails and says so.
+  A start right after a stop loads the job: a bootstrap refused while launchd still
+  lists a job on its way out waits for it to go and loads it, and counts as "already
+  loaded" only for a job that stays loaded.
+- On macOS `moxi install <module>`, `--units-only` and `--setup-only` load a unit whose
+  plist is current but which launchd has not loaded, and say so; before, they said the
+  units were current and left it down. A unit declared `enabled = false`, switched off,
+  or disabled stays down. `moxi doctor` names `moxi install <module> --units-only` as
+  the fix for such a unit (`inactive (not loaded)`), in place of its log's path.
 - `moxi.terminal.walk_moxi()` looks for Moxi programs, units and start marks through
   agent harnesses. It distinguishes a blocked harness view from a clear climb.
 - With services installed, the line `moxi install <module> --units-only` prints for a
