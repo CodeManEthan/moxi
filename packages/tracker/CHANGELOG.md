@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With turns installed, a session launched with tracker access on gets one start
+  line that says to read `moxi tracker now` for your place, driving and sleep. Every
+  other session gets none. The first install in a home adds `tracker` to the end of
+  a turns start list you set, once, and says how to take it off.
 - Pause address lookups for ten minutes after an unreadable map response, including
   JSON that lacks the expected address fields. Approval requests use the same wording
   for stored addresses as the removal command.

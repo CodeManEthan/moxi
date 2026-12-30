@@ -130,6 +130,35 @@ Run `moxi config tracker` to see the settings. With Launcher installed, Moxi
 asks for your approval when an agent tries to change a setting you control.
 `door.port` is not among them. Notifications are unavailable in this version.
 
+## The start line
+
+With turns installed, a session launched with `tracker_access` on gets one line
+at its start, resume, clear and compaction: that `moxi tracker now` says where
+you are and whether you are asleep or driving, each with its age, and to read it
+rather than assume. The line never holds a place or a state, which would grow old
+in a session's start text. A session launched without the switch, a job of the
+launcher's queue, and an agent you opened by hand get nothing from the tracker at
+their start.
+
+turns' default `start.order` names `tracker`, last. If you set that list
+yourself, the first install of the tracker in a home adds `tracker` to its end and
+prints one line saying so, with the command that takes it off:
+
+```sh
+moxi config set turns start.order --remove tracker
+```
+
+A marker in the tracker's state directory, the `start-list` store, says the step
+has run. From then on the list is yours: later installs and upgrades leave it
+alone, whether you took `tracker` off or wrote a new list without it. A list you
+emptied stays empty. When turns' config doesn't read, the step leaves the list
+alone, names `moxi doctor turns`, and the next install tries again. With a turns
+whose shipped list doesn't name `tracker` yet, the step says to update turns and
+runs again at the next install. A failed write of the list fails the install step
+and writes no marker. Taking `tracker` off the list sets only the line's place:
+`moxi config set turns start.left_out --add tracker` leaves the line out of every
+session, and turns' doctor names a module with a start row that is off the list.
+
 ## Address lookup
 
 Away from your named places, Tracker shows your distance from the nearest one.

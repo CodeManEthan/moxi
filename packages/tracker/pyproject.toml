@@ -27,7 +27,8 @@ launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # on this computer only.
 tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
 # The start line a launch switched on for the tracker reads. The tracker reaches turns only
-# through the moxi.turns.listeners group and, at its install step, through moxi.modules.
+# through the moxi.turns.listeners and moxi.turns.start_previews groups and, at its preview
+# and its install step, through moxi.modules.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
@@ -46,6 +47,10 @@ tracker = "moxi_tracker.module"
 # The start line's row, read by turns' endpoint (standard library only).
 [project.entry-points."moxi.turns.listeners"]
 tracker = "moxi_tracker.listeners"
+
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+tracker = "moxi_tracker.start:preview"
 
 # The door's two reaches: tunnel gives the one a person adds its address.
 [project.entry-points."moxi.tunnel"]
