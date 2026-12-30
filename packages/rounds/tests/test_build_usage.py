@@ -104,9 +104,10 @@ def test_a_commission_saves_the_repos_ranges_as_its_guess_with_the_building_name
                            ("builder/build", "build"))]
 
 
-def test_events_that_are_no_commission_ask_nothing_of_usage():
+def test_events_that_neither_commission_nor_end_a_build_ask_nothing_of_usage():
     fake = FakeUsage()
-    history = [commissioned(1, T0), ended("build.dropped", 2, T1)]
+    history = [commissioned(1, T0), {"type": "build.claimed", "n": 2, "at": T1,
+                                     "stage": "B1", "role": "builder"}]
 
     build_usage.after_write(ROUND, history[1:], history, usage=fake)
 

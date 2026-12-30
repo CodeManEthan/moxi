@@ -19,6 +19,27 @@ after it): the ended builds of the stage are closed first where usage has no clo
 them, then the repo's usual ranges as they stand are saved as the new opening's guess
 (usage's `guess_group`).
 
+**At an end** (`after_write` for a finish or a drop, `after_landing` for a landing the
+merge queue's lander recorded, once it has let go of the finish lock): a dropped build's
+opening is closed as dropped. A landed build's is closed with every agent run made for
+it (`gather`): the launch of each session that claimed the build, gave a verdict on it
+or ended a driven step of it, from the round's log; and each agent run of each queue job
+the launcher ties to the build by its round step or by rounds' brief line (the launcher's
+`stage_jobs` at interface 19). A run with no label gets the build's, under the part its
+step gives (`<role>/<step>`, as the launcher labels a round step's run; a claim in the
+builder's role is the `build` step's). Then its result is saved, with the number of
+cloud checks rounds sent for it (`check.sent` that started a session or may have). The
+close and the result are two calls; `close` makes whichever is not on record, so a call
+that failed is made again the next time it runs.
+
+A build is saved incomplete (`missing_runs`) for each claim in its log by a session
+that was not a queue run (one with no launch id), each run usage has no record of, and
+once more when the queue's jobs can't be read: the launcher is not installed or is
+older, or the build was commissioned longer ago than the queue keeps ended jobs (its
+`queue.keep_days`, `KEEP_DAYS` where it can't be read). A queue job that runs a command
+has no agent run and makes nothing incomplete. A launcher whose read fails makes no
+close: it is made again later.
+
 The calls are made after the round's write, outside its lock, and never raise but the
 test fence's refusal: a usage that is missing, older or failing leaves the round's own
 write as it is, and at a commission no guess is saved.
@@ -26,18 +47,27 @@ write as it is, and at a commission no guess is saved.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from moxi import modules
 
+from . import flows, log
+from . import state as states
 from .errors import UnfencedTest
 
 #: usage's interface that saves a guess and a result for each opening of a group.
 INTERFACE = 24
 #: The label names of a build's building part: a round step's and a brief line's.
 BUILDING = ("builder/build", "build")
+#: The launcher's interface whose `stage_jobs` gives each job's agent run ids.
+LAUNCHER_INTERFACE = 19
+#: How many days the launcher's queue keeps ended jobs where its setting can't be read.
+KEEP_DAYS = 90
+#: The part of a run tied to the build with no step or role of its own.
+OTHER = "other"
 #: How a build ended, as its opening is closed.
 FINISHED = "finished"
 DROPPED = "dropped"
@@ -45,6 +75,13 @@ DROPPED = "dropped"
 _COMMISSION = "build.commissioned"
 _ENDS = {"finish.done": FINISHED, "build.dropped": DROPPED}
 _ROUND_DROPPED = "round.dropped"
+#: The records whose `launch` names a run made for the build.
+_LAUNCHES = ("build.claimed", "verdict.recorded", "drive.ended")
+_CLAIM = "build.claimed"
+#: The outcomes of a cloud check's send that started a session or may have.
+_SENT = ("started", "unclear")
+_KEEP_KEY = "queue.keep_days"
+_DAY_S = 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -176,27 +213,233 @@ def _record(usage, name: str, span: Span):
                  if one.opening.opened_at == span.opened_at), None)
 
 
+def launcher_api():
+    """The launcher's API at `LAUNCHER_INTERFACE`, or None where it is not installed, is
+    older or can't be loaded."""
+    try:
+        if not modules.available("launcher"):
+            return None
+        found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a launcher that won't load reads no jobs
+        return None
+    return found.api if getattr(found, "ok", False) else None
+
+
+def keep_days() -> int:
+    """How many days the launcher's queue keeps ended jobs: its `queue.keep_days`, 1 to
+    365, else `KEEP_DAYS`."""
+    try:
+        from moxi import config
+
+        found = modules.announced("launcher")
+        schema = config.schema_for(found) if getattr(found, "ok", False) else None
+        if schema is None:
+            return KEEP_DAYS
+        value = config.load("launcher", schema)[_KEEP_KEY]
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- the launcher's default stands
+        return KEEP_DAYS
+    if isinstance(value, bool) or not isinstance(value, int):
+        return KEEP_DAYS
+    return min(365, max(1, value))
+
+
+def flow_steps(history: Iterable[Mapping]) -> list[dict]:
+    """The step entries of the flow the round of the events `history` follows; none
+    where its log can't be folded."""
+    try:
+        return list(states.fold(list(history)).steps)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a run's part falls back to its step alone
+        return []
+
+
+def step_part(step, steps) -> str:
+    """The part of a run of `step` in a flow whose entries are `steps`: `<role>/<step>`
+    with the role the flow's entry names, the step alone where it names none."""
+    if not isinstance(step, str) or not step:
+        return OTHER
+    entry = flows.entry_of(steps, step)
+    by = None if entry is None else entry.get("by")
+    return f"{by}/{step}" if isinstance(by, str) and by else step
+
+
+def _role_part(role, steps) -> str:
+    """The part of a claim in `role`: its step's, the first step of the flow the role
+    works, `build` for the builder's role."""
+    if not isinstance(role, str) or not role:
+        return OTHER
+    entry = flows.entry_of(steps, "build")
+    builder = entry.get("by") if entry is not None else None
+    if role == (builder if isinstance(builder, str) and builder else "builder"):
+        return step_part("build", steps)
+    for one in steps:
+        if one.get("by") == role and isinstance(one.get("step"), str):
+            return f"{role}/{one['step']}"
+    return role
+
+
+def _launch(event: Mapping) -> str | None:
+    found = event.get("launch")
+    return found.strip() or None if isinstance(found, str) else None
+
+
+def cloud_checks(span: Span) -> int:
+    """How many cloud checks rounds sent for the build: each send that started a cloud
+    session or may have."""
+    return sum(1 for event in span.events
+               if event.get("type") == "check.sent" and event.get("outcome") in _SENT)
+
+
+def jobs_of(name: str, span: Span, *, launcher) -> tuple[dict, ...] | None:
+    """The launcher's queue jobs tied to `span`'s build, by their round step or by
+    rounds' brief line, open or ended since its commission; None where the queue can't
+    be read for it: no launcher, or the build older than the queue keeps its jobs.
+    Raises where the read fails."""
+    if launcher is None:
+        return None
+    rows = launcher.stage_jobs(log.stamp(span.opened_at))
+    found = []
+    for row in rows:
+        row = dict(row) if isinstance(row, Mapping) else dict(vars(row))
+        by_step = row.get("round") == name and row.get("stage") == span.stage
+        by_brief = (not row.get("round") and row.get("brief_round") == name
+                    and row.get("brief_stage") == span.stage)
+        if by_step or by_brief:
+            found.append(row)
+    return tuple(found)
+
+
+def gather(name: str, span: Span, steps, *, usage, launcher,
+           now: float | None = None) -> int:
+    """Label each agent run made for `span`'s build that has no label, and return how
+    many of its runs make it incomplete (`missing_runs`)."""
+    runs: dict[str, str] = {}
+    missing = 0
+    for event in span.events:
+        kind = event.get("type")
+        if kind not in _LAUNCHES:
+            continue
+        launch = _launch(event)
+        if launch is None:
+            missing += kind == _CLAIM
+            continue
+        part = (_role_part(event.get("role"), steps) if kind == _CLAIM
+                else step_part(event.get("step"), steps))
+        runs.setdefault(launch, part)
+    at = time.time() if now is None else now
+    jobs = jobs_of(name, span, launcher=launcher)
+    if jobs is None or span.opened_at < at - keep_days() * _DAY_S:
+        missing += 1
+    for job in jobs or ():
+        part = step_part(job.get("step"), steps) if job.get("step") else OTHER
+        for run in job.get("run_ids") or ():
+            if isinstance(run, str) and run.strip():
+                runs.setdefault(run.strip(), part)
+    label = group(name, span.stage)
+    for run, part in runs.items():
+        if usage.label_run(run, label, part) is None:
+            missing += 1
+    return missing
+
+
+def close(name: str, span: Span, steps, *, usage, launcher=None,
+          now: float | None = None) -> bool:
+    """Close `span`'s opening as its build ended and, for a landed build, save its
+    result, each where usage has none on record. Whether both are on record afterwards.
+    Never raises but the test fence's refusal."""
+    if span.ended == DROPPED:
+        return close_dropped(name, span, usage=usage)
+    if span.ended != FINISHED or span.closed_at is None:
+        return False
+    label = group(name, span.stage)
+    try:
+        held = _record(usage, name, span)
+        if held is not None and held.result is not None:
+            return True
+        if held is None or held.opening.is_open:
+            missing = gather(name, span, steps, usage=usage, launcher=launcher, now=now)
+            usage.close_group(label, max(span.closed_at, span.opened_at),
+                              opened_at=span.opened_at, outcome=usage.GROUP_FINISHED,
+                              missing_runs=missing)
+        usage.save_result(label, opened_at=span.opened_at, repo=span.repo,
+                          cloud_checks=cloud_checks(span))
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a close that failed is made again later
+        return False
+    return True
+
+
+def after_landing(name: str, stage: str, *, settings=None, usage=None,
+                  launcher=None) -> None:
+    """Close the ended builds of the round `name`'s `stage` in usage as its log stands
+    now, read without a lock: for a landing written by the merge queue's lander, once it
+    has let go of the finish lock. Never raises but the test fence's refusal."""
+    try:
+        usage = usage_api() if usage is None else usage
+        if usage is None:
+            return
+        from . import folders, needs
+        from . import settings as own
+
+        project, slug = folders.split(name)
+        home = needs.home(project, own.load() if settings is None else settings)
+        history = log.read(log.round_log(home.round_dir(slug)))
+        steps = flow_steps(history)
+        launcher = launcher_api() if launcher is None else launcher
+        for one in spans(history):
+            if one.stage == stage and one.ended is not None:
+                close(name, one, steps, usage=usage, launcher=launcher)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- usage never stops the lander
+        return
+
+
 def after_write(name: str, appended: Iterable[Mapping], history: Iterable[Mapping], *,
-                usage=None) -> None:
+                usage=None, launcher=None) -> None:
     """Tell usage what the events `appended` to the round `name`'s log did, `history`
     being the whole log after them: a commission's guess, after the stage's ended builds
-    are closed. `usage` stands in for usage's API (None: loaded here). Never raises but
-    the test fence's refusal."""
+    are closed, and the close of each build a finish or a drop ended. `usage` and
+    `launcher` stand in for their APIs (None: loaded here). Never raises but the test
+    fence's refusal."""
     try:
+        appended, history = list(appended), list(history)
+        lines = {event.get("n") for event in appended}
         commissioned = {(event.get("stage"), event.get("n")) for event in appended
                         if event.get("type") == _COMMISSION}
-        if not commissioned:
+        if not commissioned and not any(event.get("type") in (*_ENDS, _ROUND_DROPPED)
+                                        for event in appended):
             return
         usage = usage_api() if usage is None else usage
         if usage is None:
             return
         found = spans(history)
+        steps = flow_steps(history)
+        loaded = []
+
+        def queue():
+            if not loaded:
+                loaded.append(launcher_api() if launcher is None else launcher)
+            return loaded[0]
+
         for one in found:
+            ends_here = one.ended is not None and one.events and (
+                one.events[-1].get("n") in lines)
+            dropped_here = one.ended == DROPPED and any(
+                event.get("type") == _ROUND_DROPPED for event in appended)
+            if ends_here or dropped_here:
+                close(name, one, steps, usage=usage, launcher=queue())
             if (one.stage, one.n) in commissioned and one.ended is None:
                 for earlier in found:
-                    if (earlier.stage == one.stage and earlier.ended == DROPPED
+                    if (earlier.stage == one.stage and earlier.ended is not None
                             and earlier.opened_at < one.opened_at):
-                        close_dropped(name, earlier, usage=usage)
+                        close(name, earlier, steps, usage=usage, launcher=queue())
                 guess(name, one, usage=usage)
     except UnfencedTest:
         raise
@@ -210,13 +453,25 @@ __all__ = [
     "DROPPED",
     "FINISHED",
     "INTERFACE",
+    "KEEP_DAYS",
+    "LAUNCHER_INTERFACE",
+    "OTHER",
     "Span",
+    "after_landing",
     "after_write",
+    "close",
     "close_dropped",
+    "cloud_checks",
     "epoch",
+    "flow_steps",
+    "gather",
     "group",
     "guess",
+    "jobs_of",
+    "keep_days",
+    "launcher_api",
     "spans",
+    "step_part",
     "usage_api",
     # keep-sorted end
 ]

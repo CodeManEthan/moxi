@@ -513,8 +513,8 @@ from pathlib import Path
 from moxi import files
 from moxi import times
 
-from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
-               critical_hold, drift, finish_gates, finish_lock, finishing, folders, gh_auth,
+from . import (bookkeeping, build_usage, builds, check_line, check_wait, checking, ci,
+               claiming, critical_hold, drift, finish_gates, finish_lock, finishing, folders, gh_auth,
                index_lock, kind_guards, landed, leads, levels, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
                queue_view, step_workers, telling, workers, write)
@@ -2924,7 +2924,8 @@ class _Pass:
         return f"{batch}:{name}:{stage}:{tip}"
 
     def retry_owed_finishes(self) -> None:
-        """Finish landed members whose batches already ended, under the finish lock."""
+        """Finish landed members whose batches already ended, under the finish lock, and
+        with it let go close each one's build in usage (`build_usage.after_landing`)."""
         queue = queue_file.read(self.repo, self.env)
         newest: dict[str, dict] = {}
         for event in queue.events:
@@ -2948,6 +2949,8 @@ class _Pass:
                 self.finish_owed(record)
             finally:
                 finish_lock.release(taken)
+            build_usage.after_landing(str(record.get(write.ROUND)),
+                                      str(record.get("stage")), settings=self.settings)
 
     def finish_owed(self, record: dict) -> bool:
         """Try one recorded landed member's round writes and notices; whether done. A
@@ -6522,6 +6525,8 @@ class _Pass:
                     self.finish_owed(latest)
         finally:
             finish_lock.release(taken)
+        for name, stage, _tip in batch.members:
+            build_usage.after_landing(name, stage, settings=self.settings)
         self.end_batch(batch, LANDED_WHY, extra={"keeps_members": True})
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
                  f"{landing_commit[:12]}")

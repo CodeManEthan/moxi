@@ -26,6 +26,9 @@ pointer, the branch and tip of each build still open, which ends with it, and wh
 each question went. The questions are appended first, and both locks are held
 throughout, the round's taken first.
 
+**Its usage.** With both locks let go, each build the drop ended is closed as dropped in
+usage (`build_usage.after_write`); a usage that is missing or fails changes nothing here.
+
 **A call that was stopped.** Stopped before `round.dropped`, the round is still open
 and its questions are asked in both logs, so nothing was let go. The same call run
 again finds each question already on the list by the record it names, appends what is
@@ -67,8 +70,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (builds, checking, ci_refs, closing, ending, folders, index, log, moving,
-               open_builds, pointers, questions, removal, render_step, sweeping, waits,
+from . import (build_usage, builds, checking, ci_refs, closing, ending, folders, index,
+               log, moving, open_builds, pointers, questions, removal, render_step, sweeping, waits,
                write)
 from . import numbers as counted
 from . import settings as own
@@ -262,6 +265,7 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
+    build_usage.after_write(name, written.events, written.round_events)
     event = written.events[-1]
     ended = [one for one in builds.builds(written.view.state) if one.ended is None]
     cleaned = _remove_dirs(written.view.state, name, ended, settings)
@@ -350,6 +354,7 @@ def drop_build(name: str, stage_id: str, *, by: str, record: str | None, run_by:
             event=dropped, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
+    build_usage.after_write(name, written.events, written.round_events)
     build = builds.current(written.view.state, stage_id)
     cleaned = _remove_dirs(written.view.state, name, [build], settings)
     return BuildDropped(name=name, stage=stage_id, by=by, record=record,
