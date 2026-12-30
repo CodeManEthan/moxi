@@ -1389,8 +1389,7 @@ def test_a_kept_worktree_that_fails_the_proof_is_never_moved_or_removed(
         (kept / ".git").write_text("gitdir: /elsewhere\n")
         mine = kept / "mine.txt"
     elif kind == "other checkout":
-        repo.git("worktree", "add", "--quiet", "--detach", str(other), "main")
-        repo.git("worktree", "move", str(other), str(kept))
+        repo.git("worktree", "add", "--quiet", "--detach", str(kept), "main")
         repo.git("-C", str(kept), "checkout", "--quiet", "-b", "theirs")
         mine = kept / "mine.txt"
     else:
