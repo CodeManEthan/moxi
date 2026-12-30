@@ -418,11 +418,12 @@ def test_a_preview_inside_a_session_uses_the_new_launchs_own_list(
 # -- with the real turns -------------------------------------------------------------------
 
 
-def test_the_real_turns_offers_the_interface_asked_for_and_reads_the_stamp_back():
+def test_the_real_turns_offers_the_interface_asked_for_and_reads_the_stamp_back(tmp_path):
     found = modules.load("turns", interface=start_text.TURNS_INTERFACE)
     if modules.load("turns").state == modules.ABSENT:
         pytest.skip("turns is not installed here")
     assert found.ok, found.reason
     stamps = common.option_stamps({ROW: THREE})
+    stamps["MOXI_HOME"] = str(tmp_path / "moxi")
     assert set(json.loads(stamps[found.api.START_TEXT_OFF_ENV])) == set(THREE)
     assert found.api.start_text_off(stamps) == set(THREE)
