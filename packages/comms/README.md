@@ -1056,8 +1056,8 @@ the id is saved and not tested yet. It rings nothing to find out, and says nothi
 while `ring_chat` is off or with a connector without interface 10.
 
 Comms keeps a record of the connector's calls and of the mail they handed a chat, in
-`chat-activity` in comms' state folder: for each name, its calls in flight and its latest
-completed call, and a receipt for each message whose text reached the chat, in a tool's
+`chat-activity` in comms' state folder: for each name, its calls in flight, its latest
+completed call and the completed call that started last, and a receipt for each message whose text reached the chat, in a tool's
 answer that was written or in a ring that carried it and was accepted. A message that was
 cleared, only counted by a ring, or is still in an answer that wasn't written has none. It
 holds ids, names and times, never a message's text, at most 1000 receipts and none past 14

@@ -18,6 +18,11 @@ held, and a write holds it only for one read and one write of the file:
   and `start_seq`;
 * `completed`, each identity's latest completed call: `request`, `tool`, `start`,
   `start_seq`, `end` and `seq`, and `dead` for a call whose process died in it;
+* `last_started`, each identity's completed call that started last (the highest
+  `start_seq`), in the same form. Calls of one identity can overlap, so an older call that
+  ends later takes `completed` but not this: a call that started after a receipt and has
+  completed stays to be seen. A record written before this field reads it from
+  `completed`;
 * `latest`, each identity's latest receipt;
 * `receipts`, the newest receipts, at most `RECEIPTS_MAX` and none older than
   `RECEIPT_KEEP_DAYS`: each `identity`, `by` (`answer`, a tool's answer, or `ring`), `digest`,
@@ -27,9 +32,15 @@ held, and a write holds it only for one read and one write of the file:
 its generation, a random name, in `chat-activity/generations/`, and holds it for its life
 (`generation`); each call it starts carries that name. A call whose generation's lock
 nobody holds (`moxi.files.lock_held`) is dead: its process ended in the call. A read takes
-it as ended when it started, and the next write moves it to `completed` so, and removes its
-generation's file. Only a generation nobody holds is removed, so on Windows, where a held
-file can't be removed, no live process's file is touched.
+it as ended when it started, and the next write moves it to `completed` so.
+
+Each write, once the record's lock is let go, removes the file of every generation that
+has no call in the record and whose lock it can take at once, so the folder holds about
+one file for each process that runs, whether the others ended normally or died. A file is
+removed only while the write holds its lock, so a process that holds it keeps it; a
+process that has just made its file and finds it gone once it holds the lock takes a new
+name (`generation`). A removal that fails (on Windows, a file another process has open) is
+no error and is tried again by a later write.
 
 A write that fails (the file can't be written, or its lock isn't free within
 `LOCK_WAIT_S`) is logged and answers None or False; a receipt that wasn't written stays
@@ -65,6 +76,8 @@ VERSION = 1
 #: The most receipts kept, and how long one is kept, in days.
 RECEIPTS_MAX = 1000
 RECEIPT_KEEP_DAYS = 14
+#: How many names a process tries for its generation before it gives up.
+GENERATION_TRIES = 5
 #: The longest a write waits for the record's lock, in seconds.
 LOCK_WAIT_S = 2.0
 #: What carried a receipt's text: a tool's answer, or an accepted ring.
@@ -97,21 +110,36 @@ def generation_path(name: str, env=None) -> Path:
 
 def generation(env=None) -> str:
     """This process's generation: on the first call for a record's folder, a new name
-    whose lock file this process takes and holds until it ends. Raises `OSError` when the
-    file can't be made or locked."""
+    whose lock file this process takes and holds until it ends. A name whose lock another
+    process holds at that instant, or whose file a write removed before the lock was
+    taken, is given up for a new one, at most `GENERATION_TRIES` names. Raises `OSError`
+    when the file can't be made or locked."""
     where = str(activity_dir(env))
     with _generation_gate:
         if where not in _generations:
-            name = _random.token_hex(8)
-            path = generation_path(name, env)
-            files.private_dir(path.parent)
-            stack = ExitStack()
-            stack.enter_context(files.lock(path, timeout_s=0))
-            if not _generations:
+            _generations[where] = _take_generation(env)
+            if len(_generations) == 1:
                 # Let it go while the interpreter still can, as the process ends.
                 atexit.register(_forget_generations)
-            _generations[where] = (name, stack)
         return _generations[where][0]
+
+
+def _take_generation(env) -> tuple[str, ExitStack]:
+    for _ in range(GENERATION_TRIES):
+        name = _random.token_hex(8)
+        path = generation_path(name, env)
+        files.private_dir(path.parent)
+        stack = ExitStack()
+        try:
+            stack.enter_context(files.lock(path, timeout_s=0))
+        except files.LockTimeout:
+            continue
+        if path.exists():
+            return name, stack
+        # A write removed the file between its making and the lock: the lock holds a
+        # file no one else can find.
+        stack.close()
+    raise OSError(f"no generation could be taken in {path.parent}")
 
 
 def _forget_generations() -> None:
@@ -133,8 +161,8 @@ def is_alive(name: str, env=None) -> bool:
 # --------------------------------------------------------------------------- the file
 
 def _empty() -> dict:
-    return {"v": VERSION, "seq": 0, "at": 0.0, "calls": {}, "completed": {}, "latest": {},
-            "receipts": []}
+    return {"v": VERSION, "seq": 0, "at": 0.0, "calls": {}, "completed": {},
+            "last_started": {}, "latest": {}, "receipts": []}
 
 
 def _parse(raw: bytes | None) -> dict:
@@ -148,9 +176,13 @@ def _parse(raw: bytes | None) -> dict:
     if not isinstance(doc, dict) or doc.get("v") != VERSION:
         return _empty()
     out = _empty()
-    for field in ("calls", "completed", "latest"):
+    for field in ("calls", "completed", "last_started", "latest"):
         if isinstance(doc.get(field), dict):
             out[field] = {str(k): v for k, v in doc[field].items() if isinstance(v, dict)}
+    # A record written before `last_started`: each completed call is the best known.
+    for identity, row in out["completed"].items():
+        if _started_later(out["last_started"].get(identity), row):
+            out["last_started"][identity] = row
     if isinstance(doc.get("receipts"), list):
         out["receipts"] = [r for r in doc["receipts"] if isinstance(r, dict)]
     for field in ("seq", "at"):
@@ -162,8 +194,11 @@ def _parse(raw: bytes | None) -> dict:
 
 
 def _load(env=None) -> dict:
+    """The record, its read retried while another process's replace refuses it on
+    Windows (`files.windows_retry`); an error that lasts is raised."""
+    path = record_path(env)
     try:
-        return _parse(record_path(env).read_bytes())
+        return _parse(files.windows_retry(path.read_bytes))
     except FileNotFoundError:
         return _empty()
 
@@ -186,24 +221,68 @@ def _later(old: dict | None, new: dict) -> bool:
     return old is None or int(new.get("seq") or 0) > int(old.get("seq") or 0)
 
 
-def _clear_dead(doc: dict, env) -> list[str]:
-    """Move every dead call to its identity's `completed`, as ended when it started;
-    return the generations left with no call, whose files may go."""
+def _started_later(old: dict | None, new: dict) -> bool:
+    return old is None or int(new.get("start_seq") or 0) > int(old.get("start_seq") or 0)
+
+
+def _complete(doc: dict, identity: str, row: dict) -> None:
+    """Keep the completed call `row` as `identity`'s latest ended and latest started,
+    where it is either."""
+    if _later(doc["completed"].get(identity), row):
+        doc["completed"][identity] = row
+    if _started_later(doc["last_started"].get(identity), row):
+        doc["last_started"][identity] = row
+
+
+def _clear_dead(doc: dict, env) -> None:
+    """Move every dead call to its identity's completed calls, as ended when it
+    started."""
     alive: dict[str, bool] = {}
-    dead_gens: set[str] = set()
     for request, call in list(doc["calls"].items()):
         gen = str(call.get("generation") or "")
         if gen not in alive:
             alive[gen] = is_alive(gen, env)
         if alive[gen]:
             continue
-        dead_gens.add(gen)
         del doc["calls"][request]
-        ended = _ended_dead({**call, "request": request})
-        identity = str(call.get("identity") or "")
-        if _later(doc["completed"].get(identity), ended):
-            doc["completed"][identity] = ended
-    return sorted(g for g in dead_gens if g)
+        _complete(doc, str(call.get("identity") or ""),
+                  _ended_dead({**call, "request": request}))
+
+
+def _idle_generations(doc: dict, env) -> list[Path]:
+    """The generation files in the record's folder that no call in `doc` names and that
+    are not this process's own."""
+    generations_dir = activity_dir(env) / GENERATIONS
+    try:
+        found = list(generations_dir.glob("*.lock"))
+    except OSError:
+        return []
+    busy = {str(call.get("generation") or "") for call in doc["calls"].values()}
+    with _generation_gate:
+        mine = {name for name, _stack in _generations.values()}
+    return sorted(p for p in found if p.stem not in busy and p.stem not in mine)
+
+
+def _remove_idle(paths: Iterable[Path]) -> None:
+    """Remove each generation file whose lock this process can take at once, while it
+    holds it; one held by a live process stays. A failure is left for a later write."""
+    for path in paths:
+        try:
+            if files.lock_held(path):
+                continue
+            with files.lock(path, timeout_s=0):
+                try:
+                    os.unlink(path)
+                    continue
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+            # On Windows a file held open can't be removed, this hold's own included;
+            # once let go, the removal fails again if anyone else has it open.
+            os.unlink(path)
+        except (OSError, RuntimeError, files.LockTimeout):
+            continue
 
 
 def _trim(doc: dict, now: float) -> None:
@@ -219,15 +298,12 @@ def _write(change: Callable[[dict], object], *, env=None) -> object:
     files.private_dir(path.parent)
     with _gate, files.lock(path.with_name(path.name + ".lock"), timeout_s=LOCK_WAIT_S):
         doc = _load(env)
-        gone = _clear_dead(doc, env)
+        _clear_dead(doc, env)
         got = change(doc)
         _trim(doc, float(doc["at"]))
         files.atomic_write(path, json.dumps(doc, separators=(",", ":")))
-    for name in gone:
-        try:
-            os.unlink(generation_path(name, env))
-        except OSError:
-            pass
+        idle = _idle_generations(doc, env)
+    _remove_idle(idle)
     return got
 
 
@@ -257,7 +333,8 @@ def call_started(identity: str, tool: str, *, env=None,
 def call_ended(request: str | None, *, env=None,
                clock: Callable[[], float] = time.time) -> Call | None:
     """Write the end of the call `call_started` answered `request` for: it becomes its
-    identity's latest completed call, which this returns. None, logged, when it couldn't
+    identity's latest completed call, which this returns, and its latest started one
+    unless a call that started after it has already completed. None, logged, when it couldn't
     be written, and for a request the record no longer holds."""
     if request is None:
         return None
@@ -270,7 +347,7 @@ def call_ended(request: str | None, *, env=None,
         identity = str(call.get("identity") or "")
         row = {"request": request, "tool": call.get("tool"), "start": call.get("start"),
                "start_seq": call.get("start_seq"), "end": at, "seq": seq}
-        doc["completed"][identity] = row
+        _complete(doc, identity, row)
         return _call(identity, row)
 
     try:
@@ -342,8 +419,10 @@ class Receipt:
 class Snapshot:
     """The record as one read saw it: the time of the read (`now`), the last sequence
     number (`seq`), the calls in flight (`live`), each identity's latest completed call
-    (`completed`) and latest receipt (`latest`), and the kept receipts that name one of
-    the ids asked for (`receipts`), oldest first."""
+    (`completed`), its completed call that started last (`last_started`), which differs
+    from `completed` when an older call ended later, and its latest receipt (`latest`),
+    and the kept receipts that name one of the ids asked for (`receipts`), oldest
+    first."""
 
     now: float
     seq: int
@@ -351,6 +430,7 @@ class Snapshot:
     completed: Mapping[str, Call]
     latest: Mapping[str, Receipt]
     receipts: tuple[Receipt, ...]
+    last_started: Mapping[str, Call]
 
 
 def _number(value, default=0.0) -> float:
@@ -386,6 +466,8 @@ def read(ids: Iterable = (), *, env=None, clock: Callable[[], float] = time.time
     now = float(clock())
     doc = _load(env)
     completed = {identity: _call(identity, row) for identity, row in doc["completed"].items()}
+    last_started = {identity: _call(identity, row)
+                    for identity, row in doc["last_started"].items()}
     live = []
     alive: dict[str, bool] = {}
     for request, row in doc["calls"].items():
@@ -398,9 +480,10 @@ def read(ids: Iterable = (), *, env=None, clock: Callable[[], float] = time.time
                                          "seq": None}))
             continue
         ended = _ended_dead({**row, "request": request})
-        old = doc["completed"].get(identity)
-        if _later(old, ended):
+        if _later(doc["completed"].get(identity), ended):
             completed[identity] = _call(identity, ended)
+        if _started_later(doc["last_started"].get(identity), ended):
+            last_started[identity] = _call(identity, ended)
     wanted = {str(i) for i in ids}
     receipts = tuple(_receipt(r) for r in doc["receipts"]
                      if wanted.intersection(str(i) for i in r.get("ids") or ()))
@@ -408,7 +491,7 @@ def read(ids: Iterable = (), *, env=None, clock: Callable[[], float] = time.time
     return Snapshot(now=now, seq=int(doc["seq"]), live=tuple(live), completed=completed,
                     latest={identity: _receipt(row)
                             for identity, row in doc["latest"].items()},
-                    receipts=receipts)
+                    receipts=receipts, last_started=last_started)
 
 
 __all__ = [
@@ -418,6 +501,7 @@ __all__ = [
     "DIR_NAME",
     "FILE",
     "GENERATIONS",
+    "GENERATION_TRIES",
     "LOCK_WAIT_S",
     "RECEIPTS_MAX",
     "RECEIPT_KEEP_DAYS",
