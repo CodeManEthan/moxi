@@ -4,6 +4,8 @@ var a=e=>({weight:"heavy",text:e}),p=e=>({weight:"plain",text:e}),l=e=>({weight:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafaf8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151515">
 <title>Offline - Moxi</title>
 <script type="module" src="/offline.js"><\/script>
 </head>

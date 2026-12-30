@@ -7,7 +7,8 @@
   computer answered, but Moxi didn't.` in heavy words, then the sentence for that case,
   which names the whole host and no tunnel provider, then when Moxi last answered, as
   `today` or `yesterday` and the time in the desk's zone and clock. A signed-in page's
-  band says the same in one line.
+  band says the same in one line. Like the other gate pages, it carries the default
+  theme's background as a `theme-color` per scheme.
 - Explain UI doctor warnings and failures in plain language, with a copyable command
   when it can run on its own. Describe the browser shell in Services.
 - A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
