@@ -35,6 +35,36 @@ and arm the restart. A draft in the prompt box or a pane in scroll mode holds th
 restart. Sending your own line takes back the request, even during an open turn. A
 change of session id or one hour also ends it.
 
+In Claude Code 2.1.351 or newer with Moxi's sessions module installed, type `/previous`
+to open the session this one replaced in Claude Code's panel, at its end; type it again
+to close it. The panel shows what `moxi sessions read` prints for that session from this
+session, as plain text under one header row: messages with their label, a tool call as
+one line, a tool result as its size, redacted as the reader redacts here. Nothing in it is
+run or sent to the model, and the command starts no turn. Which session: the one
+`moxi launcher previous` names. Where the launcher says the session this one replaced is
+not known, `/previous` says so in one line and opens nothing; where it says this session
+replaced none, or the launcher is not installed, it opens the newest other session of
+this seat that memory lists (`moxi memory list --limit 1`); with neither it says no
+earlier session is known. A program that can't be run or refuses answers with one line.
+
+The panel holds one page at a time: the most whole turns, counted back from the end, that
+fit in 80,000 characters. "Earlier turns" at its top, or `/previous earlier`, puts the
+page before in its place, at its end; "Later turns" at its bottom goes forward one page,
+at its top. A turn longer than a page shows its last 80,000 characters under a line that
+says its start is cut and names the `moxi sessions read` command that prints it whole.
+Paging stays on the session the panel opened on, also after a `/clear`, and the panel
+stays up through one. In a fullscreen session at least 110 columns wide the panel sits
+on the right of the transcript; narrower, and in a session Claude Code keeps on its main
+screen, it is a box above the prompt. On the main screen the answer says why in one
+line and names Claude Code's own setting, `"tui": "fullscreen"` in your `settings.json`,
+which counts from the next start. Moxi sets neither that nor any variable for it.
+
+`/previous` lives in a Claude Code plugin of its own, `moxi-turns-previous`, beside the
+runner and the gate, because Claude Code refuses a whole hooks module that names an event
+it does not know. turns installs and loads it only on a Claude Code that has panes; on an
+older one, or one whose version can't be read, the command does not exist and the rest of
+turns is unchanged.
+
 `Session.relaunch_ask(session_id)` reads the standing request's time in epoch seconds,
 or returns `None`. Typing the slash command at the terminal is the supported way to
 make a request. Moxi exposes no command, flag or input file for an agent to create
@@ -638,8 +668,9 @@ moxi install turns
 
 `moxi install turns` installs turns with `moxi`, runs its setup, and offers the `codex`
 extra. The setup copies the Claude plugin's folder into turns' data directory, writes
-the plugin's `endpoint.json` into that copy, and installs both Claude Code plugins from
-it at user scope with `claude plugin`. It writes nothing into turns' package. When
+the plugin's `endpoint.json` into that copy, and installs the runner and the gate from it
+at user scope with `claude plugin`, and `/previous`'s plugin too where `claude --version`
+names 2.1.351 or newer; elsewhere it says in one line that it skipped that plugin. It writes nothing into turns' package. When
 `claude` is not on PATH the setup skips that step with one line and the install still
 succeeds, and `moxi doctor turns` reads the Claude plugin, placed copy and
 `endpoint.json` rows `off`, "not installed", with no warning, also when a copy is left
@@ -650,7 +681,8 @@ removes the marketplace and the copy.
 
 Only a user-scope install reads `endpoint.json`. A launcher can instead load the plugins
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
-returns carries both, and its environment names the endpoint command in
+returns carries the runner and the gate, and `/previous`'s plugin when the `claude` the
+launch's `PATH` finds is 2.1.351 or newer, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
 package's own when no copy was placed. The copy belongs to the environment that placed
 it. When it is behind, a launch from that environment tries the core lock once, places

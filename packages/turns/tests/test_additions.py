@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import console_script, toml_string
 
 import moxi_turns as turns
 from conftest import write_config
@@ -96,6 +96,40 @@ def test_claude_gets_both_plugin_dirs_and_the_endpoint_and_writes_nothing(group,
     assert got.options == {} and got.notes == ()
     assert _tree(claude_root) == before
     assert not (runner / "endpoint.json").exists()
+
+
+@pytest.mark.parametrize(("version", "loaded"), [
+    ("2.1.351", True), ("2.1.358", True), ("2.2.0", True), ("2.1.350", False),
+    ("2.1.296", False), ("unknown", False)])
+def test_claude_gets_the_previous_plugin_only_on_a_claude_code_with_panes(
+        group, claude_root, monkeypatch, version, loaded):
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    got = adds("claude")
+    runner = (claude_root / "moxi-turns").resolve()
+    gate = (claude_root / "moxi-turns-gate").resolve()
+    previous = (claude_root / "moxi-turns-previous").resolve()
+    both = ("--plugin-dir", str(runner), "--plugin-dir", str(gate))
+    assert got.argv == (*both, "--plugin-dir", str(previous)) if loaded else both
+
+
+def test_claude_reads_the_version_of_the_claude_on_the_launchs_path(group, claude_root,
+                                                                    tmp_path):
+    newer = tmp_path / "newer"
+    newer.mkdir()
+    console_script(newer, "claude", "print('2.1.358 (Claude Code)')\n")
+    got = adds("claude", env={"HOME": "/home/someone", "PATH": str(newer)})
+    assert str((claude_root / "moxi-turns-previous").resolve()) in got.argv
+    assert len(adds("claude").argv) == 4, "this process's PATH finds an older one"
+
+
+def test_claude_without_a_readable_version_gets_the_runner_and_the_gate(group, claude_root,
+                                                                        tmp_path):
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    console_script(broken, "claude", "raise SystemExit(3)\n")
+    got = adds("claude", env={"HOME": "/home/someone", "PATH": str(broken)})
+    assert got.argv == ("--plugin-dir", str((claude_root / "moxi-turns").resolve()),
+                        "--plugin-dir", str((claude_root / "moxi-turns-gate").resolve()))
 
 
 def test_claude_launches_from_a_read_only_install(group, claude_root):

@@ -16,6 +16,11 @@
 - The `session` answer carries `cache_store`, the kind of store the session is kept in,
   when the harness names one (`opencode-2` for an OpenCode 2 session). A reader compares
   it with the stores it can read; the answer never says what a reader can do.
+- Claude Code gets `/previous`: the session this one replaced, read-only in Claude Code's
+  panel at its end, one page of at most 80,000 characters at a time, with "Earlier
+  turns" and "Later turns"; typed again it closes. It is registered where sessions is
+  installed, and its plugin, `moxi-turns-previous`, is installed and loaded only on
+  Claude Code 2.1.351 or newer.
 - `tracker` joins the shipped `start.order`, last. A list you set is yours: the
   tracker's first install in a home adds it there once, and says so.
 - For a Codex window opened by the launcher with seat instructions, `/clear` gives
