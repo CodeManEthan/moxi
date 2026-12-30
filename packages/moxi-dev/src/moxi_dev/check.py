@@ -103,8 +103,17 @@ package name stops it there, before any step runs. Then, in order:
    commit as the declarations it changes (`DAEMONS` `title`); a package draws one when
    a shipped source of its reads the core's declarations and names the declaration
    and its key, and there its browser test files that name the member, or hold a text
-   the change took out or put in, are picked. Such a package's files run with their
-   browser tests, as its suite would. The merge queue's wider check covers the core's
+   the change took out or put in, are picked. A changed page, component or form is
+   read as the `moxi-<member>-` tags and events its changed web files, and the files of
+   its page that import them, define, and its route `/m/<member>/` for a changed page
+   server: every other package's browser test file that names one is picked. Such a
+   package's files run with their browser tests, as its suite would. After the suites,
+   a browser test file that reads the change and that the tip of the base (`main`,
+   `--base`, or `--target`) holds while this tree lacks it, or holds an older form of
+   it, is named, `moxi-dev check: main holds <package>/<file>, which reads ...; merge
+   main, then check again`, and fails the check (`behind:` on the summary line); a tip
+   that can't be read here is said and fails nothing. The merge queue's wider check
+   covers the core's
    dependents, the tests of the core and moxi-dev, the rest of other packages' browser
    tests, and reads the source does not show.
 
@@ -334,7 +343,9 @@ line and runs no check steps. `packages` gives the picked packages' folders unde
 `reads` listing the touched `package` and the kind of read (`via`): `import`,
 `distribution`, `touches`, or `words <NAME> <key>` for a declaration it draws. Each added
 file is also said on stderr, on a line of its own:
-`moxi-dev check: pick: <package>/<file> reads <package> via <via>, ...`. With
+`moxi-dev check: pick: <package>/<file> reads <package> via <via>, ...`; `page <name>`
+is a changed page's name it names. A reader test the tip of the base holds and this
+tree lacks is said on stderr as the check says it, and changes no exit code. With
 `--with-dependents`, `readers` is empty and `packages` holds the wider pick. It exits 0,
 or 2 with the reason on stderr and nothing on stdout when the workspace or the base
 can't be read.
@@ -1063,6 +1074,9 @@ class Result:
     suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
     #: Results of sessions that ran only dependent test files.
     reader_suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
+    #: The reader test files the tip of the base holds and this tree lacks or holds in
+    #: an older form (`page_readers.behind`), each `<package>/<file>`: they fail the check.
+    behind: list[str] = field(default_factory=list)
     #: The packages whose browser tests were left out, Chromium not starting.
     no_browser: list[str] = field(default_factory=list)
     #: The packages whose test run the check ended at its bound.
@@ -1147,6 +1161,8 @@ class Result:
             + (" ended at its bound" if name in self.cut else "")
             for name, ok, secs in self.reader_suites)
         reader_text = f"readers: {reader_results} | " if reader_results else ""
+        if self.behind:
+            reader_text += f"behind: {', '.join(self.behind)} | "
         return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | "
@@ -1472,12 +1488,29 @@ class _Steps:
                                           base=self.base):
                 added.setdefault(one.package, []).append(one)
         passed = self.suites(running, venv, suite_env, added=added)
+        ok = (self.main_readers(chosen) if self.add_readers and self.changed else True) and ok
         failed = {name for name, suite_ok, _ in (*result.suites, *result.reader_suites)
                   if suite_ok is False}
         # Under --full a failed static step or lint lets the suites run with ok False.
         self.is_bound_only = (ok and not passed and bool(result.cut)
                               and failed <= set(result.cut))
         return passed and ok
+
+    def main_readers(self, chosen: Sequence[Package]) -> bool:
+        """Say each browser test file the tip of the base holds that reads what the
+        change changed and that this tree lacks or holds in an older form
+        (`page_readers.behind`); False when there is one. A tip that can't be read here
+        is said, and fails nothing."""
+        tip = self.target or self.base
+        found, why = page_readers.behind(self.root, self.packages, chosen, self.changed or (),
+                                         base=self.base, target=self.target)
+        if why is not None:
+            print(f"moxi-dev check: the reader tests {tip} holds were not compared: {why}",
+                  flush=True)
+        for one in found:
+            print(one.said(tip), flush=True)
+        self.result.behind = [f"{one.package}/{one.file}" for one in found]
+        return not found
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
@@ -2086,6 +2119,13 @@ def print_pick(root: Path, base: str, *, with_dependents: bool = False,
         why = ", ".join(f"{reason.package} via {reason.via}" for reason in file.reads)
         print(f"moxi-dev check: pick: {file.package}/{file.file} reads {why}",
               file=sys.stderr, flush=True)
+    if not with_dependents:
+        found, why = page_readers.behind(root, members, chosen, paths, base=base)
+        if why is not None:
+            print(f"moxi-dev check: the reader tests {base} holds were not compared: {why}",
+                  file=sys.stderr, flush=True)
+        for one in found:
+            print(one.said(base), file=sys.stderr, flush=True)
     shown = {"packages": [package.dir for package in chosen],
              "readers": [asdict(file) for file in added]}
     if ignore:

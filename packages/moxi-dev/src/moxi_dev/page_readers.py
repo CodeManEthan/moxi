@@ -1,4 +1,4 @@
-"""Pick other packages' test files that draw what the change makes a page show.
+"""Pick other packages' browser test files that draw what the change makes a page show.
 
 A member's announcement (`src/<name>/module.py`) declares words that other packages'
 pages draw: the `title`, `purpose` and `doc` of its `DAEMONS`, its `SUMMARY`. No
@@ -14,13 +14,27 @@ hold a text the change took out or put in (`TEXT_CHARS` or longer), themselves o
 through a helper of their tests folder they import, are picked if they hold a browser
 test: a plain test file is the dependents' pick's (`moxi_dev.readers`). A test that
 shows another module's words names that module or the words.
+
+A changed page, component or form is read as the names its files define for others to
+find (`page_names`): the custom elements' tags and the events of a changed file of a
+member's page (`web/src`, or the built files under `src/<name>/web`) and of every file
+of that page that imports it, spelled `moxi-<member>-...`, as the tree and the fork
+commit hold them; and the member's route, `/m/<member>/`, for a change to its page
+server (`PAGE_SERVERS`). Every other package's browser test file that names one of them,
+itself or through a helper of its tests folder it imports, is picked.
+
+The tip of the base can hold such a reader test that this tree lacks, or holds as the
+fork commit had it while the tip holds it changed: it came there after the branch left.
+`behind` names each such file, read from the tip's commit: no test is run out of another
+tree, and the way on is to merge the base and check again. Where the tip or the fork
+can't be read here, it says why and names no file.
 """
 
 from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,25 +67,55 @@ def pick(root: Path, packages: Sequence[check.Package], touched: Sequence[check.
     paths change, each with the declarations that picked it (via `words <NAME> <key>`).
     `base` names the revision the branch left (`main` when None)."""
     declared = changed_declarations(root, packages, changed, base=base)
-    if not declared:
+    pages = page_names(root, packages, changed, base=base)
+    if not declared and not pages:
         return ()
     running = {package.dir for package in touched}
+    by_name = {package.dir: package for package in packages}
     found: dict[tuple[str, str], set[readers.Reason]] = {}
     for package in packages:
         if package.dir in running or package.dist in {"moxi", check.CHECK_DIST}:
             continue
         drawn = [one for one in declared
                  if one.member != package.dir and draws(package, one)]
-        if not drawn:
-            continue
-        members = {one.member for one in drawn}
-        by_name = {package.dir: package for package in packages}
-        for file in reading_files(package, [by_name[name] for name in sorted(members)],
-                                  drawn):
-            reasons = found.setdefault((package.dir, file), set())
-            reasons.update(readers.Reason(one.member, f"words {one.said()}") for one in drawn)
+        if drawn:
+            members = {one.member for one in drawn}
+            for file in reading_files(package, [by_name[name] for name in sorted(members)],
+                                      drawn):
+                reasons = found.setdefault((package.dir, file), set())
+                reasons.update(readers.Reason(one.member, f"words {one.said()}")
+                               for one in drawn)
+        names = {member: names for member, names in pages.items() if member != package.dir}
+        for file, reasons in opening_files(package, names).items():
+            found.setdefault((package.dir, file), set()).update(reasons)
     return tuple(readers.File(package, file, tuple(sorted(reasons)))
                  for (package, file), reasons in sorted(found.items()))
+
+
+def opening_files(package: check.Package, names: Mapping[str, Iterable[str]]
+                  ) -> dict[str, set[readers.Reason]]:
+    """The browser test files of `package`, as paths under it, that name one of a
+    member's page `names`, themselves or through a helper of their tests folder they
+    import, each with the names that picked it (via `page <name>`)."""
+    wanted = {name: member for member, some in names.items() for name in some}
+    if not wanted:
+        return {}
+    patterns = {name: _page_name(name) for name in wanted}
+    files = listing._python_files(package.path / "tests")
+    texts = {path: _read_bytes(path) for path in files}
+    named = {path: {name for name, pattern in patterns.items() if pattern.search(data)}
+             for path, data in texts.items()}
+    reached = listing._reading_files(package.path, files,
+                                     {path for path, some in named.items() if some},
+                                     texts=texts)
+    found: dict[str, set[readers.Reason]] = {}
+    for path in files:
+        if (path in reached and listing._is_test_file(path)
+                and check._BROWSER_MARK.search(texts[path])):
+            found[path.relative_to(package.path).as_posix()] = {
+                readers.Reason(wanted[name], f"page {name}")
+                for source in reached[path] for name in named[source]}
+    return found
 
 
 def changed_declarations(root: Path, packages: Sequence[check.Package],
@@ -79,21 +123,7 @@ def changed_declarations(root: Path, packages: Sequence[check.Package],
     """The declarations the changed paths change, read against the commit the branch
     left `base`; every declaration a file feeds, with no key, where that can't be read."""
     by_dir = {package.dir: package for package in packages}
-    fork: list[str | None] = []
-
-    def old_text(path: str) -> str | None:
-        if not fork:
-            try:
-                fork.append(check.fork_point(root, base or "main"))
-            except (check.CheckError, check.GitError):
-                fork.append(None)
-        if fork[0] is None:
-            return None
-        try:
-            return check._git(root, "show", f"{fork[0]}:{path}")
-        except (check.CheckError, check.GitError):
-            return ""
-
+    old = _OldTexts(root, base)
     found: set[Declared] = set()
     for name in changed:
         path = name.replace("\\", "/")
@@ -108,7 +138,7 @@ def changed_declarations(root: Path, packages: Sequence[check.Package],
         if new is None:
             continue
         if path == announcement:
-            found.update(_changes(package.dir, old_text(path), new))
+            found.update(_changes(package.dir, old.text(path), new))
         else:
             found.update(Declared(package.dir, one, None)
                          for one in _fed(new, parts[3], parts[4:]))
@@ -321,3 +351,200 @@ def every(root: Path, packages: Sequence[check.Package], touched: Sequence[check
     return tuple(readers.File(package, file, tuple(sorted(reasons)))
                  for (package, file), reasons in sorted(
                      found.items(), key=lambda item: (order.get(item[0][0], 0), item[0][1])))
+
+
+# A changed page, component or form.
+
+#: A name a page file defines for others to find: a custom element's tag or an event it
+#: sends, both spelled `moxi-<module>-...` by the module that owns them.
+_OWN_NAME = re.compile(rb"""["'`](moxi-[a-z0-9]+(?:-[a-z0-9]+)+)["'`]""")
+#: An import or re-export of another file of the same page.
+_WEB_IMPORT = re.compile(rb"""(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}/[^"']+)["']""")
+#: The page server's files: a change to one changes the module's route.
+PAGE_SERVERS = ("page.py", "pagehandlers.py")
+
+
+def page_names(root: Path, packages: Sequence[check.Package], changed: Sequence[str], *,
+               base: str | None) -> dict[str, set[str]]:
+    """The names each member's changed page files define, by member: the `moxi-<module>-`
+    tags and events of a changed web file and of every file of its page that imports it,
+    before and after the change, and the module's route (`/m/<module>/`) for a change to
+    its page server."""
+    by_dir = {package.dir: package for package in packages}
+    old = _OldTexts(root, base)
+    found: dict[str, set[str]] = {}
+    webs: dict[tuple[str, str], dict[Path, set[Path]]] = {}
+    for name in changed:
+        path = name.replace("\\", "/")
+        parts = path.split("/")
+        if len(parts) < 4 or parts[0] != "packages" or parts[1] not in by_dir:
+            continue
+        package = by_dir[parts[1]]
+        prefix = f"moxi-{package.dir}-".encode()
+        names = found.setdefault(package.dir, set())
+        if len(parts) == 5 and parts[2] == "src" and parts[4] in PAGE_SERVERS:
+            names.add(f"/m/{package.dir}/")
+            continue
+        top = _web_top(parts)
+        if top is None:
+            continue
+        web_dir = package.path / top
+        if (package.dir, top) not in webs:
+            webs[(package.dir, top)] = _importers(web_dir)
+        file = root / path
+        texts = [_read_bytes(file), (old.text(path) or "").encode()]
+        texts.extend(_read_bytes(one) for one in webs[(package.dir, top)].get(file, ()))
+        for data in texts:
+            names.update(match.decode() for match in _OWN_NAME.findall(data)
+                         if match.startswith(prefix))
+    return {member: names for member, names in found.items() if names}
+
+
+def _page_name(name: str) -> re.Pattern[bytes]:
+    """A page name as a whole: `moxi-projects-add` is not in `moxi-projects-added`; a
+    route (`/m/projects/`) begins every path under it."""
+    after = b"" if name.endswith("/") else rb"(?![a-z0-9-])"
+    return re.compile(rb"(?<![a-z0-9-])" + re.escape(name.encode()) + after)
+
+
+def _web_top(parts: Sequence[str]) -> str | None:
+    """The folder under the member that holds a page's sources (`web/src`) or its built
+    files (`src/<name>/web`), for a path's parts; None for any other path."""
+    if len(parts) >= 5 and parts[2] == "web" and parts[3] == "src":
+        return "web/src"
+    if len(parts) >= 6 and parts[2] == "src" and parts[4] == "web" and parts[-1].endswith(
+            (".js", ".mjs")):
+        return f"src/{parts[3]}/web"
+    return None
+
+
+def _importers(web_dir: Path) -> dict[Path, set[Path]]:
+    """Each file of a page's folder, and the files of the folder that import it, directly
+    or through another."""
+    files = sorted(path for path in web_dir.rglob("*")
+                   if path.suffix in {".ts", ".js", ".mjs"} and path.is_file())
+    imports: dict[Path, set[Path]] = {}
+    for path in files:
+        targets = set()
+        for spec in _WEB_IMPORT.findall(_read_bytes(path)):
+            target = (path.parent / spec.decode()).resolve()
+            for one in (target, target.with_suffix(".ts"), target.with_suffix(".js")):
+                if one in imports or one.is_file():
+                    targets.add(one)
+        imports[path.resolve()] = targets
+    importers: dict[Path, set[Path]] = {}
+    for path in imports:
+        pending, seen = [path], set()
+        while pending:
+            one = pending.pop()
+            for other, targets in imports.items():
+                if one in targets and other not in seen:
+                    seen.add(other)
+                    pending.append(other)
+        importers[path] = seen
+    return {path: importers.get(path.resolve(), set()) for path in files}
+
+
+class _OldTexts:
+    """The changed paths' text at the commit the branch left `base`."""
+
+    def __init__(self, root: Path, base: str | None) -> None:
+        self.root = root
+        self.base = base or "main"
+        self.fork: list[str | None] = []
+
+    def text(self, path: str) -> str | None:
+        if not self.fork:
+            try:
+                self.fork.append(check.fork_point(self.root, self.base))
+            except check.CheckError:
+                self.fork.append(None)
+        if self.fork[0] is None:
+            return None
+        try:
+            return check._git(self.root, "show", f"{self.fork[0]}:{path}")
+        except check.CheckError:
+            return ""
+
+
+# A reader test that the tip of the branch's base holds and this tree lacks.
+
+@dataclass(frozen=True)
+class Behind:
+    """A browser test file the tip of the base holds, that reads what the change changed,
+    and that this tree lacks (`is_older` False) or holds as the fork commit had it while
+    the tip holds it changed (`is_older` True)."""
+    package: str
+    file: str
+    reads: tuple[readers.Reason, ...]
+    is_older: bool
+
+    def said(self, base: str) -> str:
+        why = ", ".join(f"{reason.package} via {reason.via}" for reason in self.reads)
+        how = "holds an older form of it" if self.is_older else "lacks it"
+        return (f"moxi-dev check: {base} holds {self.package}/{self.file}, which reads "
+                f"{why}, and this tree {how}; merge {base}, then check again")
+
+
+def behind(root: Path, packages: Sequence[check.Package], touched: Sequence[check.Package],
+           changed: Sequence[str], *, base: str | None, target: str | None = None
+           ) -> tuple[tuple[Behind, ...], str | None]:
+    """The browser test files of untouched packages that the tip of `target` (the tip of
+    `base` when None) holds and this tree lacks or holds in an older form, and that name
+    a member's changed page names (`page_names`) or show its changed declared words; and,
+    when that tip or the fork commit can't be read here, why, with no file."""
+    base_name = base or "main"
+    tip_name = target or base_name
+    declared = changed_declarations(root, packages, changed, base=base)
+    pages = page_names(root, packages, changed, base=base)
+    if not declared and not pages:
+        return (), None
+    try:
+        tip = check.target_commit(root, tip_name)
+        fork = check.fork_point(root, base_name) if tip is not None else None
+    except check.CheckError as exc:
+        return (), f"{tip_name} can't be read here ({exc})"
+    if tip is None or fork is None:
+        return (), f"{tip_name} names no commit here"
+    running = {package.dir for package in touched} | {
+        package.dir for package in packages if package.dist in {"moxi", check.CHECK_DIST}}
+    at_tip, at_head, at_fork = (_blobs(root, rev) for rev in (tip, "HEAD", fork))
+    by_name = {package.dir: package for package in packages}
+    found = []
+    for path, blob in sorted(at_tip.items()):
+        parts = path.split("/")
+        if (len(parts) < 4 or parts[1] in running or parts[1] not in by_name
+                or parts[2] != "tests" or not listing._is_test_file(Path(path))
+                or at_head.get(path) == blob or at_head.get(path) != at_fork.get(path)):
+            continue
+        try:
+            data = check._git(root, "cat-file", "blob", blob).encode()
+        except check.CheckError:
+            continue
+        if not check._BROWSER_MARK.search(data):
+            continue
+        package = by_name[parts[1]]
+        reasons = {readers.Reason(member, f"page {name}")
+                   for member, names in pages.items() if member != package.dir
+                   for name in names if _page_name(name).search(data)}
+        for one in declared:
+            if one.member != package.dir and draws(package, one) and (
+                    any(_word(word).search(data) for word in _member_words(by_name[one.member]))
+                    or any(text.encode() in data for text in one.texts)):
+                reasons.add(readers.Reason(one.member, f"words {one.said()}"))
+        if reasons:
+            found.append(Behind(package.dir, "/".join(parts[2:]), tuple(sorted(reasons)),
+                                is_older=path in at_head))
+    return tuple(found), None
+
+
+def _blobs(root: Path, rev: str) -> dict[str, str]:
+    """Each Python file under `packages/` at `rev`, with its blob."""
+    text = check._git(root, "ls-tree", "-r", rev, "--", "packages")
+    found = {}
+    for line in text.splitlines():
+        meta, _, path = line.partition("\t")
+        fields = meta.split()
+        if len(fields) == 3 and fields[1] == "blob" and path.endswith(".py"):
+            found[path] = fields[2]
+    return found
