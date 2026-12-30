@@ -16,6 +16,9 @@ INTERNAL_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
 OPTIONAL = {
+    "comms": "Tells an agent once, on its ask with moxi tracker notify add, when you leave "
+             "or arrive at a place, start driving or wake up. Without comms, notify "
+             "says so and does nothing.",
     "launcher": "Names the launch that added a report and carries requests for your "
                 "approval to remove reports, places and stored addresses and to change keys. "
                 "Without launcher, reports use "

@@ -16,7 +16,19 @@ from moxi import store as sqlite_store
 from moxi import terminal, times
 from moxi.config import ConfigError
 
-from . import access, answers, keys, lookup, providers, removal, reports, settings, store, views
+from . import (
+    access,
+    answers,
+    keys,
+    lookup,
+    notify,
+    providers,
+    removal,
+    reports,
+    settings,
+    store,
+    views,
+)
 from .module import SUMMARY
 
 _KEY_HELP = ("Tracker keeps only the key's hash and cannot show it again. Give it to the "
@@ -92,6 +104,24 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     select.add_argument("--all", action="store_true", help="Remove every report")
     report_remove.add_argument("--since", type=_time, help="With --sender, limit by arrival time")
     _removal_flags(report_remove)
+    tell = commands.add_parser("notify", help="Ask to be told once of a change, and list or "
+                                              "remove asks")
+    tell_commands = tell.add_subparsers(dest="notify_command", required=True)
+    tell_add = tell_commands.add_parser(
+        "add", help="Ask to be told once when the person leaves or arrives at a place, "
+                    "starts driving or wakes up")
+    tell_add.add_argument("kind", metavar="leaves:NAME|arrives:NAME|driving|awake")
+    tell_add.add_argument("--within-hours", type=float, default=notify.DEFAULT_HOURS,
+                          help=f"How long the ask waits, at most {notify.MAX_HOURS} hours")
+    tell_add.add_argument("--json", action="store_true", help="Write JSON")
+    tell_list = tell_commands.add_parser("list", help="List asks still waiting")
+    tell_list.add_argument("--ended", action="store_true",
+                           help=f"List asks that ended in the last {notify.ENDED_DAYS} days "
+                                "and how each telling came out")
+    tell_list.add_argument("--json", action="store_true", help="Write JSON")
+    tell_remove = tell_commands.add_parser("remove", help="Remove an ask still waiting")
+    tell_remove.add_argument("ask_id", metavar="ID", type=int)
+    tell_remove.add_argument("--json", action="store_true", help="Write JSON")
     key = commands.add_parser("key", help="Add, claim, list or remove the door's keys")
     key_commands = key.add_subparsers(dest="key_command", required=True)
     key_add = key_commands.add_parser("add", help="Add a key for one sender")
@@ -133,6 +163,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
             if args.lookup_command == "remove":
                 return _remove_lookups(args, caller.caller)
             return _list_lookups(args)
+        if args.command == "notify":
+            return _notify(args, caller.caller)
         if args.command == "key":
             if args.key_command == "add":
                 return _add_key(args, caller.caller)
@@ -141,6 +173,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
             if args.key_command == "remove":
                 return _remove_key(args, caller.caller)
             return _list_keys(args)
+    except notify.Unavailable as exc:
+        print(f"{prog} {args.command}: {exc}", file=sys.stderr)
+        return codes.ERROR
     except removal.Withheld as exc:
         label = "refused: " if exc.exit_code == codes.REFUSED else ""
         print(f"{prog}: {label}{' '.join(str(exc).splitlines())}", file=sys.stderr)
@@ -349,6 +384,55 @@ class _Asking:
         else:
             data["no_address"] = why
         return data
+
+
+def _notify(args: argparse.Namespace, caller: access.Caller) -> int:
+    notify.comms()
+    if args.notify_command == "add":
+        return _add_ask(args, caller)
+    if args.notify_command == "remove":
+        with store.changing() as conn:
+            count = notify.remove(conn, args.ask_id)
+        if not count:
+            raise ValueError(f"no waiting ask {args.ask_id}")
+        return views.show({"removed": count}, [f"Removed ask {args.ask_id}"], as_json=args.json)
+    now = time.time()
+    with store.reading() as conn:
+        asks = notify.read(conn, ended=args.ended, now=now)
+    rows = [views.ask_view(ask) for ask in asks]
+    lines = [views.ask_line(row) for row in rows] if not args.json else []
+    empty = (f"No asks ended in the last {notify.ENDED_DAYS} days" if args.ended
+             else "No asks waiting")
+    return views.show(rows, lines or [empty], as_json=args.json)
+
+
+def _add_ask(args: argparse.Namespace, caller: access.Caller) -> int:
+    if caller is not access.Caller.SWITCHED_ON:
+        raise removal.Withheld("only an agent switched on for the tracker asks to be told")
+    kind, place = notify.parse_kind(args.kind)
+    within_h = notify.hours(args.within_hours)
+    agent = notify.agent_name()
+    limits = settings.current()
+    if not limits["notify.enabled"]:
+        raise removal.Withheld(
+            "notifications are off, so nothing was asked. The person turns them on with "
+            f"{notify.ENABLE_COMMAND}")
+    made = time.time()
+    with store.changing() as conn:
+        latest = answers.replay(store.read_reports(conn), store.read_places(conn), limits)
+        places = store.read_places(conn)
+        ask = notify.add(conn, kind, place, agent, made=made, within_h=within_h)
+    name = notify.FACT[kind]
+    fact = latest.facts[name]
+    data = views.ask_view(ask)
+    data["now"] = views.fact_view(name, fact, places, now=made,
+                                  limit_s=limits[f"{name}_stale_after_s"], coordinates=False)
+    data["waits"] = notify.standing(kind, place, None if fact is None else fact.value)
+    lines = [f"Ask {ask.ask_id}: {agent} is told once when the person {ask.words}, "
+             f"until {times.moment(ask.until)}",
+             f"{name:9} {views.fact_line(name, data['now'])}",
+             f"It {data['waits']}."]
+    return views.show(data, lines, as_json=args.json)
 
 
 def _list_lookups(args: argparse.Namespace) -> int:
