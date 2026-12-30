@@ -124,11 +124,10 @@ export class LauncherLaunches extends LitElement {
     .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
-      ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto auto; }
-      .line { grid-column: 1 / 5; }
-      .act { grid-column: 5; }
+      ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto; }
+      .line { grid-column: 1 / -1; row-gap: 2px; }
+      .act { grid-column: 3 / -1; justify-content: flex-start; flex-wrap: wrap; padding: 0 0 8px; }
       .act moxi-ui-pin, .act:not(:has(a)) { display: none; }
-      .line { row-gap: 2px; }
       .time { padding-right: 10px; }
       moxi-ui-harness { align-self: start; margin-top: 0; }
       .how { grid-row: 2; grid-column: 3 / -1; padding-right: 0; font-size: 13px; white-space: normal;

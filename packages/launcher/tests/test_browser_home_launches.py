@@ -706,6 +706,24 @@ def test_both_links_and_a_long_name_fit_at_every_width(ui_shell, ui_page, ui_wid
     row = _launch(ui_page, ids["both"])
     expect(row.locator("[data-act='again']")).to_be_visible()
     expect(row.locator("[data-act='resume']")).to_be_visible()
+    if width == 390:
+        alone = _launch(ui_page, ids["alone"])
+        expect(alone.locator(".name")).to_have_text("again-alone")
+        expect(alone.get_by_role("link", name="Run again again-alone")).to_be_visible()
+        for launch, link_count in ((row, 2), (alone, 1)):
+            name_box = launch.locator(".name").bounding_box()
+            assert name_box["width"] >= 140, f"name column: {name_box['width']} px, expected at least 140 px"
+            how_box = launch.locator(".how").bounding_box()
+            links = launch.locator(".act a")
+            expect(links).to_have_count(link_count)
+            first = links.first.bounding_box()
+            assert abs(first["x"] - name_box["x"]) <= EDGE_PX, (first, name_box)
+            assert first["y"] >= max(name_box["y"] + name_box["height"],
+                                     how_box["y"] + how_box["height"]) - EDGE_PX, (first, name_box, how_box)
+            if link_count == 2:
+                again = links.nth(1).bounding_box()
+                assert abs(again["y"] - first["y"]) <= EDGE_PX, (first, again)
+                assert again["x"] >= first["x"] + first["width"] - EDGE_PX, (first, again)
     # The pin shows while the row holds the focus.
     row.locator("[data-act='again']").focus()
     if width > 720:
