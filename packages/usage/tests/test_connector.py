@@ -69,7 +69,7 @@ def turns(monkeypatch):
     def puller():
         pytest.fail("refresh_usage asked turns for a Codex reading")
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -303,8 +303,9 @@ def test_an_empty_home_gives_no_reading_rows_and_no_error(env):
         assert row["resets_at"] is None and row["used_percent"] is None
 
 
-def test_without_turns_claudes_rows_say_no_turns(env, turns):
+def test_claudes_rows_say_no_turns_when_both_sources_are_off(env, turns):
     turns.available = False
+    write_config("[limits]\npull_claude = false\n")
     example_readings()
     rows = rows_of(answer.limits_part(env, NOW))
     assert {key: row["why"] for key, row in rows.items() if key[0] == "claude"} == {
@@ -554,11 +555,36 @@ def test_the_history_days_in_the_value_gives_the_text_its_history(env):
     assert "no 5-hour reading in the last 3 days" in found.text
 
 
-def test_without_turns_the_text_says_where_claudes_limits_come_from(env, turns):
+def test_without_turns_the_text_says_why_claudes_limits_are_unavailable(env, turns):
     turns.available = False
+    write_config("[limits]\npull_claude = false\n")
     text = answer.build(env, now=NOW).text
-    assert ("Claude's limits are read through Moxi's turns module, which isn't installed "
-            "here.") in text
+    assert ("Claude's limits are unavailable. The limits.pull_claude setting is off "
+            "and Moxi's turns module isn't installed.") in text
+
+
+def test_direct_claude_answers_have_their_own_words_and_age_without_a_pull(env, monkeypatch):
+    monkeypatch.setattr(limits, "_turns_available",
+                        lambda config: config["limits.pull_claude"])
+    monkeypatch.setattr(limits, "_run_command_readers",
+                        lambda *args, **kwargs: pytest.fail("refresh_usage started a reader"))
+    conn = readings.open_store()
+    try:
+        assert readings.keep_claude_answer(conn, "claude", [
+            claude(None, 300, None, NOW - 60),
+            claude(40.0, 10080, NOW + 86400, NOW - 60),
+        ]) == 2
+    finally:
+        conn.close()
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    rows = rows_of((found.structured["limits"], found.structured["limits_off"]))
+    absent = rows[("claude", "plan", "5h")]
+    assert (absent["why"], absent["state"], absent["read_age_s"]) == ("no-window", "reset", 60)
+    assert rows[("claude", "plan", "7d")]["used_percent"] == 40.0
+    assert "Claude reports no 5-hour window for this account now." in found.text
+    assert "40% used" in found.text
+    assert connector.limits_row(env, now=NOW) == ("limits", "ok", "claude read 1 min ago")
 
 
 @pytest.mark.parametrize("used, reset, said", [
@@ -1060,10 +1086,10 @@ def test_the_status_rows_say_each_age(env, turns):
         "ok", "claude read 1 min ago; codex read 11 h 10 min ago")
     assert (index_row.level, index_row.text) == ("ok", "last pass just now")
     turns.available = False
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(modules, "available", lambda name: name != "turns")
-        limits_row = provider.status()[0]
-    assert limits_row.level == "warn" and "turns isn't installed" in limits_row.text
+    write_config("[limits]\npull_claude = false\n")
+    limits_row = provider.status()[0]
+    assert limits_row.level == "warn"
+    assert "limits.pull_claude is off and turns isn't installed" in limits_row.text
 
 
 def test_the_status_rows_fail_for_stores_a_newer_usage_wrote(env):

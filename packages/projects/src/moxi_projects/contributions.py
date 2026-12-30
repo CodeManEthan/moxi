@@ -1,5 +1,5 @@
 """What other modules contribute to projects: kinds, field defaults, remove refusals and
-the questions an add puts.
+questions about an add or a set.
 
 A module that depends on projects declares one entry in the entry-point group
 `moxi.projects`, named by the module and pointing at a small module of its own:
@@ -30,21 +30,34 @@ Interface 2 is interface 1 plus, each optional:
 
 Interface 3 is interface 2 plus, offered both or neither:
 
-- `questions(fields)`: gets the project just added as a dict (`key`, `root`, `kind`,
-  `lead`, `notes_root`, and `mint`, the mint `add --create` makes, or None) and returns a
-  list of the questions the add should put, or None. Each is a dict: `key` (a name unique
+- `questions(fields)`: gets the project as a dict (`key`, `root`, `kind`, `lead`,
+  `notes_root`, and `mint`, the mint `add --create` makes, or None). A page read can ask
+  before the write, so `lead` may be a name typed so far. At a set, an opted-in link also
+  gets `changed`, a list of field names that changed (or would change on a page read).
+  The function returns a list of questions, or None. Each is a dict: `key` (a name unique
   within the module: a lower-case letter, then lower-case letters, digits and `_`),
   `text` (one plain sentence), `later` (the command that sets it later), and, each
   optional, `choices` (a list of answers; none means any text),
   `suggested` (the answer offered as the default), `preset` (an answer already settled,
-  say by a setting: the add asks nothing and acts on it) and `after` (`[key, value]`: put
+  say by a setting: projects acts on it without asking) and `after` (`[key, value]`: put
   only once the module's earlier question `key` is answered `value`). A `suggested` or
   `preset` must be one of the choices, where there are choices. Read as a
   `moxi_projects.api.Question`.
 - `answer(project, key, value)`: acts on the answer `value` to the question `key` after
   the row is written. It may return one sentence saying what it did, or None. It may
-  write: it runs after the add, outside the store's lock. If it raises, the project
-  stays added, and the add's answer names the failure and the question's `later`.
+  write: it runs after the add or set, outside the store's lock. If it raises, the project
+  keeps the written row and the reply names the failure and the question's `later`.
+
+A link can also declare `ASKS_ON_SET = True` to receive set questions. Projects checks
+it as a bool from interface 3 onward. Omit it or set it to False to ask only on add.
+
+A link can also offer `on_removed(project)`, read from interface 3 onward, as
+`ASKS_ON_SET` is: it gets the `moxi_projects.api.Project` a remove just took away, after
+the row is gone and outside the store's lock, so that the module lets go of what it keeps
+under the project's key. It may write. It returns None, or one sentence naming what it
+could not let go of and the command that does. A remove that has deleted the row stands
+whatever this does: a sentence it returns, and one that names the module when it raises
+or answers other than a sentence or None, goes into the remove's answer.
 
 Interface 4 is interface 3 and lets `prepare(fields)` also default `dirs`, a mapping of
 directory name (valid by `rules.check_dir_name`) to a path string (absolute, or relative
@@ -60,8 +73,8 @@ A broken contribution blocks only the acts it bears on, and every block names th
 and the fix (repair it or uninstall it):
 
 - An entry that won't load (its import fails, its `INTERFACE` is not 1 to 4, its `KINDS`
-  is not a mapping, a function it offers is not callable, or it offers one of
-  `questions` and `answer` without the other) blocks `remove`, since it
+  is not a mapping, its `ASKS_ON_SET` is not a bool, a function it offers is not callable,
+  or it offers one of `questions` and `answer` without the other) blocks `remove`, since it
   can't say whether it holds the project, and `add` or `set` of a kind no loaded entry
   declares, since it may be that kind's home (for a `set`, whether the set names the kind
   or the row keeps it).
@@ -73,7 +86,7 @@ and the fix (repair it or uninstall it):
   and `set` of any field on a row of that kind. A blocked kind is not among the kinds
   found; it is named among the broken ones.
 - A `questions` that raises or answers out of shape puts none of its module's questions:
-  the add goes ahead and its answer carries a warning naming the module and the fix.
+  the written row stays and the reply carries a warning naming the module and the fix.
 """
 
 from __future__ import annotations
@@ -168,12 +181,13 @@ class Contribution:
     """One entry of the group that loaded: its module, interface and offerings."""
 
     __slots__ = ("module", "name", "interface", "kinds", "bad_kinds", "refuse_remove",
-                 "prepare", "questions", "answer")
+                 "prepare", "questions", "answer", "asks_on_set", "on_removed")
 
     def __init__(self, module: str, name: str, interface: int,
                  kinds: dict[str, Declared], bad_kinds: dict[str, str],
                  refuse_remove: Callable | None, prepare: Callable | None,
-                 questions: Callable | None = None, answer: Callable | None = None):
+                 questions: Callable | None = None, answer: Callable | None = None, *,
+                 asks_on_set: bool = False, on_removed: Callable | None = None):
         self.module = module
         self.name = name
         self.interface = interface
@@ -183,6 +197,8 @@ class Contribution:
         self.prepare = prepare
         self.questions = questions
         self.answer = answer
+        self.asks_on_set = asks_on_set
+        self.on_removed = on_removed
 
 
 def _kind_value(module: str, name: str, value: object, interface: int
@@ -232,7 +248,12 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
         raise ValueError("its prepare is not callable")
     questions = getattr(target, "questions", None) if interface >= 3 else None
     answer = getattr(target, "answer", None) if interface >= 3 else None
-    for name, offered in (("questions", questions), ("answer", answer)):
+    asks_on_set = getattr(target, "ASKS_ON_SET", False) if interface >= 3 else False
+    if not isinstance(asks_on_set, bool):
+        raise ValueError("its ASKS_ON_SET is not a bool")
+    on_removed = getattr(target, "on_removed", None) if interface >= 3 else None
+    for name, offered in (("questions", questions), ("answer", answer),
+                          ("on_removed", on_removed)):
         if offered is not None and not callable(offered):
             raise ValueError(f"its {name} is not callable")
     if (questions is None) != (answer is None):
@@ -250,7 +271,8 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
         else:
             bad[name] = reason
     return Contribution(ext.module, ext.name, interface, kinds, bad, refuse_remove, prepare,
-                        questions, answer)
+                        questions, answer, asks_on_set=asks_on_set,
+                        on_removed=on_removed)
 
 
 class Contributions:
@@ -512,15 +534,46 @@ class Contributions:
                 out.append((c.module, said, None))
         return out
 
+    def tell_removed(self, project: Project) -> list[str]:
+        """Tell every loaded entry that offers `on_removed` that `project` was removed,
+        in load order, each whatever the one before it did. Returns the sentences for the
+        remove's answer: each one an entry returned, and, for an entry that raised or
+        answered other than a sentence or None, one naming the module, what it said and
+        the fix. Never raises: the row is gone already. Call it after the delete's write,
+        outside any write transaction, since an entry may write."""
+        said: list[str] = []
+        for c in self.loaded:
+            if c.on_removed is None:
+                continue
+            try:
+                answer = c.on_removed(project)
+            except Exception as exc:  # noqa: BLE001 - a raising link never undoes a remove
+                fix = getattr(exc, "fix", None)
+                said.append(f"{c.module} could not be told that project {project.key!r} "
+                            f"was removed ({_describe(exc)}), so what it keeps under "
+                            f"that name stays; fix: "
+                            f"{fix if isinstance(fix, str) and fix else _fix(c.module)}")
+                continue
+            if answer is None:
+                continue
+            if not isinstance(answer, str) or not answer.strip():
+                said.append(f"{c.module}'s on_removed answered {answer!r}, not a sentence "
+                            f"or None, so what it keeps under the name "
+                            f"{project.key!r} may stay; fix: {_fix(c.module)}")
+                continue
+            said.append(_one_line(answer))
+        return said
+
     def questions(self, fields: Mapping[str, object]
                   ) -> tuple[tuple[Question, ...], list[str]]:
-        """The questions the loaded contributions put to an add, given `fields` (the row
-        as written, and `mint`), in the order the entries loaded; and a warning for each
-        module whose `questions` raised or answered out of shape, which puts none."""
+        """The questions for `fields` in load order. If `changed` is in `fields`, only
+        links that opt into set questions are asked. A module whose questions raise or
+        answer out of shape gets a warning and contributes no questions."""
         found: list[Question] = []
         warnings: list[str] = []
+        on_set = "changed" in fields
         for c in self.loaded:
-            if c.questions is None:
+            if c.questions is None or (on_set and not c.asks_on_set):
                 continue
             try:
                 said = c.questions(dict(fields))
@@ -535,15 +588,16 @@ class Contributions:
 
     def settle(self, questions: Sequence[Question], project: Project, *,
                given: Mapping[tuple[str, str], str] | None = None,
-               ask: Callable[[Question], str | None] | None = None) -> Settled:
-        """Answer `questions` for `project`, just added, and act on each answer.
+               ask: Callable[[Question], str | None] | None = None,
+               on_set: bool = False) -> Settled:
+        """Answer `questions` for the project just written and act on each answer.
 
         In order, each question whose `after` is met (its earlier question answered that
         value; else it is passed over) takes its `preset`, else the answer in `given`
         (keyed by `(module, key)`), else what `ask` returns (None for no answer). One
         with no answer is not asked: `Settled.asked` gets a line naming the command that
         sets it later. An answer that isn't one of the choices (matched ignoring case and
-        surrounding spaces), or an `answer` that raises, leaves the project added and
+        surrounding spaces), or an `answer` that raises, keeps the written row and
         puts a warning naming the failure and that command."""
         by_module = {c.module: c for c in self.loaded if c.answer is not None}
         settled = Settled()
@@ -568,9 +622,10 @@ class Contributions:
             values[(q.module, q.key)] = value
             try:
                 said = by_module[q.module].answer(project, q.key, value)
-            except Exception as exc:  # noqa: BLE001 - a failing answer leaves the add as it is
+            except Exception as exc:  # noqa: BLE001 - a failing answer leaves the row as it is
+                act = "updated" if on_set else "added"
                 settled.warnings.append(f"{q.module}'s answer to {q.key!r} failed "
-                                        f"({_describe(exc)}), so the project is added "
+                                        f"({_describe(exc)}), so the project is {act} "
                                         f"without it; to set it: {q.later}")
                 continue
             settled.answered.append({"module": q.module, "key": q.key, "value": value})
@@ -595,7 +650,7 @@ class Settled:
 
 
 def asked_line(q: Question) -> str:
-    """The line an add prints for question `q` when it doesn't ask it."""
+    """The line naming how to answer question `q` later."""
     suggested = f" (suggested: {q.suggested})" if q.suggested is not None else ""
     return f"{q.module} asks: {q.text}{suggested}; to set it later: {q.later}"
 

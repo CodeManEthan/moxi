@@ -1,5 +1,5 @@
-"""A launched session's state: its relaunch, recycle and keep-warm, and whether it needs a
-look.
+"""A launched session's state: its relaunch, recycle, keep-warm and handoff prompt, and
+whether it needs a look.
 
     state(session_id) -> SessionState     # any launched session, found as an act finds it
     show(session_id=None) -> Result       # moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
@@ -22,6 +22,13 @@ read of the session's lifetime says when a lifetime has no keep-warm window.
 - `keep_warm`: on or off (`keepwarm.on`: launched with it on; off
   wherever keep-warm can't act on this install, `keepwarm.can_act`), the open holds of
   the launch chain by name, the last run of nudges, and the last verdict.
+- `handoff_before_expiry`: on where the launch took the row of that name (a launch that
+  left it out holds `off`), and `prompted_at`, when the session was asked for its handoff:
+  the time of the prompt whose mark stands (`handoff_prompt.prompted_at`), None before a
+  prompt and again once new work has lifted the mark. `moxi launcher show` prints
+  `handoff before expiry on; prompted at <time>`, without the time while there is none,
+  and no line for a launch that has it off. The prompt's run is no keep-warm run: the
+  `keep warm:` line never shows it.
 
 `moxi launcher show` adds, for an ACP launch of a harness whose mode row takes fewer values
 there (`compose.acp.ACP_MODE_VALUES`), the row's recorded value, its `mode_from_defaults`
@@ -48,7 +55,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from moxi import exit as codes
-from moxi import times
+from moxi import proc, times
 
 from . import (jobcap, keepwarm, live, notices, relaunch, selfrecycle, slots, store,
                target)
@@ -142,6 +149,24 @@ class KeepWarmState:
 
 
 @dataclass(frozen=True)
+class HandoffPromptState:
+    """`on`: the launch took `handoff_before_expiry` (`handoff_prompt.ROW`) on; a launch
+    that left it out reads off. `prompted_at`: when the prompt whose mark stands went,
+    None with no standing mark."""
+
+    on: bool
+    prompted_at: str | None = None
+
+    def said(self) -> str | None:
+        """The state's line, None for a launch that has the setting off."""
+        if not self.on:
+            return None
+        if self.prompted_at is None:
+            return "handoff before expiry on"
+        return f"handoff before expiry on; prompted at {times.moment(self.prompted_at)}"
+
+
+@dataclass(frozen=True)
 class ModeState:
     """An ACP launch's mode row as its launch recorded it: the row's name, its value,
     whether it carries the `mode_from_defaults` mark (`presets.MODE_FROM_DEFAULTS`), and
@@ -191,6 +216,7 @@ class SessionState:
     recycle: RecycleState
     keep_warm: KeepWarmState
     red: bool
+    handoff_before_expiry: HandoffPromptState = HandoffPromptState(on=False)
     operators: tuple[OperatorTell, ...] = ()
     since: str | None = None
     why: str | None = None
@@ -232,7 +258,9 @@ class SessionState:
                 kw += f"; nudges in a row: {warm.nudges}"
             if warm.last is not None:
                 kw += f"; last: {warm.last.said} at {times.moment(warm.last.updated_at)}"
-        return (head, line, rec, kw, *(tell.said for tell in self.operators))
+        handoff = self.handoff_before_expiry.said()
+        return (head, line, rec, kw, *((handoff,) if handoff else ()),
+                *(tell.said for tell in self.operators))
 
 
 # -- the read ---------------------------------------------------------------------------
@@ -274,6 +302,7 @@ def of_launch(conn: sqlite3.Connection, row: store.LaunchRow, *, slots_api: Any 
         relaunch=_relaunch(conn, own, made, lines),
         recycle=_recycle(conn, row, own, lines),
         keep_warm=_keep_warm(conn, row, own, lines, sid, cache, env),
+        handoff_before_expiry=_handoff_prompt(conn, row, sid),
         red=red is not None, since=red[1] if red else None, why=red[2] if red else None,
         word=red[0] if red else None, run_id=red[3] if red else None,
         operators=_operators(conn, runs))
@@ -404,11 +433,13 @@ def _armed_untold(row: store.LaunchRow) -> bool:
 def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[store.Run],
                lines: Mapping[str, RunLine], sid: str, cache: Any,
                env: Mapping[str, str]) -> KeepWarmState:
+    from . import handoff_prompt
+
     # On only where keep-warm can act: a launch on an install without turns or cache is
     # nudged by nothing, whatever its row says.
     if not (keepwarm.can_act(row) and keepwarm.on(conn, row, sid)):
         return KeepWarmState(on=False)
-    warm = [r for r in own if r.kind == keepwarm.KIND]
+    warm = [r for r in own if r.kind == keepwarm.KIND and r.mode != handoff_prompt.MODE]
     nudged = next((r for r in warm if r.outcome == "nudged"), None)
     nudges = (len(keepwarm.run_of_nudges(conn, row.request_id, nudged.session_id, None))
               if nudged is not None else 0)
@@ -424,18 +455,29 @@ def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[sto
                          last=lines[warm[0].run_id] if warm else None, window=window)
 
 
+def _handoff_prompt(conn: sqlite3.Connection, row: store.LaunchRow,
+                    sid: str) -> HandoffPromptState:
+    from . import handoff_prompt
+
+    if row.values.get(handoff_prompt.ROW) != "on":
+        return HandoffPromptState(on=False)
+    return HandoffPromptState(on=True, prompted_at=handoff_prompt.prompted_at(conn, sid))
+
+
 # -- the verb ---------------------------------------------------------------------------
 
 
 def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | None = None,
          slots_api: Any = LOOK, cache: Any = LOOK, conn: sqlite3.Connection | None = None,
-         caller_env: Mapping[str, str] | None = None) -> relaunch.Result:
+         caller_env: Mapping[str, str] | None = None,
+         log: proc.KillLog | None = None) -> relaunch.Result:
     """`moxi launcher show [SESSION_ID|REQUEST_ID]`: the state of the session or launch
     named, or with none, of the session this process runs in (found through turns). A
     launch with no session id is named by request id. Either is found as an act finds it,
     so a live session's current id resolves before its launch has learned it. Exits 0
     with the state, adding `process:` and JSON `end` when its process ended, and
     `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`),
+    up to three kills at the scope's own limit from the journal (`log`),
     and the mode row of an ACP launch whose harness takes fewer values there, with JSON
     `mode` (`ModeState`, None for any other launch); raises a refusal for an id no launch
     holds."""
@@ -454,14 +496,24 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
         end = live.end_words(c, row)
         memory = jobcap.words(row)
         mode = mode_of(row)
-        lines = (got.lines() + ((f"process: {end}",) if end else ())
-                 + ((f"memory: {memory}",) if memory else ())
-                 + ((mode.said,) if mode is not None else ()))
+        event = store.last_event(c, row.request_id, live.ENDED)
+    until = store.parse_time(event.at if event else store.now()).timestamp()
+    found = jobcap.memory_records(row, until, log=log) if row.state != "failed" else None
+    if row.target == "terminal" and event is None and end and found is not None:
+        end = jobcap.end_words(row, jobcap.memory_end(row, found, until, infer=True))
+    killed = [kill for kill in found.kills if kill.cap == "own"][-3:] if found else []
+    lines = (got.lines() + ((f"process: {end}",) if end else ())
+             + ((f"memory: {memory}",) if memory else ())
+             + tuple(f"memory limit: ended {k.task} at {times.moment(k.at, show_seconds=True)}"
+                     for k in reversed(killed))
+             + ((mode.said,) if mode is not None else ()))
     return relaunch.Result(codes.OK, lines,
                            data={**got.as_json(), "end": end,
                                  "mode": asdict(mode) if mode is not None else None,
                                  "cap": dict(jobcap.cap_of(row) or {}) or None,
                                  "peak_mib": jobcap.peak_of(row),
+                                 "memory_kills": [{"at": k.at, "task": k.task}
+                                                  for k in reversed(killed)],
                                  "outcome": got.word or "ok"})
 
 
@@ -469,6 +521,7 @@ __all__ = [
     # keep-sorted start
     "ARMED_UNTOLD",
     "FAILED",
+    "HandoffPromptState",
     "KeepWarmState",
     "ModeState",
     "NOTE_NOT_TAKEN",

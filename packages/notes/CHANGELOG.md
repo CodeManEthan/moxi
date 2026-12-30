@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Notes doctor says to check whether Git runs when it cannot read the notes folder's
+  registrations. Its exports warning names every kind of problem it finds.
+- The doctor now explains every Notes problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Notes' short line and says which page its snapshot shows on, and the snapshot
+  timer's entry names what it is for.
+- An export row takes `max_file_mib`: a file larger than that many MiB is left out as
+  `notes/over-limit`, with a line and in the marker's count. The new setting
+  `export.max_file_mib` is the limit for every row that doesn't say; `0`, its default,
+  sets none.
+- An export of a folder with more paths than repo's committer takes in one commit now
+  commits until nothing is left and only then pushes, so one `moxi notes export` gives
+  the whole copy and a push never publishes a part of it under a marker that counts the
+  whole.
+- The start line's listener no longer imports the whole notes API before its first line,
+  so a session's start loads the resolver and the settings alone and takes less time.
+- The push gate reads whole files, commit messages and new names through repo's shared
+  scanner.
+- Notes asks before taking over an occupied notes folder on the first interactive
+  install. If you decline or install unattended, the folder is left alone until you
+  run `moxi notes setup` and agree. Updates honor disabled secret gates. The home-paths
+  guard starts on for new installs, and the install list shows how to change it.
 - Both gates keep the reason alone when a history line repeats a refused value or its
   fragment using a different Unicode spelling, such as separate accents or full-width letters.
 - Both gates record the reason alone when the history line shares part of a refused

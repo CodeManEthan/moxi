@@ -7,7 +7,8 @@ Everything here but `write_prompt` is pure: values in, text, argv and environmen
 environment every `CLAUDE*` name but the user's own Claude configuration and sign-in
 (`CLAUDE_KEEP`), `AI_AGENT`, and every name and prefix the installed modules declare in
 `SESSION_ENV` (`moxi.modules.session_env()`) is removed, so a launch made from inside a
-session carries none of that session's stamps. Then the launch's own
+session carries none of that session's stamps. The core's `MOXI_RUN_UNIT` mark is also
+removed. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
 when those rows are set, this machine's safety limit on context while it is on
@@ -43,9 +44,11 @@ from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
-from ..catalog import TAKES_POLICY
+from .. import skills
+from ..catalog import COMMS_TOOLS, STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
+from ..grok_config import GROK_CONFIG_ENV, Overlay
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
 from ..scratch import SCRATCH_ENV
@@ -279,7 +282,14 @@ class Context:
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `comms_acp` is the
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`).
+    `comms_steered_by` names the wrappers, by the word after `moxi comms`, that take
+    `--steered-by` and `--lead` (`presets.comms_steered_by`), read for a launch with a
+    comms name, else empty. `lead` is the launch's lead, the agent that counts as its lead
+    where it declares no director, qualified as it was found (`lead.find`); None for a
+    launch with none. `comms_tools_wrappers` names the wrappers, by the word after
+    `moxi comms`, that take `--comms-tools` (`presets.comms_tools_wrappers`), read for a
+    launch with a comms name, else empty. `comms_acp` is the
     set of host options comms' ACP wrapper hands on (`presets.comms_acp_flags`), read for
     an ACP launch with a comms name, else None. `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
@@ -287,6 +297,10 @@ class Context:
     `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
     (`turns.grok_points`, `{"pre", "after", "reason"}`), asked for a Grok launch that
     isn't over ACP, else None.
+    `grok_trust_hold` is the line explaining why a saved no or unreadable record
+    leaves the folder's trust to Grok, read for a Grok launch outside ACP, else None.
+    `grok_overlay` is the read of Grok's shell exclusions for a launch that sets its
+    trust variable, including the line the launcher can show.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -313,6 +327,15 @@ class Context:
     brief: str | None = None
     handoff_text: str | None = None
     instructions: str | None = None
+    writing_main: Path | None = None
+    writing_text: str | None = field(default=None, repr=False)
+    writing_pages: tuple[skills.WritingPage, ...] = ()
+    writing_invalid_places: tuple[Path, ...] = ()
+    writing_drafts_dir: Path | None = None
+    #: The launch's environment for reads such as fleet's settings.
+    env: Mapping[str, str] | None = field(default=None, kw_only=True)
+    #: Fleet's start-row stamp, or the value its API gave for instructions.
+    lead_fleet_stamp: str = field(default="1", kw_only=True)
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
@@ -338,8 +361,8 @@ class Context:
     #: The launch's own scratch folder's absolute path (`scratch.place_of`), stamped as
     #: `SCRATCH_ENV`; None stamps nothing.
     launch_scratch_dir: str | None = None
-    #: What a Codex launch read of the user's `config.toml` for its scratch folder
-    #: (`codex.UserConfig`); None for every other launch.
+    #: The Codex config layers read for the launch's scratch folder and tool shells
+    #: (`codex.UserConfig`), None for other harnesses.
     codex_config: CodexUserConfig | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
@@ -366,9 +389,14 @@ class Context:
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    comms_steered_by: frozenset[str] = frozenset()
+    lead: str | None = None
+    comms_tools_wrappers: frozenset[str] = field(default=frozenset(), kw_only=True)
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
+    grok_trust_hold: str | None = None
+    grok_overlay: Overlay | None = field(default=None, kw_only=True)
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -381,6 +409,8 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: The queue also starts agent runs on targets that don't carry `QUEUE_JOB_ENV`.
+    queued: bool = False
     #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
     #: rows' carry; None for a launch on none.
     seat: Any = None
@@ -391,16 +421,44 @@ class Context:
             return self.posture
         return str(values.get("posture") or "")
 
+    @property
+    def writing_body(self) -> str | None:
+        """The main page, when it has text and fits the launcher's page limit."""
+        text = self.writing_text
+        return text if text and text.strip() and len(text) <= skills.WRITING_MAIN_CHARS else None
+
+    @property
+    def writing_rules(self) -> str | None:
+        """The writing text for the launch's system prompt or instructions file."""
+        if self.writing_main is None:
+            return None
+        return skills.writing_start(self.writing_main, self.writing_body,
+                                    self.writing_pages, self.writing_drafts_dir)
+
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
         a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
-        id, then the launch's scratch folder (`SCRATCH_ENV`)."""
+        id, then the launch's scratch folder (`SCRATCH_ENV`). The tracker stamp
+        comes from the launch's own row and is absent from a queued run."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
-        return {**option_stamps(values, queue_stop=self.queue_stop,
-                                after_update=self.relaunch_after_update),
-                **self.extra_stamps, **seat, **job, **scratch}
+        writing = {}
+        if self.writing_main is not None:
+            writing[skills.WRITING_SKILL_ENV] = json.dumps({
+                "skill_dir": str(self.writing_main.parent),
+                "drafts_dir": str(self.writing_drafts_dir) if self.writing_drafts_dir else None,
+            })
+        options = option_stamps(values, queue_stop=self.queue_stop,
+                                after_update=self.relaunch_after_update,
+                                lead_fleet_stamp=self.lead_fleet_stamp)
+        env = {**options, **self.extra_stamps, **seat, **job, **scratch, **writing}
+        norm = str.upper if self.windows else str
+        env = {name: value for name, value in env.items()
+               if norm(name) != catalog.TRACKER_ACCESS_ENV}
+        if not (self.queued or self.queue_job) and catalog.TRACKER_ACCESS_ENV in options:
+            env[catalog.TRACKER_ACCESS_ENV] = options[catalog.TRACKER_ACCESS_ENV]
+        return env
 
 
 @dataclass(frozen=True)
@@ -443,10 +501,13 @@ class Composition:
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
     (Claude's settings file, Codex's override), None without the row. `start_plan` is
-    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
-    fills, and only for a launch whose children set `parent_instructions`;
-    `start_kept` maps each of its entries given kept text to the length asked, which the
-    plan's `kept_chars` falls short of when turns cuts it.
+    turns' start plan for the session, when a Codex host launch sets a writing skill or
+    preview budgets its children's `parent_instructions`. `writing_start` is the
+    planned Codex host answer for the seat's instructions and writing rules.
+    `launch_start` is what the launcher's start preview reads of the launch
+    (`start_preview.LaunchStart`), which only `preview` fills; it is kept out of the
+    `repr`. `grok_config` is the size-checked Grok config overlay. Only `child_env`
+    adds it to the environment.
     """
 
     harness: str
@@ -469,9 +530,14 @@ class Composition:
     compaction_controlled: bool = False
     skills_hash: str | None = None
     start_plan: Any = None
-    start_kept: Mapping[str, int] = field(default_factory=dict)
+    writing_start: str | None = field(default=None, repr=False)
+    keeps_writing_start: bool = False
+    expects_writing_main: bool = False
+    launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
+    codex_config: str | None = field(default=None, repr=False, kw_only=True)
+    grok_config: str | None = field(default=None, repr=False, kw_only=True)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -574,11 +640,14 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
     return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
 
 
-def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
+def seat_text(block: str, instructions: str | None, launch: str = "", *,
+              writing: str | None = None) -> str:
     """A launched session's stable system prompt text."""
     parts = [block]
     if instructions and instructions.strip():
         parts.append(instructions.strip())
+    if writing:
+        parts.append(writing)
     if launch:
         parts.append(launch)
     return "\n\n".join(parts)
@@ -790,15 +859,19 @@ def scratch_root_problem(root: Path | None = None) -> str | None:
 
 def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = frozenset(),
           *, is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """A copy of `env` without any session's stamps.
+    """A copy of `env` without the unit's run mark or any session's stamps.
 
     The core's `scrub_claude` removes every `CLAUDE*` name but the user's configuration
     and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`; then each name in `session_env`, the
     modules' `SESSION_ENV` keys, where a key ending in `_` is a prefix, is removed.
     """
+    from moxi import units
+
     norm = str.upper if is_windows else (lambda name: name)
     prefixes = tuple(norm(n) for n in session_env if n.endswith("_"))
     names = {norm(n) for n in session_env if not n.endswith("_")}
+    if (unit_stamp := getattr(units, "RUN_UNIT_ENV", None)) is not None:
+        names.add(unit_stamp)
 
     def scrubbed(name: str) -> bool:
         name = norm(name)
@@ -872,12 +945,41 @@ def headless_words(values: Mapping[str, object], brief: str) -> list[str]:
     return words + ["--brief", brief]
 
 
-def director_words(values: Mapping[str, object], ctx: Context) -> list[str]:
-    """The director flags of comms' wrapper: one `--director` per `director` value, in
-    order, then `--no-policy-directors` when the launch's `takes_policy_directors` is
-    false. A comms whose wrappers don't take that flag (`Context.comms_has_policy` false)
-    has no policy directors to opt out of, and such a launch is refused (`NotYet`)
-    rather than composed with a flag its wrapper refuses."""
+#: The `steered_by` values a comms without `--steered-by` can't give: there every sender
+#: steers, so only an unset row and `director` compose beside it.
+STEERING_NEEDS_FLAG = ("anyone", "nobody")
+#: The one warning of a launch set to `steered_by = director` beside such a comms.
+STEERED_BY_ANYONE = ("steered_by director is not applied: anyone can steer this session "
+                     "until moxi-comms is upgraded")
+
+
+#: The one warning of a launch that set `comms_tools` beside a comms wrapper that takes no
+#: comms tools at all (comms' terminal wrapper).
+COMMS_TOOLS_IGNORED = ("comms_tools is ignored: this session takes no comms tools and "
+                       "sends from its shell")
+
+
+def wrapper_words(values: Mapping[str, object], ctx: Context, *,
+                  wrapper: str) -> list[str]:
+    """The flags comms' wrapper `wrapper` (the word after `moxi comms`) takes from the
+    launch's comms rows, before the harness's own: one `--director` per `director` value,
+    in order, then `--no-policy-directors` when the launch's `takes_policy_directors` is
+    false, then who may steer it, then `--comms-tools`. A comms whose wrappers don't take
+    `--no-policy-directors` (`Context.comms_has_policy` false) has no policy directors to
+    opt out of, and such a launch is refused (`NotYet`) rather than composed with a flag
+    its wrapper refuses.
+
+    Where `wrapper` takes the steering flags (`Context.comms_steered_by`): `--steered-by`
+    with the `steered_by` row's value when it is set. A launch with no declared director
+    gets `--lead=NAME` with its lead (`Context.lead`) in the same argument. An empty
+    `--lead=` tells the wrapper to start with no lead. Beside a wrapper that takes neither,
+    an unset row and `director` add nothing (`steering_warning` says what `director` means there),
+    and `anyone` or `nobody` is refused (`NotYet`).
+
+    `--comms-tools` comes with `comms_tools` true where `wrapper` takes it
+    (`Context.comms_tools_wrappers`). Off, or beside a wrapper that doesn't take it,
+    nothing is added and nothing refused: comms then decides whether the agent gets its
+    tools (`tools_warning` says where a wrapper takes none)."""
     words: list[str] = []
     for director in values.get("director") or ():
         words += ["--director", str(director)]
@@ -887,7 +989,60 @@ def director_words(values: Mapping[str, object], ctx: Context) -> list[str]:
                          "policy directors, which this comms does not have",
                          "upgrade moxi-comms, or leave takes_policy_directors out")
         words.append("--no-policy-directors")
+    steered = str(values.get(STEERED_BY) or "")
+    if wrapper not in ctx.comms_steered_by:
+        if steered in STEERING_NEEDS_FLAG:
+            raise NotYet(STEERED_BY, f"steered_by = {steered} needs comms' --steered-by: "
+                         "this comms can't say who may steer a session it starts",
+                         "upgrade moxi-comms, or leave steered_by out")
+    else:
+        if steered:
+            words += ["--steered-by", steered]
+        if not values.get("director"):
+            words.append(f"--lead={ctx.lead or ''}")
+    if values.get(COMMS_TOOLS) is True and wrapper in ctx.comms_tools_wrappers:
+        words.append("--comms-tools")
     return words
+
+
+def steering_warning(values: Mapping[str, object], ctx: Context,
+                     argv: Sequence[str]) -> str | None:
+    """The warning of a launch set to `steered_by = director` whose comms wrapper takes no
+    `--steered-by` (`STEERED_BY_ANYONE`), else None. The wrapper is the word after
+    `<moxi> comms` that starts `argv`; a launch not under comms' wrapper gets none."""
+    if values.get(STEERED_BY) != "director":
+        return None
+    wrapper = _wrapper_of(argv, ctx)
+    if wrapper is None:
+        return None
+    return None if wrapper in ctx.comms_steered_by else STEERED_BY_ANYONE
+
+
+def tools_warning(values: Mapping[str, object], ctx: Context,
+                  argv: Sequence[str]) -> str | None:
+    """The warning of a launch whose `comms_tools` is true and chosen for it (typed, or
+    from its seat or project preset: `Context.chosen`), under a comms wrapper that takes
+    no `--comms-tools` beside a comms that names the wrappers that do
+    (`COMMS_TOOLS_IGNORED`), else None. Such a wrapper takes no comms tools at all. A
+    value from `[defaults]` is quiet, and so is a comms that names no such wrappers, whose
+    wrappers give every agent the tools. The wrapper is the word after `<moxi> comms`
+    that starts `argv`; a launch not under comms' wrapper gets none."""
+    if values.get(COMMS_TOOLS) is not True or COMMS_TOOLS not in ctx.chosen:
+        return None
+    if not ctx.comms_tools_wrappers:
+        return None
+    wrapper = _wrapper_of(argv, ctx)
+    if wrapper is None or wrapper in ctx.comms_tools_wrappers:
+        return None
+    return COMMS_TOOLS_IGNORED
+
+
+def _wrapper_of(argv: Sequence[str], ctx: Context) -> str | None:
+    """The word after `<moxi> comms` that starts `argv`, or None for a launch not under
+    comms' wrapper."""
+    if len(argv) < 3 or argv[0] != ctx.moxi or argv[1] != "comms":
+        return None
+    return str(argv[2])
 
 
 def commands(values: Mapping[str, object]) -> tuple[str, ...]:
@@ -916,12 +1071,14 @@ class CacheWords:
 
 def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
     """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
-    than off."""
+    than off, `handoff_before_expiry` on."""
     rows = []
     if values.get("keep_warm") == "on":
         rows.append("keep_warm")
     if values.get("recycle_on_expiry") not in (None, "", "off"):
         rows.append("recycle_on_expiry")
+    if values.get("handoff_before_expiry") == "on":
+        rows.append("handoff_before_expiry")
     return tuple(rows)
 
 
@@ -950,7 +1107,8 @@ def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
 
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None,
-                  after_update: bool = True) -> dict[str, str]:
+                  after_update: bool = True,
+                  lead_fleet_stamp: str = "1") -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
@@ -958,15 +1116,17 @@ def option_stamps(values: Mapping[str, object], *,
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
-    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
-    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    variables, where usage offers them. The lead_fleet row, on, stamps `lead_fleet_stamp`
+    under fleet's variable, which makes the session the fleet lead. The usage_cli row's
+    level, `off` included, is stamped under usage's `CLI_ENV` where the installed usage
     offers it, and so is this machine's safety limit on context while it is on
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
     the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
-    turns offers it. The names of `start_text_off`, when it has any, are stamped as a JSON
-    list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it."""
+    turns offers it. The names the launch goes without, those of `start_text_off` and those
+    its project leaves out (`start_text.names`), when there are any, are stamped as a JSON
+    list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it.
+    The tracker row stamps on or off when Tracker publishes the name."""
     env: dict[str, str] = {}
     from .. import parent_refuse, start_text
 
@@ -1004,7 +1164,10 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
-        _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+        _stamp(env, "fleet", 1, "LEAD_ENV", lead_fleet_stamp)
+    if catalog.TRACKER_ACCESS_ENV in modules.announced("tracker").session_env:
+        env[catalog.TRACKER_ACCESS_ENV] = (
+            "on" if values.get(catalog.TRACKER_ACCESS) is True else "off")
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
     text_off = start_text.stamp_value(values)
@@ -1129,12 +1292,21 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
 def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps, less every name the composition takes out (`unset_env`), compared as the
-    scrub compares, case-blind on Windows."""
+    """Scrub the caller's environment, add the stamps and harness overlays, and drop
+    `unset_env`. On Windows, replacements and removals match without regard to case."""
     configured = launch_env(composition.values, caller_env, is_windows=is_windows)
     env = scrub(configured, session_env, is_windows=is_windows)
-    env.update(composition.env)
+    stamps = dict(composition.env)
+    if composition.codex_config is not None:
+        from .codex import ACP_CONFIG_ENV
+
+        stamps[ACP_CONFIG_ENV] = composition.codex_config
+    if composition.grok_config is not None:
+        stamps[GROK_CONFIG_ENV] = composition.grok_config
+    if is_windows:
+        stamped = {name.upper() for name in stamps}
+        env = {name: value for name, value in env.items() if name.upper() not in stamped}
+    env.update(stamps)
     if composition.unset_env:
         norm = str.upper if is_windows else (lambda name: name)
         dropped = {norm(name) for name in composition.unset_env}
@@ -1376,6 +1548,7 @@ def refuse_sandbox(harness: str, env: Mapping[str, str], *,
 
 
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
+           "COMMS_TOOLS_IGNORED",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
            "RECYCLE_ON_EXPIRY_ENV",
@@ -1387,12 +1560,13 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
            "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
-           "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
+           "SKIP_BYPASS_WARNING", "STEERED_BY_ANYONE", "STEERING_NEEDS_FLAG",
+           "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env",
            "cache_row_problem",
            "cache_rows_set",
            "check_sizes", "commands",
-           "director_words", "encode",
+           "encode",
            "env_class", "child_env", "first_turn", "forked_from",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
@@ -1406,4 +1580,6 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "settings_arg",
            "settings_content", "settings_file", "settings_path",
            "short_env",
-           "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]
+           "skip_key_owed", "stamps", "steering_warning", "tools_warning",
+           "without_settings", "wrapper_words",
+           "write_prompt", "write_settings"]

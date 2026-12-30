@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from moxi import catalogue as core_catalogue
 from moxi import files, modules
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
@@ -516,7 +517,14 @@ def test_the_shell_mounts_a_new_module_without_a_restart_and_serves_its_own_rout
         assert _get(port, "/m/ui/api/servers", browser)[0] == 403
         with files.lock(Layout("ui").runtime_dir() / "page.lock", timeout_s=0):
             found = health.probe(wait=2)
-        assert found.state == "running" and health.shell_row(found).state in ("ok", "warn")
+        row = health.shell_row(found)
+        assert found.state == "running" and row.state in ("ok", "warn")
+        assert row.problem in (
+            None, "The browser shell refuses localhost",
+            "The browser shell is using more resources than its limit",
+            "The browser shell is over its resource limit and refuses localhost",
+        )
+        assert row.fix_command is None
         status, _ = call(info, "POST", "/m/ui/api/stop", {})
         assert status == 200
         thread.join(15)
@@ -677,7 +685,10 @@ def test_a_held_lock_with_no_file_is_starting_never_another_program(site, monkey
                                          state="active", detail="", backend="systemd")])
     with files.lock(Layout("ui").runtime_dir() / "page.lock", timeout_s=0):
         found = health.probe(wait=0.3)
-    assert found.state == "starting" and health.shell_row(found).state == "warn" and seen == []
+    row = health.shell_row(found)
+    assert found.state == "starting" and row.state == "warn" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "The browser shell did not answer and may still be starting or stopping", None)
 
 
 def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_connected(site, monkeypatch):
@@ -692,14 +703,22 @@ def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_c
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="socket",
                                          state="failed", detail="moxi-ui-shell.socket",
                                          backend="systemd")])
-    assert health.shell_row(health.probe()).state == "fail" and seen == []
+    row = health.shell_row(health.probe())
+    assert row.state == "fail" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "The browser socket is not listening as expected", "moxi install ui")
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="daemon",
                                          state="unknown", detail="read failed", backend="systemd")])
-    assert health.shell_row(health.probe()).state == "warn" and seen == []
+    row = health.shell_row(health.probe())
+    assert row.state == "warn" and seen == []
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not read the service status for the browser shell", None)
     _units(monkeypatch, [])
     assert health.probe().state == "down" and seen == [8460]
     monkeypatch.setattr(health, "_accepts", lambda port: True)
-    assert health.shell_row(health.probe()).state == "fail"
+    row = health.shell_row(health.probe())
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", "Another program is using the browser shell's port", None)
 
 
 
@@ -767,16 +786,18 @@ def test_the_look_is_every_2_s_over_site_packages_and_the_childrens_pythonpath(t
         snap.touch()
     assert asked == [102.0], "the change is seen at the first look 2 s after the last"
 
-@pytest.mark.parametrize("task, state", [
-    (None, "warn"),
-    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn"),
-    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn"),
-    (SimpleNamespace(state="inactive", enabled=True, last=None), "off"),
+@pytest.mark.parametrize("task, state, problem, command", [
+    (None, "warn", "No Windows logon task is available to start the browser shell", "moxi install ui"),
+    (SimpleNamespace(state="inactive", enabled=False, last=None), "warn",
+     "The Windows logon task that starts the browser shell is disabled", "moxi install ui"),
+    (SimpleNamespace(state="failed", enabled=True, last={"exit": 1}), "warn",
+     "The browser shell's last run ended with an error", "moxi ui open"),
+    (SimpleNamespace(state="inactive", enabled=True, last=None), "off", None, None),
 ])
-def test_the_windows_task_states_give_the_shell_row(monkeypatch, task, state):
+def test_the_windows_task_states_give_the_shell_row(monkeypatch, task, state, problem, command):
     monkeypatch.setattr(health, "_platform", lambda: "win32")
     row = health.shell_row(health.Probe("down", task=task))
-    assert row.state == state and (state != "warn" or task is None or row.fix)
+    assert (row.state, row.problem, row.fix_command) == (state, problem, command)
 
 
 def test_a_sample_over_the_budget_is_named():
@@ -796,11 +817,21 @@ def test_handles_in_a_windows_sample_are_never_compared_with_the_fds_budget():
 
 
 def test_the_announcement_declares_the_shell_its_page_and_components():
+    from moxi import units
+
     found = modules.load("ui")
     assert found.state == modules.PRESENT, found.reason
-    assert found.interfaces == frozenset({1, 2, 3, 4}) and found.page == "moxi_ui.page:PAGE"
+    assert found.interfaces == frozenset({1, 2, 3, 4, 5}) and found.page == "moxi_ui.page:PAGE"
     shell = found.daemons["shell"]
     assert "win32" in shell["platforms"] and shell["socket"]["setting"] == "port"
+    assert found.announces == 6
+    assert (shell["title"], shell["purpose"], shell["needed_by"]) == (
+        "Moxi browser shell", "Serves Moxi's pages in your browser.",
+        "Moxi's pages are unavailable while the shell cannot start.",
+    )
+    plain = {key: value for key, value in shell.items()
+             if key not in ("title", "purpose", "needed_by")}
+    assert units.digest(shell) == units.digest(plain)
     assert found.health == {"shell": "moxi_ui.health:check"} and not found.budgets
     placed, refused = check_components("ui", found.components, has_page=True,
                                        assets=["page.js", "servers.js", "health.js"])
@@ -817,6 +848,7 @@ def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket(monkeypa
 
     from moxi import units
     from moxi.paths import HOME_ENV
+    from moxi_ui import module
 
     # Units are written only from an installed release, and the suite runs ui from its
     # source under the fence's module homes: the module's own locators are unset and its
@@ -842,6 +874,17 @@ def test_on_windows_the_shell_is_planned_as_a_logon_task_with_no_socket(monkeypa
     assert [(c.kind, c.action) for c in changes] == [("daemon", "add")], changes[0].reason
     assert "<LogonTrigger>" in changes[0].text
     assert "moxi-ui-shell" in changes[0].text and "--restart" in changes[0].text
+    plain = {key: value for key, value in module.DAEMONS["shell"].items()
+             if key not in ("title", "purpose", "needed_by")}
+    try:
+        with monkeypatch.context() as stripped:
+            stripped.setattr(module, "DAEMONS", {"shell": plain})
+            modules.reset()
+            (before,) = units.plan("ui")
+    finally:
+        modules.reset()
+    assert before.action == "add"
+    assert (before.paths, before.texts) == (changes[0].paths, changes[0].texts)
 
 
 def test_the_modules_value_holds_only_declared_keys():
@@ -849,7 +892,8 @@ def test_the_modules_value_holds_only_declared_keys():
 
     value = modules_value([{"name": "usage", "state": "present", "page": "p.q:R",
                             "components": {"today": _ok()}}],
-                          {"usage": {"assets": ["today.js"]}}, {}, at="now", core="0.1.12")
+                          {"usage": {"assets": ["today.js"]}}, {}, at="now",
+                          core={"version": "0.1.12", "short_summary": "the core"})
     assert set(value) == set(MODULES_SHAPE)
     assert set(value["core"]) == set(MODULES_SHAPE["core"].items)
     assert set(value["modules"][0]) == set(MODULES_SHAPE["modules"].items.items)
@@ -876,8 +920,8 @@ def test_the_value_carries_the_core_and_each_modules_requires_extras_and_setting
         _listed("turns", requires=[], settings="settings.toml", optional=[]),
         _listed("gone", state="broken", settings="settings.toml"),
     ]
-    value = modules_value(listing, {}, {}, core="0.1.12")
-    assert value["core"] == {"version": "0.1.12"}
+    value = modules_value(listing, {}, {}, core={"version": "0.1.12"})
+    assert value["core"] == {"version": "0.1.12", "short_summary": ""}
     rows = {item["name"]: item for item in value["modules"]}
     assert rows["memory"]["requires"] == ["comms", "turns"]
     assert rows["comms"]["optional"] == [
@@ -893,8 +937,9 @@ def test_a_listing_without_the_new_fields_gives_none_of_them():
     assert value["core"] is None
     (usage,) = value["modules"]
     assert usage["requires"] == [] and usage["optional"] == [] and usage["has_settings"] is False
+    assert usage["short_summary"] == "" and usage["shown_on"] == {}
     odd = modules_value([_listed("usage", requires="comms", optional=[{"sentence": "x"}, "y"])],
-                        {}, {}, core="")
+                        {}, {}, core={"version": ""})
     assert odd["core"] is None
     assert odd["modules"][0]["requires"] == [] and odd["modules"][0]["optional"] == []
 
@@ -904,11 +949,12 @@ def test_a_refresh_keeps_the_cores_version_from_the_listing(tmp_path):
         _listed("memory", requires=["comms"], optional=[_extra("notes")])]}
     snap = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, []))
     view = snap.read()
-    assert view.value["core"] == {"version": "0.1.12"}
+    assert view.value["core"] == {"version": "0.1.12", "short_summary": ""}
     assert view.value["modules"][0]["requires"] == ["comms"]
     snap.current = view
     snap.run = lambda argv, **kw: SimpleNamespace(stdout="", stderr=b"", returncode=1)
-    assert snap.read().value["core"] == {"version": "0.1.12"}, "a failed listing keeps the last"
+    assert snap.read().value["core"] == {"version": "0.1.12", "short_summary": ""}, (
+        "a failed listing keeps the last")
     bare = ModuleSnapshot(cwd=tmp_path, run=_fake_run({"modules": []}, {}, []))
     assert bare.read().value["core"] is None
 
@@ -946,9 +992,9 @@ def test_each_refresh_reads_the_local_catalogue_with_the_listings_time_limit(tmp
     assert answer["error"] is None and answer["at"] == first.value["at"]
     assert answer["modules"] == [
         {"name": "comms", "summary": "Messages between agents.", "install": "moxi install comms",
-         "state": "absent"},
+         "state": "absent", "brings": None},
         {"name": "usage", "summary": "Limits and cost.", "install": "moxi install usage",
-         "state": "present"}]
+         "state": "present", "brings": None}]
     assert catalogue_value(None) == {"at": None, "error": None, "modules": []}
 
 
@@ -1034,3 +1080,59 @@ def test_leave_out_takes_a_module_and_an_extra_out_of_every_read_the_page_joins(
     assert states == {"cache": "absent", "comms": "present", "turns": "present", "ui": "present"}
     whole = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [], catalogue=catalogue))
     assert [m["name"] for m in whole.read().value["modules"]] == ["cache", "comms", "turns", "ui"]
+
+
+@pytest.mark.parametrize(("name", "brings"), [("alpha", ["beta"]), ("gamma", None)])
+def test_small_install_brings_uses_the_catalogue_for_absent_and_hidden_modules(
+        tmp_path, monkeypatch, name, brings):
+    from moxi_ui.snapshot import catalogue_value
+
+    entries = (
+        core_catalogue.Entry("alpha", "moxi-alpha", "Alpha", requires=("beta",)),
+        core_catalogue.Entry("beta", "moxi-beta", "Beta", requires=()),
+        core_catalogue.Entry("delta", "moxi-delta", "Delta"),
+        core_catalogue.Entry("gamma", "moxi-gamma", "Gamma", requires=("delta",)),
+    )
+    catalogue = core_catalogue.Catalogue(1, entries, "test")
+    monkeypatch.setattr(core_catalogue, "load", lambda env=None: catalogue)
+    installed = {"beta", "gamma"}
+    listing = {"modules": [_listed("beta", requires=[]), _listed("gamma", requires=["delta"])]}
+    answer = {"modules": [
+        {"name": entry.name, "state": "present" if entry.name in installed else "absent",
+         "brings": catalogue.brings(entry.name, installed)}
+        for entry in entries]}
+    snap = ModuleSnapshot(cwd=tmp_path, leave_out=["beta", "gamma"],
+                          run=_fake_run(listing, {}, [], catalogue=answer))
+    rows = {row["name"]: row for row in catalogue_value(snap.read())["modules"]}
+    assert rows[name]["state"] == "absent"
+    assert rows[name]["brings"] == brings
+
+
+def test_the_value_carries_the_cores_and_each_modules_short_line_and_where_its_work_shows(tmp_path):
+    listing = {"moxi": "0.1.12", "short_summary": "the core every module builds on", "modules": [
+        _listed("notes", short_summary="notes kept and shared",
+                shown_on={"repo": "its snapshot shows", "Bad!": "x", "turns": "", "cache": 3}),
+        _listed("repo", short_summary=7, shown_on=["repo"])]}
+    value = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [])).read().value
+    assert value["core"] == {"version": "0.1.12", "short_summary": "the core every module builds on"}
+    rows = {item["name"]: item for item in value["modules"]}
+    assert rows["notes"]["short_summary"] == "notes kept and shared"
+    assert rows["notes"]["shown_on"] == {"repo": "its snapshot shows"}
+    assert rows["repo"]["short_summary"] == "" and rows["repo"]["shown_on"] == {}
+
+
+def test_a_catalogue_row_carries_what_its_install_brings_or_null_when_unknown(tmp_path):
+    from moxi_ui.snapshot import catalogue_value
+
+    catalogue = {"modules": [
+        {"name": "memory", "summary": "m", "state": "absent", "install": "moxi install memory",
+         "brings": ["turns", "secrets"]},
+        {"name": "usage", "summary": "u", "state": "absent", "install": "moxi install usage",
+         "brings": []},
+        {"name": "notes", "summary": "n", "state": "absent", "install": "moxi install notes",
+         "brings": None},
+        {"name": "odd", "summary": "o", "state": "absent", "install": "moxi install odd",
+         "brings": ["Bad!"]}]}
+    view = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([catalogue], [])).read()
+    brings = {row["name"]: row["brings"] for row in catalogue_value(view)["modules"]}
+    assert brings == {"memory": ["secrets", "turns"], "notes": None, "odd": None, "usage": []}

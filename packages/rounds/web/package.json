@@ -1,7 +1,7 @@
 {
   "name": "moxi-rounds-web",
   "private": true,
-  "description": "The rounds module's web sources: its page, every open round as a line of its steps.",
+  "description": "The rounds module's web sources: its page, each round with a build left as a row of boxes.",
   "license": "MIT",
   "type": "module",
   "scripts": {

@@ -8,7 +8,8 @@ and see the index.
                              [--subagents] [--json]
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
-    moxi memory old-sessions enable | disable
+    moxi memory old-sessions enable | disable [--remove] | remove [--yes]
+    moxi memory auto-memory enable | disable
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory import DIR
@@ -63,18 +64,33 @@ index's rows were stored by an older secrets `redact` than the installed one, th
 is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it keeps and
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists. With old sessions off, both first say from when on sessions are read
-and name `old-sessions enable`, and `reindex` says that what memory holds from before then
-stays. Where the index can't be read now, or a newer memory wrote it, `reindex` then starts
+and name `old-sessions enable`. What memory holds from before then stays unless a removal
+is pending, in which case that removal does the rebuild. Where the index can't be read
+now, or a newer memory wrote it, `reindex` then starts
 nothing, says why and exits 1; where it is damaged or holds no index, it says that what it
 held is lost, and starts. Where memory was never set up they start nothing, say so and exit 1.
 
 `old-sessions disable` turns config `ingest.old_sessions` off and `enable` turns it on
 (`moxi_memory.old_sessions`). `disable` prints from when on sessions are read and how many
 read earlier can still be searched; a read of old sessions that is running stops by
-itself. `enable` starts a walk, which reads everything left out. While the index came from
+itself. `remove` takes those out, and `disable --remove` does both: it says what goes and
+which snapshots and exports hold old sessions too, asks a person at a terminal, or goes
+ahead with `--yes`, and starts the child that builds an index without them. With old
+sessions on it refuses. `enable` starts a walk, which reads everything left out. While the index came from
 an export, and where memory was never set up, each sets the switch, starts nothing and
 says why. Both exit 0 once the switch is set, and `enable` exits 1 when the read couldn't
-be started.
+be started. `remove` and `disable --remove` exit 1 when they start nothing they were asked
+for, but 0 on a no and where there is nothing to take out.
+
+`auto-memory disable` sets `autoMemoryEnabled` to false in Claude Code's user settings
+file, which turns Claude Code's own memory off, and `enable` sets it to true
+(`moxi_memory.setup`). The typed command is the yes: neither asks. Each changes that one
+key and keeps the file's mode, a link and every other key's value; `disable` makes the
+file where only Claude Code's folder exists. A file that says so already is left as it
+is, and the command says so. `enable` adds that auto memory stays off while
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set in the environment. Both exit 0, or 1 with the
+reason and nothing changed: where Claude Code isn't here (neither the file nor its folder
+exists, and none is made), and where the file can't be parsed or written.
 
 `export` writes one project's past sessions, redacted again, to the project's export
 folder (`moxi_memory.export`), then commits and pushes it through repo's committer
@@ -214,13 +230,10 @@ def _kind(hit) -> str:
 def incomplete(result) -> list[str]:
     """One line for each state the search saw that leaves its answer incomplete."""
     lines = []
-    if result.filling is not None:
-        fill = result.filling
-        if fill.listed is None:
-            lines.append(f"index still filling: {fill.read} sources read, the rest not "
-                         "listed yet")
-        else:
-            lines.append(f"index still filling: {fill.read} of {fill.listed} sources read")
+    scope = getattr(result, "old_sessions", searching.OldSessions())
+    note = scope.progress_note(result.filling)
+    if note:
+        lines.append(note)
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
@@ -233,15 +246,25 @@ def incomplete(result) -> list[str]:
     return lines
 
 
-def _missing_message(exc, rebuilding: float | None) -> str:
+def _missing_message(exc, rebuilding: float | None, scope=None) -> str:
     from . import index
 
     if isinstance(exc, searching.StateUnreadable):
         return (f"memory's state store can't be read ({exc}). A rebuild doesn't repair "
                 "it. Moved aside, it is made again empty at the next ingest, without "
                 "the session table's identities and launch kinds.")
-    what = ("no index to search" if isinstance(exc, searching.IndexMissing)
-            else f"the index can't be read ({exc})")
+    if isinstance(exc, searching.IndexMissing):
+        scope = searching.old_session_scope() if scope is None else scope
+        reason, command = searching.missing_index(scope)
+        if rebuilding is None:
+            message = f"{reason} Run {command}."
+        else:
+            since = show(rebuilding) if rebuilding else "a moment ago"
+            message = (f"{reason} A rebuild has been running since {since}. "  # noqa: MX7 -- since is clock.show
+                       f"See {WATCH} for its progress.")
+        off = scope.exclusion_note(offer_enable=False)
+        return f"{message} {off}" if off else message
+    what = f"the index can't be read ({exc})"
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
         return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
@@ -266,13 +289,20 @@ def _search(args, out, prog: str) -> int:
                                   subagents=args.subagents, scratch=args.scratch,
                                   forks=args.forks, limit=args.limit)
     except (searching.IndexMissing, searching.IndexUnreadable) as exc:
-        message = _missing_message(exc, searching.rebuilding())
+        scope = searching.old_session_scope()
+        message = _missing_message(exc, searching.rebuilding(), scope)
         state = "missing" if isinstance(exc, searching.IndexMissing) else "unreadable"
         if args.json:
-            print(json.dumps({"error": state, "message": message}), file=out)
+            print(json.dumps({"error": state, "message": message,
+                              "old_sessions": scope.to_json(searching.Filling(0, None))}),
+                  file=out)
         print(f"{prog} search: {message}", file=sys.stderr)
         return codes.ERROR
     notes = incomplete(result)
+    if not result.hits:
+        note = result.old_sessions.exclusion_note(offer_enable=True)
+        if note:
+            notes.append(note)
     first = read_line(result.hits[0]) if result.hits else None
     if args.json:
         print(json.dumps({
@@ -292,6 +322,7 @@ def _search(args, out, prog: str) -> int:
                          "listed": result.filling.listed}),
             "rebuild_started_at": result.rebuilding, "unread": list(result.unread),
             "top_read_command": first,
+            "old_sessions": result.old_sessions.to_json(result.filling),
             "notes": notes,
         }), file=out)
         return codes.OK
@@ -401,18 +432,22 @@ def _weigh(args, out, prog: str) -> int:
     return codes.OK
 
 
-def _asked(what: str, go, out) -> None:
+def _asked(what: str, go, out, *, joins_removal: bool = False) -> None:
     """Start the child that asks for `what` (`go()`, which returns its process id), and
     say what can be known without touching the writer lock: a running rebuild it is
     queued behind, or else a line true whether the child runs it now or waits for the
     ingest holding the lock. The rebuild is looked for before the child starts, so a
-    rebuild the child itself starts is never taken for one it waits behind."""
+    rebuild the child itself starts is never taken for one it waits behind. With
+    `joins_removal` the rebuild that takes old sessions out does it, which the running one
+    may be."""
     running = searching.rebuilding()
     pid = go()
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
+        print(f"the rebuild that started {at} does it, or, if that one can't, the next one "  # noqa: MX7 -- at is clock.show
+              "does as soon as it ends" if joins_removal else
+              f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -531,19 +566,34 @@ def _reindex(args, out, prog: str) -> int:
         before = _left_out_before()
         _check_pointer()
         is_lost = before is not None and _is_index_lost()
+        joins = before is not None and _join_removal(relabel=args.relabel)
     except _CantRead as exc:
         print(f"{prog} reindex: {exc}", file=sys.stderr)
         return codes.ERROR
     behind = _redact_behind()
+    goes = joins and not is_lost
     if before is not None:
         _say_off(before, out)
         print(("The index in use is damaged or holds no index, so what memory held from "
                f"before {show(before)} goes with it. {ENABLE_LINE} reads again what still "
                "has a file."
-               if is_lost else f"What memory holds from before {show(before)} stays.")
-              + ("" if behind is not None else
+               if is_lost else f"What memory holds from before {show(before)} goes, since you "
+               "asked for that; newer sessions stay." if goes else
+               f"What memory holds from before {show(before)} stays.")
+              + ("" if behind is not None or goes else
                  " A newer session whose file is gone leaves."), file=out)
-    if behind is not None:
+    if behind is not None and goes:
+        stored, now = behind
+        print(f"The index's rows were stored under secrets' redact version {stored}, and "
+              f"the installed secrets is version {now}, so this rebuild redacts every row it "
+              "keeps again. Of a source it can't read to its end (a deleted transcript, a "
+              "folder that doesn't answer, a harness or subagents' rows the config leaves "
+              f"out) it keeps each row it can tell is from {show(before)} on, trimmed at its "
+              "stored cuts, and no other. A newer row of a source it reads to its end that "
+              "the source no longer gives leaves, as in any rebuild, unless its session also "
+              "has a source it can't read. A `moxi memory reindex` after it drops what a "
+              "rebuild drops today: each newer session whose transcript is gone.", file=out)
+    elif behind is not None:
         stored, now = behind
         reads = "It reads every transcript from its start. " if before is None else ""
         later = ("each session whose transcript is gone" if before is None
@@ -568,8 +618,30 @@ def _reindex(args, out, prog: str) -> int:
         print("--relabel derives each session's project label again where its folder "
               "still exists; a session whose folder is gone keeps its label.", file=out)
     _asked("a relabel" if args.relabel else "a rebuild",
-           lambda: start.start_rebuild(relabel=args.relabel), out)
+           start.start_waiting if joins else
+           lambda: start.start_rebuild(relabel=args.relabel), out, joins_removal=joins)
     return codes.OK
+
+
+def _join_removal(*, relabel: bool) -> bool:
+    """Let the removal of old sessions, where one is still to be done, be the rebuild asked
+    for now (`state.join_removal`). Returns whether it is. Raises `_CantRead` when the state
+    store can't tell."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    from . import state
+
+    try:
+        sc = state.connect()
+        try:
+            return state.join_removal(sc, relabel=relabel)
+        finally:
+            sc.close()
+    except (OSError, StoreError, sqlite3.Error, state.Late) as exc:
+        raise _CantRead(f"nothing was started. Memory's state store can't be written: "
+                        f"{exc}") from None
 
 
 #: Who the config's history names when a command turns the switch for old sessions.
@@ -581,7 +653,27 @@ def _set_old_sessions(*, on: bool) -> None:
 
     from . import old_sessions, settings
 
+    was_on = old_sessions.is_on(settings.read())
+    if was_on and not on:
+        _forget_removal()       # one from before they were last on, which nobody asks for now
     config.set_value(settings.MODULE, old_sessions.KEY, value=on, by=_BY)
+    if on:
+        _forget_removal()
+
+
+def _forget_removal() -> None:
+    """Forget a removal of old sessions still asked for. Where the state store can't be
+    written now, the next child that finds old sessions on does it."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    from . import old_sessions, state
+
+    try:
+        old_sessions.forget_removal()
+    except (OSError, StoreError, sqlite3.Error, state.Late):
+        pass
 
 
 def _enable_old_sessions(args, out, prog: str) -> int:
@@ -615,45 +707,270 @@ def _enable_old_sessions(args, out, prog: str) -> int:
 def _disable_old_sessions(args, out, prog: str) -> int:
     from .setup import SETUP_LINE
 
+    if args.yes and not args.remove:
+        print(f"{prog} old-sessions disable: --yes goes with --remove only", file=sys.stderr)
+        return codes.USAGE
     _set_old_sessions(on=False)
     if _say_imported(out):
-        return codes.OK
+        return codes.ERROR if args.remove else codes.OK
     try:
         moment = _settled()
     except _CantRead as exc:
         print(f"Old sessions are off. For now {exc}", file=out)
-        return codes.OK
+        return codes.ERROR if args.remove else codes.OK
     if moment is None:
         print("Old sessions are off. Memory isn't set up yet; once it is, it reads only "
               f"sessions from then on. To set it up: {SETUP_LINE}", file=out)
         return codes.OK
     print(f"Old sessions are off: nothing from before {show(moment)} is read from now on."
-          + _kept_words(moment), file=out)
+          + ("" if args.remove else _kept_words(moment)), file=out)
+    if not args.remove:
+        return codes.OK
+    try:
+        return _take_out(moment, args, out)
+    except _CantRead as exc:
+        print(f"{prog} old-sessions disable: Old sessions are off, but taking out what was "
+              f"read of them didn't start: {exc}", file=sys.stderr)
+        return codes.ERROR
+
+
+def _remove_old_sessions(args, out, prog: str) -> int:
+    from .old_sessions import DISABLE_LINE
+
+    if _say_imported(out):
+        return codes.ERROR
+    try:
+        moment = _left_out_before()
+        if moment is None:
+            raise _CantRead("nothing was started. Old sessions are on, so memory would read "
+                            f"them again. To turn them off and take them out: {DISABLE_LINE} "
+                            "--remove")
+        return _take_out(moment, args, out)
+    except _CantRead as exc:
+        print(f"{prog} old-sessions remove: {exc}", file=sys.stderr)
+        return codes.ERROR
+
+
+def _take_out(moment: float, args, out) -> int:
+    """Ask whether to take what memory holds from before `moment` out, and start that on a
+    yes. Raises `_CantRead` where nothing can be started."""
+    import moxi.terminal
+
+    from . import index, old_sessions, setup
+
+    _check_pointer()
+    if _is_index_lost():
+        raise _CantRead("nothing was started. The index in use is damaged or holds no index. "
+                        f"{old_sessions.REINDEX_LINE} replaces it, and what memory held from "
+                        f"before {show(moment)} goes with it")
+    if _is_removal_asked():
+        return _start_removal(out)      # the person said yes to it already
+    try:
+        taken = old_sessions.to_take_out(moment, for_removal=True)
+        if not (taken.old or taken.untold or taken.entries):
+            _say_nothing_old(moment, out)
+            return codes.OK
+    except (index.IndexMissing, index.IndexUnreadable) as exc:
+        raise _CantRead(f"nothing was started. {exc}") from None
+    for line in _others_with_old(moment):
+        print(line, file=out)
+    question = " ".join(_removal_words(moment, taken))
+    if args.yes:
+        print(question.replace("Take", "Taking", 1).replace("memory?", "memory.", 1), file=out)
+    elif moxi.terminal.person() is not True:
+        print(question, file=out)
+        raise _CantRead("nothing was started. Only a person at a terminal is asked; to go "
+                        "ahead without the question add --yes")
+    elif not setup.confirm(f"{question} [y/N] "):
+        print("Nothing is taken out.", file=out)
+        return codes.OK
+    return _start_removal(out)
+
+
+def _removal_words(moment: float, taken) -> list[str]:
+    """The question before a removal, including what it takes out."""
+    from collections import Counter
+
+    from moxi.harnesses import display_name
+
+    n, untold, entries = len(taken.old), len(taken.untold), len(taken.entries)
+    lost = len(taken.lost & taken.old)
+    words = [f"Take everything from before {show(moment)} out of memory?"]
+    if n:
+        words.append(f"That is {n} session{'' if n == 1 else 's'}, some only in part."
+                     if n > 1 else "That is 1 session, or a part of it.")
+    if entries and n:
+        words.append(f"The list of sessions names {entries} more, which "
+                     f"{'goes' if entries == 1 else 'go'} too.")
+    elif entries:
+        words.append("That is 1 entry in the list of sessions, with its name and folder; no "
+                     "line of it is held." if entries == 1 else
+                     f"That is {entries} entries in the list of sessions, with their names "
+                     "and folders; no line of them is held.")
+    words.append("Your session files stay.")
+    if lost:
+        words.append(("It has" if n == 1 else
+                      f"{lost} of them {'has' if lost == 1 else 'have'}")
+                     + " no file memory can read now; unless that changes, what goes "
+                     f"{'of it' if n == 1 else 'of those'} can't be read again.")
+    if untold:
+        words.append(f"{untold} newer Codex session{'' if untold == 1 else 's'} "
+                     f"{'loses' if untold == 1 else 'lose'} lines too, or all of them: "
+                     "without a file it can read, memory can't tell which of those are old.")
+    excluded = Counter(harness for harness, _ in taken.excluded)
+    excluded_lost = Counter(harness for harness, _ in taken.excluded & taken.lost)
+    for harness, count in sorted(excluded.items(), key=lambda item: display_name(item[0])):
+        label = display_name(harness)
+        words.append(f"Your memory settings leave out {label}, so "
+                     f"{count} {label} session{' goes' if count == 1 else 's go'} "
+                     "in full, including any newer ones.")
+        if missing := excluded_lost[harness]:
+            subject = ("It has" if count == 1 else
+                       f"{missing} of them {'has' if missing == 1 else 'have'}")
+            words.append(f"{subject} no file memory can read now.")
+    return words
+
+
+def _say_nothing_old(moment: float, out) -> None:
+    from . import index
+
+    words = f"Memory holds nothing from before {show(moment)}, so there is nothing to take out."
+    n = index.current()
+    if n is not None and any(older < n for older in index.generations()):
+        words = (f"The index in use holds nothing from before {show(moment)}. The one before "
+                 "it is still on the disk, since a program has it open; it goes at the next "
+                 "read after that program lets go.")
+    print(words, file=out)
+
+
+def _others_with_old(moment: float) -> list[str]:
+    """A line for each memory snapshot and export that holds something from before `moment`,
+    or may since it can't be read; a removal leaves them."""
+    import os
+
+    from . import old_sessions, settings
+    from .export import SESSIONS_DIR
+    from .snapshot import listed
+
+    lines = [f"The memory snapshot {kept.name} holds old sessions too, and keeps them. To "
+             f"remove it: moxi memory snapshot remove {kept.name}"
+             for kept in listed(decay=False)
+             if old_sessions.snapshot_holds_old(kept.path, moment)]
+    for given in settings.read()["export.dirs"].values():
+        export_dir = os.path.expanduser(given)
+        if old_sessions.export_holds_old(os.path.join(export_dir, SESSIONS_DIR), moment):
+            lines.append(f"The export in {export_dir} holds old sessions too, and keeps them.")
+    return lines
+
+
+def _is_removal_asked() -> bool:
+    """Whether old sessions are still to be taken out; false where the state store can't be
+    read now."""
+    from . import state
+
+    return state.peek_removal() is not None
+
+
+def _start_removal(out) -> int:
+    """Ask for the removal and start its child. Raises `_CantRead` when it isn't asked for."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    from . import start, state
+
+    try:
+        sc = state.connect()
+        try:
+            state.ask_removal(sc)
+        finally:
+            sc.close()
+    except (OSError, StoreError, sqlite3.Error, state.Late) as exc:
+        raise _CantRead(f"nothing was started. Memory's state store can't be written: "
+                        f"{exc}") from None
+    try:
+        start.start_waiting()
+    except OSError as exc:
+        raise _CantRead(f"its process didn't start: {exc}. It is done after the next session "
+                        f"ends, unless you turn old sessions on before") from None
+    print("Memory is taking them out in the background, and reads your newer sessions again "
+          f"for it. Until it's done they can still be found. See how far it is: {WATCH}",
+          file=out)
     return codes.OK
 
 
 def _kept_words(moment: float) -> str:
-    """What memory still holds from before `moment`, as a sentence to add; nothing when it
+    """What memory still holds from before `moment`, as sentences to add; nothing when it
     holds none."""
     from . import index, old_sessions
 
     try:
-        n = old_sessions.count_kept(moment)
+        taken = old_sessions.to_take_out(moment)
     except index.IndexUnreadable:
         return " What was read earlier stays."
-    if n == 0:
+    n, entries = len(taken.old), len(taken.entries)
+    if n == entries == 0:
         return ""
-    return f" {n} session{'' if n == 1 else 's'} read earlier can still be searched."
+    listed = f"{entries} {'more' if n else 'session' if entries == 1 else 'sessions'}"
+    kept = ", and ".join([
+        *([f"{n} session{'' if n == 1 else 's'} read earlier can still be searched"]
+          if n else []),
+        *([f"the list of sessions still names {listed} from before then"]
+          if entries else [])])
+    kept = " " + kept[0].upper() + kept[1:]
+    if _is_removal_asked():
+        return f"{kept} until they are taken out, as you asked. See how far it is: {WATCH}"
+    return f"{kept}. To take them out: {old_sessions.REMOVE_LINE}"
 
 
 _OLD_SESSIONS_VERBS = {
     "disable": _disable_old_sessions,
     "enable": _enable_old_sessions,
+    "remove": _remove_old_sessions,
 }
 
 
 def _old_sessions(args, out, prog: str) -> int:
     return _OLD_SESSIONS_VERBS[args.old_sessions_verb](args, out, prog)
+
+
+def _auto_memory(args, out, prog: str) -> int:
+    """`auto-memory enable` and `disable`: Claude Code's own memory, turned on or off in
+    its settings file."""
+    import os
+
+    from . import setup
+
+    on = args.auto_memory_verb == "enable"
+    said = f"{prog} auto-memory {args.auto_memory_verb}"
+    try:
+        written, changed = setup.set_auto_memory(os.environ, on=on)
+    except setup.NoClaudeCode as exc:
+        print(f"{said}: nothing was changed. Claude Code isn't here: {exc}", file=sys.stderr)
+        return codes.ERROR
+    except setup.Unreadable as exc:
+        print(f"{said}: nothing was changed. {exc}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        print(f"{said}: nothing was changed. Claude Code's settings file can't be written: "
+              f"{exc.strerror or exc}", file=sys.stderr)
+        return codes.ERROR
+    key = setup.AUTO_MEMORY_KEY
+    if on and setup.off_by_variable(os.environ):
+        file = (f"{key} is true in {written}" if changed else
+                f"{written} doesn't turn it off, and nothing was changed")
+        print(f"Claude Code's auto memory stays off while {setup.AUTO_MEMORY_ENV} is set in "
+              f"this environment: {file}.", file=out)
+    elif changed:
+        print(f"Claude Code's auto memory is {'on' if on else 'off'}: {key} is "
+              f"{'true' if on else 'false'} in {written}.", file=out)
+    elif on:
+        print(f"Claude Code's auto memory is on already: {written} doesn't turn it off. "
+              "Nothing was changed.", file=out)
+    else:
+        print(f"Claude Code's auto memory is off already: {key} is false in {written}. "
+              "Nothing was changed.", file=out)
+    return codes.OK
 
 
 def _redact_behind() -> tuple[int, int] | None:
@@ -717,7 +1034,7 @@ def _status(args, out, prog: str) -> int:
     from . import index
     from . import status as stat
 
-    s = stat.status()
+    s = stat.status(with_old_count=args.json)
     if args.json:
         print(json.dumps(s.to_json()), file=out)
         return codes.OK if s.index == stat.OK else codes.ERROR
@@ -755,13 +1072,7 @@ def _status(args, out, prog: str) -> int:
             if unknown:
                 line += f"; root not listable: {', '.join(unknown)}"
             print(line, file=out)
-        if s.first_read:
-            print("first full read: finished", file=out)
-        else:
-            fill = s.filling
-            of = f" of {fill.listed}" if fill and fill.listed is not None else ""
-            print(f"first full read: still filling, {fill.read if fill else 0}{of} "
-                  "sources read", file=out)
+    print(f"old sessions: {s.old_session_detail()}", file=out)
     if s.rebuilding is None:
         print("rebuild: none running", file=out)
     else:
@@ -804,7 +1115,10 @@ def _status(args, out, prog: str) -> int:
               f"identity, {sessions['without_identity']} without", file=out)
     else:
         print("sessions: none recorded yet", file=out)
-    if s.index != stat.OK and s.rebuilding is None and index.pointer_fault() is None:
+    if s.index == stat.MISSING and s.rebuilding is None:
+        text, command = searching.missing_index(s.old_sessions)
+        print(f"{text} Run {command}.", file=out)
+    elif s.index == stat.UNREADABLE and s.rebuilding is None and index.pointer_fault() is None:
         print("run `moxi memory reindex` to build the index; it runs in the background",
               file=out)
     return codes.OK if s.index == stat.OK else codes.ERROR
@@ -1030,6 +1344,7 @@ _SNAPSHOT_VERBS = {
 
 
 _VERBS = {
+    "auto-memory": _auto_memory,
     "export": _export,
     "import": _import,
     "ingest": _ingest,
@@ -1138,11 +1453,37 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "enable", help="read old sessions too",
         description="Read old sessions too: turn them on, start reading in the background "
                     "everything left out so far, and return at once.")
-    old_sessions_verbs.add_parser(
+    p = old_sessions_verbs.add_parser(
         "disable", help="leave old sessions out from now on",
         description="Leave old sessions out from now on. A read of them that is running "
                     "stops, new sessions are still read, and what was read earlier can "
-                    "still be searched.")
+                    "still be searched unless --remove takes it out.")
+    p.add_argument("--remove", action="store_true",
+                   help="also take out what was read of them, as `remove` does")
+    p.add_argument("--yes", action="store_true", help="with --remove: don't ask first")
+    p = old_sessions_verbs.add_parser(
+        "remove", help="take what was read of old sessions out of memory",
+        description="Take what memory holds from before it was set up out, once old sessions "
+                    "are off: build an index without it in the background and switch to it. "
+                    "Says what goes and asks first. Your session files, memory snapshots and "
+                    "exports stay as they are.")
+    p.add_argument("--yes", action="store_true",
+                   help="don't ask first; needed where no person is at a terminal")
+
+    p = verbs.add_parser("auto-memory", help="turn Claude Code's own memory off, or back "
+                                             "on",
+                         description="Claude Code keeps a memory of its own, and Moxi "
+                                     "isn't meant to run beside a second one. This sets "
+                                     "autoMemoryEnabled in Claude Code's user settings "
+                                     "file and changes nothing else there.")
+    auto_memory_verbs = p.add_subparsers(dest="auto_memory_verb", metavar="VERB")
+    auto_memory_verbs.required = True
+    auto_memory_verbs.add_parser(
+        "disable", help="turn Claude Code's auto memory off",
+        description="Set autoMemoryEnabled to false in Claude Code's user settings file.")
+    auto_memory_verbs.add_parser(
+        "enable", help="turn Claude Code's auto memory back on",
+        description="Set autoMemoryEnabled to true in Claude Code's user settings file.")
 
     p = verbs.add_parser("status", help="print the index's state",
                          description="Print the index's rows and reads, the backlog, "

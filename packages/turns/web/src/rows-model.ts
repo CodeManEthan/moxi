@@ -11,7 +11,7 @@
 
 import type { Times } from "/m/ui/client.js";
 
-import { askWords } from "./ask-words.ts";
+import { askWords, idsOf } from "./ask-words.ts";
 import type { Interaction } from "./ask-words.ts";
 import type { Agent, Session } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
@@ -84,11 +84,14 @@ export function problemsOf(session: Session): Problem[] {
 export type Group = "problem" | "idle" | "waiting" | "working";
 export const GROUPS: readonly Group[] = ["problem", "waiting", "idle", "working"];
 
-/** The first group that holds for the session, or null while it waits for its first read. */
+/** The first group that holds for the session, or null while it waits for its first read.
+ * It waits while its `asks` lists an id, or, where `asks` is null, while its facts count an
+ * open request. */
 export function groupOf(session: Session): Group | null {
   if (problemsOf(session).length > 0) return "problem";
   if (session.facts === null) return null;
-  if ((session.facts.interactions ?? 0) > 0) return "waiting";
+  const ids = idsOf(session);
+  if (ids === null ? (session.facts.interactions ?? 0) > 0 : ids.length > 0) return "waiting";
   return session.facts.turn_open ? "working" : "idle";
 }
 

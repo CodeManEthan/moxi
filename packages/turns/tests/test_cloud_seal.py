@@ -128,6 +128,63 @@ def test_the_guards_that_are_on_are_carried_with_settings_files_and_expectations
         assert row["path"] == f.path
 
 
+def add_homeonly(monkeypatch):
+    """A module `homeonly` whose only guard says it is not carried into a cloud session."""
+    from moxi import modules
+
+    target = types.SimpleNamespace(
+        GUARDS=(Guard(name="stays-home", calls={"claude": ("Bash",)},
+                      judge="moxi_turns.guards.removal:judge", cloud_carried=False),),
+        SETTING_KEYS={"stays-home": ()})
+    real = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group: [
+        *real(group), *([types.SimpleNamespace(name="homeonly", load=lambda: target)]
+                        if group == guards.GROUP else [])])
+    return target
+
+
+def test_a_guard_that_is_not_carried_is_absent_from_every_part(machine, peer):
+    peer.GUARDS = (*peer.GUARDS, Guard(
+        name="stays-home", calls={"claude": ("Bash",)},
+        judge="moxi_turns.guards.removal:judge", cloud_carried=False))
+    peer.SETTING_KEYS = {"watch": ("watch.enabled",), "stays-home": ("watch.level",)}
+    machine.config('[watch]\nenabled = true\nlevel = 2\n', "peer")
+    got = cloud_guards(env=machine.env)
+    assert got.guards == ("peer.watch",)
+    # Its module is still there, because the carried `watch` guard needs it.
+    assert got.modules == ("peer", "turns")
+    assert ("peer", "watch.level") not in {(s.module, s.key) for s in got.settings}
+    assert "stays-home" not in got.expectations
+    said = json.loads(got.expectations)
+    assert [row["id"] for row in said["guards"]] == ["peer.watch"]
+    assert Guard(name="x", calls={"claude": ("Bash",)}, deny="no",
+                 cloud_carried="no").problems()
+
+
+def test_a_module_needed_only_by_a_not_carried_guard_is_not_among_the_modules(
+        machine, monkeypatch):
+    add_homeonly(monkeypatch)
+    machine.config("[guards]\nremoval = true\n" + listing("homeonly.stays-home"))
+    got = cloud_guards(env=machine.env)
+    assert got.guards == ("turns.removal",) and got.modules == ("turns",)
+    assert "stays-home" not in got.expectations
+    assert all(s.module != "homeonly" for s in got.settings)
+
+
+def test_inside_a_cloud_session_a_not_carried_guard_does_not_run_and_the_seal_holds(
+        vm, monkeypatch):
+    assert vm.why() == ""                       # without its module installed there
+    add_homeonly(monkeypatch)
+    edit(turns_config(vm), "run = [", 'run = ["homeonly.stays-home", ')
+    runner = vm.runner()
+    try:
+        assert "homeonly.stays-home" not in {e.id for e in runner.entries}
+        assert "homeonly.stays-home" not in {e.id for e in runner.left_out}
+    finally:
+        runner.close()
+    assert vm.why() == ""                       # with its module installed there
+
+
 def test_launch_stamps_play_no_part_and_a_guard_without_a_claude_pattern_stays_out(machine):
     from moxi_turns import tool_list
 
@@ -370,15 +427,17 @@ def test_a_file_loads_from_its_source_as_python_loads_it(machine):
             ("# -*- coding: latin-1 -*-" + OWN + more).encode("latin-1"))):
         path = machine.file(f"own{n}.py", "")
         path.write_bytes(raw)
-        plain, = guards.load([str(path)]).on
-        read, = guards.load([str(path)], from_source=True).on
+        plain, = (o for o in guards.load([str(path)]).on if o.found.source == "py")
+        read, = (o for o in guards.load([str(path)], from_source=True).on
+                 if o.found.source == "py")
         assert plain.found.raw is None and read.found.raw == raw
         for name in ("HERE", "SELF", "WORD"):
             assert getattr(read.found.space, name) == getattr(plain.found.space, name)
     toml = machine.file("own.toml", '[[guard]]\nname = "no"\ndeny = "é"\n'
                                     'calls = { claude = ["Bash"] }\n')
-    plain, = guards.load([str(toml)]).on
-    read, = guards.load([str(toml)], from_source=True).on
+    plain, = (o for o in guards.load([str(toml)]).on if o.found.source == "toml")
+    read, = (o for o in guards.load([str(toml)], from_source=True).on
+             if o.found.source == "toml")
     assert read == plain and read.found.raw == toml.read_bytes()
 
 

@@ -569,7 +569,7 @@ def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
                                  "memory_cap.tests", "memory_cap.tests_max_mib",
                                  "memory_gate.job_need_mib",
                                  "memory_gate.psi_some_avg60_max", "memory_gate.reserve_mib",
-                                 "time.zone", "time.clock"]
+                                 "disk.min_free_gib", "time.zone", "time.clock"]
     s = config.load("moxi", schema)
     assert s["skills.form"] == "auto"
     assert s["skills.harnesses"] == ["claude", "codex"]
@@ -1427,7 +1427,7 @@ SHARED = ("demo/nightly is not written yet; to write it: moxi config set demo ro
 def unwritten(timed, site, tmp_path, monkeypatch):
     """`timed`'s `demo` with nothing written, its commands on the PATH and the fake backend:
     `sweep` behind `block`, `nightly` behind `rows.nightly`, which the daemon `relay` also
-    switches. `block` is an install question."""
+    switches. `block` is an install choice."""
     import moxi.paths
     from moxi import modules
     from moxi.units import _backend

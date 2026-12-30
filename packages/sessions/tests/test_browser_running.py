@@ -3,7 +3,7 @@ starts sessions' real page server: the running group first, its rows named and p
 Home words them, the session it holds drawn nowhere else, a row opened in place; no group
 when nothing runs, and a failed read's line; a filter keeping the launches its list holds,
 and no group under the find field; a waiting session nothing keeps warm drawn as a plain
-warning with its chevron alone; the line at a transcript's start that says a Claude Code session
+warning with its chevron and the pin; the line at a transcript's start that says a Claude Code session
 was started by hand, from its head and launcher's one answer, and a Codex session's plain
 start line; a small install, with ui and sessions only, which draws none of it and
 leaves no gap; and the clipped-text check over the Running table, with launcher's state
@@ -173,7 +173,7 @@ def launched_row(view, request_id: str):
     return running(view).locator(f'moxi-ui-row[data-request="{request_id}"]')
 
 
-def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts, ui_times):
+def test_a_loud_row_is_a_plain_warning_with_its_chevron_and_pin(full_shell, ui_contexts, ui_times):
     _, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2)], times=ui_times)
     row = launched_row(view, "r-1")
@@ -182,9 +182,10 @@ def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts, 
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(""))
-    # Its one control is its chevron; launcher's state sits in its Harness cell; nothing on
-    # it keeps the session warm.
-    expect(row.get_by_role("button")).to_have_count(1)
+    # The chevron and the pin are the row's two buttons. Launcher's state sits in the Harness cell.
+    expect(row.get_by_role("button")).to_have_count(2)
+    expect(row.get_by_role("button", name="Open")).to_have_count(1)
+    expect(row.locator("moxi-ui-pin").get_by_role("button")).to_have_count(1)
     expect(row.locator('.c-harness > [data-part="state"] moxi-launcher-state')).to_have_count(1)
     expect(row.locator('.c-state moxi-ui-mark')).to_have_attribute("state", "running")
     expect(row.locator('.c-state .words')).to_have_text("waiting on 2 agents")
@@ -432,7 +433,11 @@ def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full
     view.locator('[data-menu="harness"]').get_by_role("menuitemradio", name="Claude Code").click()
     expect(button).to_have_class(re.compile(r"(?:^|\s)set(?:\s|$)"))
     expect(labels(view)).to_have_text(["Running", "Active recently"])
-    expect(running(view).locator("moxi-ui-row")).to_have_attribute("data-request", "r-1")
+    # The button is set at once and the filtered list comes after it. An expectation of one
+    # row's attribute fails at once while two rows match, so the count is waited for first.
+    kept = running(view).locator("moxi-ui-row")
+    expect(kept).to_have_count(1)
+    expect(kept).to_have_attribute("data-request", "r-1")
     view.get_by_role("button", name="Clear").click()
     expect(labels(view)).to_have_text(["Running", "Active recently"])
 
@@ -447,6 +452,8 @@ def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full
 def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_contexts, ui_times):
     page = ui_times.context(small_shell).pages[0]
     assert page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')") is False
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url) if "/m/launcher/" in request.url else None)
     view = open_list(page)
     expect(labels(view)).to_have_text(["Active recently"])
     expect(running(view)).to_have_count(0)
@@ -454,6 +461,9 @@ def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_conte
     expect(view.locator('[data-part="summary"] [data-line="running"]')).to_have_count(0)
     assert keys(group(view, "recent").locator("moxi-ui-row"), 3) == [
         f"claude/{sid(1)}", f"claude/{sid(2)}", f"codex/{tid(1)}"]
+    # No launcher: no pin, and the list does not read launcher.
+    expect(view.locator("moxi-ui-pin")).to_have_count(0)
+    assert asked == [], asked
     # Active recently is the groups' first element: nothing stands above it.
     groups = view.locator('[data-part="groups"]')
     assert groups.evaluate("(element) => element.firstElementChild.dataset.group") == "recent"

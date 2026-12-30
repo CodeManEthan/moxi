@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- `moxi connector enable` starts a server that is down. After it sets the switch it asks
+  the server for up to 5 s; then it reads the server's unit once. One that isn't running
+  is started again once; one that runs, or whose state can't be read, is still starting:
+  `enable` says so on stderr and asks until 30 s have passed before it starts it again as
+  hung. It asks once more right before a restart, asks a restarted server for up to 30 s,
+  and `The connector's server was started again.` comes first.
+  One that still doesn't answer ends `enable` in exit 1 with what the restart said and
+  `moxi doctor connector`. A server that answers is never restarted. The doctor and
+  `check`, `code` and `key` now name `moxi connector enable` as the fix of a server that
+  doesn't answer, in place of `moxi install connector`, which left an unchanged unit as
+  it was.
+- The page server's acts, not yet shown on any page: `POST /api/revoke` revokes one
+  sign-in or key, `POST /api/check` runs the check `moxi connector check` runs,
+  `POST /api/shut-off` revokes every sign-in and key, turns the switch off and takes
+  down tunnel's public address, and `GET /api/status` says how a press's job stands,
+  each step with its code. An act from a page server whose environment places the
+  connector's folders where your terminal doesn't is refused, with nothing written.
+  `moxi connector disable` takes the same two steps as Shut off and prints what it did
+  before.
+
+- The connector's Door shares the doctor's status rules, including unfamiliar status
+  levels. A failed place check gives a fixed message.
+- The page server answers `GET /api/door`: the switch, whether the server answers on its
+  control socket (asked whatever the switch says), the address set and the one served,
+  tunnel's record, the tools, and the door's faults, among them sign-ins made under an
+  old address, a sign-ins file it can't read and a sign-in revoked for a reused token.
+  When this server places the connector's folders where your terminal doesn't, it
+  answers only ui's line saying so.
+- `moxi connector grants --json` gives each grant `revoked`, when it was revoked, and
+  `revoked_by`, by what. The page server answers `GET /api/signins`: every sign-in and
+  key, live and ended, with its app, identity and facilitate switch. It reads the
+  grants file strictly, so a file it can't read is said to be unreadable, never empty.
+- A `ui` extra brings ui's page-server base, which serves the connector's local reads
+  (`moxi_connector.uipage`). The browser UI shell shows no page of the connector.
+- The call log says more about a call that was refused. A tool call whose answer was a
+  refusal has the answer's code as `refusal` on its row, for every tool. A call whose
+  token was refused, though its sign-in or key is still in the grants file, has
+  `refused_grant` and `refused_why` (`revoked`, `ended`, `stale` or `expired`) on its
+  row, and such rows are counted under a class of their own, `mcp-401-<why>`. The row of
+  `moxi connector check` holds `unsigned_status`, the HTTP status its call without a
+  sign-in got, and `check --json` gives each step's `status`. `moxi connector status
+  --json` gives each served tool its `title`.
+
 ## 0.1.3 (2026-12-24)
 
 - The README's table of `startup` sections names memory's `Recent sessions`.

@@ -38,8 +38,8 @@ transcripts, and, with the `ui` extra, a page in the browser UI shell that lists
 sessions and shows one session's last turns, and a block other pages may place for that
 view. With the `secrets` extra, `moxi sessions read` redacts what it prints, and a
 session's description is redacted before it is kept and as it is read. With the
-`turns` extra, turns enforces sessions' transcript-read guard, off until the install's
-question or its switch turns it on. With the `projects` extra and the `ui` one, the page
+`turns` extra, turns enforces sessions' transcript-read guard, off until its switch
+turns it on. With the `projects` extra and the `ui` one, the page
 server folds the sessions into projects, and the `project-facts` component reports them
 on the Projects page. With the `connector` extra, the public MCP host serves
 `list_sessions` and `read_session` to the Claude apps, every text through secrets' chat
@@ -57,6 +57,7 @@ API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "
            "subagents, list a root's sources, read records forward or back.")
+SHORT_SUMMARY = "reads each harness's session records"
 OPTIONAL = {
     "ui": "The sessions page in the browser UI shell: the list of sessions with its "
           "filters and find field, one session's last turns and its subagents, and the "
@@ -88,7 +89,10 @@ INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
 #: Refuses a negative `cloud.keep_days` when the config file is written.
 CONFIG_CHECK = "moxi_sessions.settings:check_text"
-#: The install questions, asked as "sessions: <text>? [y/N]".
+#: The switches an install settles. A new install leaves each off without asking, the list
+#: it ends with names them, and `moxi config set sessions KEY true` turns one on. Each
+#: text says what its switch does, and names it in the list where its setting has no
+#: `label`.
 QUESTIONS = {
     "guard.transcript_read": "the transcript-read guard (refuse an agent's Read, Grep, "
                              "Glob or shell read of a harness transcript and point it to "
@@ -112,8 +116,13 @@ SEGMENT = None
 # say whether the transcript-read guard is on and enforced, and check the cloud pulls.
 # The descriptions other modules save, one line per session (moxi_sessions.descriptions),
 # are kept too, since no transcript holds them; the core's doctor checks that store.
-ANNOUNCES = 1
+# It speaks schema 6, which adds the `cloud` timer's words for a person (`title` and
+# `purpose` in `TIMERS`).
+ANNOUNCES = 6
 STORES = {
+    "older-sessions": {"root": "state", "path": "archived.db", "kind": "sqlite",
+                       "private": True, "retention": "keep", "rebuildable": True,
+                       "lazy": True},
     "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
                      "private": True, "retention": "keep", "rebuildable": False,
                      "lazy": True},
@@ -136,6 +145,9 @@ STORES = {
 #: The pull of every due cloud session, while `cloud.enabled` is on.
 TIMERS = {"cloud": {"command": "moxi-sessions-cloud", "args": ["--due"], "every": "5m",
                     "switch": "cloud.enabled",
+                    "title": "Cloud sessions pull",
+                    "purpose": "Copies the transcripts of your cloud Claude Code sessions "
+                               "onto this machine every five minutes.",
                     "doc": "pull the transcripts of the due cloud Claude Code sessions "
                            "into the store"}}
 DOCTOR = "moxi_sessions.doctor:rows"
@@ -148,9 +160,12 @@ PAGE = "moxi_sessions.page:PAGE"
 #: page; without projects its route answers `off` and it reports nothing.
 #: `session-facts`, which draws nothing either, tells Home the name typed in the harness for
 #: each of the newest sessions, by session claim, for the rows that draw sessions.
+#: The page's `phone_needs` says it is a page for a paired phone, and lists the other
+#: modules its phone screen is made of: turns, whose reads and acts are all that screen
+#: holds.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Sessions", "contract": 1, "place": "page",
-             "group": "daily", "order": 20,
+             "group": "daily", "order": 20, "phone_needs": ["turns"],
              "doc": "The list of sessions, and one session's last turns and its subagents"},
     "window": {"script": "window.js", "title": "Session", "contract": 1, "place": "block",
                "doc": "One session's last turns, with a link that opens it in the sessions "

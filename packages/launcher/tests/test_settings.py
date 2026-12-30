@@ -36,6 +36,7 @@ DEFAULTS = {
     "wake_guard.enabled": True,
     "keep_warm.subagent_cap": 3,
     "keep_warm.director_cap": 10,
+    "handoff_before_expiry.minutes": 5,
     "asks.quiet_lines": False,
     "name.template": "<date>-<time>-<project>-<agent>",
     "name.templates": {},
@@ -80,6 +81,9 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "memory_warning.enabled": False,
+    "memory_warning.low_percent": 10,
+    "memory_warning.to": [],
     "scratch.enabled": True,
     "scratch.keep_days": 3,
     "scratch.done_keep_days": 0,
@@ -172,7 +176,8 @@ GROUPS = {
                  "relaunch.after_update", "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
-                  "keep_warm.directing_texts", "asks.quiet_lines"],
+                  "keep_warm.directing_texts", "handoff_before_expiry.minutes",
+                  "asks.quiet_lines"],
     "Declare": ["declare.rules", "declare.names", "declare.new_name",
                 "declare_guard.enabled", "allow.enabled", "allow.agents", "allow.door",
                 "allow.wait_hours"],
@@ -189,6 +194,11 @@ GROUPS = {
               "watch.cold_notice_minutes", "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Memory warning": [
+        "memory_warning.enabled",
+        "memory_warning.low_percent",
+        "memory_warning.to",
+    ],
     "Scratch": ["scratch.enabled", "scratch.keep_days", "scratch.done_keep_days",
                 "scratch.quiet_hours"],
     "Muse": ["muse.use_api_key"],
@@ -258,12 +268,14 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "days", name
         elif name.endswith("_hours"):
             assert key["unit"] == "hours", name
-        elif name.endswith("_minutes"):
+        elif name.endswith(("_minutes", ".minutes")):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
             assert key["unit"] == "nudges", name
         elif name.endswith("_mib"):
             assert key["unit"] == "MiB", name
+        elif name.endswith("_percent"):
+            assert key["unit"] == "percent", name
         else:
             assert key["unit"] is None, name
 

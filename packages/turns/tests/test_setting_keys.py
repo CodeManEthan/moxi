@@ -47,6 +47,17 @@ def listed(tool: str):
         **env, tool_list.TOOLS_ENV: tool_list.stamp(["read"], None)})
 
 
+def typed(command: str):
+    """A shell call from a session in tmux pane %5 of a server that is not running, so no
+    target resolves and only a target fed at run time is refused."""
+    def make(env):
+        socket = os.path.join(env.get("HOME", os.getcwd()), "no-such-tmux-socket")
+        return ToolCall("claude", "s-1", None, "Bash", "t-1", {"command": command},
+                        os.getcwd(), None, {**env, "TMUX": f"{socket},1,0",
+                                            "TMUX_PANE": "%5"})
+    return make
+
+
 def test_each_guard_names_the_settings_it_reads():
     check_setting_keys("turns", guards, {
         "removal": [Sample("refuse", shell("cd build && rm -rf *")),
@@ -57,4 +68,7 @@ def test_each_guard_names_the_settings_it_reads():
                           Sample("refuse", asked("go on"))],
         "tool-list": [Sample("pass", listed("Read")), Sample("refuse", listed("Write"))],
         "run-limit": [Sample("pass", limited(5)), Sample("refuse", limited(0))],
+        "own-pane-keys": [Sample("refuse", typed('tmux send-keys -t "$PANE" y')),
+                          Sample("pass", typed("tmux send-keys -t %5 y")),
+                          Sample("pass", typed("tmux list-panes"))],
     }, also={"run-limit": [run_limit.admit]})

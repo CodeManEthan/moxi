@@ -193,9 +193,11 @@ def test_every_verb_has_a_handler():
         "handoffs",
         "keep-warm",
         "log",
+        "memory",
         "park",
         "presets",
         "preview",
+        "previous",
         "queue",
         "relaunch",
         "restore",
@@ -495,14 +497,24 @@ def test_preview_prints_the_argv_and_the_stamped_env(work, monkeypatch, capsys):
     assert rows() == []
 
 
-def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
+@pytest.mark.parametrize("via_npm", [False, True])
+def test_preview_json_is_one_object_with_argv_and_env(work, capsys, monkeypatch, *, via_npm):
+    monkeypatch.setenv("PATH", str(work))
+    program = ["codex"]
+    if via_npm:
+        shim = str(work / "codex.cmd")
+        node = str(work / "node.exe")
+        script = str(work / "codex.js")
+        monkeypatch.setattr(targets, "find", lambda command, env: shim)
+        monkeypatch.setattr(targets, "npm_shim", lambda command, env: (node, script))
+        program = [node, script]
     code, out, _ = run(["preview", "--harness", "codex", "--target", "headless",
                         "--scratch", "--brief", BRIEF, "--json"], capsys)
     assert code == codes.OK
     shown = json.loads(out)
     assert (shown["harness"], shown["mode"], shown["target"]) == ("codex", "exec",
                                                                   "headless")
-    assert shown["argv"][:2] == ["codex", "exec"]
+    assert shown["argv"][:len(program) + 1] == [*program, "exec"]
     assert set(shown["env"]) == {"MOXI_USAGE_CLI", common.REQUEST_ENV,
                                  scratch.SCRATCH_ENV}
     assert shown["first_turn"] is None and shown["values"]["scratch"] is True
@@ -516,7 +528,9 @@ def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkey
         first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
-    assert out.splitlines()[-5:] == ["not applied in this mode: effort",
+    # The start count's line stands between them; this test's count is the stand-in's.
+    shown = [line for line in out.splitlines() if not line.startswith("at its start")]
+    assert shown[-5:] == ["not applied in this mode: effort",
                                      "first turn, sent once the session is ready:",
                                      "  Brief from launcher", "", "  Go."]
 

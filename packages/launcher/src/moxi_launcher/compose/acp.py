@@ -5,7 +5,12 @@ profile for, runs turns' shared ACP host.
          [--resume SESSION] [--off-posture] [--needs-guards]
     acp, with a comms name:
          moxi comms acp --harness H --name N [--scope S] [--director D ...]
-         [--no-policy-directors] --cwd DIR [the host's words as above]
+         [--no-policy-directors] [--steered-by WHO] [--lead=NAME] [--comms-tools]
+         --cwd DIR [the host's words as above]
+
+`--steered-by` and `--lead` are who may steer the session and its lead, and
+`--comms-tools` gives it comms' message tools even where its shell can send, where comms'
+wrapper takes them (`common.wrapper_words`).
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
 endpoint, so the launcher composes only the host's own flags. A launch with a comms name runs comms' ACP wrapper, which binds the name
@@ -50,7 +55,7 @@ from types import MappingProxyType
 
 from .. import brief_text, catalog
 from .. import own_key
-from . import common, plain
+from . import codex, common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
@@ -213,7 +218,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         agent_role=common.agent_role(str(values.get("agent") or ""),
                                      found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
-    seat = common.seat_text(block, ctx.instructions)
+    seat = common.seat_text(block, ctx.instructions, writing=ctx.writing_rules)
     if posture:
         seat = f"{seat}\n\nstart posture: {posture}" if seat else f"start posture: {posture}"
     instructions_file = PromptFile(
@@ -224,7 +229,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         scope = str(values.get("scope") or "") or None
         if scope:
             argv += ["--scope", scope]
-        argv += [*common.director_words(values, ctx), "--cwd", cwd]
+        argv += [*common.wrapper_words(values, ctx, wrapper="acp"), "--cwd", cwd]
     if instructions_file is not None:
         argv += ["--instructions-file", instructions_file.path]
     # Each host option the launch needs, by the row that needs it.
@@ -261,6 +266,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
     if off is not None:
         env = {**env, **off.env}
+    codex_config, policy_warning = codex.acp_config(ctx, env) if harness == "codex" else (None, None)
     if posture and not told:
         not_applied = (*not_applied, "posture")
     recorded = common.recorded(harness, values, MODE, not_applied)
@@ -274,12 +280,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
                   if name not in env and name not in kept_env and name != ctx.own_key)
+    unset += tuple(cat.trust_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
-                       compaction_controlled=off is not None,
+                       compaction_controlled=off is not None, codex_config=codex_config,
                        warnings=(*ctx.acp_warnings, *_mode_notes(harness, fit),
+                                 *((policy_warning,) if policy_warning else ()),
                                  *(() if ctx.own_key is None else (own_key.LINE,))))
 
 

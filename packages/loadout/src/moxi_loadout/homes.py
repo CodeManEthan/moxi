@@ -15,8 +15,8 @@ writes it uses, from the environment it is given:
   placer's ledger, the harness table and the opencode row loadout adds to it;
 - each harness row's skills and agents folders, as the placer resolves them
   (`moxi.place.harness_dirs`);
-- Claude Code's, Codex's and OpenCode's homes (`moxi_loadout.harness`), which place the
-  harness files loadout writes;
+- the harness homes (`moxi_loadout.harness`), which place the files loadout writes,
+  and the files Grok reads from Claude when each borrowing switch is on;
 - projects' data, state and config folders when the act reads a project section named by
   key, and repo's when the act registers or removes the git hook pieces with repo;
 - the home folder (`moxi.paths.home`).
@@ -127,7 +127,7 @@ def places(*, reads: Sequence[str] = ()) -> Places:
     from moxi import place
     from moxi.paths import Layout, core, home
 
-    from moxi_loadout import harness
+    from moxi_loadout import borrowed, harness
 
     modules = [m for m in READS if m in reads]
 
@@ -141,6 +141,10 @@ def places(*, reads: Sequence[str] = ()) -> Places:
         found.update(place.harness_dirs(env))
         found.update({f"{_harness_name(h, env)}'s home": harness.home(h, env)
                       for h in harness.HARNESSES})
+        for kind, label in (("global", "Grok's borrowed global instructions"),
+                            ("hook", "Grok's borrowed hooks")):
+            if source := borrowed.source_file("grok", kind, env):
+                found[label] = source
         for m in modules:
             theirs, whose = Layout(m), m + ("'" if m.endswith("s") else "'s")
             found[f"{whose} data folder"] = theirs.data_dir(env)

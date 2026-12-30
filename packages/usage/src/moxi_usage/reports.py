@@ -1842,12 +1842,14 @@ HELD_SHOWN = 20
 DUPLICATES_SHOWN = 20
 #: `status`'s totals over its lanes.
 _STATUS_SUMS = ("files", "excluded", "held", "requests", "duplicates")
+#: Those of them that take a walk of every request to give by lane.
+_STATUS_WALKED = ("requests", "duplicates")
 
 
 def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
            harness: str | None = None, project: Keys = None,
            model: str | None = None, tz: Any = None, table: Table | None = None,
-           work_dir: Keys = None) -> Report:
+           work_dir: Keys = None, brief: bool = False) -> Report:
     """The index itself: one row per lane, the lanes in the order a pass runs them.
 
     A row holds what the last pass learnt of the lane (`state`, `reason`, `listed`,
@@ -1863,6 +1865,10 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
     `harness` keeps one harness's lanes. The index has no range, project, folder or
     model to filter, so `status` refuses those; `tz` and `table` are not used.
+
+    With `brief`, what only a walk of every request gives is left out: `requests` and
+    `duplicates`, of each row and of `total`, and `total`'s `duplicate_files` and
+    `duplicate_rows`.
     """
     import json
 
@@ -1876,19 +1882,23 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     if not isinstance(known, dict):
         known = {}
     counts: dict[str, dict[str, Any]] = {}
+    # `+` keeps SQLite off the index on `lane`, which would read the table out of order:
+    # twice as slow with the index not in memory.
     for row in conn.execute(
             "SELECT lane, harness, count(*) AS files, count(excluded) AS excluded,"
-            " count(held) AS held FROM files GROUP BY lane, harness"):
+            " count(held) AS held FROM files GROUP BY +lane, +harness"):
         counts[row["lane"]] = {"harness": row["harness"], "files": row["files"],
                                "excluded": row["excluded"], "held": row["held"]}
-    for row in conn.execute(
+    for row in () if brief else conn.execute(
             "SELECT f.lane, count(*) AS requests, sum(r.won = 0) AS duplicates"
             " FROM requests r JOIN files f ON f.id = r.file_id GROUP BY f.lane"):
         counts.setdefault(row["lane"], {}).update(requests=row["requests"],
                                                   duplicates=row["duplicates"] or 0)
     reasons: dict[str, dict[str, int]] = {}
-    for row in conn.execute("SELECT lane, held, count(*) FROM files WHERE held IS NOT NULL"
-                            " GROUP BY lane, held ORDER BY lane, held"):
+    any_held = any(lane.get("held") for lane in counts.values())
+    for row in () if not any_held else conn.execute(
+            "SELECT lane, held, count(*) FROM files WHERE held IS NOT NULL"
+            " GROUP BY lane, held ORDER BY lane, held"):
         reasons.setdefault(row[0], {})[row[1]] = row[2]
     rows = []
     for lane in sorted(set(known) | set(counts),
@@ -1899,25 +1909,30 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
                "state": learnt.get("state"), "reason": learnt.get("reason")}
         row.update({name: value for name, value in learnt.items() if name not in row})
         for name in _STATUS_SUMS:
-            row[name] = int(held.get(name) or 0)
+            if not (brief and name in _STATUS_WALKED):
+                row[name] = int(held.get(name) or 0)
         row["held_reasons"] = reasons.get(lane, {})
         if harness is None or row["harness"] == harness:
             rows.append(row)
     lanes = [row["lane"] for row in rows]
     held_rows = []
-    if lanes:
+    if lanes and any_held:
         marks = ",".join("?" * len(lanes))
         held_rows = [dict(row) for row in conn.execute(
             f"SELECT lane, path, part, held AS reason FROM files WHERE held IS NOT NULL"
             f" AND lane IN ({marks}) ORDER BY lane, path, part LIMIT ?",
             (*lanes, HELD_SHOWN))]
-    duplicate_files = store.duplicates(conn, lanes=lanes) if lanes else []
     last = store.get_meta(conn, store.META_LAST_PASS)
     total = _status_total(rows, held_rows,
                           last_pass=None if last is None else float(last),
                           version=conn.execute("PRAGMA user_version").fetchone()[0])
-    total["duplicate_files"] = len(duplicate_files)
-    total["duplicate_rows"] = duplicate_files[:DUPLICATES_SHOWN]
+    if brief:
+        for name in _STATUS_WALKED:
+            del total[name]
+    else:
+        duplicate_files = store.duplicates(conn, lanes=lanes) if lanes else []
+        total["duplicate_files"] = len(duplicate_files)
+        total["duplicate_rows"] = duplicate_files[:DUPLICATES_SHOWN]
     return Report(kind="status", rows=rows, total=total,
                   filters={} if harness is None else {"harness": harness})
 
@@ -1941,7 +1956,8 @@ def _lane_rank(learnt: Any) -> float:
 
 def _status_total(rows: list[dict[str, Any]], held_rows: list[dict[str, Any]], *,
                   last_pass: float | None, version: int) -> dict[str, Any]:
-    total: dict[str, Any] = {name: sum(row[name] for row in rows) for name in _STATUS_SUMS}
+    total: dict[str, Any] = {name: sum(row.get(name, 0) for row in rows)
+                             for name in _STATUS_SUMS}
     total.update(lanes=len(rows), held_rows=held_rows, last_pass=last_pass,
                  index_version=version)
     return total

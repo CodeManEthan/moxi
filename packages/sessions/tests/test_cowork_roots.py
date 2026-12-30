@@ -435,6 +435,37 @@ def test_doctor_setup_cli_root_list_and_read_json_for_cowork(env_dirs, capsys):
     (bad / "audit.jsonl").write_text('{"type":"user"}\n')
     warn_row = doctor.cowork_row()
     assert warn_row.state == "warn" and "1 unreadable" in warn_row.detail
+    assert (warn_row.problem, warn_row.fix_words, warn_row.fix_command) == (
+        "Some of Claude Desktop's Cowork sessions cannot be read, so they are not shown",
+        None, None)
+    assert warn_row.fix is None
+
+
+def test_doctor_cowork_reports_both_faults_across_roots(env_dirs):
+    blocked_dir = env_dirs["desktop"]
+    blocked = blocked_dir / cowork.COWORK_SESSIONS_DIR
+    blocked_dir.mkdir(parents=True)
+    blocked.write_text("")
+    other_dir = env_dirs["tmp"] / "desktop"
+    other = _make_cowork_root(other_dir)
+    audit = other / "org" / "user" / "local_bad" / "audit.jsonl"
+    audit.parent.mkdir(parents=True)
+    audit.write_text('{"type":"user"}\n')
+    desktop_dirs = json.dumps([str(blocked_dir), str(other_dir)])
+    write_config(env_dirs["config"], f"[cowork]\nenabled = true\ndesktop_dirs = {desktop_dirs}\n")
+
+    row = doctor.cowork_row()
+
+    assert row.state == "warn"
+    assert f"{blocked} (unreadable:" in row.detail
+    assert f"{other} (0 sessions: 0 from transcript, 0 from audit log, 1 unreadable)" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Moxi could not list some Cowork folders or read some sessions in the folders "
+        "it listed",
+        "Check that your account can list each Cowork folder marked unreadable. "
+        "Check the folders with unreadable sessions for files your account cannot read "
+        "or incomplete audit logs",
+        None)
 
 
 def test_doctor_cowork_warns_when_enabled_and_no_desktop_dir_exists(env_dirs):
@@ -442,6 +473,12 @@ def test_doctor_cowork_warns_when_enabled_and_no_desktop_dir_exists(env_dirs):
     row = doctor.cowork_row()
     assert row.state == "warn"
     assert "cowork.desktop_dirs" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Reading Cowork sessions is on, but Moxi found no Claude Desktop folder that "
+        "holds any",
+        "If Claude Desktop keeps its files elsewhere, name that folder with moxi config "
+        "set sessions cowork.desktop_dirs '[\"/path/to/Claude\"]', putting the folder in "
+        "place of /path/to/Claude", None)
 
 
 def test_interface_8_exports():

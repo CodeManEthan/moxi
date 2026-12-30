@@ -2,6 +2,120 @@
 
 ## Unreleased
 
+- Explain UI doctor warnings and failures in plain language, with a copyable command
+  when it can run on its own. Describe the browser shell in Services.
+- A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
+  page before any tap when its cookie names a session the removal ended, and after its
+  passkey's tap otherwise; a reload offers the sign-in again. Any other refused passkey
+  shows `Moxi didn't take this phone's passkey.` with `Try again`, which fetches a new
+  challenge. The signed-out page names the computer and says how long a sign-in lasts.
+- The phone's pairing page checks its link as it opens, without spending it, and shows
+  `This pairing link no longer works.` before a name is typed for a link that expired,
+  was used, was reloaded or holds no code. The second step says the name it took and
+  `Finish within two minutes.`; a refused finish, more than 20 phones, an empty name and
+  a refused name each have their own words.
+- The phone's pairing and sign-in pages have a top line with `Moxi` and the page's plain
+  name in place of a heading, the title `<name> - Moxi`, one column at most 400 px wide and
+  the accent only on the page's one button, and say a problem in heavy words. Each carries
+  the default theme's background as a `theme-color` per scheme, and the gateway's shell
+  document the colour of the theme it is drawn in. A 503, no answer and any other status
+  each have the page's own words, naming the computer by its tailnet name's first label;
+  no text from an answer is shown.
+- Scale the full install's Settings timing limits by the machine's measured start of the
+  core's CLI, at most to where a section that waits out its read's limit still fails.
+- Drop the README's and the panels doc's word that no shipped module announces a pin
+  kind: launcher and rounds announce theirs, and their pages place the control.
+- Record the take count in the screenshot index when a shot needs more than two.
+- Collect Settings timing marks in the browser from the start of navigation.
+- Give step labels room below the selected marker's ring.
+- Seed install-choice answers in one step when setting up Settings browser tests.
+- Read all Settings sections in a single helper process on requests for the full list.
+- For module authors: ui's interface 5 adds a job runner to the page library,
+  `loopback.jobs`. A page's slow act runs on one thread apart from its request, the
+  handler answers 202 at once, the status route reads the job's record as `running` and
+  then `done`, `failed` or `refused`, and a second press of the same job runs nothing.
+- On the gateway, the 403 the request check gives a request with no live session
+  carries `Moxi-Refused: session`. The gateway's router takes that header out of every
+  answer it sends, so a 403 with it always means the session is not live, and a 403
+  without it is one refused read.
+- The gateway answers `GET /gw/phone` with `{"name"}`, the name the phone whose session
+  asks was paired under. It needs the cookie and the key, whether or not the phone's
+  acts are mounted, and is a 403 once the device is revoked. The desk has no such path.
+- The gateway's `POST /api/signin/begin` answers `ended` beside `options`: `"removed"`
+  when the request's cookie names a session that ended because its phone was revoked,
+  else null. The shell keeps that in memory only, so after a restart a revoked phone
+  learns it from its passkey's sign-in. `SessionStore.end_owners` takes `on_dropped`,
+  called with the `(id hash, owner)` pairs of the sessions it ended, and no longer
+  counts a session already past its age or idle limit.
+- A phone whose passkey was revoked is told so when it signs in: the gateway answers
+  `POST /api/signin/finish` with a 403 and `{"reason": "removed"}`. It holds after a
+  restart and for a revoke by `moxi ui gateway revoke`, because the gateway's device
+  file now keeps the last 20 revoked devices in `removed`. Every other refused sign-in
+  stays a 403 with no body.
+- The gateway answers `POST /api/pair/check` with `{"code"}` in the body: `{"live"}`
+  says whether a pairing code is unspent and unexpired. The check spends nothing, so
+  the code still pairs afterwards. `Tickets.is_live` is the read behind it.
+- Disable partial raster in the Chromium test browser so repeated shots of a still
+  page match.
+- Render tests keep a picture after two consecutive identical takes and fail if
+  four takes produce no matching pair.
+- Start each Chromium screenshot context with one shell load, after fixing its clock.
+- For module authors: when a press of the Pages button misses during a layout check,
+  the test kit lets the page settle and presses again if the band is still in the
+  wrong state.
+- The browser test kit checks an ellipsized or line-clamped element's own box against
+  enclosing boxes when the element hides an allowed share of its text.
+
+- The collapsed right side shows the first letter of each entry without an icon.
+  Launch rows in the right feed shorten the description before the name and keep
+  the harness mark at full size.
+
+- On the right side, three or more count tiles keep their figures on one line and their
+  captions on one line, and each label stays whole. A feed line's harness mark stays
+  beside its title.
+
+- Keep Home's parts in place when the shell's side panels appear or disappear, and keep
+  the launch spot mounted when Home switches layouts.
+
+- Settings shows settled install choices as switches you can change through Save. The
+  review count covers choices still open, and the removal guard shows `suggested on`
+  while it is settled off.
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
+- A press in Home's Pinned list counts while the one before it is still being saved.
+  Unpin, `Alt+Up`, `Alt+Down` and dragging a row run in the order they were pressed. A
+  move uses the order as it stands when its turn comes, so `Alt+Down` three times moves
+  a pin three places. A press for a pin that has gone is left out, and a refusal still
+  shows its message while the presses after it go on.
+
+- In a simulated small install, Could add uses the core catalogue to include hidden
+  dependencies and leaves out the list when their requirements are unknown.
+
+- The Modules page and Home's Health lead each problem with its module's sentence when it
+  gives one, the detail moving under it, and draw the fix's words before its command, whose
+  `Copy` takes the command alone; words with no command have nothing to copy. Installed
+  shows each module's short line, with the whole summary in the opened row; a module with
+  no page says on which installed page its work shows; and Could add says what else each
+  install brings. `/api/checks` rows gain `problem`, `fix_words` and `fix_command` (null
+  on the phone), `/api/modules` gains `short_summary` and `shown_on`, and `/api/catalogue`
+  rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
+  declares its own short line.
+
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
+- Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
+  `]` the right, and `\` closes both or brings back what was open; `P`, with or without
+  Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A
+  held key acts once, and none acts in an open modal dialog. They match the typed
+  character, so AltGr and Option layouts work, and leave Ctrl (without AltGraph) and Meta
+  to the browser. The toggles' tooltips name them. The new `ui` setting
+  `panels.keys` (Panel keys, on) turns all four off; the document carries it as
+  `data-panel-keys`, and a save sets it in the tab at once.
 - A section announced while Home fills in joins the same wait. Once Home is filled, a new
   section takes its place when it reports, fails, or reaches the one-second limit.
 - Home's desk shows its sections from the top down as they fill in, each once those above it

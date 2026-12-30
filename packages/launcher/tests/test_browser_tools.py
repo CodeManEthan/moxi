@@ -166,9 +166,9 @@ def _facts(page, facts: list[dict]) -> None:
 
 
 def _open(page) -> None:
-    """Home opened, once the boxes have drawn."""
+    """Open Home and wait for Sessions to show and finish its first read."""
     page.goto("/m/ui/")
-    expect(_tools(page).locator("section[aria-label='Sessions']")).to_be_attached()
+    expect(_tools(page).locator("section[aria-label='Sessions']")).to_be_visible()
     expect(_tools(page).locator("[data-line='reading']")).to_have_count(0)
 
 
@@ -269,6 +269,7 @@ def test_a_line_keeps_to_one_row_wide_two_in_the_narrow_box_and_three_phone_wide
         ui_shell, ui_contexts, seeded, size, left, right):
     made = _desk(seeded)
     page = ui_contexts(ui_shell, viewport=size).pages[0]
+    kit.close_home_left(page)
     _open(page)
     claim = f"claude/{made['plan'][1]}"
     _facts(page, [{"key": claim, "work": {"text": "billing export", "href": "/m/rounds/"},

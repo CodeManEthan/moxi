@@ -94,7 +94,8 @@ def declarations() -> list[store.Declaration]:
 def tick(marks):
     conn = store.connect()
     try:
-        return allow.read_at_tick(conn, found={}, teller=marks, api=marks)
+        lines = allow.read_at_tick(conn, found={}, api=marks)
+        return lines + allow.tell_at_tick(conn, marks, api=marks)
     finally:
         conn.close()
 
@@ -292,7 +293,16 @@ def test_the_agent_that_takes_it_on_is_told_of_the_answer(marks):
     agent_ask(env={"ASKER": ME})
     assert row_of(asked.id).allow_asker == OTHER
     reply(marks, row_of(asked.id), "no", author="operator")
-    tick(marks)
+    conn = store.connect()
+    try:
+        assert allow.read_at_tick(conn, found={}, api=marks) == [
+            f"allow list: request {asked.id} refused"]
+        assert marks.ended == []
+        assert all(t.key[2] == "ask" for t in marks.told)
+    finally:
+        conn.close()
+    assert tick(marks) == []
+    assert marks.ended == [(allow.MODULE, allow.SENDER, row_of(asked.id).allow_ask)]
     [told] = [t for t in marks.told if t.key[:2] == ("allow", asked.id)
               and t.key[2] != "ask"]
     assert told.to == [OTHER] and told.text.startswith("refused: ")

@@ -40,8 +40,9 @@
 //
 // A module's pane opens with its install choices (`install` on its keys), under their
 // sub-head, in schema order, and its other rows leave them out. An answered choice is its
-// question over the key's own row, changed through Save like any key. An unanswered one is
-// its question, On and Off with the suggested answer selected, and Confirm, which runs
+// question over the key's own row, changed through Save like any key. A settled choice is
+// just the row. A choice still open shows its question, On and Off with the suggested
+// answer selected, and Confirm, which runs
 // `moxi config answer` (`POST /api/settings/answer`) at once and reads the module again;
 // the page writes nothing for a choice until Confirm. An answer that can hurt asks first,
 // in the Save line's place, with the confirm Save shows for the same change, and Go back
@@ -98,6 +99,9 @@ const READS_AT_ONCE = 4;
 const COPIED_MS = 2000;
 /** ui's keys the shell document's colours follow, applied at once when a save writes one. */
 const THEME_KEYS = ["theme.mode", "theme.palette"];
+/** ui's key that turns the side panels' keys on or off, set on the root at once when a
+ * save writes it. */
+const PANEL_KEYS = "panels.keys";
 /** The core's keys that decide the zone and clock every page shows times in. */
 const TIME_KEYS = ["time.zone", "time.clock"];
 const MODES: readonly string[] = ["system", "light", "dark"];
@@ -307,6 +311,7 @@ const STYLES = css`
   .inst .ask { padding: 16px 20px; position: relative; }
   .ask .q { margin: 0; font-size: 14px; line-height: 20px; color: var(--moxi-text); overflow-wrap: anywhere; }
   .ask .set { position: static; padding: 10px 0 0; }
+  .ask[data-settled] .set { padding-top: 0; }
   .ask .acts { display: inline-flex; align-items: center; column-gap: 10px; }
   .set.un .lb { font-weight: 600; }
   .set.un .fld { border-color: var(--moxi-text-dim); }
@@ -730,6 +735,9 @@ export class UiSettings extends LitElement {
     if (module === "ui" && results?.some((result) => saved(result) && THEME_KEYS.includes(result.key))) {
       this.#applyTheme();
     }
+    if (module === "ui" && results?.some((result) => saved(result) && result.key === PANEL_KEYS)) {
+      this.#applyPanelKeys();
+    }
     if (module === CORE && results?.some((result) => saved(result) && TIME_KEYS.includes(result.key))) {
       // The save line was worded before the root took the new zone and clock: word it again.
       if (await this.#applyTimes()) this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
@@ -796,6 +804,15 @@ export class UiSettings extends LitElement {
     } catch {
       // A theme name setTheme refuses keeps the colours shown.
     }
+  }
+
+  /** The shell document's `data-panel-keys` from ui's `panels.keys` as the read now gives
+   * it, so this tab's keys and tooltips follow at once. Another tab follows when it next
+   * loads. */
+  #applyPanelKeys(): void {
+    const key = this.#held.sections.get("ui")?.keys.find((item) => item.name === PANEL_KEYS);
+    const value = key === undefined ? undefined : valueOf(key) ?? defaultOf(key);
+    if (typeof value === "boolean") document.documentElement.dataset.panelKeys = value ? "on" : "off";
   }
 
   /** The shell document's zone and clock as the shell resolves them now, so this tab's
@@ -1118,13 +1135,19 @@ export class UiSettings extends LitElement {
     </section>`;
   }
 
-  /** One install choice: its question, then the key's own row when it is answered, or On
-   * and Off with the pick (the suggestion until one is made) and Confirm when it is not. */
+  /** One install choice: the row for a settled choice, the question and row for an
+   * answered one, and On, Off and Confirm for an open one. */
   #choice(section: Section, key: Setting, off: boolean) {
     const install = key.install as Install;
     const module = section.module;
     const at = `${module}/${key.name}`;
     const said = this.#answerSaid.get(at);
+    if (install.settled === true && !install.answered) {
+      const suggestOn = module === "turns" && key.name === "guards.removal" && valueOf(key) === false;
+      return html`<div class="ask" data-install=${key.name} data-settled>${this.#row(section, key, off)}
+        ${suggestOn ? html`<div class="l2 dl"><span class="nt" data-line="suggested">suggested on</span></div>` : nothing}
+      </div>`;
+    }
     const question = html`<p class="q" data-line="question">${questionWords(install)}</p>`;
     const saidLine = said !== undefined ? html`<div class="l2 dl"><span class="said" data-line="answer-said">${said}</span></div>`
       : nothing;
@@ -1491,7 +1514,7 @@ export class UiSettings extends LitElement {
     const changes = pending.changes(module, keys);
     const asked = this.#answerAsk?.module === module ? this.#answerAsk : null;
     const choice = asked !== null ? keys.find((key) => key.name === asked.key) : undefined;
-    const answerConfirm = asked !== null && choice?.install?.answered === false
+    const answerConfirm = asked !== null && choice?.install?.answered === false && choice.install.settled !== true
       ? answerConfirmOf(keys, asked.key, asked.on) : null;
     if (asked !== null && answerConfirm !== null) {
       return this.#confirmLine(answerConfirm, () => void this.#answer(module, asked.key, asked.on, true));

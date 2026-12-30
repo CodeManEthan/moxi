@@ -44,9 +44,11 @@ The directory therefore takes the command's temporary files with it.
 
 ## Work directories
 
-Each run uses `<work_dir>/<job>-<8 hex>`. The default `work_dir` is `~/moxi-work` on the
-far machine. To choose another one for a recorded machine, edit the file printed by
-`moxi config remote path`:
+Each run uses `<work_dir>/r<8 hex>`. The `job=` line in the marker and the run's
+output show the full label from `--job` or the worktree's name, with JSON string
+escapes for characters such as newlines. The default `work_dir` is `~/moxi-work` on
+the far machine. To choose another one for a recorded machine, edit the file printed
+by `moxi config remote path`:
 
 ```toml
 [machines.build-box]
@@ -152,13 +154,13 @@ regular file `moxi-work.marker` with these lines, written before anything else g
 
 ```
 tool=moxi remote run
-job=<the folder's name>
+job=<a nonempty job label on one line>
 made=<the far machine's UTC time, YYYY-MM-DDTHH:MM:SSZ>
 by=hand
 ```
 
-The sweep names such a folder as made by hand. A folder without the marker is never
-removed.
+Choose a job label independently of the folder name. The sweep names such a folder
+as made by hand. A folder without the marker is never removed.
 
 ### Age and the first-seen file
 
@@ -176,13 +178,8 @@ of either name is left alone. A sweep drops a line that is cut short or otherwis
 when it next reads the file, and that folder's age starts again from then. A lost line
 only keeps a folder longer.
 
-## Start line
+## Instructions for a check
 
-With the turns module installed, remote registers a start row. Each session's start
-then reads one line naming `moxi remote run` for a live check on the record's test
-machines (role `test`, reached by ssh). turns reads it only while `remote` is on its
-start list, `start.order`. The line is absent when no test machine is recorded.
-
-turns' start count asks remote for this line before a launch (the group
-`moxi.turns.start_previews`, with a turns of interface 16). Asking changes nothing: it
-reads machines' record, writes nothing, starts no program and asks no machine.
+At interface 1, `moxi.modules.load("remote", interface=1).api.check_instructions()`
+returns how to run a check with `moxi remote run`. machines uses these words in its
+session start text.

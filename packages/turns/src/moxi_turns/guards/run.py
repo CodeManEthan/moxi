@@ -60,7 +60,11 @@ the bypass-prompt guard) are judged harder than the rest:
   `on_error = "deny"`, so a judge that doesn't answer in time refuses the call.
 
 Such a runner also leaves question mode's entry out of its table:
-nobody may be at the keyboard to answer a question. A runner made with `in_endpoint` false
+nobody may be at the keyboard to answer a question. A runner that runs under a cloud
+session's expectations (`_under_cloud_expectations`: Claude Code says the session is
+remote, or the cloud seal stands in its folders) holds out every guard with
+`cloud_carried = False` altogether: no entry, no `left_out` row and no problem of its
+counts there. A runner made with `in_endpoint` false
 (one process a call) leaves out the guards whose state only a session's endpoint keeps
 (`ENDPOINT_BOUND`), and refuses nothing in their place. `left_out` holds the entries left
 out, so the caller can tell that a call one of them covers was not judged, and `unloaded`
@@ -136,6 +140,20 @@ RECORD_PREFIX = "guard:"
 LOAD_KINDS = ("load", "shape", "missing")
 
 
+def _under_cloud_expectations(env: Mapping[str, str]) -> bool:
+    """Whether `env` runs under a Claude Code cloud session's expectations: Claude Code
+    says the session is remote (`claude_cloud.is_remote`), or the seal the cloud setup
+    script wrote is in `env`'s folders (`claude_cloud.seal_path`)."""
+    from .. import claude_cloud
+
+    if claude_cloud.is_remote(env):
+        return True
+    try:
+        return claude_cloud.seal_path(env).exists()
+    except Exception:  # noqa: BLE001 - no readable folders, so no seal stands there
+        return False
+
+
 def break_line(guard_id: str, why: str) -> str:
     """The line the model reads after a call a broken guard let through."""
     return f"[turns] guard {guard_id} could not check this call ({why}); it ran unchecked."
@@ -159,7 +177,7 @@ def unloaded_fix(e: "Entry") -> str:
     else:
         what = "fix what defines it"
     off = _off_fix(e)
-    then = f", or turn the guard off: {off}" if off else ""
+    then = ", or turn the guard off: " + " ".join(off) if off else ""
     return f"Its judge could not load; to go on, {what}{then}."
 
 
@@ -471,8 +489,8 @@ class _Lane:
 
 #: `() -> (guards.run, guards.max_wait_ms)`.
 Settings = Callable[[], "tuple[list[str], int]"]
-#: `(text, key, fix) -> None` and `(key) -> None`: the doctor's record and clear.
-Record = Callable[[str, str, "str | None"], None]
+#: `(text, key, command) -> None` and `(key) -> None`: the doctor's record and clear.
+Record = Callable[[str, str, "list[str] | None"], None]
 Clear = Callable[[str], None]
 
 
@@ -592,6 +610,15 @@ class GuardRunner:
             known = None
             self.load_ok = False
             self._note("guards", f"the loader failed: {type(exc).__name__}: {exc}")
+        if self.harness == "claude" and known is not None and _under_cloud_expectations(
+                self.env if self.env is not None else os.environ):
+            kept = tuple(o for o in loaded.on
+                         if getattr(o.guard, "cloud_carried", True) is not False)
+            dropped = {o.id for o in loaded.on} - {o.id for o in kept}
+            if dropped:
+                loaded = replace(loaded, on=kept, problems=tuple(
+                    p for p in loaded.problems if p.id not in dropped))
+                known = loaded
         from . import seen
 
         entries: list[Entry] = []
@@ -1220,15 +1247,15 @@ def seen_prefix() -> str:
     return STAND_IN_PREFIX
 
 
-def _off_fix(e: Entry) -> str | None:
+def _off_fix(e: Entry) -> list[str] | None:
     """The command that turns guard `e` off: off the list, else its switch off; None
     when only its `sessions` function turned it on."""
     found = e.found
     if "list" in e.by or not e.by:
         entry = found.path if found is not None and found.path else e.id
-        return f"moxi config set turns {ON_KEY} --remove {entry}"
+        return ["moxi", "config", "set", "turns", ON_KEY, "--remove", entry]
     if "switch" in e.by and found is not None and found.module and found.guard.switch:
-        return f"moxi config set {found.module} {found.guard.switch} false"
+        return ["moxi", "config", "set", found.module, found.guard.switch, "false"]
     return None
 
 
@@ -1247,10 +1274,17 @@ def prompts_of(value: Any) -> tuple[Prompt, ...]:
 
 # -- the doctor's records, off the ask's path -------------------------------------------
 
-def _doctor_record(text: str, key: str, fix: str | None) -> None:
+def _doctor_record(text: str, key: str, command: list[str] | None) -> None:
     from moxi import doctor
 
-    doctor.record(RECORD_MODULE, text, key=key, fix=fix)
+    if text.endswith("was refused"):
+        problem = "A guard could not check a call, so it was refused"
+    elif text.endswith("was left to the person"):
+        problem = "A guard could not check a call, so it was left to you"
+    else:
+        problem = "A guard could not check a call, so it ran unchecked"
+    doctor.record(RECORD_MODULE, text, key=key, problem=problem,
+                  fix_words="Turn the guard off" if command else None, fix_command=command)
 
 
 def _doctor_clear(key: str) -> None:

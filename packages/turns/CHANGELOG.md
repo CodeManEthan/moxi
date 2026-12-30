@@ -2,6 +2,93 @@
 
 ## Unreleased
 
+- `tracker` joins the shipped `start.order`, last. A list you set is yours: the
+  tracker's first install in a home adds it there once, and says so.
+- Opening a turns endpoint clears relaunch request files older than a day. Claude
+  Code's `/relaunch` reports launcher timeouts and unreadable replies directly.
+- Claude Code's `/relaunch` passes a terminal request to turns. Interface 22 lets the
+  launcher read that request and the command names the launcher version it needs.
+- A start row may answer `PartedText(text, parts, instead)` (interface 21) for a text
+  that repeats what other packages' lines say. The text gets the room plain text gets;
+  after the room is shared turns takes out the piece of each package whose line stands
+  in the block of that start, and puts the row's sentence once where the first piece
+  stood. A package with no line in the block keeps its piece.
+- **A package you left off `start.order` speaks again.** A start now asks every
+  installed package's `start` row, on the list or not: the list sets the order, a
+  listed package keeps its place and the others follow by name. If you set your own
+  list and left a package out, by accident or on purpose, its start text comes back
+  until you name it in the new setting `start.left_out`
+  (`moxi config set turns start.left_out --add machines`). No setting of yours is
+  rewritten, and the shipped list is unchanged. A file or a `run:` program is still on
+  only while the list names it, and so are fleet's text and turns' own line with the
+  session's id, whose rows carry the new option `listed_only`. Update fleet together
+  with turns: an older fleet has no `listed_only`, so beside this turns its text comes
+  by itself for a session launched as the fleet lead on a computer whose list leaves
+  fleet out.
+- `start.left_out` lists the names whose start text no session on the computer gets.
+  `start_text_off(env)` returns these names together with the ones a launch stamped, so
+  comms' instructions file, memory's reminder at each prompt and every other caller
+  follow the setting with no change of their own.
+- A package can give one line at a start in place of a text. A constant line is announced
+  as `START_LINE` and read from the announcement; a line that depends on the session is
+  a `start` row's answer `Line(text)`, which turns exports beside `KeptText` at
+  interface 20. turns writes the lines as one block under the header
+  `Moxi packages here (moxi help NAME lists a package's commands):`, with the plain
+  text an unlisted package gives beside its line indented under it.
+- The start's room goes to the list first. Kept text is whole as before, the listed
+  entries share the room exactly as before, and what comes by itself takes what they
+  left: unlisted packages' texts, then the lines, then the facts under them. A last line,
+  `[turns: no room for <names>; moxi help NAME shows each]`, names each package that
+  got no room or lost its line.
+- A new guard, `turns.own-pane-keys`, is on in every session with no setting: it refuses
+  a shell command of an agent that sends keys or text to its own session's pane (tmux's
+  `send-keys` and `paste-buffer`, WezTerm's `wezterm cli send-text`), since keys typed
+  there read as the person's. A command aimed at another pane runs. It covers Claude
+  Code's and Pi's shell calls, not Codex's or OpenCode's, and does not run in a Claude
+  Code cloud session. `moxi config set turns guards.own_pane_keys_allowed true` turns it
+  off for sessions started after that. The README says what it cannot catch.
+- Guard judges can use `read_only_command` to recognize commands that only read the
+  paths they name and `connected_tool` to read the server and tool name of an MCP call.
+- A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it
+  out of a Claude Code cloud session's guards, modules, settings and expectations, and
+  the guard does not run or count against the seal inside the session. The default
+  True carries a guard as before.
+- The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
+  Where one command repairs it, that command is separate from the words. A policy that
+  lets Grok run managed hooks only still has no command: the words say to ask whoever
+  manages the policy. A Codex config file on record that cannot be read is named in the
+  words, with the install command left out, because the file has to be readable first.
+  An unreadable turns setting keeps that error's own fix beside the sentence.
+- The Grok hook setup message explains that Grok asks about new folders when you run
+  it by hand. Moxi's terminal, slot and headless launches trust new folders for one run.
+- A new install turns on the removal guard without asking. Updates keep your guard
+  settings. The install list names the harnesses with turns' hooks in place.
+- The doctor describes turns' warnings and failures in plain language and shows repair
+  commands separately from the steps in words. Guard repair commands keep paths with
+  spaces or backslashes intact. The module's short line is
+  `drives a session's turns on any harness`.
+
+- Interface 18 takes the launch's harness as a required argument to
+  `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
+- The doctor runs harness probes side by side and shares version and plugin-list
+  answers within one run. A probe that misses the deadline gives its own retry warning.
+
+- `moxi_turns.codex_hook_trust(file, event, group, handler=0, env=None)` says whether Codex
+  runs one hook of your own, from Codex's files alone: trusted, untrusted, changed since it
+  was trusted, switched off, every hook switched off, or not there. This is interface 17.
+- Live sessions retries the asks read on its minute timer while visible. A failed asks
+  read leaves already shown requests counted on Home, with their words and times hidden
+  until a good read. A queued read is dropped if all requests have since closed.
+
+- A Claude Code session that waits on a permission prompt or a question now shows on Home
+  and Live sessions as an ACP session does: Home counts it and names what it asks, its
+  Home fact says it waits on you, and its Live sessions row is in the waiting group with
+  the ask's time and words. Whether a session waits comes from its `asks`, and what it
+  asks from `/api/asks`, read when a list names an id the page holds no record of; until
+  that read is in, the session waits with no words, so a second ask never shows the
+  first one's. Where `asks` is null, as on a turns from before the field, the pages read
+  `/api/interactions` and the facts' count as before. The phone reads neither.
+
 - The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
   gains one and formats its input after the guards and other hooks have decided.
   The desk keeps watch changes that arrived during an asks read, and a dropped
@@ -19,6 +106,8 @@
   Code. The guards judge every call as before, and the runner still loads on a Claude
   Code without the event, where nothing opens.
 
+- Start preview requests omit launch settings from their repr, keeping inline
+  instructions out of it.
 - The start count skips invalid Windows instruction paths. Claude Code's count strips
   comments in a single pass, handles inline backticks, and recognizes the same user
   instruction directory when the home and project paths differ in case.
@@ -49,9 +138,10 @@
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
   gives one count of it, `StartCost`: a row per package (`StartCostRow`), the total in
-  characters and rounded tokens (`rounded_tokens`), whether it is a lower bound, the room
-  and how much of it is used, and what comes later. Counting starts no agent, calls no
-  listener, runs no program, writes no file and logs nothing; its answer holds no text.
+  characters and rounded tokens (3 characters a token on Claude Code and 4 on other tools),
+  whether it is a lower bound, the room and how much of it is used, and what comes later.
+  Counting starts no agent, calls no listener, runs no program, writes no file and logs
+  nothing; its answer holds no text.
   turns' own preview is its session id line. At the end of each start turns records each
   entry's sizes, never its text, in `start-sizes.json` in its state folder, which the
   count reads for an entry with no preview. A start's text and log lines are unchanged.

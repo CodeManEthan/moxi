@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Interface 6 adds batch blob readers and a shared push scanner. Callers supply the scan
+  for whole changed files, commit messages and new file names.
+- Give Git hook and committer doctor warnings plain problem sentences and separate
+  the instructions from the commands where possible. Add a short module summary.
+
 - The Git hooks page shows today's refusals and breaks per repo. Open a repo for
   details and the earlier days, up to 30 days in the page's time zone. When a
   history file filled up, the page shows the counts as lower bounds.

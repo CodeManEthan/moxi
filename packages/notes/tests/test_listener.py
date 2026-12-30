@@ -16,7 +16,7 @@ import pytest
 from moxi_dev.testing import timed_slack, wait_for
 from moxi_turns import SessionEvent
 
-from moxi_notes import listener, listeners
+from moxi_notes import api, listener, listeners
 from moxi_notes.resolve import PROJECTS_UNREADABLE
 
 from notes_kit import configure, git_env, home, repo
@@ -295,11 +295,25 @@ def test_the_listener_imports_without_turns():
     assert done.stdout.strip() == "imported"
 
 
+def test_the_listeners_import_loads_the_resolver_and_the_settings_alone_of_notes():
+    code = ("import sys, json; import moxi_notes.listener; "
+            "print(json.dumps(sorted(m for m in sys.modules if m.startswith('moxi_notes'))))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=30, check=True)
+    assert json.loads(done.stdout) == ["moxi_notes", "moxi_notes.listener",
+                                       "moxi_notes.resolve", "moxi_notes.settings"]
+    assert listener.NOTES_DIR_ENV is api.NOTES_DIR_ENV
+
+
 # --- the trigger -------------------------------------------------------------------------
 
 @pytest.fixture
 def notes_repo():
-    return repo(home() / "notes", commit=True)
+    from moxi_notes import spec
+
+    root = repo(home() / "notes", commit=True)
+    spec.ensure_saved(spec.build())
+    return root
 
 
 @pytest.fixture
@@ -350,12 +364,19 @@ def test_gone_is_never_debounced(notes_repo, spawned):
     assert len(spawned) == 3
 
 
-def test_nothing_fires_with_auto_off_or_without_a_git_repo(spawned):
+def test_nothing_fires_without_agreement(spawned):
     root = home() / "notes"
     root.mkdir()
     listener.fire(gone())
     assert spawned == []
     repo(root)
+    listener.fire(gone())
+    listener.fire(turn())
+    assert spawned == []
+    assert not fired().exists()
+
+
+def test_nothing_fires_with_auto_off(notes_repo, spawned):
     configure(snapshot__session_end=False)
     listener.fire(gone())
     listener.fire(turn())

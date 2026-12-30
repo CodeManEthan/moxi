@@ -1,8 +1,9 @@
 """The repository's three check workflows: ci.yml, the check of every push but one to a
-`ci/` branch other than `ci/main`; queue.yml, the check of a merge queue's candidate on a
+`ci/` branch other than `ci/main` or to a `claude/` branch; queue.yml, the check of a merge queue's candidate on a
 `ci/queue-` branch; and check.yml, the scoped check of a branch's tip pushed to any other
-`ci/` branch but `ci/main`; and the table of ci.yml's and queue.yml's shared pick,
-`tools/ci/pick.py`, which maps packages to jobs.
+`ci/` branch but `ci/main`; the table of ci.yml's and queue.yml's shared pick,
+`tools/ci/pick.py`, which maps packages to jobs; and files.yml, which runs the test files
+a request names on a `ci-full/files-` branch.
 
 The tests read the files as text, a job by its two-space key under `jobs:`. A text
 reader passes a file no YAML parser loads, so one row loads every workflow file with
@@ -17,6 +18,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -63,6 +65,19 @@ def load_pick():
 
 
 PICK = load_pick() if (REPO / "tools" / "ci" / "pick.py").is_file() else None
+
+
+def load_files():
+    """The program of files.yml, `tools/ci/files.py`, as a module."""
+    program = REPO / "tools" / "ci" / "files.py"
+    spec = importlib.util.spec_from_file_location("moxi_ci_files", program)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("moxi_ci_files", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+FILES = load_files() if (REPO / "tools" / "ci" / "files.py").is_file() else None
 
 #: Each per-package Windows and macOS job, the same in both workflows, with the pick's
 #: output its matrix reads.
@@ -158,8 +173,9 @@ def test_every_job_puts_the_same_uv_in_and_none_without_its_checksum():
                     "download-from-astral-mirror"} & step["with"].keys()
 
 
-def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
-    assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
+def test_ci_runs_on_every_branch_but_a_ci_or_claude_one_and_on_ci_main():
+    assert on_push("ci.yml") == (
+        '  push:\n    branches: ["**", "!ci/**", "ci/main", "!claude/**"]\n')
 
 
 def test_queue_runs_only_on_a_candidate_s_branch():
@@ -315,8 +331,8 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     assert {name: len(lines) for name, lines in full.items()} == {
         "linux": 1,
         "other": 1,
-        "rounds-windows": len(PICK.ROUNDS_LEGS),
-        "rounds-macos": len(PICK.ROUNDS_LEGS),
+        "rounds-windows": len(PICK.ROUNDS_LEGS["windows-latest"]),
+        "rounds-macos": len(PICK.ROUNDS_LEGS["macos-latest"]),
     }
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
@@ -418,9 +434,12 @@ def but_needs_and_if(block: str) -> str:
     return "\n".join(lines)
 
 
-#: ci.yml's rounds-windows limit and its `rest` leg's bound: the leg outgrew the hour
-#: that queue.yml's twin keeps.
-ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6840"}
+#: ci.yml's rounds-windows limit and the bound of its `third` and `rest` legs: they
+#: outgrew the hour that queue.yml's twin keeps.
+ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6000"}
+#: How long a slow Windows runner took before rounds' tests started: about 6 minutes
+#: in main's full run of 2026-12-29.
+ROUNDS_WINDOWS_SETUP_S = 360
 
 
 def but_comments(block: str) -> str:
@@ -431,12 +450,13 @@ def but_comments(block: str) -> str:
 
 def but_rest_s_room(block: str) -> str:
     """ci.yml's rounds-windows block as queue.yml's twin has it, its comments left out:
-    the hour's limit and the hour's bound for `rest` put back."""
+    the hour's limit and the hour's bound for `third` and `rest` put back."""
     out = but_comments(block)
     out = out.replace(f"    timeout-minutes: {ROUNDS_WINDOWS_ROOM['limit']}\n",
                       "    timeout-minutes: 60\n", 1)
-    return out.replace(f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"',
-                       'MOXI_TEST_SUITE_BOUND_S: "3240"', 1)
+    room = f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"'
+    assert out.count(room) == 2
+    return out.replace(room, 'MOXI_TEST_SUITE_BOUND_S: "3240"')
 
 
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
@@ -460,7 +480,7 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
 #: The jobs that decide a candidate's landing and that queue.yml's Windows and macOS
 #: jobs wait for. web gates too, but is not waited for: it is one matrix over all three
 #: systems, so a red Windows or macOS web leg would skip every leg.
-GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser"]
+GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser", EVERY_PART]
 
 
 def waits_for_the_gating_jobs(output: str) -> str:
@@ -503,19 +523,55 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
             assert "github.ref" not in block, (name, key)
 
 
+def starts(block: str, results: dict[str, str], rows: str) -> bool:
+    """Whether GitHub starts a job whose `if` is one `&&` chain opened by !cancelled(),
+    once its needs ended with `results`, in a run not cancelled whose pick gave `rows`.
+    A term this doesn't know fails the test that asks."""
+    condition = setting(block, "if")
+    assert condition.startswith("${{ !cancelled() && ") and condition.endswith(" }}")
+    met = []
+    for term in condition[len("${{ "):-len(" }}")].split(" && "):
+        refused = re.fullmatch(r"!contains\(needs\.\*\.result, '(\w+)'\)", term)
+        if refused:
+            met.append(refused.group(1) not in [results[need] for need in needs_of(block)])
+        elif re.fullmatch(r"needs\.pick\.outputs\.\w+ != '\[\]'", term):
+            met.append(rows != "[]")
+        elif term == "needs.pick.result == 'success'":
+            met.append(results["pick"] == "success")
+        else:
+            assert term in ("!cancelled()", "!github.event.deleted"), term
+    return all(met)
+
+
+@pytest.mark.parametrize("job", SYSTEM_JOBS)
+def test_a_system_job_waits_for_the_browser_count_and_runs_when_it_was_skipped(job):
+    """In a candidate's run the job starts after a green count of the browser jobs, and
+    also when the pick gave no browser rows, so that both were skipped; a red or a
+    cancelled count skips it, as a red browser job does."""
+    block = jobs("queue.yml")[job]
+    green = dict.fromkeys(needs_of(block), "success")
+    assert EVERY_PART in green
+
+    assert starts(block, green, '["a row"]')
+    assert starts(block, {**green, "browser": "skipped", EVERY_PART: "skipped"},
+                  '["a row"]')
+    assert not starts(block, green, "[]")
+    for need, ended in itertools.product(green, ("failure", "cancelled")):
+        assert not starts(block, {**green, need: ended}, '["a row"]'), (need, ended)
+
+
 def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
     """web is waited for by no job of either workflow, and every system in ci.yml's run
     starts side by side: no ci.yml job needs scoped-tree, scoped or browser but the one
-    that counts the browser jobs, and no job needs that one."""
+    that counts the browser jobs, and no ci.yml job needs that one."""
     for name in ("ci.yml", "queue.yml"):
         for key, block in jobs(name).items():
             assert "web" not in needs_of(block), (name, key)
-            assert EVERY_PART not in needs_of(block), (name, key)
     for key, block in jobs("ci.yml").items():
         if key == EVERY_PART:
             assert needs_of(block) == ["pick", "browser"]
             continue
-        assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
+        assert not {"scoped-tree", "scoped", "browser", EVERY_PART} & set(needs_of(block)), key
 
 
 def test_every_part_counts_the_browser_jobs_after_they_end_with_its_own_token():
@@ -1524,6 +1580,134 @@ def test_a_candidate_s_run_does_not_let_main_move(monkeypatch):
     assert _main_ci(monkeypatch, [*names, "linux"]) == []
 
 
+# --- named test files on one system ------------------------------------------------------
+
+def test_files_runs_only_on_its_own_branches_and_may_only_read():
+    assert on_push("files.yml") == '  push:\n    branches: ["ci-full/files-*"]\n'
+    assert FILES.BRANCH_PREFIX == "ci-full/files-"
+    loaded = yaml.safe_load(text("files.yml"))
+    # YAML 1.1 reads the key `on` as true.
+    assert loaded[True] == {"push": {"branches": ["ci-full/files-*"]}}
+    assert loaded["permissions"] == {"contents": "read"}
+    assert "secrets." not in text("files.yml") and "github.token" not in text("files.yml")
+    assert not any("permissions" in job or "continue-on-error" in job
+                   for job in loaded["jobs"].values())
+
+
+def test_files_has_two_jobs_and_none_is_named_linux():
+    found = jobs("files.yml")
+    assert set(found) == {"rows", "files"}
+    for key, block in found.items():
+        assert "    if: ${{ !github.event.deleted }}" in block.splitlines()
+        for leg in legs(block):
+            assert "linux" not in shown_name(key, block, leg)
+
+
+def test_files_uses_only_actions_the_check_workflows_use_at_the_same_pins():
+    def used(name: str) -> set[str]:
+        return {step["uses"] for job in yaml.safe_load(text(name))["jobs"].values()
+                for step in job["steps"] if "uses" in step}
+
+    found = used("files.yml")
+    assert found and found <= used("ci.yml")
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", one) for one in found)
+    for line in re.findall(r"^.*uses: .*$", text("files.yml"), re.MULTILINE):
+        assert line in text("ci.yml").splitlines(), line
+
+
+def test_files_sets_a_job_up_as_other_does():
+    ours, others = steps(jobs("files.yml")["files"]), steps(jobs("ci.yml")["other"])
+    sync = others.index("      - run: uv sync --locked")
+    # uv, Node, tmux and the short temp folder, in other's order, between the checkout of
+    # the tested commit and the program.
+    assert ours[2:-2] == others[1:sync]
+    assert ours[0] == others[0]
+    assert any(map(sets_node_up, ours[2:-2]))
+    slack = re.compile(r'^  MOXI_TEST_TIMED_SLACK: .*$', re.MULTILINE)
+    assert slack.findall(text("files.yml")) == slack.findall(text("ci.yml")) != []
+
+
+def test_files_runs_the_program_and_the_request_from_outside_the_tested_tree():
+    job = yaml.safe_load(text("files.yml"))["jobs"]["files"]
+    keep, run, upload = job["steps"][1], job["steps"][-2], job["steps"][-1]
+    assert keep["run"].splitlines() == [
+        f'cp {FILES.PROGRAM_PATH} {FILES.REQUEST_PATH} "$RUNNER_TEMP/"',
+        "git rm -rfq .", 'git checkout --force --detach "HEAD^"']
+    assert keep["shell"] == run["shell"] == "bash"
+    assert run["env"] == {"JOB": "${{ matrix.name }}"}
+    argv = shlex.split(run["run"])
+    program = argv.index("$RUNNER_TEMP/files.py")
+    given = FILES.parser().parse_args(argv[program + 1:])
+    assert (given.verb, given.job) == ("run", "$JOB")
+    assert given.request.as_posix() == "$RUNNER_TEMP/request.json"
+    assert given.to.as_posix() == "$RUNNER_TEMP/kept"
+    # What it keeps goes up whatever happened, under the name `result` fetches.
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"] == "${{ runner.temp }}/kept"
+    assert upload["with"]["name"] == FILES.kept_name("${{ matrix.name }}")
+
+
+def test_no_shell_line_of_files_reads_an_expression():
+    for job in yaml.safe_load(text("files.yml"))["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", "")
+
+
+def test_files_reads_the_rows_the_program_gives():
+    block = jobs("files.yml")["files"]
+    assert FILES_INCLUDE in block.splitlines()
+    assert "    timeout-minutes: ${{ matrix.limit }}" in block.splitlines()
+    assert [(shown_name("files", block, leg), leg) for leg in legs(block)] == [
+        (FILES.shown_name("windows"),
+         {"name": "windows", "os": "windows-latest", "limit": 55}),
+        (FILES.shown_name("macos"), {"name": "macos", "os": MAC_RUNNER, "limit": 55})]
+    rows = yaml.safe_load(text("files.yml"))["jobs"]["rows"]
+    assert rows["outputs"] == {"jobs": "${{ steps.rows.outputs.jobs }}"}
+    assert rows["steps"][-1]["id"] == "rows"
+    assert rows["steps"][-1]["run"].endswith(f"python {FILES.PROGRAM_PATH} rows")
+
+
+def test_a_request_commit_takes_the_program_and_the_workflow_from_here():
+    assert FILES.program_root() == REPO
+    assert (REPO / FILES.WORKFLOW_PATH) == WORKFLOWS / "files.yml"
+    assert (REPO / FILES.WORKFLOW_PATH).is_file() and (REPO / FILES.PROGRAM_PATH).is_file()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32",
+                    reason="needs bash with this system's paths")
+def test_the_tested_commit_is_checked_out_as_its_own_attributes_say(tmp_path):
+    # The program is the same file in both commits, and only the tested one says it is
+    # checked out with LF. Its own checkout has to win.
+    root, kept_dir = tmp_path / "repo", tmp_path / "kept"
+    (root / "tools/ci").mkdir(parents=True)
+    kept_dir.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c",
+                        "user.email=test@example.com", *args], check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "true")
+    (root / ".gitattributes").write_text("*.py text eol=lf\n", encoding="utf-8")
+    (root / "tools/ci/files.py").write_bytes(b"X = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "the tested commit")
+    git("rm", "-q", ".gitattributes")
+    (root / "request.json").write_bytes(b"{}\n")
+    git("add", ".")
+    git("commit", "-qm", "the request")
+    (root / "tools/ci/files.py").unlink()
+    git("checkout", "--", ".")
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\r\n"
+    keep = yaml.safe_load(text("files.yml"))["jobs"]["files"]["steps"][1]["run"]
+    subprocess.run(["bash", "-e", "-c", keep], cwd=root, check=True, capture_output=True,
+                   env={**os.environ, "RUNNER_TEMP": str(kept_dir)})
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\n"
+    assert not (root / "request.json").exists() and (root / ".gitattributes").is_file()
+    assert sorted(one.name for one in kept_dir.iterdir()) == ["files.py", "request.json"]
+
+
 # --- the Windows and macOS package groups and rounds legs ---------------------------------
 
 def steps(block: str) -> list[str]:
@@ -1633,7 +1817,7 @@ def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
     held["windows-latest", "group-2"] = 1800
     assert bounds == {(system, group): held.get((system, group))
-                      for system in PICK.SYSTEMS for group in PICK.GROUPS}
+                      for system in PICK.SYSTEMS for group in PICK.group_legs(system)}
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
@@ -1663,17 +1847,22 @@ def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     # Every group leg of a whole pick, on each system, runs the group's packages.
     assert [(row["os"], row["group"], row["packages"])
             for row in PICK.rows(workspace)["other"]] == [
-        (system, group, names) for system in PICK.SYSTEMS for group, names in groups.items()]
-    for names in groups.values():
-        assert names == [name for name in workspace if name in names]
+        (system, group, list(names)) for system in PICK.SYSTEMS
+        for group, names in PICK.group_legs(system).items()]
+    for system in PICK.SYSTEMS:
+        legs = PICK.group_legs(system)
+        held = [name for names in legs.values() for name in names]
+        assert sorted(held) == sorted(grouped) and all(legs.values())
+        for names in legs.values():
+            assert list(names) == [name for name in workspace if name in names]
     [group_step] = [step for step in steps(other) if check_args(step) is not None]
     assert check_args(group_step)[:2] == ["--full", "--package"]
     assert "${{ join(matrix.packages, ' --package ') }}" in group_step
     assert not ({"--leave-out", "--test-file", "--leave-out-test-file"}
                 & set(check_args(group_step)))
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         assert f"    name: {job} (${{{{ matrix.leg }}}})" in ci[job]
-        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS)
+        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS[system])
         for args in rounds_args(job).values():
             assert args[:3] == ["--full", "--package", "rounds"]
 
@@ -1682,9 +1871,9 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
     all_files = {path.name for path in (REPO / "packages" / "rounds" / "tests").glob(
         "test_*.py")}
     assert all_files
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         by_leg = rounds_args(job)
-        legs = list(PICK.ROUNDS_LEGS)
+        legs = list(PICK.ROUNDS_LEGS[system])
         assert list(by_leg) == legs and "rest" in legs
         named: set[str] = set()
         for leg in legs:
@@ -1746,9 +1935,10 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
     systems = list(PICK.SYSTEMS)
     groups = group_packages()
     assert all(system is None or system in systems for system, _group in bounds)
-    assert all(group in groups for _system, group in bounds)
+    assert all(any(group in PICK.group_legs(system) for system in systems)
+               for _system, group in bounds)
     for system in systems:
-        for group in groups:
+        for group in PICK.group_legs(system):
             bound = bounds.get((system, group), bounds.get((None, group),
                                                            check.SUITE_BOUND_S))
             assert bound <= other_max
@@ -1762,13 +1952,18 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             assert bound is not None and int(bound.group(1)) <= limit
 
 
-def test_rounds_windows_rest_leg_has_room_past_the_hour_in_the_full_run_alone():
-    # The full run's `rest` leg was cut at the hour three times from 2026-12-22, its
-    # tests at 64 % after 50 minutes; with all of them and the setup it needs about 87.
+def test_rounds_windows_long_legs_have_room_past_the_hour_in_the_full_run_alone():
+    # The full run's `rest` leg outgrew the hour, and then its two hours: on a slow
+    # runner it was cut at 96 % of its tests, so `third` takes part of its files.
     ci, queue = jobs("ci.yml")["rounds-windows"], jobs("queue.yml")["rounds-windows"]
     assert setting(ci, "timeout-minutes") == ROUNDS_WINDOWS_ROOM["limit"]
     assert int(ROUNDS_WINDOWS_ROOM["limit"]) >= 110
     assert setting(queue, "timeout-minutes") == "60"
+    # A long leg's own bound ends its run with time to spare after a slow setup, so the
+    # check names what failed and the evidence step runs: with the bound at the limit
+    # less 6 minutes, pytest's late start put it past the job's limit, which cut the job.
+    assert int(ROUNDS_WINDOWS_ROOM["rest"]) + 2 * ROUNDS_WINDOWS_SETUP_S <= int(
+        ROUNDS_WINDOWS_ROOM["limit"]) * 60
     for name, block in (("ci.yml", ci), ("queue.yml", queue)):
         bounds = {}
         for step in steps(block):
@@ -1778,7 +1973,8 @@ def test_rounds_windows_rest_leg_has_room_past_the_hour_in_the_full_run_alone():
             if leg and bound:
                 bounds[leg.group(1)] = bound.group(1)
         rest = ROUNDS_WINDOWS_ROOM["rest"] if name == "ci.yml" else "3240"
-        assert bounds == {"first": "3240", "second": "3240", "rest": rest}, name
+        assert bounds == {"first": "3240", "second": "3240", "third": rest, "rest": rest}, \
+            name
 
 
 def test_the_linux_job_has_room_for_a_whole_run():
@@ -1843,7 +2039,7 @@ def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     # Each package's Windows and macOS check is in one of the jobs the gate names.
     for system in PICK.SYSTEMS:
         assert f"{PICK.ROUNDS_JOBS[system]} (rest)" in full_jobs
-        for group in PICK.GROUPS:
+        for group in PICK.group_legs(system):
             assert f"other ({system}, {group})" in full_jobs
 
 
@@ -1958,6 +2154,7 @@ RUNNERS = {
         "web": {("ubuntu-latest",), ("windows-latest",), (MAC_RUNNER,)},
     }.items()
 }
+RUNNERS["files.yml", "files"] = {("windows-latest",), (MAC_RUNNER,)}
 
 
 def workflow_names() -> list[str]:
@@ -2028,9 +2225,23 @@ PICKED_INCLUDE = re.compile(r"^        include: \$\{\{ fromJSON\(needs\.pick\.ou
                             r"(\w+)\) \}\}$", re.MULTILINE)
 
 
+#: The matrix `include` of files.yml, the rows its program gives.
+FILES_INCLUDE = "        include: ${{ fromJSON(needs.rows.outputs.jobs) }}"
+
+
+def files_rows() -> list[dict[str, object]]:
+    """The rows files.yml's program gives a request of one job for each system."""
+    return [row for system in FILES.SYSTEMS for row in FILES.rows(FILES.Request(
+        name="words", commit="0" * 40, system=system, data={},
+        jobs=(FILES.Job(name=system, limit_minutes=40, steps=()),)))]
+
+
 def include_rows(block: str) -> list[dict[str, object]]:
     """A matrix's `include` rows: the pick's rows for its output as a whole run gives
-    them, every package picked, when the pick gives them, else its plain rows."""
+    them, every package picked, when the pick gives them, files.yml's as its program
+    gives them, else its plain rows."""
+    if FILES_INCLUDE in block.splitlines():
+        return files_rows()
     output = PICKED_INCLUDE.search(block)
     if output is None:
         return matrix_include(block)

@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from moxi.doctor import Row
 
 from . import (answer, doctor, health, jobs, launch, launchfile, panes, places, registry,
-               server, setup, shell, slots, tmux)
+               runs, server, setup, shell, slots, tmux)
 from .errors import Refused, TmuxError, TryAgain, UsageError
 from .model import (ENDED, MISSING, Ended, Job, Listing, PaneUse, Placed,
                     session_name, session_target)
@@ -80,7 +80,8 @@ class TmuxBackend:
                   env: dict[str, str], cwd: str, label: str, meta: dict | None,
                   hold: str | None, create: bool, status_trusted: bool) -> Placed:
         script = launchfile.trampoline()
-        argv = shell.launch_argv(argv, env, cwd, server_pid=self.ensure())
+        argv, plan = shell.launch_command(argv, env, cwd, server_pid=self.ensure())
+        cgroup = runs.planned_cgroup(plan, env) if plan is not None else None
         with registry.locked():
             launchfile.sweep()
             reg = registry.read()
@@ -121,7 +122,7 @@ class TmuxBackend:
             try:
                 path, window_id, pane_id = launch._place(
                     number, found, seen, reg, script, argv, env, cwd, label, meta,
-                    hold, status_trusted=status_trusted)
+                    hold, status_trusted=status_trusted, plan=plan, cgroup=cgroup)
             except BaseException:
                 if made:
                     registry.write(reg)
@@ -134,7 +135,8 @@ class TmuxBackend:
                     env: dict[str, str], cwd: str, label: str, meta: dict | None,
                     hold: str | None, status_trusted: bool) -> Placed:
         script = launchfile.trampoline()
-        argv = shell.launch_argv(argv, env, cwd, server_pid=self.ensure())
+        argv, plan = shell.launch_command(argv, env, cwd, server_pid=self.ensure())
+        cgroup = runs.planned_cgroup(plan, env) if plan is not None else None
         with registry.locked():
             launchfile.sweep()
             reg = registry.read()
@@ -149,7 +151,7 @@ class TmuxBackend:
                               "places a launch there")
             path, window_id, pane_id = launch._place(
                 number, found, seen, reg, script, argv, env, cwd, label, meta,
-                hold, status_trusted=status_trusted)
+                hold, status_trusted=status_trusted, plan=plan, cgroup=cgroup)
             failure = launch._record(reg)
         return launch._verdict(number, path, window_id, pane_id, failure)
 

@@ -689,8 +689,10 @@ def test_the_linux_write_case_end_to_end(w, path_dirs, path_anchor):
     terminal.write({"PATH": second})
     [change] = units.plan("demo")
     assert change.action == "change"
-    assert _run._unit_row(change, None).detail.startswith(
-        "PATH written from an older terminal record")
+    row = _run._unit_row(change, None)
+    assert row.detail.startswith("PATH written from an older terminal record")
+    assert row.problem == "The demo queue timer uses an older copy of your terminal's PATH"
+    assert row.fix_command == "moxi install demo --units-only"
 
     env_d_dir = w.tmp / "cfg" / "environment.d"
     env_d_dir.mkdir()

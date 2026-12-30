@@ -2,6 +2,137 @@
 
 ## Unreleased
 
+- Plain `moxi loadout status` lists an `ok` row that carries a reason, with its reason
+  (Grok's own line hides the item, or a raw file in a project wins over yours), and the
+  opened item's table gives such a row its why. `install` and the doctor print as before.
+- The shelf's Show select names the harness of a `show/<harness>` address on load, where
+  it read `Show: all`.
+- A project's own skill in `.claude/skills` that Codex and Muse both want reads `ok`
+  for Muse before the first install, naming that folder, where it read `missing`.
+  Codex's row stays `missing` until its copy is placed.
+- The shelf's note names a harness once. An item listed for one harness that can't
+  take it reads `Not for Codex`, where it read `Codex only · not for Codex`, and
+  `Claude Code only · Off for Codex` where the `only` half named Codex too.
+- Your own skill or agent that is in place for Grok names each project of the loadout
+  where Grok takes another file of that name first, and the file: a project's
+  `.claude/agents` file, say, which Grok can run with more tools than yours.
+- A project's skill switched off for Codex, OpenCode or Pi names the copy in your own
+  shared folder (`~/.agents/skills`, for OpenCode `~/.claude/skills` too) when the
+  harness still reads that one in the project.
+- A skill or agent that is in place for Grok says so when a line of your own in Grok's
+  `config.toml` hides it: its name in `[skills] disabled`, or `false` under
+  `[subagents.toggle]`. The row names the line. Loadout never writes it.
+- A one-hook install warns when an overlapping shared hook can run twice for one
+  call. Status marks the shared hook stale and gives the command to update it.
+- Keep Grok hook refusals when child processes outlive the guard or its answer
+  contains cut text, and report which hook calls reach a guard.
+- Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
+  with Claude Code gets the same command in both settings files so Grok runs it
+  once. The hook pane shows your manifest command and what each harness can
+  enforce. Shared Windows hooks receive Grok's own input and show their limits.
+- If you use Muse, the next `moxi loadout install` places your skills, agents,
+  global instructions and MCP servers for it. The Loadout page and `status`
+  show what Muse reads and which agent limits only hold in part, including
+  MCP tools a Muse override gives the agent beyond its source limits. Use
+  `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
+  placement, or list the harnesses you want in the item's `harnesses` setting.
+  If Muse still reads a skill from another folder, status gives you the Muse
+  setting that hides it.
+- If an older Loadout put a project skill in `.agents/skills` for Codex alone
+  and you use the default folders, the first install places it in `.codex/skills`
+  and the second removes the old copy, so Codex may list it twice in between.
+- Doctor warnings and failures say what is wrong in one sentence, and separate
+  the instructions from the command. The module has a short summary.
+- Loadout installs without asking about the global file. The file starts off unless
+  your manifest sets a mode. The install list shows how to change it.
+- When a harness still reads an item you switched off, Loadout's shelf, item pane,
+  status and doctor show the path and the harness's switch when there is one. Grok's
+  row names the skill or agent it takes, including a copy in your home when a project
+  has none. It warns when a Claude agent can lose its tool limits. In Grok's
+  `config.toml`, `[skills] disabled` and `[subagents.toggle]` hide the named item in
+  every project, including your own copy. Remove the item's entry when you switch it
+  back on.
+- On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
+  show as partial because some PowerShell commands fall outside those rules.
+- Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
+- Grok `Glob` denies and asks show as partial. Grok applies them to searches
+  with `grep` and the rules leave directory listings open.
+- Uninstall keeps an empty Grok settings section if you removed its last
+  dotted entry while Loadout's entries were still installed.
+- Loadout can add and remove rules and servers in Grok settings written with
+  dotted keys. Removing the rules also restores your original table layout.
+- Grok's global row keeps the state of an edited or out-of-date placement and
+  explains which instructions Grok reads. Imports in prose and Claude files
+  saved with a UTF-8 byte order mark are recognized.
+- Loadout reports temporary file errors when it prepares a change to Grok's settings.
+- The module description and example manifest now include Grok.
+- The page checks whether Grok would read the same Claude files as in your terminal
+  before it applies a change.
+- `moxi loadout add --harness` now handles Grok and Pi. An item previously added
+  for Claude alone can reach Grok on the next install if Grok is available and
+  the item supports it. To keep it out, run
+  `moxi loadout disable KIND:NAME@grok` in the item's scope before installing.
+- On Windows, a Grok file pattern in a deny or ask shows that the rule only
+  covers Grok's file tools.
+- An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
+- For an agent without a tool allowlist, Loadout names the denied command tools
+  that Grok still gives it with the shell.
+- Grok's global row reports when the shared text imports a file that only Claude reads.
+- When Grok reads extra text from Claude or misses its own part, loadout names
+  Grok's switch for reading Claude's instructions.
+- Loadout checks both files Grok reads for global instructions. It keeps Grok's own
+  copy when Claude's file cannot supply the text and reports extra or skipped text.
+- Loadout keeps your spacing, commas and line endings when it edits Grok's settings.
+- Loadout can remove its last Grok MCP server while keeping your empty server table.
+- Loadout reports malformed Grok permission rules without interrupting install or status.
+- If you use Grok, the next `moxi loadout install` gives it your skills, agents,
+  global instructions, permission rules and MCP servers. The Loadout page and
+  `moxi loadout status` show what reached Grok and which limits only hold in part.
+  Run `moxi loadout disable skill:NAME@grok` to keep a skill's loadout placement
+  out of Grok, or list the harnesses you want in the item's `harnesses` setting.
+  Grok can still read copies from other harnesses.
+- **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
+  worse: loadout now says what a harness doesn't hold, where it only left a note before or
+  said nothing. In Codex that is every agent with a `tools` list, and each
+  whose `disallowedTools` names something Codex has, skills included, since Codex takes
+  none away, whatever an agent's file says. In both Codex and OpenCode
+  it is an agent with `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk`, or one
+  that denies a tool loadout doesn't know. In OpenCode it is also an agent with a `tools`
+  list where a plugin of your own may add tools. You can't
+  mend those, so they don't count among what needs you: if a limit has to hold, use that
+  agent in Claude Code, or switch it off for the other harness. The README's new part, "What
+  holds in each harness", lists them, and the ones you can mend, such as an OpenCode config
+  that can't be read.
+- An agent's `tools` and `disallowedTools` now hold in OpenCode. Before, the agent got every
+  tool. Its file denies each tool the source doesn't allow, your MCP servers' tools and your
+  own tool files included, and never allows anything, so it lifts no limit of yours. The next
+  install rewrites those files. An agent of every project that shouldn't have MCP tools reads
+  `partly`, since a project may add servers loadout can't see; the reason gives the key that
+  closes that, and what the key leaves open.
+- An agent whose `tools` list names nothing OpenCode or Codex has now reads `off` there and
+  isn't placed; an older install's file for it is removed.
+- A hook in Codex reads `ok` only when you have trusted it in Codex and every call it means
+  reaches it. Codex skips one it doesn't trust without a word. The row says how to trust it,
+  and it needs turns to tell whether you have. A hook on `Bash`, `Edit` or `Write` reads
+  `partly` even then, and one on `Read`, `Grep` or `Glob` alone reads `off`.
+- A hook whose matcher works in Claude Code and misses calls in Codex says so and gives the
+  matcher that finds them in both: a list with commas or spaces (`Edit, Write`), and an MCP
+  server or tool with a `-` in its name, which Codex spells with `_`. Where loadout can't be
+  certain what a pattern finds, for a flag such as `(?i)` or a very large pattern, the hook is
+  placed, reads `partly` and says so.
+- Taking a hook out of Codex's `hooks.json` moves the ones below it up, and Codex then no
+  longer trusts them. The run now says how many hooks that aren't loadout's that concerns.
+- `moxi loadout take` and the page refuse an agent file from another harness's folder, such as
+  OpenCode's: its limits would be lost in Claude Code. A `.md` is taken from Claude Code's
+  folder alone, and a `.toml` from Codex's. The file is still listed, and `move-aside` still
+  moves it.
+- Adding or taking out one MCP server says which agents for OpenCode are out of date by it and
+  need a whole `moxi loadout install`.
+- The notes that no run had confirmed what loadout writes for Codex and OpenCode are gone:
+  runs have. So are the note on each Codex hook about its trust and the doctor's line about
+  it, since the hook's own row says it now.
+- Fixed: in Replace's confirm, a harness where the item holds only partly was left out of the
+  ones that keep what they have.
 - Fixed: two patterns for OpenCode that spell the home folder differently, such as
   `~/.ssh/*` and `$HOME/.ssh/*` or the folder's full path, were taken for patterns of two
   places. A deny read `ok` though a later allow undid it, and an ask could go after your own

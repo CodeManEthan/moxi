@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- Keep the `start.order` warning and repair in `moxi doctor memory` when an older
+  turns requires memory to be listed for its start text to appear.
+- `moxi doctor memory`'s `start` row no longer warns when `memory` is not on turns'
+  `start.order`: turns asks memory at every start, and the list only sets the place of
+  its start line and lists. The row is `ok` there and says so, and its fix
+  `moxi config set turns start.order --add memory` is gone. It warns only for a harness
+  whose start plan skips memory for another reason, and gives that reason in the plan's
+  words. The README names turns' `start.left_out` as the way to turn memory's start
+  text off (`moxi config set turns start.left_out --add memory`), and says memory is
+  still asked at each start, so it still records the session.
+- `moxi install memory` can ask one question, and only you: whether to turn Claude Code's
+  own auto memory off, which changes a file that was yours before Moxi. You are asked
+  when you type the install at your own terminal, the first time memory is set up here,
+  if its settings can be written. Enter leaves auto memory on. An update asks nothing.
+  An install that an agent, a timer or a script with nobody at its terminal runs asks
+  nothing either and leaves Claude Code's settings file byte for byte as it was.
+  Where Claude Code's folder holds only what Moxi put there, setup asks nothing and
+  writes nothing. That is an empty folder, a skill Moxi placed, and a settings file that
+  holds nothing but the status line Moxi just wrote. Where the folder holds something of
+  yours, setup asks even when there is no settings file. A yes then creates the file
+  with auto memory off. Enter writes nothing.
+  Setup no longer prints the key to
+  set by hand: the list the install ends with names auto memory under what is yours, with
+  the command that changes it when the settings can be written. Otherwise the list gives
+  the reason, including the file or folder to make writable if it lacks write access.
+- `moxi memory auto-memory disable` and `moxi memory auto-memory enable`, new, turn Claude
+  Code's auto memory off and back on at any time, without a question. Each sets
+  `autoMemoryEnabled` in Claude Code's user settings file and keeps the other keys and
+  any UTF-8 byte-order mark.
+  A file that says so already is left alone. `enable` tells you when
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` keeps auto memory off all the same. On a machine
+  without Claude Code, and where the file can't be parsed or written, they change nothing,
+  say why and exit 1.
+- The list `moxi install memory` ends with, which `moxi modules --choices memory` shows
+  again, has memory's own lines: "Reading your past sessions" with
+  `moxi memory old-sessions disable`, Claude Code's auto memory with the command that turns
+  it off or back on, and the timer as "Hourly catch-up read", which an install leaves off.
+  Each extra that isn't installed opens with what you get from it.
+- memory's setup no longer repeats how long each harness keeps its transcripts. sessions'
+  setup prints that, and `moxi doctor sessions` shows it at any time.
+- A new install starts reading past sessions in the background without asking. To keep
+  them out from the start, use `moxi install memory --set ingest.old_sessions=false`.
+  Search, status and the doctor show how far the first read has got. A later turn can
+  pick up an interrupted read.
 - memory no longer removes its index when `index.current`, the small file naming the index
   in use, is lost: missing, cut off, or naming a file that is gone. It began an empty index
   then, and the sessions whose transcripts are gone couldn't be read again. With one index
@@ -16,6 +60,14 @@
   switch is config `ingest.old_sessions`, on by default. While it is off, new turns in a
   Codex fork of an old thread are missing, as are those of a fork whose first thread can't
   be found.
+- `moxi memory old-sessions remove` takes what was read of old sessions out of memory once
+  they are off, and `disable --remove` does both. It says how many sessions go and how many of
+  them can't be read again, and asks first; without a person at a terminal it needs `--yes`.
+  Newer sessions stay, also those whose files are gone, but for two things of Codex: a
+  session forked from an older one, which can hold copied lines of it and is left out until
+  old sessions are read, and lines whose age can't be told in a session without a file. It
+  names the memory snapshots and exports that still hold old sessions and leaves them. It
+  is finished after a held lock or a kill, and `enable` calls it off.
 - An update starts no read of old sessions that you hadn't started: where none had begun,
   it turns `ingest.old_sessions` off, and setup says so and names the command that turns it
   on. Where one had begun it stays on.

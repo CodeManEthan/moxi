@@ -18,6 +18,7 @@ from conftest import ANNOUNCEMENT_DEFAULTS
 EVERY_NEW_NAME = {
     "ANNOUNCES": "1",
     "SHORT_SUMMARY": "'rows and a relay'",
+    "START_LINE": "'Use the relay to send rows.'",
     "SHOWN_ON": "{'repo': 'its snapshot shows'}",
     "DAEMONS": """{"relay": {"command": "moxi-alpha-relay", "args": ["--quiet"],
                    "doc": "the relay", "stop": "process", "upgrade": "keep",
@@ -68,12 +69,12 @@ def test_an_empty_announcement_loads_with_every_default(site):
 
 
 def test_known_holds_every_name_once_in_order():
-    assert list(modules.KNOWN)[:12] == [
-        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "OPTIONAL",
+    assert list(modules.KNOWN)[:13] == [
+        "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "SHORT_SUMMARY", "START_LINE", "OPTIONAL",
         "GATED", "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
     known = list(modules.KNOWN)
     assert known[known.index("PAGE") + 1] == "SHOWN_ON"
-    assert len(modules.KNOWN) == 31
+    assert len(modules.KNOWN) == 33
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -89,10 +90,11 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
                  "session_env", "config_tables", "questions", "shown_on"):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check",
-                 "config_fence"):
+                 "config_fence", "choices"):
         assert getattr(found, attr) is None, attr
     assert found.reserved_names == () and found.questions_yes == ()
     assert found.short_summary == ""
+    assert found.start_line == ""
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -153,6 +155,16 @@ def test_a_long_short_summary_loads(site):
     found = modules.load("alpha")
     assert found.state == PRESENT, found.reason
     assert found.short_summary == line
+
+
+@pytest.mark.parametrize("line", ["Ask for a row through the relay.  ", "row", "x" * 301])
+def test_start_line_is_read_unchanged_without_loading_the_api(site, line):
+    site.module("alpha", ANNOUNCES="1", API="'moxi_alpha.api'", START_LINE=repr(line))
+    site.write("moxi_alpha/api.py", "raise RuntimeError('imported the API')\n")
+    found = modules.announced("alpha")
+    assert found.state == PRESENT, found.reason
+    assert found.announces == 1
+    assert found.start_line == line
 
 
 def test_shown_on_may_name_a_module_nobody_knows(site):
@@ -582,6 +594,8 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
      "has SHORT_SUMMARY = 'rows\\nand a relay'; it must be one non-empty line"),
     ({"SHORT_SUMMARY": "3"}, "has SHORT_SUMMARY = 3; it must be one non-empty line"),
     ({"SHORT_SUMMARY": "None"}, "has SHORT_SUMMARY = None; it must be one non-empty line"),
+    ({"START_LINE": "'rows\\nand a relay'"}, "has START_LINE"),
+    ({"START_LINE": "'rows\\r'"}, "has START_LINE"),
     ({"SHOWN_ON": "['repo']"},
      "has SHOWN_ON = ['repo']; it must be a table of module names to one non-empty line "
      "each"),

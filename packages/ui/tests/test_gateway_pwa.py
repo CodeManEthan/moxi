@@ -123,9 +123,11 @@ def test_only_one_mark_of_1_on_a_get_makes_a_navigation(tmp_path: Path) -> None:
 
 
 #: Every kind of path a marked GET could try for: a module's route and file, the push
-#: stream, the act paths, the shell's files and routes, sign-out, the PWA's files.
+#: stream, the act paths, the phone's name, the shell's files and routes, sign-out, the
+#: PWA's files.
 _MARKED_PATHS = ("/m/fixture/api/rows?x=1", "/m/ui/api/push", "/gw/act/prepare",
-                 "/gw/act/commit", "/gw/act/state?act=x", "/m/ui/client.js", "/m/ui/theme.css",
+                 "/gw/act/commit", "/gw/act/state?act=x", "/gw/phone", "/m/ui/client.js",
+                 "/m/ui/theme.css",
                  "/m/fixture/page.js", "/m/ui/api/devices", "/api/signout",
                  "/m/ui/api/modules", "/manifest.webmanifest", "/offline", "/sw.js",
                  "/nosuch")
@@ -166,9 +168,35 @@ def test_the_desktops_document_neither_links_the_manifest_nor_marks_the_gateway(
     assert b"manifest" not in body and b"data-gateway" not in body
 
 
+def _bg(theme: str) -> tuple[str, str]:
+    tokens = json.loads(_TOKENS.read_text())
+    sets = tokens["bg"]["$extensions"]["moxi"]["sets"]
+    pair = tokens["$themes"][theme]
+    return sets[pair["light"]], sets[pair["dark"]]
+
+
+def _metas(body: bytes) -> list[tuple[str | None, str]]:
+    found = re.findall(rb'<meta name="theme-color"(?: media="([^"]*)")? content="([^"]*)">', body)
+    return [(media.decode() or None, content.decode()) for media, content in found]
+
+
+def test_the_gateways_document_carries_the_theme_colour_of_the_theme_it_is_rendered_in() -> None:
+    for theme in json.loads(_TOKENS.read_text())["$themes"]:
+        light, dark = _bg(theme)
+        _status, _headers, body = document(Mount(mounted=True, reason=None), "system", theme)
+        assert _metas(body) == [("(prefers-color-scheme: light)", light),
+                                ("(prefers-color-scheme: dark)", dark)], theme
+        # A forced mode has one colour, with no media.
+        assert _metas(document(Mount(mounted=True, reason=None), "light", theme)[2]) == [(None, light)]
+        assert _metas(document(Mount(mounted=True, reason=None), "dark", theme)[2]) == [(None, dark)]
+        assert body.index(b'name="theme-color"') < body.index(b"</head>")
+    # The desk's document is left as it was.
+    assert b"theme-color" not in _document.body("system", "plain")
+
+
 def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_its_own_marks() -> None:
     time_settings("Asia/Kolkata", "12-hour")
-    times = b' data-time-zone="Asia/Kolkata" data-clock="12-hour"'
+    times = b' data-time-zone="Asia/Kolkata" data-clock="12-hour" data-panel-keys="on"'
     _status, _headers, body = document(Mount(mounted=True, reason=None), "dark", "midnight-neon")
     assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon"' + times
             + b' data-gateway="on" data-gateway-acts="on">') in body
@@ -184,3 +212,7 @@ def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_i
     path.write_text("this is not toml = = =\n")
     _status, _headers, body = document(Mount(mounted=True, reason=None))
     assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + times + b' data-gateway="on"' in body
+    # The phone's document carries the panel keys as the settings stand when it is served.
+    path.write_text("[panels]\nkeys = false\n")
+    _status, _headers, body = document(Mount(mounted=True, reason=None))
+    assert b' data-clock="12-hour" data-panel-keys="off" data-gateway="on"' in body

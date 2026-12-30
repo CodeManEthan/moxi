@@ -79,9 +79,10 @@ from pathlib import Path
 from moxi import files
 
 from . import paths
-from .scoping import NAME_RE
+from .scoping import NAME_RE, identity_of
+from .secrets import KEYRING_CODES, keyring_pass
 
-#: How long after a key's first line a send comms couldn't take is tried again, seconds.
+#: How long a send comms couldn't take is tried again, seconds.
 TELL_BOUND_S = 3600.0
 #: How long a key is remembered after its last line, in days.
 TELL_KEEP_DAYS = 30
@@ -420,6 +421,8 @@ def _fold_lines(gen: list) -> _Fold:
 
 def _retried(fold: _Fold, outcome: dict) -> bool:
     """Whether an outcome line is one the teller tries again after."""
+    if outcome.get("code") in KEYRING_CODES:
+        return True
     word = outcome.get("outcome")
     if word in RETRIED or word == "error":
         return True
@@ -427,8 +430,18 @@ def _retried(fold: _Fold, outcome: dict) -> bool:
             and outcome.get("code") == NAME_RESERVED)
 
 
-def _past_bound(fold: _Fold, now: float) -> bool:
-    return now >= fold.first + fold.bound_s
+def _bound_end(fold: _Fold, one: _SendFold | None = None) -> float:
+    """A send blocked by the keyring on its first try starts its bound when it can try."""
+    if one and one.tries and (one.tries[0]["outcome"] or {}).get("code") in KEYRING_CODES:
+        for attempt in one.tries[1:]:
+            if (attempt["outcome"] or {}).get("code") not in KEYRING_CODES:
+                return attempt["at"] + fold.bound_s
+        return math.inf
+    return fold.first + fold.bound_s
+
+
+def _past_bound(fold: _Fold, now: float, one: _SendFold | None = None) -> bool:
+    return now >= _bound_end(fold, one)
 
 
 def _try_record(each: dict) -> Try:
@@ -457,7 +470,7 @@ def _send_state(fold: _Fold, one: _SendFold, now: float) -> tuple[str, str, str 
     if word == "sent":
         return "sent", "", None
     if _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "unsent", f"not taken in {fold.bound_s:g} s: {why}", code
         return "trying", why, code
     if word == "unknown":
@@ -593,7 +606,8 @@ def _summary(lines: list, *, offsets: tuple = (), kept_bytes: int = 0,
     last = _last_at(lines)
     return _Summary(offsets=offsets, kept_bytes=kept_bytes, last_at=last,
                     keep_end=last + _number(head.get("keep_days"), TELL_KEEP_DAYS) * _DAY_S,
-                    bound_end=fold.first + fold.bound_s, settled=_settled(fold),
+                    bound_end=max((_bound_end(fold, one) for one in fold.sends or ()),
+                                  default=_bound_end(fold)), settled=_settled(fold),
                     heads_up=isinstance(head.get("heads_up"), str),
                     of_heads_up=head.get("heads_up_of") is not None, serial=serial)
 
@@ -1047,7 +1061,7 @@ def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt:
     """One send under `module`'s reserved `name` (`api.send_as`)."""
     from . import api
 
-    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt,
+    return api.send_as(module, name, to, text, expires=expires, steer=interrupt,
                        replies_until=replies_until)
 
 
@@ -1107,6 +1121,35 @@ def _recipients(head: dict) -> tuple[str, list]:
     return owner, out
 
 
+def barred_routes(routes, barred: set[str]) -> tuple[tuple[str, ...], ...]:
+    """Keep the names with a definite steering denial in each tell route."""
+    from .config import ConfigError
+
+    routes = tuple(routes)
+    directors = (_policy_directors() if any(route.get("to_directors") for route in routes)
+                 else ())
+    try:
+        owner = (_queue_owner() if any(route.get("to_queue_owner") for route in routes)
+                 else "")
+    except ConfigError:
+        owner = None
+    out = []
+    for route in routes:
+        if route.get("to_queue_owner") and owner is None:
+            out.append(())  # The teller can't resolve this route either.
+            continue
+        if route.get("to_live_agents"):
+            out.append(tuple(sorted(barred)))
+            continue
+        names = [identity_of(name) for name in route.get("to", ())]
+        if route.get("to_directors"):
+            names.extend(directors)
+        if route.get("to_queue_owner") and owner:
+            names.append(owner)
+        out.append(tuple(sorted(barred.intersection(names))))
+    return tuple(out)
+
+
 def _send_groups(head: dict, owner: str, names: list) -> tuple[list, list]:
     """Resolved send groups and the indexes that carry a non-expiring owner copy."""
     groups = [[owner]] if owner else []
@@ -1152,11 +1195,11 @@ def _decide_send(fold: _Fold, one: _SendFold, now: float, mine: list) -> str | N
             return "try"
         if now - _epoch(fold.resolved["at"]) < SENDING_S:
             return None
-        return "end" if _past_bound(fold, now) else "try"
+        return "end" if _past_bound(fold, now, one) else "try"
     outcome = one.tries[-1]["outcome"]
     if outcome is None or not _retried(fold, outcome):
         return None
-    return "end" if _past_bound(fold, now) else "try"
+    return "end" if _past_bound(fold, now, one) else "try"
 
 
 def _next_step(fold: _Fold, now: float, mine: list, done: set) -> tuple | None:
@@ -1223,24 +1266,25 @@ def _send_outcome(key: tuple, index: int, n: int, result) -> dict:
 
 
 def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
-          floor: float | None = None) -> bool:
+          floor: float | None = None) -> tuple[bool, bool]:
     """Decide every send of `key` once, and try or end each one owed, by the write rule.
     Lines this call writes that its own later decisions count as its own go in `mine`;
-    a post whose outcome line couldn't be written goes in `overlay`. Whether it wrote a
-    line; `floor` is the earliest time it decides as of. Raises `OSError` or
+    a post whose outcome line couldn't be written goes in `overlay`. Returns whether it
+    wrote a line and whether the keyring blocked any send. `floor` is the earliest time
+    it decides as of. Raises `OSError` or
     `moxi.files.LockTimeout` when the record fails it."""
     from .client import DaemonNoAnswer, DaemonOffline, DaemonTimeout
 
-    wrote, done, rechecked = False, set(), None
+    wrote, keyring_blocked, done, rechecked = False, False, set(), None
     while True:
         gen = _snapshot(module, key)
         if not gen:
-            return wrote
+            return wrote, keyring_blocked
         now = _clock() if floor is None else max(_clock(), floor)
         fold = _fold_lines(gen)
         step = _next_step(fold, now, mine, done)
         if step is None:
-            return wrote
+            return wrote, keyring_blocked
         index, act = step
         seen = _mark(gen)
         if act == "end":
@@ -1304,6 +1348,7 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                                why=_words(exc), message_id=None, deliveries=None)
         else:
             result = _send_outcome(key, index, n, sent)
+        keyring_blocked |= result["code"] in KEYRING_CODES
         try:
             _append_own(module, result)
         except (OSError, files.LockTimeout):
@@ -1363,6 +1408,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     return told
 
 
+@keyring_pass(reuse_recent=True)
 def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     """`tell`'s record and tries of `key`, whose `key` line holds `head`."""
     first = _new_line("key", key, **head)
@@ -1375,14 +1421,15 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     until = _epoch(first["at"]) + hold_s
     wait = HOLD_FIRST_WAIT_S
     try:
-        _pass(module, key, mine=mine, overlay=overlay)
+        _, keyring_blocked = _pass(module, key, mine=mine, overlay=overlay)
         last = hold_s <= 0
-        while not last and _owed(module, key):
+        while not last and not keyring_blocked and _owed(module, key):
             wait, last = _hold(until, wait)
             # The last wait ended at `until`: decide as of then at least, so a hold that
             # reaches the bound ends what is left (a clock read back a hair early would
             # otherwise try it again).
-            _pass(module, key, mine=mine, overlay=overlay, floor=until if last else None)
+            _, keyring_blocked = _pass(
+                module, key, mine=mine, overlay=overlay, floor=until if last else None)
     except (OSError, files.LockTimeout):
         pass
     try:
@@ -1503,13 +1550,13 @@ def _owed_heads_ups(key: tuple, gen: list, gens, now: float) -> list:
     fold = _fold_lines(gen)
     if not isinstance(fold.head.get("heads_up"), str) or fold.sends is None:
         return []
-    if _past_bound(fold, now):
-        return []
     named = {}
     for name in fold.head.get("named") or ():
         named.setdefault(_as_comms_reads(str(name)), str(name))
     owed = []
     for one in fold.sends:
+        if _past_bound(fold, now, one):
+            continue
         posted = next((each for each in reversed(one.tries)
                        if (each["outcome"] or {}).get("outcome") == "sent"), None)
         deliveries = None if posted is None else posted["outcome"].get("deliveries")
@@ -1578,6 +1625,7 @@ def send_heads_ups(module: str, key) -> tuple[Told, ...]:
 
 # --------------------------------------------------------------------------- retry_told
 
+@keyring_pass()
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                ) -> tuple[Told, ...]:
     """Try again every send of `module` still owed a try, and end those past their
@@ -1603,12 +1651,14 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                         and _next_step(_fold_lines(view.lines(key)), now, [],
                                        set()) is not None):
                     owed.append((key, summary.of_heads_up))
+        keyring_blocked = False
         for key, of_heads_up in owed:
             own = None if of_heads_up else recheck
-            if _pass(module, key, mine=[], overlay={}, recheck=own) \
-                    and key not in touched:
+            wrote, blocked = _pass(module, key, mine=[], overlay={}, recheck=own)
+            keyring_blocked |= blocked
+            if wrote and key not in touched:
                 touched.append(key)
-        if hold_s <= 0 or not owed or last:
+        if hold_s <= 0 or not owed or last or keyring_blocked:
             break
         wait, last = _hold(until, wait)
     now = _clock()
@@ -1639,6 +1689,7 @@ def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt
                           replies_until=replies_until, check=True)
 
 
+@keyring_pass()
 def _dry_run(module: str, key: tuple, head: dict) -> Told:
     """What `tell` would do, with no lock and nothing written to the record: a kept key's
     record, or the recipients and comms' check of each send, in state `would-send`."""
@@ -1683,7 +1734,7 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
     word = str(result.outcome)
     if word == "would-send":
         state = "would-send"
-    elif word in RETRIED:
+    elif word in RETRIED or getattr(refusal, "code", None) in KEYRING_CODES:
         state = "trying"
     elif word in _REFUSED_OUTCOMES:
         state = "refused"
@@ -1743,12 +1794,13 @@ def _told_lines(told: Told) -> tuple[str, ...]:
 
 #: The window the doctor's `told` rows count over, in seconds.
 DOCTOR_WINDOW_S = 24 * 3600.0
-#: Each fix of a `told` row's waiting sends, by the newest outcome; `{module}` is the
-#: record's module.
+#: The words for a `told` row's waiting sends, by the newest outcome; `{module}` is
+#: the record's module.
 WAITING_FIXES = {
-    "cache-unread": "comms can't read the recipient's cache: see moxi doctor's cache rows",
-    NAME_RESERVED: "sent from inside a session: {module} tries again from outside one",
-    "no-try": "{module} stopped before its first try; its next call resumes it",
+    "cache-unread": "Check the cache rows in the doctor report for the recipient's "
+                    "cache error",
+    NAME_RESERVED: "Run {module} outside an agent session so it can retry",
+    "no-try": "Wait for {module}'s next call to resume sending",
 }
 
 
@@ -1756,8 +1808,9 @@ def doctor_rows(env=None, *, restart=None) -> list:
     """One `told: <module>` row per module with a record file, read from the record
     alone: `ok` (what was told in `DOCTOR_WINDOW_S`, all posted), `warn` (sends waiting,
     sends past their bound that no call ended, sends ended without a post in the window)
-    or `fail` (the file can't be read). `restart()` gives the fix of an `offline` wait
-    (`checks.restart`)."""
+    or `fail` (the file can't be read). An `offline` wait's remedy is the daemon
+    restart in parts (`checks.restart_parts`); a given `restart()`'s text stands in
+    for it as words."""
     told_dir = paths.told_dir(env)
     try:
         found = sorted(told_dir.glob("*.jsonl"))
@@ -1776,6 +1829,7 @@ def doctor_rows(env=None, *, restart=None) -> list:
 
 def _module_row(module: str, path: Path, env, restart):
     from moxi.doctor import Row
+    from moxi.terminal import pasted_line
 
     from .release import MODULE as COMMS
 
@@ -1784,7 +1838,8 @@ def _module_row(module: str, path: Path, env, restart):
         records = files.read_records(path)
     except OSError as exc:
         return Row(COMMS, name, "fail", f"{path} can't be read: {_words(exc)}",
-                   f"check that {path} is readable by this account")
+                   problem="Comms could not read a module's record of told messages",
+                   fix_words=f"Check that {path} is readable by this account")
     now = _clock()
     waiting: dict = {}          # reason -> [count, since]
     lapsed: list = []           # times since which nothing was tried
@@ -1814,18 +1869,25 @@ def _module_row(module: str, path: Path, env, restart):
                 ended.append((at, *detail, sender))
         if all_sent and now - fold.first < DOCTOR_WINDOW_S:
             posted += 1
-    details, fixes = [], []
+    problems, details, fixes = [], [], []
+    if waiting:
+        problems.append("messages are waiting")
     for reason, (count, since) in sorted(waiting.items()):
         details.append(f"{count} send(s) waiting since {_at_words(since)} ({reason})")
-        fix = (restart or _restart)() if reason == "offline" else WAITING_FIXES.get(
-            reason, "").format(module=module)
+        if reason == "offline":
+            fix = _restart_parts(restart)
+        else:
+            words = WAITING_FIXES.get(reason, "").format(module=module)
+            fix = (words, None) if words else None
         if fix and fix not in fixes:
             fixes.append(fix)
     if lapsed:
+        problems.append("the module let sends pass their deadline")
         details.append(f"{module} has not tried again since {_at_words(max(lapsed))}; "
                        f"{len(lapsed)} send(s) unsent")
-        fixes.append(f"check that {module}'s timer or service runs")
+        fixes.append((f"Check that {module}'s timer or service runs", None))
     if ended:
+        problems.append("sends ended with no post recorded")
         ended.sort()
         by_state = _counts(each[1] for each in ended)
         by_code = _counts(each[2] for each in ended if each[2])
@@ -1835,12 +1897,31 @@ def _module_row(module: str, path: Path, env, restart):
             said += f"; codes: {by_code}"
         details.append(f"{said}; newest: {newest[3] or newest[1]}")
         for _at, _state, code, _why, sender in ended:
-            fix = (f"moxi comms reserved renew {sender}" if code == "credential" else
-                   "reinstall the module that names it" if code == "not-reserved" else None)
+            fix = ((f"Renew the token for {sender}",
+                    ["moxi", "comms", "reserved", "renew", sender])
+                   if code == "credential" and sender else
+                   (f"Check the reservation for {sender} and reinstall {module} "
+                    "if the reservation is missing", None)
+                   if code == "not-reserved" and sender else None)
             if fix and fix not in fixes:
                 fixes.append(fix)
     if details:
-        return Row(COMMS, name, "warn", "; ".join(details), "; ".join(fixes) or None)
+        problem = problems[0]
+        if len(problems) > 1:
+            problem = f"{', '.join(problems[:-1])} and {problems[-1]}"
+        command = None
+        steps = []
+        for words, argv in fixes:
+            if argv is not None:
+                if command is None:
+                    command = argv
+                else:
+                    words = f"{words} by running {pasted_line(argv)}"
+            steps.append(words)
+        return Row(COMMS, name, "warn", "; ".join(details),
+                   problem=problem.capitalize(),
+                   fix_words=". ".join(steps) or "Review the send details",
+                   fix_command=command)
     if posted:
         return Row(COMMS, name, "ok", f"{posted} told in 24 h, all posted")
     return Row(COMMS, name, "ok", "nothing told in 24 h")
@@ -1857,7 +1938,7 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if not tries:
         if now - since < SENDING_S:
             return "busy", since, None
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", since, None
         return "waiting", since, ("no-try",)
     last = tries[-1]
@@ -1876,9 +1957,10 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if word == "sent":
         return "posted", at, None
     if (word in RETRIED) if one is None else _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", at, None
-        reason = NAME_RESERVED if word in _REFUSED_OUTCOMES else word
+        reason = (code if code in KEYRING_CODES else
+                  NAME_RESERVED if word in _REFUSED_OUTCOMES else word)
         return "waiting", at, (reason,)
     state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES
              else "error")
@@ -1896,7 +1978,13 @@ def _at_words(when: float) -> str:
     return _when(datetime.fromtimestamp(when, UTC))
 
 
-def _restart() -> str:
-    from . import checks
+def _restart_parts(restart) -> tuple[str, list[str] | None]:
+    """An `offline` wait's remedy in parts: `checks.restart_parts` by default, and a
+    given `restart()`'s text as words, since a caller that hands the text on can't say
+    which single command it names."""
+    if restart is None:
+        from . import checks
 
-    return checks.restart()
+        return checks.restart_parts()
+    text = restart()
+    return text[0].upper() + text[1:], None

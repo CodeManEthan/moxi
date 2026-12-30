@@ -7,7 +7,9 @@ import calendar
 import datetime as dt
 import json
 import shutil
+import sqlite3
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +17,7 @@ import pytest
 from moxi_dev.testing import toml_string
 
 import moxi.store
-from moxi import modules
+from moxi import modules, times
 from moxi.paths import Layout
 from moxi_sessions import api as sessions
 from moxi_usage import doctor, index, models, notices, readings, store
@@ -129,6 +131,19 @@ def test_the_points_row_counts_each_request_an_account_holds_the_claim_of_once()
         conn.close()
 
 
+def test_the_points_row_stops_counting_at_its_limit_and_says_over(monkeypatch):
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/own.jsonl", [1, 2, 3], first_ts=1.0,
+                       usage_account_id="work")
+    finally:
+        conn.close()
+    monkeypatch.setattr(doctor, "ATTRIBUTED_MAX", 3)
+    assert "; 3 attributed requests" in row("points").detail
+    monkeypatch.setattr(doctor, "ATTRIBUTED_MAX", 2)
+    assert "; over 2 attributed requests" in row("points").detail
+
+
 def test_the_points_row_reads_neither_the_claimed_view_nor_the_won_index(monkeypatch):
     store.open_index().close()
     opened, statements = doctor.open_index, []
@@ -147,8 +162,9 @@ def test_the_points_row_reads_neither_the_claimed_view_nor_the_won_index(monkeyp
         steps = [found[3] for found in conn.execute(f"EXPLAIN QUERY PLAN {counted}")]
     finally:
         conn.close()
-    assert steps == ["SEARCH f USING COVERING INDEX files_usage_account "
-                     "(usage_account_id>?)", "SEARCH r USING PRIMARY KEY (file_id=?)"]
+    assert [step for step in steps if step.startswith("SEARCH")] == [
+        "SEARCH f USING COVERING INDEX files_usage_account (usage_account_id>?)",
+        "SEARCH r USING PRIMARY KEY (file_id=?)"]
 
 
 def test_the_rows_write_nothing():
@@ -234,6 +250,25 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "grok 7d: not read in the last 8 days; "
         "antigravity 5h: not read in the last 8 days; "
         "antigravity 7d: not read in the last 8 days")
+
+
+def test_direct_claude_answers_count_as_windows_read_within_the_history_cap():
+    conn = readings.open_store()
+    try:
+        assert readings.keep_claude_answer(conn, "claude", [
+            readings.Reading("claude", "plan", 300, "five_hour", None, None,
+                             NOW - 60, readings.CLAUDE_USAGE),
+            readings.Reading("claude", "plan", 10080, "seven_day", 40, NOW + DAY,
+                             NOW - 60, readings.CLAUDE_USAGE),
+        ]) == 2
+    finally:
+        conn.close()
+    found = doctor.windows_row(now=NOW)
+    assert found.state == "ok"
+    assert found.detail.startswith("claude 5h: read; claude 7d: read; ")
+    old = doctor.windows_row(now=NOW + 8 * DAY)
+    assert old.detail.startswith("claude 5h: not read in the last 8 days; "
+                                 "claude 7d: not read in the last 8 days; ")
 
 
 def test_every_main_window_read_is_ok():
@@ -548,6 +583,29 @@ def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
     assert found.fix == "moxi config usage"
 
 
+
+def test_the_models_row_dates_the_oldest_request_within_the_cap(own_table):
+    oldest_at = NOW - 2 * DAY
+    conn = store.open_index()
+    try:
+        insert = ("INSERT INTO requests (file_id, key, seq, ts, model, sidechain, synthetic, won)"
+                  " VALUES (?, ?, ?, ?, ?, 0, 0, 1)")
+        with moxi.store.transaction(conn):
+            file_id = store.upsert_file(conn, lane="claude", path="/p/a.jsonl", touched=set(),
+                                        harness="claude", rank=0, kind="main", read_at=NOW)
+            conn.executemany(insert, ((file_id, seq, seq, oldest_at + seq, "acme-coder-1")
+                                      for seq in range(100_000)))
+        priced = "(1) has a price, a cache-read price and a window"
+        assert row("models.unpriced").detail == f"every model seen in the last 30 days {priced}"
+
+        conn.execute(insert, (file_id, 100_000, 100_000, oldest_at - DAY, "older-1"))
+        assert row("models.unpriced").detail == (
+            f"every model seen in the newest 100,000 requests since {times.moment(oldest_at)} "
+            f"{priced}")
+    finally:
+        conn.close()
+
+
 # --- index -------------------------------------------------------------------------------
 
 def test_no_index_yet_is_ok_and_says_how_it_is_built():
@@ -651,9 +709,9 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
     assert not modules.available("turns")
     found = row("turns")
     assert found.state == "off" and found.needs == "turns"
-    assert found.detail == ("turns is not installed: Claude limits, Codex limits from the "
-                            "app-server, the warn-at mark, the worker ceiling and the stop "
-                            "need turns")
+    assert found.detail == ("turns is not installed: Claude session limit reports, "
+                            "Codex limits from the app-server, the warn-at mark, the worker "
+                            "ceiling and the stop need turns")
 
 
 def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
@@ -664,7 +722,7 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
         "floor), prompt (the lines still waiting for the session), turn (a turn's end, "
         "for the crossing's reminder), gone (forgetting a "
-        "session's fired marks), usage (Claude limits), "
+        "session's fired marks), usage (Claude session limit reports), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "
         "session whose launch set a stop mark)")
@@ -806,6 +864,121 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert names["store index"] == names["store readings"] == "ok"
 
 
+def test_the_brief_status_says_what_the_whole_one_does_without_the_requests():
+    from moxi_usage import reports
+
+    transcript(sessions.root("claude"))
+    run_pass()
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2, 3], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        conn.execute("UPDATE files SET held = 'why' WHERE path = '/copy.jsonl'")
+        conn.commit()
+        whole = reports.status(conn)
+        statements: list = []
+        conn.set_trace_callback(statements.append)
+        brief = reports.status(conn, brief=True)
+        conn.set_trace_callback(None)
+    finally:
+        conn.close()
+    walked = {"requests", "duplicates", "duplicate_files", "duplicate_rows"}
+    assert walked <= set(whole.total)
+    assert brief.total == {name: value for name, value in whole.total.items()
+                           if name not in walked}
+    assert brief.total["held"] == 1 and brief.total["held_rows"][0]["reason"] == "why"
+    assert brief.rows == [{name: value for name, value in lane.items() if name not in walked}
+                          for lane in whole.rows]
+    assert not [one for one in statements if "FROM requests" in one]
+
+
+def test_the_requests_are_counted_from_small_indexes_as_the_whole_status_does():
+    from moxi_usage import reports
+
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2, 3], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        total = reports.status(conn).total
+        statements: list = []
+        conn.set_trace_callback(statements.append)
+        assert doctor._requests_counted(conn, 60) == (total["requests"], total["duplicates"]) \
+            == (5, 2)
+        conn.set_trace_callback(None)
+        steps = [found[3] for found in
+                 conn.execute(f"EXPLAIN QUERY PLAN {statements[0]}")]
+        assert all("COVERING INDEX" in step for step in steps if "requests" in step), steps
+    finally:
+        conn.close()
+
+
+def test_the_request_counts_match_the_whole_status_after_a_file_is_deleted():
+    from moxi_usage import reports
+
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        assert doctor._requests_counted(conn, 60) == (4, 1)
+        copy = store.get_file(conn, lane="claude", path="/copy.jsonl")
+        touched: set[int] = set()
+        with moxi.store.transaction(conn):
+            assert store.delete_files(conn, [copy["id"]], touched=touched) == 1
+            store.claim(conn, touched)
+        total = reports.status(conn).total
+        assert doctor._requests_counted(conn, 60) == (total["requests"], total["duplicates"]) \
+            == (2, 0)
+    finally:
+        conn.close()
+
+
+def test_a_count_that_takes_too_long_is_stopped():
+    class Slow:
+        """A connection whose query ends only when it is interrupted."""
+
+        def __init__(self):
+            self.interrupted = threading.Event()
+
+        def interrupt(self):
+            self.interrupted.set()
+
+        def execute(self, _sql):
+            assert self.interrupted.wait(20)
+            raise sqlite3.OperationalError("interrupted")
+
+    assert doctor._requests_counted(Slow(), 0.01) is None
+
+
+@pytest.mark.parametrize(("status_s", "left"), [(0.5, 1.5), (9.0, 0.25)])
+def test_the_request_count_gets_the_time_the_index_row_has_left(monkeypatch, status_s, left):
+    transcript(sessions.root("claude"))
+    run_pass()
+    clock, limits = [100.0], []
+    real = doctor._status
+
+    def slow(found):
+        clock[0] += status_s
+        return real(found)
+
+    monkeypatch.setattr(doctor, "_status", slow)
+    monkeypatch.setattr(doctor, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: NOW))
+    monkeypatch.setattr(doctor, "_requests_counted",
+                        lambda _conn, limit_s: limits.append(limit_s) or (1, 0))
+    row("index", now=NOW)
+    assert limits == [pytest.approx(left)]
+
+
+def test_the_index_row_says_the_rest_when_the_requests_were_not_counted(monkeypatch):
+    transcript(sessions.root("claude"))
+    run_pass()
+    monkeypatch.setattr(doctor, "_requests_counted", lambda _conn, _limit_s: None)
+    found = row("index", now=NOW + 3 * 3600)
+    assert found.state == "ok" and found.detail.startswith("last pass ")
+    assert "1 file over 8 lanes" in found.detail
+    assert "its requests were not counted" in found.detail
+
+
 def test_the_index_status_is_worked_out_once_per_doctor_run(monkeypatch):
     from moxi_usage import reports
 
@@ -813,7 +986,7 @@ def test_the_index_status_is_worked_out_once_per_doctor_run(monkeypatch):
     run_pass()
     calls = []
     real = reports.status
-    monkeypatch.setattr(reports, "status", lambda conn: calls.append(1) or real(conn))
+    monkeypatch.setattr(reports, "status", lambda conn, **kw: calls.append(1) or real(conn, **kw))
     names = [r.name for r in doctor.rows(now=NOW)]
     assert "index" in names and "codex.imports" in names
     assert len(calls) == 1

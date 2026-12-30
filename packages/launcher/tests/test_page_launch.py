@@ -685,6 +685,46 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
     assert "--no-takes-policy-directors" in command
 
 
+def test_always_gets_comms_tools_round_trips_through_the_form(work, monkeypatch):
+    # A bool off by default: a seat's true fills the form, a ticked box is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'comms_tools = true\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["comms_tools"] == "true"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "comms_tools" not in request.typed
+    assert presets.resolve(request, available=slots.links).values["comms_tools"] is True
+    unticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "false"}, []), "r2")
+    assert unticked.typed["comms_tools"] is False
+    assert "--no-comms-tools" in command
+    body = filled({"seat": "t"})
+    assert body["values"].get("comms_tools", "false") == "false"
+    ticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "true"}, []), "r3")
+    assert ticked.typed["comms_tools"] is True
+    assert "--comms-tools" in command
+
+
+def test_who_may_steer_it_round_trips_through_the_form(work, monkeypatch):
+    # An enum unset by default: a seat's value fills the form, a chosen one is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'steered_by = "nobody"\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["steered_by"] == "nobody"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "steered_by" not in request.typed and request.from_page
+    assert presets.resolve(request, available=slots.links).values["steered_by"] == "nobody"
+    chosen, command = pagehandlers.launch_request(
+        edited(body, {"steered_by": "anyone"}, []), "r2")
+    assert chosen.typed["steered_by"] == "anyone"
+    assert "--steered-by=anyone" in command
+    body = filled({"seat": "t"})
+    assert "steered_by" in body["leave_out"] and "steered_by" not in body["values"]
+
+
 def test_a_headless_grok_or_muse_form_drops_the_policy_switch_its_named_launch_takes(
         work, monkeypatch):
     # The switch is taken in a terminal, a slot and on acp; a headless form sends it on,
@@ -871,7 +911,7 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
 def test_a_preview_names_what_the_launch_takes_out_of_the_harness_env(work):
     grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
     assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
-    assert grok["removes"] == ["GROK_SANDBOX"]
+    assert grok["removes"] == ["GROK_SANDBOX", "GROK_LEADER_SOCKET"]
     claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
     assert claude["harness"] == "claude" and claude["removes"] == []
 
@@ -1293,6 +1333,32 @@ def test_the_job_launches_without_the_rows_its_request_leaves_out(work, harness)
     assert job.main(["launch", "r1"]) == 0
     assert row("r1").state == "started" and row("r1").values["model"] == ""
     assert "opus" not in harness.one()["argv"]
+
+
+@pytest.mark.parametrize("table", ["[defaults]", "[seat.planner]"])
+def test_a_page_launch_job_refuses_changed_values_after_the_request_was_accepted(
+        work, harness, monkeypatch, table):
+    def save(model: str):
+        write_presets(f'{table}\ncwd = {toml_string(work)}\nmodel = "{model}"\n')
+
+    save("opus")
+    body = {"values": {"target": "headless", "brief": BRIEF}}
+    if table == "[seat.planner]":
+        body["seat"] = "planner"
+    body["form_version"] = pagehandlers.form(seat=body.get("seat"))["form_version"]
+    shown = previewed(body)
+    assert not shown["refused"], shown
+    assert "opus" in shown["argv"], shown
+    spawned = Spawned()
+    monkeypatch.setattr(pagehandlers, "_spawn", spawned)
+    status, _ = post("/api/launch", {**body, "ticket": shown["ticket"],
+                                     "resolution": shown["resolution"]})
+    assert status == 202
+    request_id = shown["request_id"]
+    save("sonnet")
+    assert job.run_request(request_id) == "refused"
+    assert requested(request_id)["refused"]["code"] == "resolution-changed"
+    assert row(request_id) is None and harness.runs() == []
 
 
 def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):

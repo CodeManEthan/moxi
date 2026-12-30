@@ -74,7 +74,7 @@ from __future__ import annotations
 import os
 import re
 import stat as stat_mod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -508,6 +508,7 @@ class Listed:
     header: Header | None = None
     sidecar_stat: tuple[int, int, int, int] | None = None
     parent_id: str | None = None
+    not_downloaded: bool = False
 
 
 @dataclass(frozen=True)
@@ -574,7 +575,9 @@ class _Walk:
     in `shadow` is counted in `shadowed` and left out without a stat."""
 
     def __init__(self, root: Path, modified_since: float | None, *,
-                 gone_is_error: bool = False, shadow: frozenset[str] = frozenset()):
+                 gone_is_error: bool = False, shadow: frozenset[str] = frozenset(),
+                 file_is_offline: Callable[[os.stat_result], bool] | None = None,
+                 on_progress: Callable[[], None] | None = None):
         self.root = root
         self.since_ns = (None if modified_since is None
                          else int(modified_since * 1_000_000_000))
@@ -585,6 +588,8 @@ class _Walk:
         self.shadowed_ids: set[str] = set()
         self.shadowed = 0
         self.pull_cwds: dict[str, bool] = {}
+        self.file_is_offline = file_is_offline
+        self.on_progress = on_progress
 
     def rel(self, path: str | Path) -> str:
         return Path(path).relative_to(self.root).as_posix()
@@ -597,6 +602,8 @@ class _Walk:
         """`target_dir`'s entries by name, or none when it cannot be listed (noted). A
         directory that isn't there is noted only when it was `listed` (an entry of a
         listing, not a place looked in by name) and gone counts as an error."""
+        if self.on_progress is not None:
+            self.on_progress()
         try:
             with os.scandir(target_dir) as it:
                 return sorted(it, key=lambda e: e.name)
@@ -620,7 +627,10 @@ class _Walk:
         try:
             # On Windows a listing's stat leaves `st_dev` and `st_ino` at 0, so the file's
             # identity would never match the one a read takes from its handle.
-            st = os.stat(entry.path) if os.name == "nt" else entry.stat()
+            # The index uses directory-entry metadata on Windows too, so a cloud file
+            # can be classified without opening a handle to it.
+            st = (os.stat(entry.path) if os.name == "nt" and self.file_is_offline is None
+                  else entry.stat())
         except FileNotFoundError:
             self._gone(entry.path)
             return None
@@ -630,6 +640,23 @@ class _Walk:
         if self.since_ns is not None and st.st_mtime_ns < self.since_ns:
             return None
         return st
+
+    def is_dir(self, entry: os.DirEntry) -> bool:
+        if self.file_is_offline is None:
+            return _is_dir(entry)
+        try:
+            return entry.is_dir()
+        except OSError as exc:
+            self.unreadable.append((self.rel(entry.path), exc.strerror or str(exc)))
+            return False
+
+    def file_stat(self, entry: os.DirEntry, session_id: str) -> os.stat_result | None:
+        if self.file_is_offline is None:
+            return self.stat(entry, session_id) if _is_file(entry) else None
+        if self.on_progress is not None:
+            self.on_progress()
+        st = self.stat(entry, session_id)
+        return st if st is not None and stat_mod.S_ISREG(st.st_mode) else None
 
     def pulled(self, source: Source, header: Header | None, *, may_hold: bool) -> bool:
         """Whether the main transcript `source` is a pull's copy: the first `cwd` its head
@@ -681,17 +708,25 @@ def _listed(source: Source, kind: str, walk: _Walk, st: os.stat_result, *,
             header: Header | None = None, **more: Any) -> Listed:
     return Listed(source=source, kind=kind, rel_path=walk.rel(source.path),
                   size=st.st_size, mtime_ns=st.st_mtime_ns, dev=st.st_dev, ino=st.st_ino,
-                  header=header, **more)
+                  header=header, not_downloaded=(walk.file_is_offline(st)
+                                                 if walk.file_is_offline else False),
+                  **more)
 
 
 def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                    workflow_id: str | None, *, heads: bool,
                    listed: bool = False) -> Iterator[Listed]:
-    for entry in walk.entries(agents_dir, listed=listed):
+    yield from _claude_agent_entries(walk, walk.entries(agents_dir, listed=listed),
+                                     session_id, workflow_id, heads=heads)
+
+
+def _claude_agent_entries(walk: _Walk, entries: list[os.DirEntry], session_id: str,
+                          workflow_id: str | None, *, heads: bool) -> Iterator[Listed]:
+    for entry in entries:
         matched = AGENT_FILE.match(entry.name)
-        if not matched or not _is_file(entry):
+        if not matched:
             continue
-        st = walk.stat(entry, session_id)
+        st = walk.file_stat(entry, session_id)
         if st is None:
             continue
         source = Source(CLAUDE, entry.path, session_id, matched.group(1))
@@ -700,12 +735,31 @@ def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                       workflow_id=workflow_id)
 
 
+def _indexed_claude_agents(walk: _Walk, session_dir: os.DirEntry) -> Iterator[Listed]:
+    """List a session's subagents and workflows, remembering any listed part that goes away."""
+    entries = walk.entries(Path(session_dir.path), listed=True)
+    for agents in entries:
+        if agents.name != "subagents" or not walk.is_dir(agents):
+            continue
+        parts = walk.entries(Path(agents.path), listed=True)
+        yield from _claude_agent_entries(walk, parts, session_dir.name, None, heads=False)
+        for workflows in parts:
+            if workflows.name != "workflows" or not walk.is_dir(workflows):
+                continue
+            for run in walk.entries(Path(workflows.path), listed=True):
+                if WORKFLOW_DIR.match(run.name) and walk.is_dir(run):
+                    yield from _claude_agents(walk, Path(run.path), session_dir.name,
+                                              run.name, heads=False, listed=True)
+
+
 def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     """Every main transcript and subagent file under a projects root, but a pull's copy of
-    a cloud session and its subagents' files (`_Walk.pulled`): no session at all."""
+    a cloud session and its subagents' files. The index classifies copies after listing,
+    using the head it reads or already has."""
     out: list[Listed] = []
-    for project in walk.entries(root):
-        if not _is_dir(project):
+    indexing = walk.file_is_offline is not None
+    for project in walk.entries(root, listed=indexing):
+        if not walk.is_dir(project):
             continue
         may_hold = cloud.may_hold_pull_copies(project.name)
         found: list[Listed] = []
@@ -713,19 +767,20 @@ def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
         for entry in walk.entries(Path(project.path), listed=True):
             matched = SESSION_FILE.match(entry.name)
             if matched:
-                if not _is_file(entry):
-                    continue
-                st = walk.stat(entry, matched.group(1))
+                st = walk.file_stat(entry, matched.group(1))
                 if st is None:
                     continue
                 source = Source(CLAUDE, entry.path, matched.group(1))
                 header = walk.header(source, st.st_size, claude_header) if heads else None
-                if walk.pulled(source, header, may_hold=may_hold):
+                if not indexing and walk.pulled(source, header, may_hold=may_hold):
                     copies.add(matched.group(1))
                     continue
                 found.append(_listed(source, "main", walk, st, header=header))
                 continue
-            if not (SESSION_DIR.match(entry.name) and _is_dir(entry)):
+            if not (SESSION_DIR.match(entry.name) and walk.is_dir(entry)):
+                continue
+            if indexing:
+                found.extend(_indexed_claude_agents(walk, entry))
                 continue
             subagents = Path(entry.path) / "subagents"
             found.extend(_claude_agents(walk, subagents, entry.name, None, heads=heads))
@@ -744,20 +799,20 @@ def _codex_sources(root: Path, walk: _Walk, *, heads: bool,
     def read(source: Source, handle, size: int) -> Header:
         return codex_header(source, codex_head(handle, size), imports)
 
-    for year in walk.entries(root):
-        if not _is_dir(year):
+    for year in walk.entries(root, listed=walk.file_is_offline is not None):
+        if not walk.is_dir(year):
             continue
         for month in walk.entries(Path(year.path), listed=True):
-            if not _is_dir(month):
+            if not walk.is_dir(month):
                 continue
             for day in walk.entries(Path(month.path), listed=True):
-                if not _is_dir(day):
+                if not walk.is_dir(day):
                     continue
                 for entry in walk.entries(Path(day.path), listed=True):
                     matched = codex.NAME_RE.match(entry.name)
-                    if not matched or not _is_file(entry):
+                    if not matched:
                         continue
-                    st = walk.stat(entry, matched.group("thread").lower())
+                    st = walk.file_stat(entry, matched.group("thread").lower())
                     if st is None:
                         continue
                     compressed = matched.group("zst") is not None
@@ -1397,7 +1452,8 @@ def _top(path: Path) -> tuple[bool | None, str | None]:
 
 def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
               imports: Any, shadow: frozenset[str],
-              held_in: str) -> tuple[Listing, set[str]]:
+              held_in: str, file_is_offline: Callable[[os.stat_result], bool] | None = None,
+              on_progress: Callable[[], None] | None = None) -> tuple[Listing, set[str]]:
     """One folder of a corpus, listed in this process, and the sessions it holds."""
     what = ("archive folder" if held_in == ARCHIVE else
             "Cowork root" if held_in == COWORK else
@@ -1410,7 +1466,8 @@ def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
     if empty is None:
         return Listing(harness, str(path), ok=False, reason=f"{what} does not exist",
                        held_in=held_in, absent=True), set()
-    walk = _Walk(path, since, gone_is_error=True, shadow=shadow)
+    walk = _Walk(path, since, gone_is_error=True, shadow=shadow,
+                 file_is_offline=file_is_offline, on_progress=on_progress)
     if harness == CLAUDE:
         entries = (_cowork_sources(path, walk, heads=heads) if held_in == COWORK
                    else _claude_sources(path, walk, heads=heads))

@@ -53,7 +53,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from moxi import catalogue as core_catalogue
 from moxi import proc
+from moxi.modules import ABSENT
 from moxi.names import is_module_name
 from moxi.paths import python
 
@@ -433,22 +435,41 @@ def _optional(item: Mapping[str, Any]) -> list[dict[str, Any]]:
     return extras
 
 
-def _core(version: object) -> dict[str, str] | None:
-    """The core's part of the value: `{"version"}`, or None when the listing gave none."""
-    return {"version": version[:_REASON_CAP]} if isinstance(version, str) and version else None
+def _core(core: Mapping[str, Any] | None) -> dict[str, str] | None:
+    """The core's part of the value: `{"version", "short_summary"}`, or None when the
+    listing gave no version. A listing from a core without a short line gives ""."""
+    version = core.get("version") if isinstance(core, Mapping) else None
+    if not isinstance(version, str) or not version:
+        return None
+    return {"version": version[:_REASON_CAP], "short_summary": _text(core.get("short_summary"))}
+
+
+def _shown_on(item: Mapping[str, Any]) -> dict[str, str]:
+    """Where a listed module's work shows, `{module: words}`, as its `SHOWN_ON` gives it;
+    an entry that isn't a module name with words is left out."""
+    found = item.get("shown_on")
+    if not isinstance(found, Mapping):
+        return {}
+    return {name: words[:_REASON_CAP] for name, words in sorted(found.items())
+            if isinstance(name, str) and is_module_name(name) and isinstance(words, str)
+            and words}
 
 
 def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Mapping[str, Any]],
                   errors: Mapping[str, str], *, at: str | None = None,
-                  error: str | None = None, core: str | None = None) -> dict[str, Any]:
+                  error: str | None = None,
+                  core: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The Modules page's value, `ui.modules` and `/m/ui/api/modules`: every module of
     `listing` (`moxi modules --json`'s), what its page export gave (`mounts`, `errors`)
     and its components as checked. Built key by key to the route's declared shape.
 
-    `core` is the core's version, the listing's top-level `moxi`; the value carries it as
-    `{"version"}`, or None. Each module carries `requires`, the installed modules its
-    distribution requires outright; `optional`, its extras with whether each is
-    installed; and `has_settings`, whether the Settings page has a section for it."""
+    `core` is the core's part of the listing, `{"version", "short_summary"}` from its
+    top-level `moxi` and `short_summary`; the value carries it as given, or None when it
+    has no version. Each module carries `short_summary`, its few words for Installed (""
+    when it declares none); `shown_on`, where its work shows on another module's page;
+    `requires`, the installed modules its distribution requires outright; `optional`, its
+    extras with whether each is installed; and `has_settings`, whether the Settings page
+    has a section for it."""
     with_settings = set(section_modules(listing))
     modules = []
     for item in listing:
@@ -464,6 +485,8 @@ def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Map
             "reason": _text(item.get("reason")),
             "version": _text(item.get("version")),
             "summary": _text(item.get("summary")),
+            "short_summary": _text(item.get("short_summary")),
+            "shown_on": _shown_on(item),
             "page": page,
             "mounted": export is not None,
             "export_error": _text(errors[name]) if name in errors else None,
@@ -491,10 +514,11 @@ def modules_argv() -> list[str]:
 def read_modules(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
                  timeout: float = MODULES_TIMEOUT,
                  run: Callable[..., subprocess.CompletedProcess] = proc.run
-                 ) -> tuple[list[dict[str, Any]] | None, str | None, str | None]:
+                 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, str | None]:
     """Every module `moxi modules --json` lists, run in a fresh process from `cwd`:
     `(modules, core, None)`, each module with a valid module name and `core` the core's
-    version (None when the listing gives none), or `(None, None, reason)`. Blocking."""
+    `{"version", "short_summary"}` (None when the listing gives no version), or
+    `(None, None, reason)`. Blocking."""
     try:
         done = run(modules_argv(), timeout_s=timeout, cwd=str(cwd), env=env)
     except subprocess.TimeoutExpired:
@@ -510,9 +534,10 @@ def read_modules(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = None
         return None, None, f"moxi modules exited {done.returncode} with no answer"
     found = [item for item in listed if isinstance(item, dict)
              and isinstance(item.get("name"), str) and is_module_name(item["name"])]
-    core = data.get("moxi")
-    return (sorted(found, key=lambda item: item["name"]),
-            core if isinstance(core, str) and core else None, None)
+    version = data.get("moxi")
+    core = ({"version": version, "short_summary": data.get("short_summary")}
+            if isinstance(version, str) and version else None)
+    return sorted(found, key=lambda item: item["name"]), core, None
 
 
 def catalogue_argv() -> list[str]:
@@ -537,8 +562,9 @@ def read_catalogue(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = No
                    run: Callable[..., subprocess.CompletedProcess] = proc.run
                    ) -> tuple[list[dict[str, str]] | None, str | None]:
     """The catalogue `moxi modules --available --json` gives, run in a fresh process from
-    `cwd`: `(rows, None)`, each `{name, summary, install, state}` with a valid module
-    name, by name, or `(None, reason)`. The reason on a non-zero exit is the first line of
+    `cwd`: `(rows, None)`, each `{name, summary, install, state, brings}` with a valid
+    module name, by name, or `(None, reason)`. `brings` is the modules its install would
+    add here, None when that is unknown or the core gave none. The reason on a non-zero exit is the first line of
     the command's stderr less its `moxi: ` prefix. Blocking."""
     command = "moxi modules --available"
     try:
@@ -557,10 +583,21 @@ def read_catalogue(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = No
     except (ValueError, KeyError, TypeError):
         return None, f"{command} exited {done.returncode} with no answer"
     rows = [{"name": item["name"], "summary": _text(item.get("summary")),
-             "install": _text(item.get("install")), "state": _text(item.get("state"))}
+             "install": _text(item.get("install")), "state": _text(item.get("state")),
+             "brings": _brings(item)}
             for item in listed if isinstance(item, dict)
             and isinstance(item.get("name"), str) and is_module_name(item["name"])]
     return sorted(rows, key=lambda row: row["name"]), None
+
+
+def _brings(item: Mapping[str, Any]) -> list[str] | None:
+    """A catalogue row's `brings` as the core gives it: a list of module names, or None
+    when it is unknown, is not a list of names, or the core gave none."""
+    found = item.get("brings")
+    if not isinstance(found, list) or not all(isinstance(name, str) and is_module_name(name)
+                                              for name in found):
+        return None
+    return sorted(found)
 
 
 def watched_dirs(env: Mapping[str, str] | None = None) -> list[str]:
@@ -619,7 +656,7 @@ class View:
 
 def catalogue_value(view: View | None, *, error: str | None = None) -> dict[str, Any]:
     """`/m/ui/api/catalogue`'s answer from `view`: `{at, error, modules}`, each row
-    `{name, summary, install, state}` as the run that read it found it. `error` is said
+    `{name, summary, install, state, brings}` as the run that read it found it. `error` is said
     when there is no view to read."""
     if view is None:
         return {"at": None, "error": error, "modules": []}
@@ -640,8 +677,9 @@ class ModuleSnapshot:
     components. `leave_out` names installed modules, and as `<module>[<extra>]` extras,
     the snapshot leaves out (test shells only), from every read the Modules page and the
     catalogue join: a left-out module is out of the listing and of each module's
-    `requires`, and reads `absent` in the catalogue; an extra named in the set, or named
-    for a left-out module, reads not installed in its module's `optional`.
+    `requires`, and reads `absent` in the catalogue. The core catalogue computes what each
+    absent module brings for the remaining installed set. An extra named in the set, or
+    named for a left-out module, reads not installed in its module's `optional`.
     `on_view(view)` runs on the loop after each refresh. `listed` is whether a refresh
     has read a listing without an error. `dirs`, `every`, `clock` and `run` are seams
     for tests.
@@ -817,6 +855,30 @@ class ModuleSnapshot:
                 else extra for extra in optional]}
         return item
 
+    def _catalogue_without_left_out(
+            self, rows: list[dict[str, Any]], listing: list[dict[str, Any]] | None,
+            env: Mapping[str, str] | None) -> tuple[dict[str, Any], ...]:
+        """Use the core's catalogue to answer for the test shell's installed set."""
+        if not self._left_modules:
+            return tuple(rows)
+        installed = {item["name"] for item in listing or () if item.get("state") != ABSENT}
+        installed -= self._left_modules
+        brings = None
+        if listing is not None:
+            try:
+                # Older cores don't provide dependency facts.
+                brings = getattr(core_catalogue.load(env), "brings", None)
+            except (OSError, core_catalogue.CatalogueError) as exc:
+                _log.warning("the small-install catalogue could not read dependencies: %s", exc)
+        found = []
+        for row in rows:
+            name = row["name"]
+            if row["state"] == ABSENT or name in self._left_modules:
+                row = {**row, "state": ABSENT,
+                       "brings": brings(name, installed) if brings is not None else None}
+            found.append(row)
+        return tuple(found)
+
     def read(self) -> View:
         """One refresh's commands and checks: blocking, so the shell runs it on a worker
         thread. The watched directories' mtimes are taken first, so a change made while
@@ -834,8 +896,7 @@ class ModuleSnapshot:
             catalogue = previous.catalogue if previous is not None else ()
             catalogue_at = previous.catalogue_at if previous is not None else None
         else:
-            catalogue = tuple({**row, "state": "absent"} if row["name"] in self._left_modules
-                              else row for row in rows)
+            catalogue = self._catalogue_without_left_out(rows, listing, env)
             catalogue_at = at
         read = {"catalogue": catalogue, "catalogue_at": catalogue_at,
                 "catalogue_error": catalogue_error}

@@ -16,7 +16,7 @@ modules again; ui's Phone group on a gateway-mode shell, with its phones, Activi
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
 section on the Modules page; the small install; each width and theme, with the page's one
 title and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
-with catalog rows; a module's install choices, first in its pane, answered there (an
+with catalog rows; a module's install choices, first in its pane, saved or answered there (an
 answer that can hurt asked first, as Save asks), with the shell's line counting those left
 and never moving Home, or a page opened from the shell while it is counted, as it comes,
 the launcher's three startup screens among them; and the core's zone and clock, saved
@@ -31,13 +31,14 @@ import time
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_ui.testing import LANDING_PATH, WAIT_MS
-from moxi_ui.testing.browser import check_clipped, copied, ready_copying
+from moxi_ui.testing.browser import check_clipped, copied, ready_copying, settled
 from moxi_ui.testing.phone import ORIGIN, PhoneBridge, gateway_shell, pair_page
 from moxi_ui.testing.times import no_raw_times
 from playwright.sync_api import expect
@@ -45,6 +46,9 @@ from playwright.sync_api import expect
 import fixture_kit
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
+
+# A new server's first Settings page reads every module, which can take 25 to 28 s on Windows.
+_FIRST_PAGE_MS = 60_000
 
 LOCKED = "Locked for this run of the shell."
 TOKENS = Path(__file__).resolve().parents[1] / "web" / "tokens.json"
@@ -202,13 +206,13 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
     expect(more.locator("[data-line=more]")).to_have_text(
-        "13 settings: memory caps, memory gate, how skills are placed, harnesses, accounts,"
-        " other environments that use moxi")
+        "14 settings: memory caps, memory gate, disk, how skills are placed, harnesses,"
+        " accounts, other environments that use moxi")
     expect(_row(view, "skills.form")).to_have_count(0)
     expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     assert _keys(pane.locator(".set[data-key^='memory_cap.']")) == [
         "memory_cap.checks",
         "memory_cap.dev_scopes",
@@ -222,6 +226,9 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
         "memory_gate.psi_some_avg60_max",
         "memory_gate.reserve_mib",
     ]
+    assert _keys(pane.locator(".set[data-key^='disk.']")) == ["disk.min_free_gib"]
+    expect(_row(view, "disk.min_free_gib").locator("[data-line=label]")).to_have_text(
+        "Disk kept free")
     expect(_row(view, "skills.form").locator("[data-line=label]")).to_have_text("How skills are placed")
     more.get_by_role("button", name="Hide").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
@@ -1638,22 +1645,102 @@ def _recorded(shell) -> dict:
 
 
 def _answer_all_but_the_fixtures(shell, module="fixture") -> None:
-    """Answers every other installed module's install questions, through `moxi config
-    answer`, so `module`'s are the only ones left."""
-    listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
+    """Seed the fixture's record so only `module`'s install questions are left."""
+    listing = shell.moxi("modules", "--json")
+    assert listing.returncode == 0, listing.stderr
+    listed = json.loads(listing.stdout)["modules"]
+    path = shell.state_dir("moxi") / "questions.json"
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     for item in listed:
-        if item["name"] == module or item.get("state") != "present":
-            continue
-        for key in item.get("questions") or {}:
-            done = shell.moxi("config", "answer", item["name"], key, "off")
-            assert done.returncode == 0, done.stderr
+        questions = item.get("questions")
+        if item["name"] != module and item.get("state") == "present" and questions:
+            answers = records.setdefault(item["name"], {})
+            for key in questions:
+                answers.setdefault(key, {"at": "2026-11-08T14:03:00Z"})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records), encoding="utf-8")
+
+
+def _settle_choices(shell, module, choices):
+    """Seed the install's record for the values already in effect."""
+    path = shell.state_dir("moxi") / "questions.json"
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    records.setdefault(module, {}).update({
+        key: {"at": "2026-11-08T14:03:00Z", "settled": value} for key, value in choices.items()
+    })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records), encoding="utf-8")
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_settled_choices_use_save_and_only_the_open_choice_is_counted(
+        ui_shells, ui_contexts, ui_render, asked_site):
+    shell = ui_shells(site=[asked_site])
+    _answer_all_but_the_fixtures(shell)
+    path = shell.config_file("fixture")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("loud = true\n", encoding="utf-8")
+    _settle_choices(shell, "fixture", {"loud": True, "asks.guard": False})
+    page = ui_contexts(shell).pages[0]
+    view = _settings(page)
+    expect(page.locator("#moxi-review")).to_have_text("1 install choice to review")
+    block = view.locator("[data-part=install]")
+    expect(block.get_by_role("heading", name="Install choices")).to_be_visible()
+    expect(block.get_by_text("Set when the module was installed. Change any of them here.")).to_be_visible()
+    loud = block.locator("[data-install=loud]")
+    switch = loud.get_by_role("switch")
+    expect(switch).to_have_attribute("aria-checked", "true")
+    expect(loud).to_have_attribute("data-settled", "")
+    expect(loud).not_to_have_attribute("data-answered", "")
+    expect(loud.locator("[data-line=question], [data-line=unanswered]")).to_have_count(0)
+    guard = block.locator("[data-install='asks.guard']")
+    expect(guard.get_by_role("switch")).to_have_attribute("aria-checked", "false")
+    expect(guard.get_by_text("suggested on")).to_have_count(0)
+    watch = block.locator("[data-install='asks.watch']")
+    expect(watch.get_by_role("button", name="Confirm")).to_be_visible()
+    expect(block.get_by_role("button", name="Confirm")).to_have_count(1)
+    settled(page, wait_ms=_FIRST_PAGE_MS)
+    ui_render(page, module="ui", route="settings/fixture")
+
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "false")
+    assert _file(shell)["loud"] is True
+    assert _recorded(shell)["loud"]["settled"] is True
+    _save_line(view).get_by_role("button", name="Save", exact=True).click()
+    expect(loud).to_have_attribute("data-answered", "")
+    expect(loud).not_to_have_attribute("data-settled", "")
+    expect(switch).to_have_attribute("aria-checked", "false")
+    assert _file(shell)["loud"] is False
+    shown = shell.moxi("config", "fixture", "show", "--json")
+    assert shown.returncode == 0, shown.stderr
+    install = next(key["install"] for key in json.loads(shown.stdout) if key["name"] == "loud")
+    assert install["answered"] is True and install["settled"] is False
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.skipif(not _installed("turns"), reason="turns owns the removal guard")
+def test_the_removal_guard_settled_off_still_suggests_on(ui_shells, ui_contexts, ui_render):
+    shell = ui_shells()
+    _settle_choices(shell, "turns", {"guards.removal": False})
+    page = ui_contexts(shell).pages[0]
+    view = _settings(page, "settings/turns")
+    guard = view.locator("[data-install='guards.removal']")
+    expect(guard).to_have_attribute("data-settled", "")
+    expect(guard.get_by_role("switch")).to_have_attribute("aria-checked", "false")
+    expect(guard.get_by_text("suggested on", exact=True)).to_be_visible()
+    expect(guard.get_by_role("button", name="Confirm")).to_have_count(0)
+    expect(guard.get_by_text("Not answered yet", exact=False)).to_have_count(0)
+    settled(page, wait_ms=_FIRST_PAGE_MS)
+    ui_render(page, module="ui", route="settings/turns")
 
 
 def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
         ui_shells, ui_contexts, asked_site):
     shell = ui_shells(site=[asked_site])
     _answer_all_but_the_fixtures(shell)
-    # Set in the file by hand and never recorded: answered, so neither suggested nor counted.
+    # Set by `moxi config set`, a person's answer: recorded, and neither suggested nor counted.
     assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0
     page = ui_contexts(shell).pages[0]
     page.goto("/m/ui/")
@@ -1681,17 +1768,18 @@ def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
     # Picking writes nothing; Confirm answers the choice.
     watch.get_by_role("radio", name="On").click()
     expect(watch.get_by_role("radio", name="On")).to_have_attribute("aria-checked", "true")
-    assert "asks" not in _file(shell) and _recorded(shell) == {}
+    assert "asks" not in _file(shell) and set(_recorded(shell)) == {"loud"}
     guard.get_by_role("button", name="Confirm").click()
     expect(guard).to_have_attribute("data-answered", "")
     expect(guard.locator("[role=switch][data-control='asks.guard']")).to_have_attribute("aria-checked", "true")
     expect(line).to_have_text("1 install choice to review")
-    assert _file(shell)["asks"] == {"guard": True} and set(_recorded(shell)) == {"asks.guard"}
+    assert _file(shell)["asks"] == {"guard": True}
+    assert set(_recorded(shell)) == {"loud", "asks.guard"}
     watch.get_by_role("button", name="Confirm").click()
     expect(watch).to_have_attribute("data-answered", "")
     expect(line).to_be_hidden()
     assert _file(shell)["asks"] == {"guard": True, "watch": True}
-    assert set(_recorded(shell)) == {"asks.guard", "asks.watch"}
+    assert set(_recorded(shell)) == {"loud", "asks.guard", "asks.watch"}
     assert "last set by ui" in shell.moxi("config", "fixture").stdout
 
 
@@ -1916,7 +2004,9 @@ def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(
                     reason="the full install's question: launcher or slots is not installed")
 def test_the_launchers_startup_screens_are_install_choices_suggested_off(ui_shells, ui_contexts):
     shell = ui_shells()
-    _answer_all_but_the_fixtures(shell, "launcher")
+    with patch.object(shell, "moxi", wraps=shell.moxi) as moxi:
+        _answer_all_but_the_fixtures(shell, "launcher")
+        moxi.assert_called_once_with("modules", "--json")
     listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
     questions = next(item["questions"] for item in listed if item["name"] == "launcher")
     page = ui_contexts(shell).pages[0]
@@ -2183,7 +2273,7 @@ def test_a_held_change_keeps_the_save_line_at_the_windows_foot_and_the_last_row_
     page.set_viewport_size({"width": 1280, "height": 700})
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     view.locator("input[data-control='time.zone']").fill("Europe/London")
     line = _save_line(view)
     expect(line.locator("[data-line=save]")).to_have_text("1 not saved · Time zone")
@@ -2213,7 +2303,7 @@ def test_the_settings_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts,
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
     # Its sub-heads and More's rows are shown, the changed row edged.
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     expect(_row(view, "harnesses")).to_have_attribute("data-changed", "")
     ui_render(page, module="ui", route="settings/moxi/more")
     # A held change, read where it is: opening the page again would ask to leave it.

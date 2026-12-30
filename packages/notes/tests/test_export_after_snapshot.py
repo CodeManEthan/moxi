@@ -7,6 +7,7 @@ import json
 
 import moxi.paths
 import pytest
+from moxi.terminal import pasted_line
 
 from moxi_notes import export, exports, settings, snapshot
 
@@ -133,10 +134,32 @@ def test_a_pass_that_did_not_commit_exports_nothing(tmp_path):
     assert snapshot.export_after(result, spec) == []
 
 
+def test_a_pass_cannot_export_or_land_at_a_new_notes_root(tmp_path, monkeypatch):
+    from moxi_notes import land
+
+    from notes_kit import repo
+
+    root, origin, _ = world(tmp_path)
+    write(root, "work/api/new.md", "new\n")
+    result, built, _ = snapshot.one_pass()
+    assert result.status == "committed"
+    other = repo(tmp_path / "other", commit=True)
+    configure(root=str(other))
+
+    def followed(*args, **kw):
+        pytest.fail("the old snapshot followed the new root")
+
+    monkeypatch.setattr(export, "after_snapshot", followed)
+    monkeypatch.setattr(land, "after_snapshot", followed)
+    assert snapshot.export_after(result, built) == []
+    assert snapshot.land_after(built) == []
+    assert pushed(origin) == set()
+
+
 def test_an_export_that_raises_leaves_the_snapshots_result(tmp_path, monkeypatch, capsys):
     root, _, _ = world(tmp_path)
 
-    def broken(paths):
+    def broken(paths, *, places):
         raise RuntimeError("broken")
 
     monkeypatch.setattr(export, "after_snapshot", broken)
@@ -155,10 +178,31 @@ def test_a_refused_pass_leaves_a_record_a_later_pass_clears(tmp_path):
     assert ran.state == "refused" and not ran.committer_ran
     record = records()[export.RECORD_PREFIX + "api"]
     assert "after a snapshot ended refused" in record["text"]
-    assert record["fix"] == "moxi notes export api"
+    assert record["problem"] == ("Notes refused to export a notes folder after a "
+                                 "snapshot, so its copy is behind")
+    assert record["fix_words"] == "Run the export by hand, which says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "export", "api"]
+    assert record["fix"] == ("Run the export by hand, which says what stops it. Run: "
+                             + pasted_line(["moxi", "notes", "export", "api"]))
     sh(clone, "checkout", "-q", "main")
     assert export.run(row("api")).state == "done"
     assert export.RECORD_PREFIX + "api" not in records()
+
+
+def test_a_failed_pass_leaves_a_record_that_says_it_failed(tmp_path, monkeypatch):
+    world(tmp_path)
+    monkeypatch.setattr(export, "touched_rows", lambda paths, rows, places: rows)
+    monkeypatch.setattr(export, "run", lambda found, **kw: export.Ran(
+        name=found.name, state="failed", reason="origin can't be reached"))
+    [ran] = export.after_snapshot(["work/api/a.md"])
+    assert ran.state == "failed"
+    record = records()[export.RECORD_PREFIX + "api"]
+    assert record["text"] == ("the export of api after a snapshot ended failed: origin "
+                              "can't be reached")
+    assert record["problem"] == ("The export of a notes folder after a snapshot failed, "
+                                 "so its copy is behind")
+    assert record["fix_words"] == "Run the export by hand, which says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "export", "api"]
 
 
 def test_a_hand_commit_in_the_dir_is_exported_by_the_next_snapshot_that_touches_it(

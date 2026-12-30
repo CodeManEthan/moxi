@@ -152,6 +152,21 @@ class RunEnd:
 
 
 @dataclass(frozen=True)
+class PaneScope:
+    """The cap and process that a slot started at the time in its `Last` record.
+
+    A Windows job has an empty `unit` and no `cgroup`. Its swap figure records the
+    setting, since the job enforces only the memory figure.
+    """
+
+    unit: str
+    cgroup: str | None
+    pid: int
+    max_mib: int | None
+    swap_mib: int
+
+
+@dataclass(frozen=True)
 class Last:
     """The last launch placed in the slot: when, its label, and the caller's meta.
 
@@ -159,7 +174,8 @@ class Last:
     (`<boot id>:<tmux pid>`); both are None for a launch placed by an older slots, and
     `server` is None where the boot id can't be read. `status_trusted` is the caller's
     word that the command's exit status tells a clean end from a kill. `ended` is how the
-    run ended, None until its pane-died hook wrote it."""
+    run ended, None until its pane-died hook wrote it. `scope` names a capped run's
+    own scope and process."""
 
     at: float
     label: str
@@ -168,6 +184,7 @@ class Last:
     server: str | None = None
     status_trusted: bool = True
     ended: RunEnd | None = None
+    scope: PaneScope | None = None
 
 
 @dataclass(frozen=True)

@@ -42,15 +42,16 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "usage_state_home", "memory_snapshot", "memory_snapshot_sandboxed",
                  "memory_snapshot_session",
                  "identity", "scope",
-                 "director", "takes_policy_directors",
+                 "director", "takes_policy_directors", "steered_by", "comms_tools",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
-                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
+                 "keep_warm", "recycle_on_expiry", "handoff_before_expiry",
+                 "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
+                 "lead_fleet", "tool_limit", "tool_limit_list", "tracker_access", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
-                 "start_text_off", "stop_at_commit"}
+                 "start_text_off", "stop_at_commit", "writing_skill"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -58,6 +59,11 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+def test_writing_skill_flag_takes_a_name_or_path():
+    got = catalog.parse(["--writing-skill", "write-as-anna"], "claude", available=everything)
+    assert got.values["writing_skill"] == "write-as-anna"
 
 
 def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
@@ -71,14 +77,17 @@ def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
 #: What a fork does with each shipped row: the rows that shape the request are copied,
 #: the rows about who the session is, its first turn and its life are dropped, and the
 #: rows the launcher composes for each launch are its own.
-FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
+FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "steered_by",
+                "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
                 "handoff_to",
-                "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
+                "keep_warm", "recycle_on_expiry", "handoff_before_expiry",
+                "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
                 "hand_in_root", "stop_at_commit", "memory_snapshot_session"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
+            ("launcher", "tracker_access"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
 
@@ -180,6 +189,8 @@ def test_the_appended_prompt_file_is_hidden():
 
 @pytest.mark.parametrize(("name", "requires"), [("director", "comms"),
                                                 ("takes_policy_directors", "comms"),
+                                                ("steered_by", "comms"),
+                                                ("comms_tools", "comms"),
                                                 ("slot", "slots"),
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),

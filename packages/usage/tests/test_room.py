@@ -38,7 +38,7 @@ def turns(monkeypatch):
             return None, state.why
         return pull, None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -83,6 +83,27 @@ def percent(window, value):
 
 def pace(window, value):
     return {"window": window, "pace": value}
+
+
+def test_a_five_hour_mark_uses_an_explicit_absence_during_a_weekly_only_session():
+    mark = {"marks": [percent("5h", 75)]}
+    assert not ask("claude", mark).has_room
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            Reading("claude", "plan", 300, "five_hour", None, None,
+                    NOW - 60, readings.CLAUDE_USAGE),
+            Reading("claude", "plan", 10080, "seven_day", 40, NOW + DAY,
+                    NOW - 60, readings.CLAUDE_USAGE),
+        ])
+    finally:
+        conn.close()
+    assert ask("claude", mark).has_room
+    put(claude(80, 10080, NOW + DAY, NOW - 30))
+    during = ask("claude", mark)
+    assert during.has_room and during.windows[0].used_percent == 0
+    put(claude(80, 300, NOW + HOUR, NOW - 10))
+    assert ask("claude", mark).reason == "at-mark"
 
 
 # --- no rule, no reader ---------------------------------------------------------------
@@ -333,7 +354,7 @@ def test_a_window_no_longer_reported_still_counts_as_reset_room():
 def test_a_window_with_no_reading_is_unread_and_names_the_history():
     five = ask("claude", {"marks": [percent("5h", 90)]})
     assert five.reason == "unread" and five.has_room is False and five.window == "5h"
-    assert "no Claude session has reported this window in the last 8 days" in five.why
+    assert "Claude has not reported this window in the last 8 days" in five.why
     short = ask("claude", {"marks": [percent("60m", 50)]})
     assert short.reason == "unread" and short.window == "60m"
     scoped = ask("claude", {"marks": [percent("7d opus", 80)]})
@@ -351,7 +372,7 @@ def test_a_scoped_window_that_has_been_read_is_judged():
     assert answer.used_percent == 30.0
 
 
-def test_no_percent_and_turns_absent_are_unavailable(turns):
+def test_unavailable_marks_say_whether_they_need_turns(turns):
     put(claude(None, 300, NOW + HOUR, NOW - MIN))
     missing = ask("claude", {"marks": [percent("5h", 90)]})
     assert missing.reason == "unavailable" and "has no percent" in missing.why
@@ -520,7 +541,7 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == set(range(1, 23))
+    assert module.INTERFACES == set(range(1, 25))
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
     assert modules.load("usage", interface=7).ok

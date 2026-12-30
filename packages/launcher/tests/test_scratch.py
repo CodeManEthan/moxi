@@ -370,8 +370,10 @@ def test_d1_keeps_symlink_file_reparse_other_device_and_nested_mount(tmp_path, m
     nested = real_dir / "mounted"
     nested.mkdir()
     monkeypatch.setattr(owned, "_mount_table", lambda: [str(nested)])
+    listed_mnt = scratch.inspect(now=NOW)
     kept_mnt = scratch.sweep(now=NOW)
     monkeypatch.undo()
+    assert {e.name: e.kept.check for e in listed_mnt.kept}[real_dir.name] == scratch.D1
     assert {e.name: e.kept.check for e in kept_mnt.kept}[real_dir.name] == scratch.D1
     assert real_dir.is_dir()
 
@@ -796,12 +798,12 @@ def test_reread_before_removal_rechecks_store_owner_keep_place_and_marker(
         real_place = scratch._check_place
         place_reads = 0
 
-        def check_place(checked_place, real_root, root_dev):
+        def check_place(checked_place, real_root, root_dev, **mounts):
             nonlocal place_reads
             place_reads += 1
             if place_reads == 2:
                 return scratch.Kept(place, scratch.D1, "the place changed")
-            return real_place(checked_place, real_root, root_dev)
+            return real_place(checked_place, real_root, root_dev, **mounts)
 
         monkeypatch.setattr(scratch, "_check_place", check_place)
     else:
@@ -964,6 +966,24 @@ def test_lock_held_stops_concurrent_sweep_and_cli(capsys):
 
 
 # -- CLI scratch list and scratch remove -------------------------------------------------
+
+
+def test_a_listing_reads_the_mount_table_once_and_a_sweep_anew_for_each_place(monkeypatch):
+    conn = _init_store()
+    try:
+        jobs = [_add_job(conn, f"j-{number}", state="done", ended_s=NOW - 2 * 3600)
+                for number in range(3)]
+    finally:
+        conn.close()
+    for job in jobs:
+        _make_job_dir(job, made_s=NOW - 3 * 3600)
+    reads: list = []
+    monkeypatch.setattr(owned, "_mount_table", lambda: reads.append(1) or [])
+    assert len(scratch.inspect(now=NOW).entries) == 3
+    assert len(reads) == 1
+    reads.clear()
+    scratch.sweep(now=NOW)
+    assert len(reads) >= 3
 
 
 def test_cli_scratch_list_and_remove_and_owner_gone(capsys, monkeypatch):

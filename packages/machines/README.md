@@ -4,9 +4,8 @@ A record of your machines: how Moxi reaches each one from here, how Moxi runs th
 system and what it is for.
 
 The record is your own config. `moxi machines check` asks each machine over ssh whether
-it answers, and with turns installed every agent session started here reads one line
-naming your machines, so an agent runs a check for another system on your test machine
-itself instead of waiting for you.
+it answers. With turns installed, the session start text tells an agent which machines
+you have and how to run checks on them.
 
 ```sh
 moxi install machines
@@ -192,30 +191,32 @@ the `comms` extra the watch keeps the record and prints what it would tell.
 
 ## The start line
 
-With turns installed and `machines` on turns' `start.order`, every session turns gives
-start context to reads one paragraph and then one line per machine. On a Linux machine
-with two test machines reached by ssh and two other machines:
+With turns installed, every session turns gives start context to reads one paragraph and
+then one line per machine, whether `machines` is on turns' `start.order` or not: the
+list only sets the line's place among the start texts. This example is
+from Linux with remote installed and two test machines reached by ssh.
 
 ```
-Your machines (moxi machines list). This machine runs Linux. A check that needs Windows runs on a Windows test machine below, and a Linux check asked to run off this machine runs on a Linux test machine below: run it there over ssh yourself. Mark a step "user required" only if it needs the person, such as a desktop sign-in or a password typed at the machine. Record a check as waiting for a machine only when that machine doesn't answer (moxi machines check NAME), and say so in the wait.
-- build-box (Linux, test): ssh build-box
-- win-test (Windows, PowerShell, Windows paths, test): ssh tester@win-test.example
-- nas (Linux, roles backup): ssh nas
+Your machines (moxi machines list). This machine runs Linux. A check that needs Windows runs on a Windows test machine below, and a Linux check asked to run off this machine runs on a Linux test machine below: run it there yourself with moxi remote run NAME -- <command> (or --line TEXT for one far-shell line). It ships this worktree's tracked and unignored files, runs the command in a work folder of its own on that machine, returns its output and exit code, and removes the folder however the run ends. Use plain ssh only when moxi remote run can't do the check; moxi machines list gives each machine's ssh command. Mark a step "user required" only if it needs the person, such as a desktop sign-in or a password typed at the machine. Record a check as waiting for a machine only when that machine doesn't answer (moxi machines check NAME), and say so in the wait.
+- build-box (Linux, test)
+- win-test (Windows, PowerShell, Windows paths, test)
+- nas (Linux, roles backup)
 - lab-pc (Windows, Windows paths): not reached from here
 ```
 
 The paragraph sends a check to a test machine only when it needs a system other than
 this one's, or was asked to run off this machine. A test machine counts only when it is
 reached by ssh; with none, the paragraph says to run nothing on the machines unless you
-ask. Test machines come first in the list, then the others, each group in the record's
-order, at most 12, with a last line counting the rest. Each line names the shell only
-where it isn't a POSIX shell, and the path form only on Windows.
+ask. If remote is missing or too old to supply its instructions, the paragraph tells
+you to connect over ssh and look up the command with `moxi machines list`. Test machines
+reached by ssh come first, then the others, each group in the record's order. The text
+lists up to 12 machines and counts the rest on the last line. Each machine's line gives
+its system, any non-default shell, its path form when recorded, and its roles.
 
 The line reads the record and asks no machine: whether one answers now is `moxi machines
 check`'s to say. With no machine recorded there is no line. A record that can't be read
-gives one line saying so and naming `moxi config machines check`. When turns' share of
-the start context is too small for the whole line, the cut drops machines from the end
-and keeps the paragraph.
+gives one line saying so and naming `moxi config machines check`. When turns cuts the
+text at a line break, it keeps the paragraph and drops machine entries from the end.
 
 turns' start count asks machines for this text before a launch (the group
 `moxi.turns.start_previews`, with a turns of interface 16), with a note that counts every
@@ -228,8 +229,10 @@ from turns. A lead that sends one to run a check puts the machines in its brief:
 
 ### Getting onto the start list
 
-turns' default `start.order` holds `machines`, so if you never set the list, the line is
-there. If you set it, the first install of machines in a home adds `machines` to your list
+The start list, turns' `start.order`, only sets the line's place: a listed module's text
+comes in the list's order, and one the list leaves out comes after the listed entries.
+turns' default `start.order` holds `machines`, so if you never set the list, the line has
+its place there. If you set it, the first install of machines in a home adds `machines` to your list
 (after `memory`, or at the end when `memory` isn't on it) and prints one line saying so
 and how to take it off. A marker in machines' state directory says the step has run; from
 then on the list is yours, and later installs and upgrades leave it alone, whether you
@@ -239,10 +242,17 @@ the next install tries again. `moxi uninstall machines --purge` asks before remo
 marker, because it can't be rebuilt: say yes and the next install counts as a first one;
 a no keeps it.
 
-To put machines on the list at any time:
+To give the line a place on the list at any time:
 
 ```sh
 moxi config set turns start.order --add machines
+```
+
+Taking `machines` off the list does not take the line from a start. turns' setting
+`start.left_out` names the modules whose start text no session on the computer gets:
+
+```sh
+moxi config set turns start.left_out --add machines
 ```
 
 ## The doctor
@@ -254,10 +264,13 @@ moxi config set turns start.order --add machines
 - `ssh client`: whether the ssh client of every machine reached by ssh is found here;
   `warn` naming the machines whose client is missing, with the fix. `off` when no machine
   is reached by ssh.
-- `start line`: with turns installed and a machine recorded, whether turns' start list
-  holds machines; `warn` with `moxi config set turns start.order --add machines` when it
-  doesn't, and `warn` naming `moxi doctor turns` when turns is installed but broken.
-  `off` without turns or without a machine.
+- `start line`: with turns installed and a machine recorded, `ok` when turns' start plan
+  holds machines or says only that it is not on `start.order`, since every session's
+  start names the machines either way and the list only sets the line's place. `warn`
+  when the plan skips machines for another reason, in the plan's words, with
+  `moxi install machines` as the fix where the reason is machines' listener
+  registration, and `warn` naming `moxi doctor turns` when turns is installed but
+  broken. `off` without turns or without a machine.
 
 ## The library
 
@@ -281,11 +294,12 @@ uv tool install moxi
 moxi install machines
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the second
-adds machines beside it and offers its optional extras, `turns` (the start line) and
-`comms` (the watch's tells to the queue owner). The
-repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
-the `moxi` command and lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds machines. The list at the end names the extras you can add, including `turns` for
+the start line and `comms` for watch messages. Pass `--with turns` for the start line or
+`--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 

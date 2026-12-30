@@ -40,6 +40,7 @@ GROUPS = ["access", "tools", "seat", "runs-in", "lifecycle", "config"]
 PANEL, COLUMN = 400, 1120
 #: What Home keeps clear at each side of its column.
 CLEAR = 32
+STRIP = 44
 
 
 @pytest.fixture(scope="module")
@@ -61,8 +62,8 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    """Use the launcher desk at full width so Options alone moves Home's column."""
-    return {**module_fake.options(), "leave_out": ["rounds"]}
+    """Use the launcher desk with the launcher's own sections on both sides."""
+    return {**module_fake.options(), "leave_out": ["rounds", "comms"]}
 
 
 @pytest.fixture
@@ -112,9 +113,62 @@ def row(panel, name: str):
     return panel.locator(f'[data-row="{name}"] [data-control="{name}"]')
 
 
+@pytest.mark.render
+def test_a_claude_slot_box_renders_the_relaunch_default_in_options(
+        fake, ui_shell, ui_page, ui_render, own_dir, monkeypatch):
+    file = presets.path(env=ui_shell.env)
+    # ui_shell lasts for the module. Put the presets file back so a later test reads
+    # the bytes this test found.
+    before = file.read_bytes() if file.is_file() else None
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n'
+                        '[seat.relaunch-demo]\nharness = "claude"\nmodel = "opus"\n'
+                        f'notes_dir = "{own_dir.as_posix()}"\n')
+        open_page = _copying._open_page
+        flip_band = _copying._flip_band
+
+        def open_with_options(page, module, route):
+            # Each shot starts in a fresh context and opens the route again.
+            open_page(page, module, route)
+            piece = kit.home_prompt(page)
+            go = piece.get_by_role("button", name="Launch in slot 2", exact=True)
+            expect(go).to_be_enabled()
+            piece.get_by_role("button", name=re.compile(r"^Options\b")).click(timeout=5_000)
+            panel = piece.get_by_role("complementary", name="Options")
+            panel.get_by_label("Find an option").fill("Recycle at limit")
+            control = row(panel, "recycle_at_limit")
+            expect(control).to_be_visible()
+            expect(control).to_have_value("relaunch")
+            expect(panel.get_by_text("as a default it is left out of any other.", exact=False)).to_be_visible()
+
+        def flip_with_options(page, *, show):
+            if page.viewport_size["width"] > PANEL:
+                flip_band(page, show=show)
+                return
+            # The drawer covers the shell button on a phone. Set the band behind it for the shot.
+            page.evaluate(_copying._NEXT_FRAME)
+            if _copying._band_open(page) != show:
+                page.locator(_copying._BAND_BUTTON).dispatch_event("click")
+            page.locator(_copying._BAND).wait_for(state="visible" if show else "hidden")
+
+        monkeypatch.setattr(_copying, "_open_page", open_with_options)
+        monkeypatch.setattr(_copying, "_flip_band", flip_with_options)
+        ui_render(ui_page, module="ui", route="box/seat/relaunch-demo")
+    finally:
+        if before is None:
+            if file.exists():
+                file.unlink()
+        else:
+            file.write_bytes(before)
+
+
 def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake, ui_page):
-    piece = home_at(ui_page, 1400)
-    centred = (1400 - COLUMN) // 2
+    kit.close_home_left(ui_page)
+    width = 1400 + STRIP
+    piece = home_at(ui_page, width)
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    centred = STRIP + (width - 2 * STRIP - COLUMN) // 2
     expect_box_at(piece, centred)
     word = piece.get_by_role("button", name="Options", exact=True)
     expect(word).to_have_attribute("aria-expanded", "false")
@@ -122,10 +176,10 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     panel = open_options(piece)
     expect(word).to_have_attribute("aria-expanded", "true")
     # The column narrows to what the panel leaves of the window, clear at both sides.
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, STRIP + CLEAR)
     found = panel.bounding_box()
-    assert (found["x"], found["y"], found["width"], found["height"]) == (1400 - PANEL, 0, PANEL, 900), found
-    assert found["x"] + found["width"] == 1400, found
+    assert (found["x"], found["y"], found["width"], found["height"]) == (width - PANEL, 0, PANEL, 900), found
+    assert found["x"] + found["width"] == width, found
     box = piece.locator(".box").bounding_box()
     assert box["x"] + box["width"] == found["x"] - CLEAR, (box, found)
     # The six groups, closed, each saying its rows are at their defaults.
@@ -151,7 +205,7 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # So does Escape, and the word closes the panel it opened.
     panel = open_options(piece)
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, STRIP + CLEAR)
     panel.get_by_label("Find an option").press("Escape")
     expect(panel).to_have_count(0)
     expect_box_at(piece, centred)
@@ -174,11 +228,12 @@ _LOOSE = """(box, panel) => {
 
 @pytest.mark.parametrize("width", [1024, 1280, 1400, 1520, 1920])
 def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_page, width):
-    piece = home_at(ui_page, width)
+    kit.close_home_left(ui_page)
+    piece = home_at(ui_page, width + STRIP)
     before = piece.locator(".box").bounding_box()
     panel = open_options(piece)
     column = min(COLUMN, width - PANEL - 2 * CLEAR)
-    expect_box_at(piece, (width - PANEL - column) // 2)
+    expect_box_at(piece, STRIP + (width - PANEL - column) // 2)
     box = piece.locator(".box").bounding_box()
     assert round(box["width"]) == column, (box, column)
     assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
@@ -194,10 +249,26 @@ def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_
     assert piece.locator(".box").bounding_box() == before
 
 
-def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
-    piece = home_at(ui_page, 1024)
+def test_the_box_and_its_launch_button_clear_options_with_the_left_side_docked(fake, ui_page):
+    piece = home_at(ui_page, 1280)
+    expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    assert ui_page.locator("#moxi-side-left").bounding_box()["width"] == 280
     panel = open_options(piece)
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, 280 + CLEAR)
+    box = piece.locator(".box").bounding_box()
+    assert box["width"] == 536 and box["x"] + box["width"] == panel.bounding_box()["x"] - CLEAR
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    go = piece.locator(".go")
+    expect(go).to_have_text("Launch in slot 2")
+    piece.locator("textarea").fill(BRIEF)
+    go.click(trial=True)
+
+
+def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
+    kit.close_home_left(ui_page)
+    piece = home_at(ui_page, 1024 + STRIP)
+    panel = open_options(piece)
+    expect_box_at(piece, STRIP + CLEAR)
     # Names longer than the narrowest column holds in one row.
     piece.locator(".where .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
     piece.locator(".chip").evaluate("el => el.append(' a longer model')")
@@ -219,8 +290,10 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     access.click()
     expect(access).to_have_attribute("aria-expanded", "true")
     subs = panel.locator('[data-body="access"] button[data-sub]')
-    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach", "access/Tool limit", "access/Usage commands"]
-    assert subs.locator(".sum").all_inner_texts() == ["defaults"] * 4
+    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == [
+        "access/Mode", "access/Reach", "access/Tool limit", "access/Tracker", "access/Usage commands",
+    ]
+    assert subs.locator(".sum").all_inner_texts() == ["defaults"] * 5
     # The body sits between its group's line and the next group's.
     body = panel.locator('[data-body="access"]').bounding_box()
     assert access.bounding_box()["y"] < body["y"] < group(panel, "tools").bounding_box()["y"], body
@@ -265,15 +338,15 @@ def drawn_rows(panel) -> list[str]:
     return panel.locator("[data-row]").evaluate_all("found => found.map((one) => one.dataset.row)")
 
 
-def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(fake, ui_page):
-    piece = home_at(ui_page, 1400)
+def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(toy_page):
+    piece = home_at(toy_page, 1400)
     chip = piece.locator(".chip")
     chip.click()
     # Antigravity carries none of comms' rows on any target (Grok and Muse carry them in
     # their own terminal or a slot, so a picked target would decide their panel).
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Antigravity").click()
     kit.expect_chip(chip, re.compile(r"^antigravity · "))
-    ui_page.keyboard.press("Escape")
+    toy_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
     assert "terminal_sandbox" in drawn, drawn
     assert not {"identity", "scope", "director", "posture", "instructions",
@@ -282,7 +355,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
     kit.expect_chip(chip, re.compile(r"^claude · "))
-    ui_page.keyboard.press("Escape")
+    toy_page.keyboard.press("Escape")
     assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
         "complementary", name="Options")))
 

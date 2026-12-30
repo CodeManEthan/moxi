@@ -17,6 +17,10 @@ import pytest
 import moxi.dependents as dependents
 from moxi import paths, strays
 
+ALIGN_GW = ("Match the Moxi packages in the gw environment to this installation, "
+            "then restart what runs from that environment")
+EDIT_GW = "Find the gw registration in the Moxi settings, then correct or remove it"
+
 SITE = (Path("Lib") / "site-packages" if sys.platform == "win32"
         else Path("lib") / f"python{sys.version_info.major}.{sys.version_info.minor}"
         / "site-packages")
@@ -109,46 +113,70 @@ def test_a_valid_row_is_read_with_its_env_expanded():
     assert Path(dep.root) == paths.home() / "gw" / ".venv"
 
 
-@pytest.mark.parametrize("row, fault", [
-    ({"env": "/x"}, "its name is missing"),
-    ({"name": "Gateway", "env": "/x"}, "its name is not a lower-case word"),
-    ({"name": "gw", "env": "rel/.venv"}, "its env rel/.venv is not an absolute folder"),
-    ({"name": "gw"}, "its env is missing"),
-    ({"name": "gw", "env": 3}, "its env is not a folder's path"),
-    ({"name": "gw", "env": "/x", "sync": ["make"]}, "its sync is not a string"),
-    ("gw", "it is not a table"),
+@pytest.mark.parametrize("registration, fault, problem", [
+    ({"env": "/x"}, "its name is missing", "A Python environment registration has no name"),
+    ({"name": "Gateway", "env": "/x"}, "its name is not a lower-case word",
+     "A Python environment registration has an invalid name"),
+    ({"name": "gw", "env": "rel/.venv"}, "its env rel/.venv is not an absolute folder",
+     "The gw registration needs an absolute path to its Python environment"),
+    ({"name": "gw"}, "its env is missing",
+     "The gw registration is missing its Python environment path"),
+    ({"name": "gw", "env": 3}, "its env is not a folder's path",
+     "The gw registration has an invalid Python environment path"),
+    ({"name": "gw", "env": "/x", "sync": ["make"]}, "its sync is not a string",
+     "The gw registration has an invalid command to sync its Moxi packages"),
+    ("gw", "it is not a table", "A Python environment registration has the wrong format"),
 ])
-def test_a_bad_row_is_skipped_with_one_line(row, fault):
+def test_a_bad_registration_is_skipped_with_its_own_warning(registration, fault, problem,
+                                                           monkeypatch):
     absolute = os.path.abspath("/x")
-    if isinstance(row, dict) and row.get("env") == "/x":
-        row = {**row, "env": absolute}
-    found, lines = dependents.parse([row])
+    if isinstance(registration, dict) and registration.get("env") == "/x":
+        registration = {**registration, "env": absolute}
+    found, lines = dependents.parse([registration])
     assert found == []
     [line] = lines
     assert line.startswith("dependents row 1") and fault in line
+    monkeypatch.setattr(dependents, "_settings", lambda env: {"dependents": [registration]})
+    [row] = dependents.rows()
+    assert (row.state, row.detail, row.problem, row.fix_command) == (
+        "warn", line, problem, "moxi config moxi")
 
 
-def test_a_repeated_name_skips_the_later_row():
+def test_a_repeated_name_skips_the_later_row(monkeypatch):
     absolute = os.path.abspath("/x")
-    found, lines = dependents.parse([{"name": "gw", "env": absolute},
-                                     {"name": "gw", "env": absolute + "y"}])
+    registrations = [{"name": "gw", "env": absolute}, {"name": "gw", "env": absolute + "y"}]
+    found, lines = dependents.parse(registrations)
     assert [dep.name for dep in found] == ["gw"]
     assert lines == ["dependents row 2 (gw) is skipped: its name gw is an earlier row's"]
+    monkeypatch.setattr(dependents, "_settings", lambda env: {"dependents": registrations})
+    row = dependents.rows()[0]
+    assert (row.state, row.detail, row.problem, row.fix_command) == (
+        "warn", lines[0], "More than one Python environment registration uses the name gw",
+        "moxi config moxi")
 
 
-def test_a_row_naming_this_install_is_skipped():
-    found, lines = dependents.parse([{"name": "self", "env": sys.prefix}])
+def test_a_row_naming_this_install_is_skipped(monkeypatch):
+    registrations = [{"name": "self", "env": sys.prefix}]
+    found, lines = dependents.parse(registrations)
     assert found == []
     assert lines == [f"dependents row 1 (self) is skipped: its env {sys.prefix} is this "
                      "install"]
+    monkeypatch.setattr(dependents, "_settings", lambda env: {"dependents": registrations})
+    [row] = dependents.rows()
+    assert (row.state, row.detail, row.problem, row.fix_command) == (
+        "warn", lines[0], "The self registration points to this Moxi installation",
+        "moxi config moxi")
 
 
 def test_the_doctor_rows_skip_a_bad_row_with_a_warn(monkeypatch):
     monkeypatch.setattr(dependents, "_settings",
                         lambda env: {"dependents": [{"name": "gw", "env": "rel"}]})
     [row] = dependents.rows()
-    assert (row.module, row.name, row.state, row.fix) == (
-        "moxi", "dependents", "warn", "moxi config moxi")
+    assert (row.module, row.name, row.state) == ("moxi", "dependents", "warn")
+    assert row.problem == "The gw registration needs an absolute path to its Python environment"
+    assert row.fix_words == (
+        "Find the invalid registration in the Moxi settings, then correct or remove it")
+    assert row.fix_command == "moxi config moxi"
 
 
 def test_no_rows_no_doctor_rows():
@@ -164,7 +192,9 @@ def test_the_rows_come_from_the_core_config_file():
     [row] = dependents.rows()
     assert (row.name, row.state) == ("dependent gw", "warn")
     assert row.detail == f"{target} is not a Python environment"
-    assert row.fix == dependents.EDIT_FIX
+    assert row.problem == "The folder registered for gw is not a Python environment"
+    assert row.fix_words == EDIT_GW
+    assert row.fix_command == "moxi config moxi"
 
 
 def test_an_unreadable_core_config_gives_no_roots_and_a_warn():
@@ -174,6 +204,9 @@ def test_an_unreadable_core_config_gives_no_roots_and_a_warn():
     assert dependents.roots() == []
     [row] = dependents.rows()
     assert (row.name, row.state) == ("dependents", "warn")
+    assert row.problem == "Moxi could not read its settings to check the registered Python environments"
+    assert row.fix_words == "Check the Moxi settings and correct the reported error"
+    assert row.fix_command == "moxi config moxi check"
 
 
 # -- the code compared --------------------------------------------------------------------------
@@ -401,7 +434,9 @@ def test_only_what_differs_is_probed(there, here):
     assert row.state == "warn"
     assert row.detail == ("gw (~/gw/.venv): moxi 0.1.14, comms 0.3.0 (here 0.3.2), "
                           "turns 0.2.11")
+    assert row.problem == "The gw environment has different Moxi code from this installation"
     assert row.fix == "gw-sync, then restart what runs from it"
+    assert (row.fix_words, row.fix_command) == (None, None)
 
 
 def test_a_refusal_fails_the_row_and_names_the_key(there, here):
@@ -417,8 +452,9 @@ def test_a_refusal_fails_the_row_and_names_the_key(there, here):
     row = row_of(there, here, runner)
     assert row.state == "fail"
     assert row.detail.endswith(f"; its comms refuses: {refusal.removeprefix('moxi: ')}")
-    assert row.fix == ("bring ~/gw/.venv's Moxi packages level with this install's, then "
-                       "restart what runs from it")
+    assert row.problem == "The gw environment rejects the shared Moxi settings"
+    assert row.fix == row.fix_words == ALIGN_GW
+    assert row.fix_command is None
 
 
 def test_fail_beats_warn_and_warn_beats_ok(there, here):
@@ -433,8 +469,12 @@ def test_fail_beats_warn_and_warn_beats_ok(there, here):
             return 1, f"moxi: {files_of('comms')}: key 'x': is not a setting"
         return 2, "moxi: turns doesn't load"
 
-    assert row_of(there, here, runner).state == "fail"
-    assert row_of(there, here, answer(2, "boom")).state == "warn"
+    refused = row_of(there, here, runner)
+    assert (refused.state, refused.problem, refused.fix_command) == (
+        "fail", "The gw environment rejects the shared Moxi settings", None)
+    missing = row_of(there, here, answer(2, "boom"))
+    assert (missing.state, missing.problem, missing.fix_command) == (
+        "warn", "The gw environment could not load one of its Moxi modules", None)
 
 
 def test_a_key_left_out_warns_even_when_the_code_matches_elsewhere(there, here):
@@ -443,6 +483,26 @@ def test_a_key_left_out_warns_even_when_the_code_matches_elsewhere(there, here):
     row = row_of(there, here, answer(
         0, f"warning: {files_of('comms')}: old is retired and left out: gone"))
     assert row.state == "warn" and row.detail.endswith("; its comms leaves out old")
+    assert row.problem == "The gw environment skips a shared Moxi setting"
+    assert row.fix_command is None
+
+
+def test_the_doctor_explains_when_a_dependent_check_could_not_run(there, here):
+    there.dist("moxi-comms", "0.3.0", CODE)
+    here.dist("moxi-comms", "0.3.2", CODE)
+    row = row_of(there, here, answer(1, "no config result"))
+    assert row.state == "warn"
+    assert row.problem == "Moxi could not check whether the gw environment can read its settings"
+    assert row.fix_command is None
+
+
+def test_the_doctor_explains_when_a_dependents_code_could_not_be_compared(tmp_path, there, here):
+    there.dist("moxi-comms", "0.3.2", editable_src=tmp_path / "gone")
+    here.dist("moxi-comms", "0.3.2", CODE)
+    row = row_of(there, here)
+    assert row.state == "warn"
+    assert row.problem == "Moxi could not compare the installed code in the gw environment"
+    assert row.fix_command is None
 
 
 def test_a_module_only_the_dependent_has_is_probed(there, here):
@@ -455,7 +515,9 @@ def test_a_module_only_the_dependent_has_is_probed(there, here):
     assert row.state == "ok"
     assert row.detail == "gw (~/gw/.venv): comms 0.3.2, voice 0.1.0: not installed here"
     refusal = f"moxi: {files_of('voice')}: key 'y': is not a setting"
-    assert row_of(there, here, answer(1, refusal)).state == "fail"
+    row = row_of(there, here, answer(1, refusal))
+    assert (row.state, row.problem, row.fix_command) == (
+        "fail", "The gw environment rejects the shared Moxi settings", None)
 
 
 def test_a_distribution_declaring_no_module_is_not_probed(there, here):
@@ -469,14 +531,26 @@ def test_a_distribution_declaring_no_module_is_not_probed(there, here):
 def test_a_path_that_is_no_venv_warns(tmp_path, here):
     gone = dependents.Dependent("gw", "~/gone", str(tmp_path / "gone"))
     row = dependents.check(gone, runner=answer(0), here=here.here())
-    assert (row.state, row.detail, row.fix) == (
-        "warn", "~/gone is not a Python environment", dependents.EDIT_FIX)
+    assert (row.state, row.detail) == ("warn", "~/gone is not a Python environment")
+    assert row.problem == "The folder registered for gw is not a Python environment"
+    assert row.fix_words == EDIT_GW
+    assert row.fix_command == "moxi config moxi"
 
 
 def test_a_venv_without_its_interpreter_warns(there, here):
     Path(dependents.python_of(str(there.root))).unlink()
     row = row_of(there, here)
     assert row.state == "warn" and row.detail == "~/gw/.venv is not a Python environment"
+    assert row.problem == "The folder registered for gw is not a Python environment"
+    assert row.fix_command == "moxi config moxi"
+
+
+def test_a_registered_venv_without_moxi_packages_warns(there, here):
+    row = row_of(there, here)
+    assert row.state == "warn"
+    assert row.problem == "The gw environment has no Moxi packages installed"
+    assert row.fix_words == EDIT_GW
+    assert row.fix_command == "moxi config moxi"
 
 
 # -- a real child -----------------------------------------------------------------------------
@@ -554,6 +628,8 @@ def test_an_installed_copy_that_refuses_the_config_fails_the_row(tmp_path, offli
     assert row.state == "fail", row.detail
     assert "moxi 0.0.1 (here " in row.detail
     assert f"its moxi refuses: {config_file}: key 'not_a_core_key'" in row.detail
+    assert row.problem == "The gw environment rejects the shared Moxi settings"
+    assert row.fix_command is None
     assert tree(moxi_home) == before
 
 
@@ -585,6 +661,11 @@ def test_the_doctor_shows_one_row_per_valid_row_on_module_moxi(tmp_path):
     assert [(r.module, r.name) for r in found] == [
         ("moxi", "dependents"), ("moxi", "dependent gw"), ("moxi", "dependent voice")]
     assert "dependents row 3 (bad) is skipped" in found[0].detail
+    assert [r.problem for r in found] == [
+        "The bad registration needs an absolute path to its Python environment",
+        "The folder registered for gw is not a Python environment",
+        "The folder registered for voice is not a Python environment"]
+    assert [r.fix_command for r in found] == ["moxi config moxi"] * 3
     assert doctor_rows("comms") == []
 
 
@@ -631,4 +712,6 @@ def test_a_doctor_run_with_a_drifted_dependent_writes_no_strays_or_terminal_reco
     assert probed == ["moxi"]
     assert (row.name, row.state) == ("dependent gw", "warn"), row.detail
     assert "moxi 0.0.0 (here " in row.detail and "could not run" not in row.detail
+    assert row.problem == "The gw environment has different Moxi code from this installation"
+    assert row.fix_command is None
     assert [read_or_none(p) for p in watched] == before

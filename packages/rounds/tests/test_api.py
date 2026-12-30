@@ -409,7 +409,8 @@ def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_ho
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
     assert groups == {*expected, "console_scripts"}
     scripts = declared["project"]["scripts"]
-    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main"}
+    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main",
+                       "moxi-rounds-sweep": "moxi_rounds.sweep_timer:main"}
     assert "moxi.repo.git_hooks" not in groups
 
 

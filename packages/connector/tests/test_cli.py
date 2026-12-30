@@ -45,8 +45,16 @@ def enabled() -> bool:
 
 # -- enable, disable ----------------------------------------------------------------------
 
+@pytest.fixture
+def answering(monkeypatch):
+    """The control socket, answered: the server is up."""
+    from moxi_connector import checks
+
+    monkeypatch.setattr(checks, "ask", lambda method, params=None, *, wait=None: {"pid": 1})
+
+
 def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applied, no_tunnel,
-                                                           capsys):
+                                                           answering, capsys):
     config_file("")
     assert cli.main(["enable"]) == 0
     assert enabled() and applied == [("connector", "enabled")]
@@ -54,7 +62,8 @@ def test_on_sets_the_switch_and_says_to_add_the_tunnel_entry(config_file, applie
     assert "moxi tunnel add connector/mcp" in out
 
 
-def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, capsys):
+def test_on_with_an_address_prints_the_url_to_paste(config_file, applied, no_tunnel, answering,
+                                                    capsys):
     config_file('public_url = "https://door.example.net:8443"\n')
     assert cli.main(["enable"]) == 0
     out = capsys.readouterr().out
@@ -107,6 +116,84 @@ def test_the_off_hook_says_the_grants_are_revoked_and_writes_no_file_when_none(c
     assert not grants.Store().exists()
 
 
+@pytest.fixture
+def said_applied(monkeypatch):
+    """The core's unit writer, stood in by one that prints as the core does."""
+    import moxi.config
+
+    def apply_units(module, key, **kw):
+        print(f"{module}: applying units for {key}")
+        return []
+
+    monkeypatch.setattr(moxi.config, "apply_units", apply_units)
+
+
+def _entry(monkeypatch):
+    monkeypatch.setattr(origins, "tunnel_address", lambda: SimpleNamespace(
+        state="on", exposure="internet", host="door.example.net", port=443,
+        provider="tailscale"))
+
+
+def test_disable_prints_what_it_did(config_file, said_applied, monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+    _entry(monkeypatch)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines() == [
+        "Every grant is revoked, so the next sign-in needs a code from moxi connector code.",
+        "connector: applying units for enabled",
+        "The connector is off.",
+        "The tunnel entry connector/mcp stays until moxi tunnel remove connector/mcp.",
+    ]
+    assert got.err == ""
+    kept = grants.Store().view()["grants"]
+    assert {g["revoked_by"] for g in kept.values()} == {"disable"}
+    rows = [r for r in calllog.read_rows() if r.get("kind") == "revoke"]
+    assert [(r.get("all"), r.get("by"), r.get("count")) for r in rows] == [
+        (True, "disable", 2)]
+
+
+def test_disable_prints_a_revoke_that_failed_and_still_turns_off(config_file, said_applied,
+                                                                 no_tunnel, capsys):
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    path = grants.grants_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    assert cli.main(["disable"]) == 1
+    got = capsys.readouterr()
+    assert got.out.splitlines() == ["connector: applying units for enabled",
+                                    "The connector is off."]
+    err = got.err.splitlines()
+    assert err[0].startswith("The grants couldn't be revoked: ") and len(err) == 2
+    assert err[1] == "  fix: moxi connector revoke --all"
+    assert not enabled()
+
+
+def test_disable_prints_a_revoke_row_it_couldnt_write(config_file, said_applied, no_tunnel,
+                                                      monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+
+    def event(*a, **kw):
+        raise OSError("the log is full")
+
+    monkeypatch.setattr(calllog, "event", event)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines()[0] == cli.REVOKED_ALL
+    assert got.err.splitlines() == [
+        "The revoke couldn't be written to the call log: the log is full"]
+
+
 # -- status -------------------------------------------------------------------------------
 
 def test_status_while_off(config_file, no_tunnel, capsys):
@@ -140,8 +227,9 @@ def test_status_json_of_a_running_process(make_host, fake, config_file, no_tunne
     got = json.loads(capsys.readouterr().out)
     assert got["enabled"] is True and got["url"] == "https://door.example.net/mcp"
     assert got["process"]["port"] == d.port
-    assert got["process"]["tools"] == [{"name": "facilitate", "provider": "connector"},
-                                       {"name": "echo", "provider": "demo"}]
+    assert got["process"]["tools"] == [
+        {"name": "facilitate", "provider": "connector", "title": None},
+        {"name": "echo", "provider": "demo", "title": None}]
     assert got["last_call"]["status"] == 401
     names = {r["name"]: r["state"] for r in got["rows"]}
     assert names["process"] == "ok" and names["mint gate"] == "fail"
@@ -245,6 +333,8 @@ def test_check_passes_when_the_probe_reaches_this_door(make_host, config_file, n
     row = calllog.last({"check"})
     assert row["passed"] is True and row["failed"] is None
     assert row["steps"] == {"register": True, "reach": True, "unsigned": True}
+    assert row["unsigned_status"] == 401
+    assert [s["status"] for s in got["steps"]] == [None, 200, 401]
 
 
 def test_check_fails_when_an_edge_answers_in_the_doors_place(make_host, config_file,
@@ -263,7 +353,55 @@ def test_check_fails_when_an_edge_answers_in_the_doors_place(make_host, config_f
                           fetch=edge) == 1
     out = capsys.readouterr().out
     assert "never reached this connector" in out and "The check failed." in out
-    assert calllog.last({"check"})["failed"] == "reach"
+    row = calllog.last({"check"})
+    assert row["failed"] == "reach" and row["unsigned_status"] == 403
+
+
+@pytest.mark.parametrize(("answer", "status", "failed"), [
+    (Reply(200, {}, b"{}"), 200, "unsigned"),
+    (Reply(401, {}, b""), 401, "unsigned"),
+    (Reply(401, {"www-authenticate": 'Bearer resource_metadata="x"'}, b""), 401, None),
+    (Reply(502, {}, b"bad gateway"), 502, "unsigned"),
+    (OSError("timed out"), None, "unsigned"),
+])
+def test_the_check_row_holds_what_the_call_without_a_sign_in_got(
+        make_host, config_file, no_tunnel, capsys, answer, status, failed):
+    """A call that was let in, one answered another way and one that never connected
+    each leave their own row."""
+    config_file('enabled = true\npublic_url = "https://door.example.net"\n')
+    host = asyncio.run(make_host(signin=Metadata()))
+    with Running(host, O) as d:
+        through = loopback(d.port)
+
+        def fetch(method, url, headers, body):
+            if method == "GET":
+                return through(method, url, headers, body)
+            if isinstance(answer, OSError):
+                raise answer
+            return answer
+
+        assert cli._check(SimpleNamespace(json=True), __import__("sys").stdout,
+                          fetch=fetch) == (1 if failed else 0)
+    got = json.loads(capsys.readouterr().out)
+    assert got["steps"][-1]["name"] == "unsigned" and got["steps"][-1]["status"] == status
+    row = calllog.last({"check"})
+    assert "unsigned_status" in row and row["unsigned_status"] == status
+    assert (row["failed"], row["passed"]) == (failed, failed is None)
+
+
+def test_a_check_that_never_reached_the_address_holds_no_status(make_host, config_file,
+                                                                no_tunnel, capsys):
+    config_file('enabled = true\npublic_url = "https://door.example.net"\n')
+
+    def fetch(method, url, headers, body):
+        raise OSError("no route")
+
+    with Running(asyncio.run(make_host(signin=Metadata())), O):
+        assert cli._check(SimpleNamespace(json=False), __import__("sys").stdout,
+                          fetch=fetch) == 1
+    row = calllog.last({"check"})
+    assert row["failed"] == "reach" and row["unsigned_status"] is None
+    assert row["steps"] == {"register": True, "reach": False}
 
 
 def test_check_before_the_metadata_is_served_says_what_answered(make_host, config_file,
@@ -284,7 +422,7 @@ def test_check_is_refused_while_off_or_with_no_process(config_file, no_tunnel, c
     config_file("enabled = true\n")
     assert cli.main(["check", "--json"]) == 3
     got = json.loads(capsys.readouterr().out)
-    assert "doesn't answer" in got["error"] and got["fix"] == "moxi install connector"
+    assert "doesn't answer" in got["error"] and got["fix"] == "moxi connector enable"
 
 
 def test_check_notes_the_tailnet_through_tailscale(make_host, config_file, monkeypatch,

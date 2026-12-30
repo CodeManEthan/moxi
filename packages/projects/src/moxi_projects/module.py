@@ -1,8 +1,9 @@
 """The announcement of Moxi's projects module, which moxi.modules reads.
 
-It offers interfaces 1 to 4 of the API in `moxi_projects.api` (2 adds `for_paths`; 3 adds
+It offers interfaces 1 to 5 of the API in `moxi_projects.api` (2 adds `for_paths`; 3 adds
 `Project.dirs`; 4 is interface 3 and `agents_dir`, `make_agent_project` and `take_back`, an
-agent's own folder under the agents folder made and taken back, the API's only writes), the
+agent's own folder under the agents folder made and taken back, the API's only writes; 5
+adds `packages_left_out`, the packages a project's agents aren't told about), the
 verb `moxi projects`, and, with the `ui` extra, a page in the
 browser UI shell, Home's Projects section, and three components other pages may place: a
 project picker, a project's card and the add form. With the `connector` extra it gives
@@ -10,11 +11,12 @@ the chat apps three read-only tools over the projects its config names
 (`moxi_projects.connector`).
 """
 
-INTERFACES = frozenset({1, 2, 3, 4})
+INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_projects.api"
 #: What `moxi projects` runs, in process, as `main(argv, prog="moxi projects")`.
 CLI = "moxi_projects.cli:main"
 SUMMARY = "Moxi's list of named places: projects, their roots, kinds and agents."
+SHORT_SUMMARY = "named places: projects and their folders"
 OPTIONAL = {
     "ui": "The projects page in the browser UI shell: the list, add (with create), edit, "
           "the agents and remove.",
@@ -29,8 +31,12 @@ OPTIONAL = {
 GATED = {}
 INTERNAL_ENV = {}
 #: The config schema, governing CONFIG/projects/config.toml: which projects the chat apps
-#: may read, what they may not read in each, and the agents folder.
+#: may read, what they may not read in each, the agents folder, and the packages each
+#: project's agents aren't told about.
 SETTINGS = "settings.toml"
+#: What a change of the config does that only the operator may: any change of
+#: `packages.left_out_by_project`.
+CONFIG_FENCE = "moxi_projects.settings:left_out_changed"
 #: The module's whole loader over a config text: the schema, then the chat keys' rules.
 CONFIG_CHECK = "moxi_projects.settings:check_text"
 #: Run again by `moxi install projects`, the upgrade path: it migrates an existing store

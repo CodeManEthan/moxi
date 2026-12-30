@@ -4,18 +4,24 @@ r"""What a session past its limit may still do: hand off, commit, return.
 `(True, "")` for a call that wraps the work up and `(False, reason)` for anything else,
 the reason short and naming the rule that refused it. It reaches turns at use, for its
 shell reader, and runs no subprocess and reads or writes no file; its only contact with
-the filesystem is `os.path.realpath` on the paths it judges. The ceiling (`moxi_usage.ceiling`) asks it for
-every call of an agent whose hard marker has latched, after its own return-tool check,
-so the return tools are not handled here; the stop (`moxi_usage.stop`) asks it for every
-call of a main session whose stop has latched.
+the filesystem is on the paths it judges: `os.path.realpath`, and for a new words file
+whether it or a link is there. The ceiling (`moxi_usage.ceiling`) asks it for every call
+of an agent whose hard marker has latched, after its own return-tool check, so the return
+tools are not handled here; the stop (`moxi_usage.stop`) asks it for every call of a main
+session whose stop has latched.
 
 Allowed:
 
 * `Write` and `Edit` of a `.md` file under one of `handoff_roots`;
+* with `words_files`, `Write` of a `.json` file under one of `handoff_roots`, the words
+  file `moxi comms send --message-file` reads (no `Edit` of one, and no other type), and
+  of a new one directly in the folder the caller's `words_dir` answers;
 * `Read` of the same paths, with `limit` a whole number from 1 to 200 and `offset`
   absent or a whole number of at least 0;
 * `apply_patch` (Codex's file tool) whose patch text, in `command`, adds or updates only
-  `.md` files under one of `handoff_roots`, and deletes and moves nothing;
+  `.md` files under one of `handoff_roots`, and deletes and moves nothing; with
+  `words_files` it may also add a new `.json` file there or directly in `words_dir`'s
+  folder;
 * `Bash` running one of git's wrap-up forms as `git [-C <dir>] <form>` or
   `cd <dir> && git <form>`: the fixed status, diff and read forms in `GIT_FORMS`;
   `add -A`, `add -u` or `add [--] <path>...`; and a non-rewriting `commit` with
@@ -94,16 +100,21 @@ as Codex resolves them for its `apply_patch` tool, which has no `workdir`. Where
 reading and Codex's own parser differ, this one refuses or Codex's fails, so every file
 Codex would touch is one judged here.
 
-**The path rule.** Every path accepted (a hand-off file, a `<dir>`, an `add` path or a
-commit path) joins its base as typed and with `..` removed lexically. The real path of
-both readings must lie under the real path of one root. Thus a root and a path may use
-different aliases for the same place, while a link that lands outside still refuses the
-call. `cd` and git's pathspecs read `..` lexically, while `git -C` and the file tools
-follow links, so both readings are required. On Windows comparison ignores case and a
-leading extended-length prefix (`\\?\` or `\\?\UNC\`), and a `<dir>`, git path or
-`<handoff>` path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it
-names (`C:/Users/...`). A backslash outside quotes is still refused by the lexer, whose
-reason says to quote the path or write it with `/`.
+**The path rule.** Every path accepted but a words file in `words_dir`'s folder (a
+hand-off file, a `<dir>`, an `add` path or a commit path) joins its base as typed and with
+`..` removed lexically. The real path of both readings must lie under the real path of one
+root. Thus a root and a path may use different aliases for the same place, while a link
+that lands outside still refuses the call. `cd` and git's pathspecs read `..` lexically,
+while `git -C` and the file tools follow links, so both readings are required. On Windows
+comparison ignores case and a leading extended-length prefix (`\\?\` or `\\?\UNC\`), and a
+`<dir>`, git path or `<handoff>` path in Git Bash's drive form (`/c/Users/...`) is read as
+the drive path it names (`C:/Users/...`). A backslash outside quotes is still refused by
+the lexer, whose reason says to quote the path or write it with `/`.
+
+**A words file in `words_dir`'s folder** (`_directly_in`) must be new and lie directly in
+that folder: the folder of both readings, resolved, is that folder resolved. A link in the
+folder, a link in place of the folder, a file that is there, one in a folder below and, on
+Windows, a file stream are refused.
 
 **The lexer.** The shell text is read by turns' shell reader (`read_shell`), and `lex`
 refuses every control operator but the one `&&` after `cd <dir>`, every redirection, `$`
@@ -123,6 +134,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 #: The suffix a hand-off file must have.
 HANDOFF_SUFFIX = ".md"
+#: The suffix of a words file, which a caller that allows them lets be written beside a
+#: hand-off.
+WORDS_SUFFIX = ".json"
 #: The most lines one hand-off `Read` may ask for.
 READ_LIMIT_MAX = 200
 
@@ -184,19 +198,27 @@ class Refused(Exception):
 
 def allowed(tool: object, tool_input: object, cwd: object, *,
             handoff_roots: Iterable[str] | str = (), work_roots: Iterable[str] | str = (),
-            commands: Iterable[Sequence[str]] = (), home: str | None = None
-            ) -> tuple[bool, str]:
+            commands: Iterable[Sequence[str]] = (), home: str | None = None,
+            words_files: bool = False, words_dir: Callable[[], str | None] | None = None,
+            recorded: bool = False) -> tuple[bool, str]:
     """Is this call a wrap-up operation? `(True, "")`, or `(False, reason)`.
 
     `handoff_roots` and `work_roots` are absolute directories (a relative one is
     ignored); `commands` are the allowed commands' word lists; `home` is what a leading `~/`
-    expands to, the process's home when None. A malformed argument never allows a call.
+    expands to, the process's home when None; `words_files` lets a `.json` words file be
+    written under a hand-off root. `words_dir`, with it, answers one more folder a new
+    words file may go directly in, an absolute path, or None; it is called only for a
+    `.json` write outside the hand-off roots. `recorded` says the call was made already,
+    so its words file is not looked for on disk. A malformed argument never allows a call.
     """
     try:
         if not isinstance(tool_input, Mapping):
             raise Refused("the tool's input is not an object")
-        if tool in ("Write", "Edit"):
-            _handoff_path(tool_input, cwd, handoff_roots)
+        if tool == "Write" and words_files and _is_words_file(tool_input.get("file_path")):
+            _words_file(tool_input.get("file_path"), cwd, handoff_roots, words_dir,
+                        recorded=recorded)
+        elif tool in ("Write", "Edit"):
+            _handoff_path(tool_input, cwd, handoff_roots, words_files=words_files)
         elif tool == "Read":
             _handoff_path(tool_input, cwd, handoff_roots)
             _read_bounds(tool_input)
@@ -204,7 +226,8 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
             if "workdir" in tool_input:
                 raise Refused("apply_patch with a workdir: its paths would not resolve "
                               "against cwd")
-            _patch(tool_input.get("command"), cwd, handoff_roots)
+            _patch(tool_input.get("command"), cwd, handoff_roots, words_files=words_files,
+                   words_dir=words_dir, recorded=recorded)
         elif tool == "Bash":
             _bash(tool_input.get("command"), cwd, work_roots, commands, home,
                   start=_workdir(tool_input, cwd, work_roots), handoff_roots=handoff_roots)
@@ -372,6 +395,15 @@ def _under(path: str, root: str, *, flavour=os.path) -> bool:
     return path.startswith(root.rstrip(seps) + flavour.sep)
 
 
+def _same(path: str, other: str) -> bool:
+    """True when the two paths are one, compared as `_under` compares them."""
+    return _under(path, other) and _under(other, path)
+
+
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
 def _plain_windows_path(path: str) -> str:
     """A Windows path without its extended-length prefix, when it has one."""
     prefix = "\\\\?\\"
@@ -418,18 +450,30 @@ def _cwd(cwd: object) -> str:
 
 # --- Write, Edit, Read ------------------------------------------------------------------
 
-def _handoff_path(tool_input: Mapping, cwd: object, roots: object) -> None:
+def _handoff_path(tool_input: Mapping, cwd: object, roots: object, *,
+                  words_files: bool = False) -> None:
     p = tool_input.get("file_path")
     if not isinstance(p, str) or not p:
         raise Refused("no file_path")
-    _handoff_file(p, cwd, roots)
+    _handoff_file(p, cwd, roots, words_files=words_files)
 
 
-def _handoff_file(p: str, cwd: object, roots: object) -> None:
+#: The refusal of a file that is no hand-off file, and, where words files are allowed,
+#: of one that is neither.
+NOT_HANDOFF = "a hand-off file must end in .md"
+NOT_HANDOFF_OR_WORDS = ("a hand-off file must end in .md; a words file for "
+                        "`moxi comms send --message-file` ends in .json and is written "
+                        "with Write (on Codex added with apply_patch) under a hand-off "
+                        "root, or as a new file directly in the folder comms names for "
+                        "message files, where it names one")
+
+
+def _handoff_file(p: str, cwd: object, roots: object, *, words_files: bool = False) -> None:
     """`p`, as typed (a relative one joins `cwd`), is a `.md` file under a hand-off root
-    by the path rule; else `Refused`."""
+    by the path rule; else `Refused`, whose reason names the words file too where
+    `words_files` allows them."""
     if not p.endswith(HANDOFF_SUFFIX):
-        raise Refused("a hand-off file must end in .md")
+        raise Refused(NOT_HANDOFF_OR_WORDS if words_files else NOT_HANDOFF)
     base = cwd if os.path.isabs(p) else _cwd(cwd)
     handoff_roots = _abs_roots(roots)
     got = _inside(p, base, handoff_roots)
@@ -440,6 +484,76 @@ def _handoff_file(p: str, cwd: object, roots: object) -> None:
     if not (lexical.endswith(HANDOFF_SUFFIX) and real.endswith(HANDOFF_SUFFIX)
             and _real(lexical).endswith(HANDOFF_SUFFIX)):
         raise Refused("a hand-off file must end in .md")
+
+
+def _is_words_file(p: object) -> bool:
+    return isinstance(p, str) and p.endswith(WORDS_SUFFIX)
+
+
+def _words_file(p: str, cwd: object, roots: object,
+                words_dir: Callable[[], str | None] | None = None, *,
+                new: bool = False, recorded: bool = False) -> str:
+    """`p`, as typed, is a `.json` words file under a hand-off root by the path rule, or
+    a new one directly in the folder `words_dir` answers; else `Refused`. `new` asks for a
+    new file under a hand-off root too. Returns its real path, as two are compared."""
+    base = cwd if os.path.isabs(p) else _cwd(cwd)
+    joined = p if os.path.isabs(p) else os.path.join(base, p)
+    handoff_roots = _abs_roots(roots)
+    got = _inside(p, base, handoff_roots)
+    if got is None:
+        places = _abs_roots(words_dir()) if words_dir is not None else []
+        if places and isinstance(cwd, str) and os.path.isabs(cwd):
+            try:
+                if os.path.samefile(cwd, places[0]):
+                    places = []
+            except OSError:
+                if _same(_real(cwd), _real(places[0])):
+                    places = []
+        got = _directly_in(joined, places[0]) if places else None
+        if got is None:
+            also = f" and not directly in the message-file folder {places[0]!r}" \
+                if places else ""
+            raise Refused(f"the words file {p!r} is outside the hand-off roots "
+                          f"{handoff_roots!r}{also}")
+        new = True
+    lexical, real = got
+    if not (lexical.endswith(WORDS_SUFFIX) and real.endswith(WORDS_SUFFIX)
+            and _real(lexical).endswith(WORDS_SUFFIX)):
+        raise Refused("a words file must end in .json")
+    if new:
+        if _WINDOWS and ":" in ntpath.splitdrive(joined)[1]:
+            raise Refused(f"the words file {p!r} names a file stream")
+        if not recorded:
+            _not_there(p, (joined, lexical, real))
+    destination = os.path.normcase(real)
+    return _plain_windows_path(destination) if _WINDOWS else destination
+
+
+def _directly_in(joined: str, place: str) -> tuple[str, str] | None:
+    """The (lexical, real) paths of the absolute path `joined` when it names a file
+    directly in the folder `place`, else None. The folder of the path as typed and of its
+    lexical reading must each be `place` once resolved, and neither they nor `place` may
+    be a link themselves; a link further up is followed."""
+    lexical = os.path.normpath(joined)
+    parents = [os.path.dirname(joined), os.path.dirname(lexical)]
+    if any(_is_link(d) for d in (place, *parents)):
+        return None
+    if not all(_same(_real(d), _real(place)) for d in parents):
+        return None
+    return lexical, _real(joined)
+
+
+def _not_there(p: str, candidates: Iterable[str]) -> None:
+    """Refuse the words file `p` when one of its paths, `candidates`, names anything, a
+    link too."""
+    for candidate in dict.fromkeys(candidates):
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Refused(f"can't check whether the words file {p!r} is new") from exc
+        raise Refused(f"the words file {p!r} already exists")
 
 
 def _is_int(v: object) -> bool:
@@ -470,6 +584,12 @@ def patch_files(text: object) -> list[str]:
     """The paths, as written, of the files a Codex patch adds or updates, in order.
     Raises `Refused` for a patch that deletes or moves a file, and for any text this
     reading does not place."""
+    return [path for _kind, path in patch_sections(text)]
+
+
+def patch_sections(text: object) -> list[tuple[str, str]]:
+    """Each file section of a Codex patch, in order: `add` or `update`, and its path as
+    written. Raises as `patch_files` does."""
     if not isinstance(text, str) or not text.strip(_WS):
         raise Refused("no patch text in command")
     lines = [line[:-1] if line.endswith("\r") else line
@@ -477,7 +597,7 @@ def patch_files(text: object) -> list[str]:
     if (len(lines) < 2 or lines[0].strip(_WS) != BEGIN_PATCH
             or lines[-1].strip(_WS) != END_PATCH):
         raise Refused("the patch is not one '*** Begin Patch' ... '*** End Patch'")
-    paths: list[str] = []
+    paths: list[tuple[str, str]] = []
     section: str | None = None          # before the first header, then "add" or "update"
     changes = 0                         # change lines in the current update section
     for n, line in enumerate(lines[1:-1], start=2):
@@ -499,10 +619,10 @@ def patch_files(text: object) -> list[str]:
             raise Refused(f"patch line {n}: an update with no change")
         if header.startswith(ADD_FILE):
             section = "add"
-            paths.append(header[len(ADD_FILE):])
+            paths.append((section, header[len(ADD_FILE):]))
         elif header.startswith(UPDATE_FILE):
             section, changes = "update", 0
-            paths.append(header[len(UPDATE_FILE):])
+            paths.append((section, header[len(UPDATE_FILE):]))
         else:
             raise Refused(f"patch line {n} is not a line of a file section")
     if section == "update" and not changes:
@@ -512,9 +632,19 @@ def patch_files(text: object) -> list[str]:
     return paths
 
 
-def _patch(text: object, cwd: object, roots: object) -> None:
-    for path in patch_files(text):
-        _handoff_file(path, cwd, roots)
+def _patch(text: object, cwd: object, roots: object, *, words_files: bool = False,
+           words_dir: Callable[[], str | None] | None = None,
+           recorded: bool = False) -> None:
+    added_words: set[str] = set()
+    for kind, path in patch_sections(text):
+        if words_files and kind == "add" and _is_words_file(path):
+            destination = _words_file(path, cwd, roots, words_dir, new=True,
+                                      recorded=recorded)
+            if destination in added_words:
+                raise Refused(f"the words file {path!r} already exists in this patch")
+            added_words.add(destination)
+        else:
+            _handoff_file(path, cwd, roots, words_files=words_files)
 
 
 # --- Bash -------------------------------------------------------------------------------
@@ -830,13 +960,17 @@ __all__ = [
     "HANDOFF_WORD",
     "MUSE_TOOLS",
     "NAME_WORD",
+    "NOT_HANDOFF",
+    "NOT_HANDOFF_OR_WORDS",
     "OPENCODE_FILE_TOOLS",
     "OPENCODE_PATH_FIELDS",
     "READ_LIMIT_MAX",
     "Refused",
+    "WORDS_SUFFIX",
     "WORK_PATHS_WORD",
     "allowed",
     "lex",
     "patch_files",
+    "patch_sections",
     "view",
 ]

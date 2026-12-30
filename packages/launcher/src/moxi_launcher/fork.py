@@ -10,12 +10,14 @@ mints for the fork; turns' hosts get `--fork <session id>`, which forks the sess
 where `--resume` resumes it. What the fork copies is each catalog row's `fork` class
 (`catalog.forked`): the rows that shape the request the harness sends are copied as the
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
-the rows about who the session is, what its first turn says and how it lives and ends are
-dropped, since a fork is a short reader of its own; the rows the launcher composes for
-each launch are composed again. So a fork has no start posture and no preset, and a
-headless fork may carry its own brief. A fork made by hand of a session with a comms name
-takes a name of its own, the session's with `-fork-` and a tag of its request id
-(`api._fork_name`), so the children it keeps start as in any session; a child's fork
+the fork drops the parent's name, first turn and lifecycle settings. The launcher
+composes the fork's own rows again. A fork made by hand takes `warn_at` and
+`recycle_at_limit` from `[defaults]` when set there. Its own `--warn-at` wins. If the fork
+can't relaunch itself, it leaves a default relaunch out and says why. A fork has no start
+posture and no preset, and a headless fork may carry its own brief. A fork made by hand
+of a session with a comms name takes a name of its own, the session's with `-fork-` and
+a tag of its request id (`api._fork_name`), so the children it keeps start as in any
+session; a child's fork
 takes one only when a child its own preset turns on reports to it, so the report has a
 name to reach. Its row records `fork_of`, the session id it
 copies, which makes its launch kind `fork`.

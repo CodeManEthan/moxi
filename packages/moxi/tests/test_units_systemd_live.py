@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 import moxi.paths
+from moxi.doctor import Row
 from moxi.units import _systemd
 from moxi.units._fence import Fence
 from moxi.units._systemd import SystemdBackend, command_line, quote
@@ -417,11 +418,11 @@ def _records(path: Path) -> list[dict]:
             if path.exists() else [])
 
 
-def _doctor_rows(module: str) -> list[tuple[str, str, str]]:
+def _doctor_rows(module: str) -> dict[str, Row]:
     """The doctor's rows of `module`, for the report (the rows are the doctor's own)."""
     from moxi.doctor import _run
 
-    return [(r.name, r.state, r.detail) for r in _run.run([module]) if r.module == module]
+    return {r.name: r for r in _run.run([module]) if r.module == module}
 
 
 def test_sockets_on_this_boxs_user_manager(site, tmp_path, monkeypatch, capsys):
@@ -493,14 +494,13 @@ def test_sockets_on_this_boxs_user_manager(site, tmp_path, monkeypatch, capsys):
             assert handed[-1]["names"] == ":".join(held)
             assert handed[-1]["fds"] == len(held)
             daemon, sock = row.status("shell")
-            doctor = {name: (state, detail) for name, state, detail
-                      in _doctor_rows(row.module)}
+            doctor = _doctor_rows(row.module)
             report.append(f"idle: daemon {daemon.state}, socket {sock.state}, epoch "
                           f"{sock.epoch}; doctor {doctor}")
             assert (daemon.state, sock.state, sock.epoch) == ("inactive", "active", epoch)
             # The doctor reads a daemon idle under its listening socket as healthy.
-            assert doctor["daemon shell"][0] == "ok"
-            assert doctor["daemon shell"][1].endswith("idle, socket listening")
+            assert doctor["daemon shell"].state == "ok"
+            assert doctor["daemon shell"].detail.endswith("idle, socket listening")
 
             # The next connection starts it again, by socket activation alone.
             assert [_ask(a, row.port) for a in addresses] == [b"ok\n"] * len(addresses)
@@ -548,8 +548,7 @@ def test_sockets_on_this_boxs_user_manager(site, tmp_path, monkeypatch, capsys):
             done = {a.change.kind: a for a in row.apply()}
             states = {u: row.show(u, "ActiveState")["ActiveState"] for u in held + [third]}
             daemon, sock = row.status("shell")
-            doctor = {name: (state, detail) for name, state, detail
-                      in _doctor_rows(row.module)}
+            doctor = _doctor_rows(row.module)
             report.append(f"with {UNBINDABLE}: socket apply ok={done['socket'].ok} "
                           f"{done['socket'].lines}; units {states}; socket {sock.state} "
                           f"{sock.detail!r} epoch {sock.epoch}; service "
@@ -559,8 +558,12 @@ def test_sockets_on_this_boxs_user_manager(site, tmp_path, monkeypatch, capsys):
             assert (sock.state, sock.epoch) == ("failed", None)
             assert third in sock.detail
             # The doctor fails the socket row and names the unit that failed.
-            assert doctor["socket shell"][0] == "fail"
-            assert f"failed: {third}" in doctor["socket shell"][1]
+            failed = doctor["socket shell"]
+            assert failed.state == "fail"
+            assert f"failed: {third}" in failed.detail
+            assert failed.problem == f"The {row.module} shell socket failed"
+            assert failed.fix == sock.log
+            assert failed.fix_command is None
 
             # Taken out again: the unit is disabled and deleted, the rest listen.
             declare("127.0.0.1", "::1")

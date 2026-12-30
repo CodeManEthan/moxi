@@ -8,8 +8,8 @@ list_dir, run_terminal_command and monitor and, from the tool sets its agent typ
 Read, Grep, Glob, Shell, hashline_read, hashline_grep and grep_files, Antigravity's
 read_file and run_command, and
 Pi's read, grep, find, ls, bash and powershell, the main loop's and every subagent's, and
-runs only when turned on: by sessions' switch `guard.transcript_read`, which the install
-asks about, or by naming `sessions.transcript-read` on turns' `guards.run`. The judge raises when it can't check a
+runs only when turned on: by sessions' switch `guard.transcript_read`, which an install
+leaves off and lists, or by naming `sessions.transcript-read` on turns' `guards.run`. The judge raises when it can't check a
 call, and the guard declares `on_error = "allow"`: turns then lets the call run with one
 line that says it was not checked.
 

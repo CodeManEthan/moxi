@@ -39,6 +39,12 @@ class Unit:
     since: float | None = None
     #: a daemon that is not active reads `failed` rather than `inactive`.
     failed: bool = False
+    #: when it last stopped running and what its last process exited with; the state
+    #: read carries them only on a daemon that is not active, as the core sets them.
+    ended: float | None = None
+    exit: int | None = None
+    #: when a timer fires next; the state read carries it only on an active timer.
+    next_run: float | None = None
     #: a timer that is stopped though still enabled: it reads `inactive`.
     stopped: bool = False
     #: the gate's run lines for a timer, oldest first; the newest is its `last` when
@@ -74,6 +80,8 @@ class FakeUnits:
     foreign: dict = field(default_factory=dict)
     #: other modules' units, by (module, name).
     modules: dict = field(default_factory=dict)
+    #: the `cleared` set of each `apply`, in order; None for a call that gave none.
+    cleared: list = field(default_factory=list)
     #: foreign timers wrapped, by name.
     wrapped: dict = field(default_factory=dict)
     #: (act, name) pairs whose act fails.
@@ -169,6 +177,8 @@ class FakeUnits:
         self._held()
         if self.plan_raises is not None:
             raise self.plan_raises
+        if module != "services":
+            return self._plan_module(module, only)
         declared = services_units.declared()
         out = []
         names = set()
@@ -195,11 +205,47 @@ class FakeUnits:
                                       reason))
         return out
 
-    def apply(self, changes, *, say=print, replace=False, restart=False, runner=None):
+    def _plan_module(self, module, only):
+        """Another module's plan, from its real declarations: a unit this fake holds
+        (`modules`) is kept, any other added."""
+        declared = moxi.units.declarations(module)
+        out = []
+        for kind, table in (("daemon", declared.daemons), ("timer", declared.timers)):
+            for name, entry in table.items():
+                if only is not None and name not in only:
+                    continue
+                if self.plan_as is not None:
+                    action, cause, reason = self.plan_as
+                else:
+                    action = "keep" if (module, name) in self.modules else "add"
+                    cause, reason = None, f"{action} {name}"
+                out.append(UnitChange(module, name, kind, action, cause, (), None, reason,
+                                      entry=entry))
+        return out
+
+    def apply(self, changes, *, say=print, replace=False, restart=False, runner=None,
+              cleared=None):
         self.calls.append(("apply", tuple((c.name, c.action) for c in changes)))
         self._held()
+        self.cleared.append(cleared)
         out = []
         for change in changes:
+            if change.module != "services" and change.action in ("add", "change", "keep"):
+                # Another module's unit: a timer is written only when cleared by name,
+                # as the core writes under a cleared set.
+                held = (change.kind == "timer" and cleared is not None
+                        and change.unit not in cleared)
+                if self.apply_fails and not held:
+                    out.append(Applied(change, ok=False,
+                                       lines=(f"{change.unit}: Job failed",)))
+                    continue
+                if change.action != "keep" and not held:
+                    self.modules[(change.module, change.name)] = Unit(change.kind, enabled=True)
+                    out.append(Applied(change, ok=True,
+                                       lines=(f"{change.unit} {change.action}",)))
+                else:
+                    out.append(Applied(change, ok=True))
+                continue
             if change.action in ("refuse", "skip"):
                 out.append(Applied(change, change.cause == "editable"
                                    if change.action == "refuse" else True,
@@ -315,7 +361,7 @@ class FakeUnits:
             return UnitState(module, name, unit.kind, self.supervisor, "unknown",
                              detail="systemctl show failed")
         if unit.kind == "timer":
-            st = "active" if unit.enabled and not unit.stopped else "inactive"
+            st = "active" if (unit.enabled or unit.active) and not unit.stopped else "inactive"
         else:
             st = "active" if unit.active else ("failed" if unit.failed else "inactive")
         triggers = None
@@ -325,7 +371,11 @@ class FakeUnits:
         if last is None and unit.runs:
             last = dict(unit.runs[-1])
         running = st == "active"
+        stopped_daemon = not running and unit.kind == "daemon"
         return UnitState(module, name, unit.kind, self.supervisor, st, last=last,
+                         ended=unit.ended if stopped_daemon else None,
+                         exit=unit.exit if stopped_daemon else None,
+                         next_run=unit.next_run if running and unit.kind == "timer" else None,
                          detail=unit.detail, enabled=unit.enabled, wrapped=wrapped,
                          log=f"journalctl --user -u {name}", triggers=triggers,
                          pid=unit.pid if running and unit.kind == "daemon" else None,

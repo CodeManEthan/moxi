@@ -99,7 +99,7 @@ from pathlib import Path
 from moxi import config, files, proc
 from moxi import git as core_git
 
-from . import check_line, check_temp, checking, ci, gitreads, rebuilding, retesting
+from . import check_line, check_temp, checking, ci, gh_auth, gitreads, rebuilding, retesting
 from . import failures as failing
 from .errors import RoundsError, UnfencedTest
 
@@ -170,8 +170,8 @@ class Ended(Exception):
 
 #: What a background run can raise: a stop before its command started, a wait for its
 #: place that ran out, the write guard's refusal, rounds' own errors, a setting it could
-#: not read, and a file or process it could not use. `result` raises it.
-RUN_RAISES = (Ended, check_line.NotFree, UnfencedTest, RoundsError, config.ConfigError,
+#: not read, a locked keyring, and a file or process it could not use. `result` raises it.
+RUN_RAISES = (Ended, check_line.NotFree, ci.KeyringLocked, UnfencedTest, RoundsError, config.ConfigError,
               OSError, ValueError)
 
 
@@ -392,8 +392,10 @@ gh_repo = ci.gh_repo
 def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
     if argv[0] == "git":
         return _git_said(argv, cwd=cwd, timeout_s=timeout_s)
+    env = gitreads.git_env()
+    ci.require_auth(argv, env=env, cwd=cwd)
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
+        done = proc.run(list(argv), timeout_s=timeout_s, env=env, cwd=cwd,
                         stdin_data="")
     except subprocess.TimeoutExpired:
         return Said(1, f"{shlex.join(argv)} gave no answer in {timeout_s:g} seconds",
@@ -423,6 +425,24 @@ def _log_failed(argv: Sequence[str], log: Said) -> ci.ReadFailed:
     return ci.ReadFailed(argv, f"exited {log.code}{tail}", said=log.said)
 
 
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def red_tests(text: str) -> list[dict]:
+    """The tests one job's log names as failed, in the order first named, each as its
+    `test` and its `error`: what follows the test on a `FAILED` line of it, colour left
+    out, the first such line that says anything; "" where none does."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        plain = _COLOUR.sub("", line)
+        for match in failing.FAILED_LINE.finditer(plain):
+            error = plain[match.end():].strip().removeprefix("-").strip()
+            if not found.get(match.group(1)):
+                found[match.group(1)] = error
+    return [{"test": test, "error": error} for test, error in found.items()]
+
+
+@gh_auth.group()
 def failed_tests(found: ci.Declared, run: str, jobs: Sequence[Mapping], *, cwd,
                  timeout_s: float,
                  clock: Callable[[], float] = time.monotonic) -> dict[str, list[str]]:
@@ -553,6 +573,7 @@ class QueueCi:
                 run_env = gitreads.git_env()
                 if command_env is not None:
                     run_env.update(command_env)
+                ci.require_auth(argv, env=run_env, cwd=place)
                 with check_temp.held(run_env,
                                      about={"argv": list(argv), "cwd": str(place),
                                             "output": str(output)}) as temp:
@@ -688,12 +709,17 @@ class QueueCi:
     def read(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=True)
 
+    def read_batch(self, place: Path, commit: str, ref: str) -> Read:
+        """Read the runs started by the push to a batch's own branch."""
+        return self._read(place, commit, is_candidate=True, pushed_ref=ref)
+
     def read_full(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=False)
 
-    def _read(self, place: Path, commit: str, *, is_candidate: bool) -> Read:
+    def _read(self, place: Path, commit: str, *, is_candidate: bool,
+              pushed_ref: str | None = None) -> Read:
         reading, runs = ci.read_runs(self.found, values={"tip": commit}, cwd=place,
-                                     is_candidate=is_candidate)
+                                     is_candidate=is_candidate, pushed_ref=pushed_ref)
         # A run with no id is still named, so it still holds the read at pending.
         going = tuple(str(run.get("databaseId", "unknown")) for run in runs
                       if run.get("status") != "completed")
@@ -718,6 +744,7 @@ class QueueCi:
                                    if run.get("databaseId") is not None
                                    and is_attempt(run.get("attempt"))))
 
+    @gh_auth.group()
     def failures(self, place: Path, commit: str, read: Read, *,
                  timeout_s: float | None = None) -> list[dict]:
         if read.running:
@@ -740,6 +767,48 @@ class QueueCi:
                                         stands_for))
         return found
 
+    @gh_auth.group()
+    def red_jobs(self, place: Path, commit: str, read: Read, *,
+                 timeout_s: float | None = None) -> list[dict]:
+        """Each failed job of the runs `read` read, as its newest attempt stands now: its
+        name (`job`), its run (`run`), its link (`url`), its `conclusion`, and the
+        `tests` its own log names as failed with their error lines (`red_tests`). The
+        logs are read one after another within `timeout_s` seconds for them all; a job
+        whose log gave nothing says why under `unread` and names no test. Raises
+        `ci.ReadFailed` when a run's jobs can't be read."""
+        names = None
+        if read.workflows and all("jobs" in one for one in read.workflows):
+            names = [str(job.get("name")) for one in read.workflows for job in one["jobs"]]
+        named = gh_repo(self.found)
+        bound_s = timeout_s or PUSH_TIMEOUT_S
+        deadline = time.monotonic() + bound_s
+        found: list[dict] = []
+        for run in read.runs:
+            _argv, jobs = ci.run_jobs(self.found, run, values={"tip": commit}, cwd=place)
+            for job in failing.failed_of(jobs, names):
+                entry = {"job": str(job.get("name")), "run": str(run),
+                         "url": job.get("url"), "conclusion": job.get("conclusion"),
+                         "tests": []}
+                found.append(entry)
+                if job.get("databaseId") is None:
+                    entry["unread"] = "the job has no id to read its log by"
+                    continue
+                argv = [word.replace(ci.JOB, str(job["databaseId"])) for word
+                        in ci.gh_api_argv(ci.PICK_LOG, named[1] if named else None)]
+                left_s = deadline - time.monotonic()
+                log = _said(argv, cwd=place, timeout_s=left_s) if left_s > 0 else None
+                if log is None or log.ran_out:
+                    entry["unread"] = (f"its log gave no answer within the {bound_s:g} "
+                                       "seconds the failed logs may take")
+                elif log.code != 0:
+                    lines = log.said.splitlines()
+                    entry["unread"] = (f"the read of its log exited {log.code}"
+                                       + (f": {lines[-1]}" if lines else ""))
+                else:
+                    entry["tests"] = red_tests(log.said)
+        return found
+
+    @gh_auth.group()
     def rerun(self, place: Path, runs: Sequence[str], *, failed: bool,
               timeout_s: float | None = None) -> Said:
         said = Said(0, "")
@@ -760,6 +829,7 @@ class QueueCi:
         """
         return self._latest_jobs(place, commit, runs, check_move_fields=False)
 
+    @gh_auth.group()
     def _latest_jobs(self, place: Path, commit: str, runs: Sequence[str], *,
                      check_move_fields: bool) -> list[dict]:
         """`latest_jobs`, with the move's three raw fields checked when requested."""
@@ -790,6 +860,7 @@ class QueueCi:
                 found.append(result)
         return found
 
+    @gh_auth.group()
     def move_check(self, place: Path, commit: str, read: Read, now_s: float) -> MoveCheck:
         """Read whether ``read`` has a job eligible for the configured move.
 
@@ -878,6 +949,7 @@ class QueueCi:
         return _said(move.unroute if undo else move.route, cwd=place,
                      timeout_s=self.found.status_timeout_s)
 
+    @gh_auth.group()
     def wait_moved(self, place: Path, commit: str, runs: Sequence[str],
                    jobs: Sequence[MoveJob]) -> tuple[bool, list[dict]]:
         """Read until every moved job lists the destination label or the bound passes."""
@@ -904,6 +976,7 @@ class QueueCi:
                       *gh_repo(self.found)], cwd=place,
                      timeout_s=timeout_s or PUSH_TIMEOUT_S)
 
+    @gh_auth.group()
     def cancel(self, place: Path, runs: Sequence[str], *,
                timeout_s: float | None = None) -> Said:
         """Cancel each GitHub run, stopping at the first refusal."""

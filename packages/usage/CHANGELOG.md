@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+- Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
+  level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
+- An opening of a group can carry its repo, a guess and a result, each saved once
+  (`save_guess`, `guess_group`, `save_result`, store step 12); a guess is refused once
+  its opening has closed. `usual_ranges` gives a repo's usual range of the whole and of
+  one part, named by one or more labels, from its newest 40 complete finished openings
+  once it has 20, `held` says whether a result fell inside, above or below its guess, or
+  not known, and `moxi usage points record REPO` lists a repo's builds with the share
+  that held over the last 40 judged and how many were left out. A window whose rate is
+  not steady shows no figure, in `points group` too. Interface 24.
+- Group usage reads openings and runs together and marks figures as lower bounds
+  when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
+  reopened group open.
+- A queue run's usage record can carry a label, the group of work it was made for and
+  its part in it: `begin_job` takes `group` and `part`, and `label_run` gives one later
+  by the run's id. A group is opened and closed with `open_group` and `close_group`,
+  more than once if need be, and a run counts to the opening that was open when it
+  started. `moxi usage points group GROUP` and `group_usage_points` give what an opening
+  used, as a whole and by part, with the runs counted and not counted and whether it is
+  complete. An ended run of an opening that is still open is kept past
+  `points.history_days` until the opening closes. Interface 23.
+- `moxi usage limits` tells a large fall of a Claude window before its reset that was no
+  reset: `7d fell to 19% used at today 7:01 PM, 68% used before, ahead of its reset at Thu Dec
+  31 7:21 PM`, under the account's line, and as `fall` on the row in `--json`. A fall is 20
+  percent points or more between two consecutive readings of one period; a fall to 1% or
+  less stays an early reset.
+- `moxi usage limits` no longer ages an account's line by a window Claude has stopped
+  reporting: the age at the end of the line is the oldest among the windows still
+  reported.
+- The usage-point floor counts a current Claude answer of no window as 100 points left
+  before the job's predicted share. The connector and Usage page explain the absence,
+  and `moxi doctor usage` counts direct answers when it lists the windows read.
+
+- Usage can read an idle Claude account's 5-hour and weekly limits on installs without
+  turns.
+
+- With a core that lists what an install chose, `moxi install usage` no longer asks about
+  the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
+  the notices stay off until you turn them on, and the list at the end of the install
+  gives the command for each.
+- Usage explains when Claude Code got no new limits from Anthropic and keeps any
+  previous reading at its original time.
+
+- With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
+  account without a prompt or model request. Direct answers carry Claude Code's fetch
+  time and stay separate from session history.
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
+
+- Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
+  mentions Grok's own questions, such as the folder trust prompt, when the dashboard
+  does not get ready.
+
+- A words-file write in the message-file folder counts toward hand-in once the session
+  record shows it succeeded, even if its file is still on disk.
+
+- A stopped session may also write a words file for `moxi comms send --message-file` where
+  comms has it go: a new `.json` file directly in the folder comms names for the session's
+  message files, with `Write`, or added with `apply_patch` on Codex. Nothing else may be
+  written, edited or read there. usage asks comms for the folder only when such a write is
+  judged outside the hand-in folders; without comms, with one that names no folder, or
+  where that is the working folder, the stop allows what it did. A refused file write says
+  where a words file may go, and `hand_in` counts such a write, and a words file a Codex
+  patch added, also while the file is still there.
+- A stopped Codex session's patch can add a words file only at a new destination.
+
+- A stopped session may run comms' message verbs as the exact comms command comms
+  stamped for it (`MOXI_COMMS_COMMAND`, from the guard's own environment, compared as
+  text in the shell's own form, POSIX or PowerShell), besides the bare `moxi comms`; a
+  `moxi` by any other path, a second command and any other verb are refused. It may
+  write a `.json` words file for `moxi comms send --message-file` with `Write` under its
+  handoff or round folder, and on Codex add one with `apply_patch`; no other file type,
+  no `Edit` of one, nothing in the project folders. The refusal of another file type
+  there names the words file. `hand_in` counts these steps by the same list.
+
+- usage's doctor rows come in a few seconds on an index of millions of requests that is
+  not in memory. The `index` row counts the requests from two small indexes, and says so
+  when there is no time left for them; the rest of the row is the same.
+  `models.unpriced` looks at the newest 100,000 requests when the last 30 days hold more,
+  and says since when; `points` counts attributed requests up to 100,000, then says `over`.
 - The doctor's `points` row counts the requests with an account from the stored claims, in
   under a second on an index of millions of requests, where it took longer than the doctor
   waits and usage showed no rows. Its number and words are the same.

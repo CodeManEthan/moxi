@@ -35,6 +35,7 @@ export interface MailItem {
   words: string;
   detail?: string;
   href: string;
+  noun: { one: string; many: string };
 }
 
 /** The row's report, as the `detail` of a `moxi-home-row` event. Its one figure is the
@@ -169,10 +170,11 @@ export function deskReport(mail: Mail | null, owed: readonly Owed[] | null, now:
   const shown = shortNames(counted.map((one) => one.author));
   const items: MailItem[] = [
     ...waiting.map((one) => ({ key: `name/${one.qualified}`, title: one.name, words: nameWords(one.count),
-                               detail: `since ${sinceWords(one.since, now, times)}`, href: agentHref(one.qualified) })),
+                               detail: `since ${sinceWords(one.since, now, times)}`, href: agentHref(one.qualified),
+                               noun: { one: "agent", many: "agents" } })),
     ...counted.map((one) => ({ key: `ask/${one.message_id}`, title: shown.get(one.author) ?? one.author,
                                words: ASK_WORDS, detail: `asked ${sinceWords(one.at, now, times)}`,
-                               href: replyHref(one.message_id) })),
+                               href: replyHref(one.message_id), noun: { one: "ask", many: "asks" } })),
   ];
   if (items.length === 0) return null;
   const line = mailLine(mail, now, times);

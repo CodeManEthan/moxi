@@ -3,13 +3,16 @@ the sessions cache's watcher doesn't cover."""
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 
 import pytest
 from moxi import config, modules, paths, proc, terminal, units
+from moxi.cli import main as moxi_main
 from moxi.doctor import Row
 
 # keep-sorted start
@@ -63,23 +66,139 @@ def rows_for(read) -> dict[str, Row]:
     return {row.name: row for row in doctor.rows(read=read)}
 
 
+def test_the_core_doctor_keeps_launcher_rows_with_an_unanswered_scratch_scan(monkeypatch, capsys):
+    read = FakeHarness(every_matching())
+    original = doctor.rows
+    monkeypatch.setattr(doctor, "rows", lambda: original(read=read))
+    expected = [row.name for row in doctor.rows()]
+    entered, release, finished = Event(), Event(), Event()
+
+    def scan():
+        entered.set()
+        try:
+            release.wait(20)
+            return Row("launcher", "scratch", "ok", "scan finished")
+        finally:
+            finished.set()
+
+    queue_row = doctor.queue_row
+
+    def queue_after_scan_started():
+        assert entered.wait(5), "scratch waits for the queue row to finish"
+        return queue_row()
+
+    monkeypatch.setattr(doctor, "SCRATCH_DEADLINE_S", 0.2, raising=False)
+    monkeypatch.setattr(doctor, "scratch_row", scan)
+    monkeypatch.setattr(doctor, "queue_row", queue_after_scan_started)
+    capsys.readouterr()
+    try:
+        moxi_main(["doctor", "launcher", "--json"])
+        rows = [row for row in json.loads(capsys.readouterr().out) if row["module"] == "launcher"]
+        names = [row["name"] for row in rows]
+        assert "DOCTOR" not in names
+        assert [name for name in names if name in expected and name != "scratch"] == [
+            name for name in expected if name != "scratch"]
+        [late] = [row for row in rows if row["name"] == "scratch"]
+        assert late["state"] == "warn"
+        assert "scratch scan had not finished" in late["problem"].lower()
+        assert late["fix_words"] and late["fix_command"] == "moxi doctor launcher"
+    finally:
+        release.set()
+        if entered.is_set():
+            assert finished.wait(5)
+
+
+def test_helps_read_ahead_diff_as_helps_read_one_by_one():
+    helps = every_matching()
+    helps[tuple(catalog.load("claude").helps[0].command)] += "\n  --brand-new  a flag\n"
+    alone, ahead = FakeHarness(helps), FakeHarness(helps)
+    readers = doctor._helps_ahead(catalog.HARNESSES, read=ahead)
+    assert ([catalog.diff(harness, read=readers[harness]) for harness in catalog.HARNESSES]
+            == [catalog.diff(harness, read=alone) for harness in catalog.HARNESSES])
+    assert sorted(ahead.calls) == sorted(alone.calls)
+
+
+@pytest.mark.parametrize("trouble", [{"missing": True}, {"fails": True}])
+def test_a_help_read_ahead_that_gives_nothing_reads_as_it_does_alone(trouble):
+    readers = doctor._helps_ahead(["codex"], read=FakeHarness({}, **trouble))
+    assert (catalog.diff("codex", read=readers["codex"])
+            == catalog.diff("codex", read=FakeHarness({}, **trouble)))
+
+
+def test_the_helps_are_read_side_by_side(monkeypatch):
+    monkeypatch.setattr(doctor.os, "cpu_count", lambda: 2)
+    fake, both, counting = FakeHarness(every_matching()), Barrier(2), Lock()
+    seen: list = []
+
+    def read(argv):
+        with counting:
+            seen.append(argv)
+            is_first = len(seen) <= 2
+        if is_first:
+            both.wait(timeout=20)       # raises unless a second read runs meanwhile
+        return fake(argv)
+
+    assert {row.state for row in doctor.rows(read=read)
+            if row.name in ("catalog.claude", "catalog.codex")} == {"ok"}
+
+
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"asking.claude", "asking.codex", "asking.grok", "asking.muse",
                          "asking.opencode", "catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
-                         "catalog.opencode", "catalog.pi", "queue",
+                         "catalog.opencode", "catalog.pi", "memory cap", "queue",
                          "queue.path", "relaunch.fallback", "scratch", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
-               if name not in ("asking.muse", "queue", "queue.path", "usage.store"))
+               if name not in ("asking.muse", "memory cap", "queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == (
         "the catalog matches codex --help and codex exec --help and "
         "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help and muse acp --help (muse 2.1.314)")
+
+
+@pytest.mark.parametrize("reserve_mib", [0, 4096])
+def test_both_doctors_suggest_the_same_memory_limit(monkeypatch, reserve_mib):
+    slots_doctor = pytest.importorskip("moxi_slots.doctor")
+    monkeypatch.setattr(slots_doctor.support, "system", lambda: slots_doctor.support.LINUX)
+    suggested_cap = proc.suggested_cap
+    # Supply a capping backend to the real calculator without probing the test machine.
+    system = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: suggested_cap(total_mib=32 * 1024, system=system))
+    config.set_value("moxi", "memory_gate.reserve_mib", reserve_mib, by="test")
+
+    for row, kind in ((doctor.memory_cap_row(), "session"),
+                      (slots_doctor.memory_cap_row(), "pane")):
+        assert row.state == "off"
+        assert "5632 MiB, and 3072 MiB of swap" in row.detail
+        assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
+        assert f"moxi config set {row.module} memory.{kind}_max_mib 5632" in row.fix
+        assert f"moxi config set {row.module} memory.{kind}_swap_mib 3072" in row.fix
+
+
+def test_launcher_doctor_explains_an_unavailable_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: proc.SuggestedCap(None, None, 8192, "no systemd user manager"))
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert row.detail == "No session memory limit can be made here (no systemd user manager)."
+    assert row.fix is None
+
+
+def test_launcher_doctor_shows_the_configured_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
+    config.set_value("launcher", "memory.session_max_mib", 4096, by="test")
+    config.set_value("launcher", "memory.session_swap_mib", 2048, by="test")
+    row = doctor.memory_cap_row()
+    assert row.state == "ok"
+    assert "4096 MiB and 2048 MiB" in row.detail
+    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert row.fix is None
 
 
 def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
@@ -506,7 +625,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
                      "catalog.opencode", "catalog.pi", "asking.claude",
                      "asking.codex", "asking.grok", "asking.muse",
                      "asking.opencode", "queue",
-                     "queue.path", "relaunch.fallback", "scratch", "usage.store",
+                     "queue.path", "relaunch.fallback", "memory cap", "scratch", "usage.store",
                      "keep-warm.timer", "session.clock"]
 
 
@@ -674,7 +793,7 @@ def test_a_launch_with_keep_warm_in_an_uncovered_session_fails_with_its_dir(
     assert (row.module, row.name, row.state) == ("launcher", "session.clock", "fail")
     assert "1 live launch has a setting that acts only on a session with a clock" in row.detail
     assert f"{SID} (keep-warm; folder ~/.claude-other)" in row.detail
-    assert "no keep-warm nudge is sent" in row.detail
+    assert "no keep-warm nudge or handoff prompt is sent" in row.detail
     assert "no clear or compact happens by itself at expiry" in row.detail
     assert "moxi launcher clear-expired still works" in row.detail
     assert row.fix == UNLISTED_FIX
@@ -692,10 +811,23 @@ def test_an_act_at_expiry_alone_is_named_and_an_identity_names_the_launch(
                        f"doctor clean, or read its record: moxi cache read {THIRD}")
 
 
-def test_both_settings_are_named_and_both_fixes_given(log, offered, home):
-    launched(log, request_id="r2", session_id=THIRD, values={"recycle_on_expiry": "clear"})
+def test_handoff_before_expiry_alone_counts_when_uncovered(log, offered, home):
+    log.execute("UPDATE launches SET values_json = ?", ('{"handoff_before_expiry": "on"}',))
+    row = clock(covering([entry(SID)]))
+    assert row.state == "fail"
+    assert f"{SID} (handoff before expiry; folder ~/.claude-other)" in row.detail
+    assert row.fix == UNLISTED_FIX
+    row = clock(covering([]))
+    assert row.state == "ok" and row.fix is None
+    assert ("every live launch with keep-warm on, a clear or compact at expiry set, "
+            "or handoff before expiry on") in row.detail
+
+
+def test_all_settings_are_named_and_both_fixes_given(log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD,
+             values={"handoff_before_expiry": "on", "recycle_on_expiry": "clear"})
     row = clock(covering([entry(SID), entry(THIRD, claude_dir=None)]))
-    assert "keep-warm and clear at expiry" in row.detail
+    assert f"{THIRD} (keep-warm and clear at expiry and handoff before expiry;" in row.detail
     assert "2 live launches have" in row.detail
     assert row.fix.startswith(UNLISTED_FIX + "; for a session whose folder")
 
@@ -717,16 +849,22 @@ def test_a_watched_session_and_an_uncovered_one_of_no_launch_are_ok(log, offered
 
 
 def test_a_setting_not_offered_here_names_no_launch(log, monkeypatch):
+    log.execute("UPDATE launches SET values_json = ?",
+                ('{"keep_warm": "on", "handoff_before_expiry": "on"}',))
     monkeypatch.setattr(catalog.Row, "offered",
-                        lambda self, available=None, harness=None: False)
+                        lambda self, available=None, harness=None: harness != "claude")
     row = clock(covering([entry(SID)]))
     assert row.state == "ok"
-    assert row.detail == ("no live launch has keep-warm on or a clear or compact at "
-                          "expiry set")
+    assert row.detail == ("no live launch has keep-warm on, a clear or compact at expiry "
+                          "set, or handoff before expiry on")
 
 
-def test_no_launch_with_either_setting_has_no_row_unless_cache_answers(log, offered):
-    log.execute("UPDATE launches SET values_json = ?", ('{"keep_warm": "off"}',))
+@pytest.mark.parametrize("values", [
+    {"keep_warm": "off"},
+    {"keep_warm": "off", "handoff_before_expiry": "off"},
+])
+def test_no_launch_with_a_clock_setting_has_no_row_unless_cache_answers(log, offered, values):
+    log.execute("UPDATE launches SET values_json = ?", (json.dumps(values),))
     assert clock(covering([entry(SID)])).state == "ok"
     assert clock(covering(None)) is None
     assert clock(None) is None
@@ -738,13 +876,15 @@ def test_a_cache_without_uncovered_warns_that_it_is_not_known(log, offered):
         row = clock(api)
         assert row.state == "warn" and row.fix is None
         assert "too old to say which sessions its watcher doesn't cover" in row.detail
-        assert "upgrade moxi-cache" in row.detail
+        assert "handoff before expiry on" in row.detail
+        assert "Upgrade moxi-cache" in row.detail
 
 
 def test_a_watcher_that_isn_t_reading_warns_and_points_at_cache_s_row(log, offered):
     row = clock(covering(None))
     assert row.state == "warn" and row.fix == "moxi cache doctor"
     assert "1 live launch has keep-warm on" in row.detail
+    assert "handoff before expiry on" in row.detail
     assert "cache's watcher isn't reading" in row.detail
 
 
@@ -758,6 +898,7 @@ def test_a_launch_log_that_cannot_be_read_warns_whatever_cache_says(log, offered
         row = clock(api)
         assert row.state == "warn" and "disk I/O error" in row.detail
         assert "launch log could not be read" in row.detail
+        assert "handoff before expiry" in row.detail
 
 
 def test_no_launch_log_is_ok_when_cache_answers(tmp_path, monkeypatch):
@@ -810,4 +951,4 @@ def test_at_most_five_launches_are_named_then_how_many_more(log, offered, home):
     row = clock(covering(entries))
     assert "7 live launches have" in row.detail
     assert row.detail.count("(keep-warm;") == 5
-    assert "and 2 more;" in row.detail
+    assert "and 2 more." in row.detail

@@ -12,21 +12,22 @@ places (`moxi.paths.home`):
   (`moxi.paths.claude_home`).
 - Codex: `$CODEX_HOME`, else `~/.codex`: `hooks.json`, `rules/loadout.rules` (a whole file
   loadout owns), `AGENTS.md`, and `config.toml` (its MCP servers, read only: the `codex`
-  CLI writes them). That Codex reads `hooks.json` and the rules file is taken from its
-  binary, not yet confirmed by a run.
+  CLI writes them). Runs of Codex 0.172.0 read `hooks.json` and the rules file.
 - OpenCode: `$OPENCODE_CONFIG_DIR` when set, else `$XDG_CONFIG_HOME/opencode`, else
   `~/.config/opencode`, as OpenCode resolves it: `opencode.json` and `AGENTS.md`. A run of
   OpenCode 1.19.5 confirmed the `AGENTS.md` facts: it reads the XDG one; with the variable
   set it reads the one under it instead, and not the XDG one even when the variable's has
   none; and it doesn't read `~/.claude/CLAUDE.md` while its own `AGENTS.md` exists, even
-  empty (a dangling link counts as absent). The `opencode.json` shapes follow OpenCode's
-  published config schema, not yet confirmed by a run. Its skills and agents folders (the
+  empty (a dangling link counts as absent). Runs read the `opencode.json` shapes
+  loadout writes too. Its skills and agents folders (the
   opencode row in the core's harness table) keep the XDG form, `opencode_xdg_home`:
   OpenCode reads skills and agents from the XDG folder and from `$OPENCODE_CONFIG_DIR`
   both, so the XDG row reaches it either way.
 - Pi: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`, as `moxi.paths.pi_agent_dir`
   resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
   hook or permission-rule form in loadout.
+- Grok: `$GROK_HOME`, else `~/.grok`: `config.toml` (permission rules and MCP servers, which
+  loadout writes itself), `AGENTS.md`, `skills/` and `agents/`.
 
 Which harnesses there are, and the names of their files, is `moxi_loadout.takes`'s table.
 
@@ -35,7 +36,8 @@ file: both are the core's (`moxi.harnessfile`), which Claude's other writers sha
 loadout's own lines. JSON files are read with `json` and written back with their key
 order and the indent of their first indented line (two spaces if none); a file that
 doesn't parse as a JSON object (comments, `.jsonc`, a syntax error) is refused with one
-line that says loadout leaves it. Text files are read as UTF-8, and any bytes that aren't
+line that says loadout leaves it. Grok's `config.toml` is a `moxi_loadout.tomldoc.TomlDoc`,
+which keeps its comments and order. Text files are read as UTF-8, and any bytes that aren't
 are written back as they were. A write keeps a backup of the old bytes in
 `DATA/loadout/backups/<harness>/<stamp>-<name>` (0600, pruned past `keep`), re-reads the
 file (bytes changed since the plan: the write is dropped), then writes it with
@@ -52,7 +54,7 @@ from pathlib import Path
 from moxi import harnesses as harness_table, harnessfile
 from moxi.paths import claude_home
 
-from moxi_loadout import takes
+from moxi_loadout import hook_files, takes
 
 #: The harnesses loadout writes for, in its table's order.
 HARNESSES = tuple(takes.ROWS)
@@ -110,11 +112,15 @@ def home(harness: str, env: Mapping[str, str] | None = None) -> Path:
     return found
 
 
-def place_dir(harness: str, kind: str) -> Path | None:
+def place_dir(harness: str, kind: str, table: Mapping = {}) -> Path | None:
     """The folder of `harness`'s that loadout places `kind` into by itself at user scope
-    (its row's `place_dirs`); None where the core's harness table says."""
+    (its row's `place_dirs`); None where the core's harness `table` (`moxi.place.harnesses`)
+    says: a row of the user's own that names a folder for the kind wins. Pi's folder is
+    always its own."""
     row = takes.ROWS.get(harness)
     if row is None or kind not in row.place_dirs:
+        return None
+    if harness != "pi" and harness in table and table[harness].harness_dir(kind) is not None:
         return None
     return home(harness) / row.place_dirs[kind]
 
@@ -164,8 +170,9 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 
 
 def settings_file(harness: str) -> Path | None:
-    """The JSON file a harness's hooks and settings go in: Claude's `settings.json`,
-    Codex's `hooks.json`, OpenCode's `opencode.json`; Pi's MCP-only file is `mcp.json`."""
+    """The file a harness's hooks and settings go in: Claude's `settings.json`, Codex's
+    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`; Pi's MCP-only file is
+    `mcp.json`."""
     row = takes.ROWS.get(harness)
     return None if row is None else home(harness) / row.settings_name
 
@@ -196,6 +203,8 @@ def entry_files(harness: str, env: Mapping[str, str] | None = None) -> list[Path
         found.append(claude_json(env))
     elif harness == "codex":
         found += [home_dir / rules_file().relative_to(codex_home()), home_dir / "config.toml"]
+    elif harness == "grok":
+        found.append(home_dir / hook_files.GROK_FILE)
     return found
 
 

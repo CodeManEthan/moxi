@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- fleet's announcement gains its short line for the Modules page.
+- Fleet's start row gives turns the whole tool list and its module rows via
+  `PartedText` (interface 21). Turns can remove a summary when it places the package's
+  line in the same start and adds one notice where the first summary came out. Modules
+  without a line in that start keep their summaries. Older turns versions, the start
+  preview, embedded launch instructions and `moxi fleet show` use the whole list.
+- fleet's start row carries turns' row option `listed_only`, so the lead's start text
+  stays on the switch of turns' `start.order` now that turns asks every other package's
+  start row whether listed or not. Update fleet together with turns. A turns that does
+  not know the option ignores it and asks by the list, which is the same, and its doctor
+  names the option as one it does not know.
+- Fleet offers the full lead text to the launcher on interface 2. The start row
+  and its preview stay silent when the launcher's instructions carry the text.
 - fleet answers turns' start count (the group `moxi.turns.start_previews`, turns'
   interface 16): `moxi_fleet.start.preview` gives the lead's start text, built as the
   start row builds it, for a launch whose `lead_fleet` setting is true or, without that

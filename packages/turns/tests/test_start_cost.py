@@ -392,7 +392,7 @@ def test_what_of_a_tool_counts_depends_on_the_agents_tool(
     assert (row.kind, row.is_known, row.chars, row.later_chars) == ("tools", True, chars,
                                                                      later)
     assert cost.total_chars == chars and cost.later_chars == later
-    assert cost.later_tokens == startcost.rounded_tokens(later)
+    assert cost.later_tokens == startcost.rounded_tokens(later, harness)
 
 
 @pytest.mark.parametrize(("harness", "env"), [
@@ -492,12 +492,46 @@ def test_two_settings_files_that_disagree_or_one_that_cannot_be_read_are_unknown
 # -- rounding, turns' own preview, no text ----------------------------------------------
 
 
+@pytest.mark.parametrize("harness", ["codex", "opencode", "pi", "unknown"])
 @pytest.mark.parametrize(("chars", "tokens"), [
     (0, 0), (1, 5), (19, 5), (30, 10), (39, 10), (41, 10), (398, 100), (400, 100),
-    (419, 100), (421, 110), (4000, 1000), (4019, 1000), (4021, 1010)])
-def test_tokens_are_a_quarter_of_the_characters_rounded_to_5_then_10(chars, tokens):
-    assert startcost.rounded_tokens(chars) == tokens
+    (419, 100), (420, 110), (421, 110), (4000, 1000), (4019, 1000), (4021, 1010)])
+def test_tokens_are_a_quarter_of_the_characters_rounded_to_5_then_10(harness, chars, tokens):
+    assert startcost.rounded_tokens(chars, harness) == tokens
     assert turns.rounded_tokens is startcost.rounded_tokens
+
+
+@pytest.mark.parametrize(("chars", "tokens"), [
+    (0, 0), (1, 5), (22, 5), (23, 10), (292, 95), (293, 100), (299, 100),
+    (300, 100), (314, 100), (315, 110), (3000, 1000), (3014, 1000), (3015, 1010)])
+def test_claude_tokens_are_a_third_of_the_characters_rounded_to_5_then_10(chars, tokens):
+    assert turns.rounded_tokens(chars, "claude") == tokens
+
+
+def test_the_same_parts_use_the_launch_tools_rate_for_every_count():
+    answers = {
+        "alpha": startcost._Answer((turns.StartPart(
+            kind="text", text="a" * 600, most_chars=900),)),
+        "mcp": startcost._Answer((turns.StartPart(
+            kind="tools", text="b" * 120, later_text="c" * 1200, route=startcost.LAUNCH),)),
+    }
+    figures = []
+    for harness in ("claude", "codex"):
+        parts = turns.StartParts(
+            harness=harness, cwd=os.getcwd(), room_chars=300,
+            listed=(startcost._Listed("alpha", "listener"),), unlisted=(),
+            answers=answers, files={}, sizes={}, tool_search=startcost.TOOL_SEARCH_ON,
+            own_files=turns.OwnFiles(is_known=True))
+        cost = turns.start_cost(parts)
+        text, tools = cost.rows
+        assert text.is_cut
+        assert (cost.total_chars, cost.used_chars, cost.room_chars, cost.later_chars) == (
+            420, 300, 300, 1200)
+        assert (text.chars, text.uncut_chars, text.most_chars, tools.chars, tools.later_chars) == (
+            300, 600, 900, 120, 1200)
+        figures.append((cost.total_tokens, cost.later_tokens, text.tokens, text.most_tokens,
+                        tools.tokens, tools.later_tokens))
+    assert figures == [(140, 400, 100, 300, 40, 400), (110, 300, 75, 230, 30, 300)]
 
 
 def test_the_total_is_rounded_from_the_exact_total_not_summed_from_rows(
@@ -530,6 +564,13 @@ def test_turns_preview_is_its_start_line_and_counts_only_on_the_list(launch, tur
     write_config(turns_env, '[start]\norder = ["alpha"]\n')
     cost = startcost.start_cost(startcost.start_parts(_request()))
     assert cost.rows == () and cost.unlisted == ("turns",)
+
+
+def test_preview_request_repr_omits_launch_settings():
+    settings = {"instructions": MARK}
+    request = startcost.PreviewRequest("claude", "/work", settings=settings)
+    assert request.settings == settings
+    assert repr(request) == repr(startcost.PreviewRequest("claude", "/work"))
 
 
 def test_no_text_is_in_the_answer_or_any_repr(launch, turns_env):

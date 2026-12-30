@@ -1,5 +1,6 @@
 """The questions a send puts to the user: `--ask`, `--asks` and `--on`, the gate on a
-message to a person that wants an answer, and the hand-off of a person's reply.
+message to a person that wants an answer, and the hand-off of a reply from a person or
+that carries the operator's words.
 
 comms records no question itself: a module plugs into `moxi.comms.asks`. Every test here
 plugs in a stub provider, so comms is tested alone.
@@ -7,6 +8,7 @@ plugs in a stub provider, so comms is tested alone.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from importlib.metadata import entry_points
@@ -17,7 +19,7 @@ from conftest import wait_until, write_config
 
 from moxi import modules
 from moxi import store as moxi_store
-from moxi_comms import api, asks, kept_asks, sending, store
+from moxi_comms import api, asks, kept_asks, sending, store, words
 from moxi_comms.claimhold import ClaimServer
 from moxi_comms.config import APP_NAMES
 from moxi_comms.mcp import tools as mcp_tools
@@ -521,7 +523,8 @@ def test_a_persons_reply_is_handed_to_the_provider(rig, stub, planner):
     assert code == 0, out
     reply = posted(rig)[-1].id
     (call,) = stub.of("replied")
-    assert call[1] == {"reply_id": str(reply), "referent_id": str(ask), "by": "operator"}
+    assert call[1] == {"reply_id": str(reply), "referent_id": str(ask), "by": "operator",
+                       "cures": "cli"}
     assert "marked answered: moxi P7" in out.splitlines()
 
 
@@ -536,6 +539,150 @@ def test_a_failed_mark_never_fails_the_persons_reply(rig, stub, planner):
     assert "moxi rounds rule moxi P7 --text ..." in out.splitlines()
 
 
+#: A provider's answer about a reply that marked one question and failed on another.
+PART_MARKED = {"lines": ["moxi P7 marked answered; planner told"], "failed": "lock held",
+               "commands": ["moxi rounds rule moxi P8 --text TEXT --record comms:9"]}
+#: What a send says of `PART_MARKED` where the sender can run a command.
+PART_MARKED_SAID = ["moxi P7 marked answered; planner told", "not marked: lock held",
+                    "moxi rounds rule moxi P8 --text TEXT --record comms:9"]
+
+
+def test_the_terminals_reply_prints_the_providers_lines_and_its_failure(rig, stub,
+                                                                        planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    ask = posted(rig)[-1].id
+    code, plain = rig.cli(["reply", ask, "main"], env=operator_env())
+    assert code == 0, plain
+    assert plain.splitlines()[-1] == "marked answered: moxi P7"
+    stub.marked = PART_MARKED
+    code, out = rig.cli(["reply", ask, "main"], env=operator_env())
+    assert code == 0, out
+    # The verb prints each line once, bare, after the send's own lines.
+    assert out.splitlines()[-3:] == PART_MARKED_SAID
+    assert len(out.splitlines()) == len(plain.splitlines()) + 2
+    assert sending.STILL_OPEN not in out
+    assert [call[1]["cures"] for call in stub.of("replied")] == ["cli", "cli"]
+
+
+def test_the_api_keeps_the_providers_lines_about_a_reply_among_its_notes(rig, stub,
+                                                                         planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    ask = posted(rig)[-1].id
+    stub.marked = PART_MARKED
+    got = api.send(api.Sender.operator("900001"), None, "main", posture=None,
+                   reply_to=str(ask))
+    assert got.outcome == "sent" and got.exit_code == 0, got.lines()
+    assert list(got.notes)[-3:] == PART_MARKED_SAID
+    assert got.lines()[-3:] == PART_MARKED_SAID
+
+
+def test_the_tools_reply_shows_the_providers_lines_and_its_failure(rig, stub,
+                                                                   bind_answered):
+    from conftest import projects_root, warm_session
+
+    from moxi_comms.mcp import tokens
+
+    client, answer = bind_answered(
+        name="desk", scope="global", adapter="claude-shim", session_id=warm_session(),
+        projects_root=str(projects_root()), turned=True, claim="asks-desk-1")
+    client.mcp_token(tokens.digest(tokens.mint()))
+    # The session's name is one of the chat's, so its reply is a person's.
+    write_config(None, '[connector]\nidentities = ["desk"]\n')
+    ask = rig.post_as("builder@proj-a", ["desk"], "which branch?").id
+    stub.marked = PART_MARKED
+    result = mcp_tools.Tools(rig.daemon).reply("desk", "asks-desk-1", {
+        "message_id": str(ask), "text": "main"})
+    assert not result.is_error, result.content[0].text
+    (call,) = stub.of("replied")
+    assert call[1] == {"reply_id": result.structured_content["message_id"],
+                       "referent_id": str(ask), "by": "desk", "cures": "tool"}
+    shown = result.content[0].text.splitlines()
+    at = shown.index(PART_MARKED_SAID[0])
+    assert shown[at:at + 3] == PART_MARKED_SAID
+    assert [shown.count(line) for line in PART_MARKED_SAID] == [1, 1, 1]
+    notes = result.structured_content["notes"]
+    assert [line for line in notes if line in PART_MARKED_SAID] == PART_MARKED_SAID
+
+
+def test_a_provider_that_reads_no_cures_marks_as_before(rig, stub, planner):
+    class Older(Stub):
+        def replied(self, reply):
+            known = {key: reply[key] for key in ("reply_id", "referent_id", "by")}
+            self.calls.append(("replied", known))
+            return {"lines": [f"marked answered by {known['by']}"], "failed": None,
+                    "commands": []}
+
+    older = Older()
+    stub.replied = older.replied
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    ask = posted(rig)[-1].id
+    code, out = rig.cli(["reply", ask, "main"], env=operator_env())
+    assert code == 0, out
+    assert out.splitlines()[-1] == "marked answered by operator"
+    assert older.of("replied") == [("replied", {
+        "reply_id": str(posted(rig)[-1].id), "referent_id": str(ask), "by": "operator"})]
+
+
+@pytest.mark.parametrize("door", ["api", "connector", "page"])
+def test_a_reply_that_raises_in_the_provider_says_so_at_every_door(
+        rig, stub, planner, door):
+    def replied(reply):
+        raise RuntimeError("no lock")
+
+    stub.replied = replied
+    failure = "not marked: RuntimeError: no lock"
+    reply_notes = [failure, "What was not marked is still open."]
+    if door == "connector":
+        pytest.importorskip("moxi_connector")
+        from moxi_comms.connector.link import Link
+
+        from test_connector_tools import ME, call, fast, make_tools
+
+        link = Link(ME, backoff=fast, held_retry=0.2)
+        link.start()
+        try:
+            assert wait_until(lambda: link.bound)
+            ask = rig.post_as("planner", [ME], "Which branch?").id
+            got, _ = call(make_tools(rig, link, 5), "send",
+                          {"to": "planner", "text": "main", "reply_to": str(ask)})
+        finally:
+            link.stop()
+        assert not got.is_error, got.text
+        shown = got.text.splitlines()
+        at = shown.index(failure)
+        assert shown[at:at + 2] == reply_notes
+        assert [shown.count(line) for line in reply_notes] == [1, 1]
+        assert "moxi rounds" not in got.text
+        return
+
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    ask = posted(rig)[-1].id
+    if door == "page":
+        from test_page_acts import send as page_send
+
+        answer = page_send(to="planner", text="main", reply_to=str(ask))
+        assert answer["outcome"] == "sent"
+        assert answer["reply_notes"] == reply_notes
+        return
+
+    got = api.send(api.Sender.operator("900001"), None, "main", posture=None,
+                   reply_to=str(ask))
+    assert got.outcome == "sent" and got.exit_code == 0, got.lines()
+    assert got.notes[-1] == failure
+
+
+def test_what_a_send_says_of_a_reply_names_a_command_only_where_one_can_run():
+    lines, failed, commands = (PART_MARKED[key] for key in ("lines", "failed", "commands"))
+    assert sending._reply_lines(lines, failed, commands,
+                                runs_commands=True) == PART_MARKED_SAID
+    assert sending._reply_lines(lines, failed, commands, runs_commands=False) == [
+        *PART_MARKED_SAID[:2], sending.STILL_OPEN]
+    assert sending._reply_lines(lines, None, commands, runs_commands=False) == lines
+    assert sending._reply_lines([], None, [], runs_commands=True) == []
+    assert "moxi " not in sending.STILL_OPEN and "--" not in sending.STILL_OPEN
+
+
 def test_an_agents_reply_is_not_handed_on(rig, stub, planner):
     code, out = rig.cli(["send", "planner", "which one?", "--posture", "once"],
                         env=operator_env())
@@ -544,6 +691,123 @@ def test_an_agents_reply_is_not_handed_on(rig, stub, planner):
                         env={"MOXI_COMMS_GLOBAL": "1"})
     assert code == 0, out
     assert stub.of("replied") == []
+
+
+#: The operator's words a reply carries, on its words line.
+SAID = ["main, then the docs."]
+
+
+def file_reply(rig, tmp_path, referent, *flags, said=SAID, **who):
+    """`moxi comms reply` to `referent` with a message file that carries `said` (none
+    for None), as `who` sends it."""
+    from moxi_comms import message_file
+
+    carried = {"mark": message_file.MARK, "text": "main"}
+    if said is not None:
+        carried["said"] = list(said)
+    path = tmp_path / "reply.json"
+    path.write_text(json.dumps(carried), encoding="utf-8")
+    return rig.cli(["reply", str(referent), "--message-file", str(path), *flags], **who)
+
+
+def agents_ask(rig) -> str:
+    """The operator's message to the planner that wants an answer: its id."""
+    code, out = rig.cli(["send", "planner", "which one?", "--posture", "once"],
+                        env=operator_env())
+    assert code == 0, out
+    return posted(rig)[-1].id
+
+
+def test_an_agents_reply_with_words_is_handed_on_once(rig, stub, planner, tmp_path):
+    ask = agents_ask(rig)
+    code, out = file_reply(rig, tmp_path, ask, name="planner",
+                           env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, out
+    reply = posted(rig)[-1].id
+    assert body_of(posted(rig)[-1]).rstrip().endswith(
+        words.compose(words.Words(tuple(SAID))))
+    assert [call[1] for call in stub.of("replied")] == [{
+        "reply_id": str(reply), "referent_id": str(ask), "by": "planner", "cures": "cli"}]
+    # The provider's line comes back at the terminal, once.
+    assert out.splitlines().count("marked answered: moxi P7") == 1, out
+
+
+def test_an_agents_reply_without_words_by_file_is_not_handed_on(rig, stub, planner,
+                                                                 tmp_path):
+    ask = agents_ask(rig)
+    code, out = file_reply(rig, tmp_path, ask, said=None, name="planner",
+                           env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, out
+    assert stub.of("replied") == []
+    assert "marked answered" not in out
+
+
+def test_a_persons_reply_with_words_is_handed_on_once(rig, stub, planner, tmp_path):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    ask = posted(rig)[-1].id
+    code, out = file_reply(rig, tmp_path, ask, env=operator_env())
+    assert code == 0, out
+    reply = posted(rig)[-1].id
+    assert [call[1] for call in stub.of("replied")] == [{
+        "reply_id": str(reply), "referent_id": str(ask), "by": "operator", "cures": "cli"}]
+    assert out.splitlines().count("marked answered: moxi P7") == 1, out
+
+
+def test_an_agents_reply_with_words_is_still_gated(rig, stub, planner, tmp_path):
+    code, out = rig.cli(["send", "planner", "status?", "--posture", "once"],
+                        env=operator_env())
+    assert code == 0, out
+    note = posted(rig)[-1].id
+    before = len(posted(rig))
+    code, out = file_reply(rig, tmp_path, note, "--posture", "once", name="planner",
+                           env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 3 and "operator is a person" in out, out
+    assert len(posted(rig)) == before
+    assert stub.of("replied") == []
+
+
+def test_the_tools_hand_on_an_agents_reply_with_words(rig, stub, bind_answered):
+    from conftest import projects_root, warm_session
+
+    from moxi_comms.mcp import tokens
+
+    client, answer = bind_answered(
+        name="desk", scope="global", adapter="claude-shim", session_id=warm_session(),
+        projects_root=str(projects_root()), turned=True, claim="asks-desk-2")
+    client.mcp_token(tokens.digest(tokens.mint()))
+    tools = mcp_tools.Tools(rig.daemon)
+    ask = rig.post_as("builder@proj-a", ["desk"], "which branch?").id
+    result = tools.reply("desk", "asks-desk-2", {"message_id": str(ask), "text": "main"})
+    assert not result.is_error, result.content[0].text
+    assert stub.of("replied") == [], "an agent's reply with no words is not handed on"
+    result = tools.reply("desk", "asks-desk-2", {
+        "message_id": str(ask), "text": "main", "words": SAID})
+    assert not result.is_error, result.content[0].text
+    assert [call[1] for call in stub.of("replied")] == [{
+        "reply_id": result.structured_content["message_id"], "referent_id": str(ask),
+        "by": "desk", "cures": "tool"}]
+    assert result.content[0].text.splitlines().count("marked answered: moxi P7") == 1
+    assert "marked answered: moxi P7" in result.structured_content["notes"]
+
+
+def test_a_reply_with_words_to_a_message_with_no_question_says_nothing_new(
+        rig, stub, planner, tmp_path):
+    # The provider answers nothing for a message that put no question.
+    stub.marked = {"lines": [], "failed": None, "commands": []}
+    ask = agents_ask(rig)
+    code, out = file_reply(rig, tmp_path, ask, name="planner",
+                           env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, out
+    assert len(stub.of("replied")) == 1
+    write_config(None, '[asks]\nperson_answers = "off"\n')
+    code, unhanded = file_reply(rig, tmp_path, ask, name="planner",
+                                env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, unhanded
+    assert len(stub.of("replied")) == 1
+    # The same reply, handed over or not, says the same lines.
+    assert ([line for line in out.splitlines() if not line.startswith("sent ")] ==
+            [line for line in unhanded.splitlines() if not line.startswith("sent ")])
 
 
 def test_no_reply_is_handed_on_with_the_setting_off(rig, stub, planner):

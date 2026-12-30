@@ -329,12 +329,14 @@ tickets of its own level and rank.
 command in it and exits with its exit code: for work as heavy as a check that rounds does
 not start itself.
 `render` runs the project's `render.command` for a build at its tip, in its worktree,
-under the machine's check lock, and records the run as `render.ran`: the screenshots of
-the pages the build changes go to rounds' `shots` store with an `index.json`, which it
-checks (the rounds README's "The render index") and copies into the round's folder. It
-runs only while the build owes the render step; open findings don't refuse it. `--at
-base` shoots the pages of the open render findings marked `before` at the build's merge
-base instead. It keeps the build's two newest sets; finish and drop remove them all.
+under a place of the machine's check lock, and records the run as `render.ran`. With
+`render.memory_mib` set it may start beside running checks, as a check may; without it,
+it runs only alone. The screenshots of the pages the build changes go to rounds' `shots`
+store with an `index.json`, which it checks (the rounds README's "The render index") and
+copies into the round's folder. It runs only while the build owes the render step; open
+findings don't refuse it. `--at base` shoots the pages of the open render findings
+marked `before` at the build's merge base instead. It keeps the build's two newest sets;
+finish and drop remove them all.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
 `lock_ref`), reads the gates the target's moves can change again, runs the repo's
@@ -373,8 +375,9 @@ each branch's tip recorded.
 it `gone`, or `empty` with no commit of its own, sharing with no other build; any
 other is the operator's. The stage stays owed. A drop deletes no branch; it removes
 the folders of the builds it ends where the removal rule proves they may go, and
-`drop --leftovers` sweeps what that kept once it may: a dry run until `sweep.armed` is
-true, and with `--remove` the removal. `rule ROUND credit:B<n>` is the operator's word that what the target
+`drop --leftovers` sweeps what that kept once it may: a dry run, and with `--remove` the
+removal, unless `sweep.armed` was set to false; with `--refs --remove` it also removes
+CI's own stale refs on the remotes, once `sweep.refs_armed` is true. `rule ROUND credit:B<n>` is the operator's word that what the target
 gained under the head of a build `unclear` by a fast-forward is that build's work:
 it then reads `merged`, owing its check, verification and ratification, until
 `revoke:` takes the credit back.
@@ -441,6 +444,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from moxi import exit as codes
 from moxi import times
@@ -1390,12 +1394,17 @@ def _declare_later(verbs) -> None:
     forms = parser.add_subparsers(dest="form", metavar="FORM")
 
     said = ("Put work off until what it waits for has come. It prints the item's id, what "
-            "it waits for and who will hear. " + LATER_WHICH_LIST)
+            "it waits for and who will hear. A stage (B<n> of the round, or "
+            "<project>/<slug>:B<n>) may stand in for the words: once its waits came and it "
+            "is all planned, its brief given ahead with mark --start-queued --brief, the "
+            "queue's next tick starts it, with start_when_ready off too; --until is then "
+            "optional. " + LATER_WHICH_LIST)
     add = forms.add_parser("add", help=said, description=said)
     add.add_argument("target", metavar="PROJECT|ROUND",
                      help="the project, or a round <project>/<slug>, which becomes the "
                           "item's round")
-    add.add_argument("text", metavar="TEXT", help="what is put off, in words")
+    add.add_argument("text", metavar="TEXT|STAGE",
+                     help="what is put off, in words, or the stage to start")
     _until(add)
     add.add_argument("--owner", metavar="NAME",
                      help="the comms name that hears of it first (default: its round's "
@@ -1411,6 +1420,9 @@ def _declare_later(verbs) -> None:
     wait = forms.add_parser("wait", help=said, description=said)
     _item(wait)
     _until(wait)
+    wait.add_argument("--here", action="store_true",
+                      help="for an item that starts a build: move it to this machine, "
+                           "which then starts it; with no --until it keeps its waits")
     _writes(wait)
 
     said = "End an item as done, with what shows it."
@@ -1446,8 +1458,8 @@ def _declare_later(verbs) -> None:
 
 def _until(parser) -> None:
     parser.add_argument("--until", metavar="WAIT", action="append", default=[],
-                        required=True,
-                        help="what it waits for; given again, it waits for all: a build "
+                        help="what it waits for (needed for words); given again, it "
+                             "waits for all: a build "
                              "<project>/<slug>:B<n> (B<n> alone in the item's round), "
                              "installed:<project>/<slug>:B<n> for a build installed here, "
                              "round:<project>/<slug> for a round's close, a switch "
@@ -1477,8 +1489,9 @@ def _later(args, out) -> int:
         done = later.add(args.target, args.text, until=args.until, owner=args.owner,
                          record=args.record, by=_actor(args))
         item = done.item
-        print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}",
-              file=out)
+        print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}"
+              + ("" if item.stage is None else f", then starts {item.stage} once it is "
+                 "all planned, at the queue's next tick"), file=out)
         print(f"  hears of it when due: {later.hears_at_add(item, done.project)}", file=out)
         if any(one.startswith("installed:") for one in item.until) \
                 and not later.installs_seen(done.project):
@@ -1487,7 +1500,8 @@ def _later(args, out) -> int:
                   file=out)
     else:
         if args.form == "wait":
-            done = later.wait(args.target, args.item_id, until=args.until, by=_actor(args))
+            done = later.wait(args.target, args.item_id, until=args.until,
+                              here=args.here, by=_actor(args))
             said = f"waiting for {later.waits_said(done.item)}"
         elif args.form == "done":
             done = later.done(args.target, args.item_id, record=args.record,
@@ -2084,8 +2098,23 @@ def _mark_done_when(args, out) -> int:
         record=args.record, until=args.until, by=_actor(args))
     print(f"{marked.name} {marked.stage}: done-when {marked.answer} at "
           f"{marked.head[:12]}", file=out)
+    if args.until is not None:
+        from . import reaching
+
+        try:
+            reaching.parse(args.until, round_name=marked.name)
+        except BadArgument:
+            print(_until_unread(), file=out)
     _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _until_unread() -> str:
+    """The note for a done-when wait whose `until` code can't read."""
+    from . import reaching
+
+    return ("code can't read this wait, so no look tells the lead when it comes; one it "
+            f"reads is {reaching.FORMS}")
 
 
 def _mark_fixed(args, out) -> int:
@@ -2441,7 +2470,7 @@ def _declare_fold(verbs) -> None:
 
 
 def _fold(args, out) -> int:
-    from . import freezing, sizing, tracing
+    from . import freezing, later_words, sizing, tracing, versions
 
     frozen = freezing.freeze(args.round, by=_actor(args),
                              records_only=args.records_only, record=args.record)
@@ -2460,6 +2489,10 @@ def _fold(args, out) -> int:
     for one in frozen.over_cap:
         for line in sizing.over_cap_lines(one, frozen.caps):
             print(line, file=out)
+    previous = (versions.file(frozen.file.parent.parent, frozen.version - 1)
+                if frozen.version > 1 else None)
+    for line in later_words.notes(frozen.file, frozen.name.partition("/")[0], before=previous):
+        print(line, file=sys.stderr)
     _warn_of(frozen.failed, args.prog, args.verb)
     return codes.OK
 
@@ -2534,7 +2567,7 @@ def _declare_verdict(verbs) -> None:
 
 
 def _verdict(args, out) -> int:
-    from . import decisions, switches, verdicts, versions, waits
+    from . import decisions, later_words, switches, verdicts, versions, waits
 
     done = verdicts.record(args.round, args.report, by=_actor(args))
     one = done.verdict
@@ -2556,6 +2589,8 @@ def _verdict(args, out) -> int:
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
     print(f"report: {one.report}", file=out)
     print(f"sha256: {one.sha256}", file=out)
+    for line in later_words.notes(Path(args.report), done.name.partition("/")[0]):
+        print(line, file=sys.stderr)
     if one.flags:
         print(f"flags: {', '.join(one.flags)}", file=out)
     for decision in done.decisions:
@@ -2576,6 +2611,8 @@ def _verdict(args, out) -> int:
             print(f"waiting item {wait.key}, open: {wait.text}", file=out)
             print(f"  waits on the operator; once done: "
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
+            if wait.until and waits.until_of(wait, done.name) is None:
+                print(f"  {_until_unread()}", file=out)
         if done.event.get("waits"):
             print(waits.NOTE, file=out)
         for changed in done.hows:
@@ -3164,6 +3201,8 @@ def _declare_render(verbs) -> None:
             "nothing uncommitted. Its output goes to render-<n>.log in the build's "
             "scratch folder. It keeps the build's two newest sets; the build's finish or "
             "drop removes them all, and the round's folder keeps each set's index copy. "
+            "It holds a place of the machine's check lock, beside running checks where "
+            "the project's render.memory_mib lets it, else alone. "
             "It exits non-zero when it took no set.")
     parser = verbs.add_parser("render", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
@@ -3212,6 +3251,9 @@ def _render(args, out) -> int:
               f"{ran.duration_s:g} s", file=out)
     else:
         how = ("was ended at its time limit" if code is None
+               else f"was ended for memory at its cap, {ran.cap['cap_mib']} MiB "
+                    "(render.memory_mib)"
+               if code != 0 and ran.cap.get("cap_end") == "memory"
                else f"failed: exit {code}" if code != 0
                else "wrote no index the judge can read")
         print(f"render {where}: no set, the command {how}, in {ran.duration_s:g} s",
@@ -3587,6 +3629,8 @@ def _finish(args, out) -> int:
         print(f"render: {done.owed}", file=out)
     if done.install is not None:
         print(done.install, file=out)
+    if done.later is not None:
+        print(f"later: {done.later}", file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
@@ -3841,8 +3885,8 @@ def _declare_drop(verbs) -> None:
             "A dropped build's stage stays "
             "owed. No branch is deleted; the ended builds' folders are removed where "
             "the removal rule proves they may go. With --leftovers: the sweep of the "
-            "folders ended builds left on this machine, a dry run until sweep.armed is "
-            "true.")
+            "folders ended builds left on this machine, a dry run without --remove, "
+            "and always one while sweep.armed is false.")
     parser = verbs.add_parser("drop", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>")
@@ -3882,7 +3926,9 @@ def _declare_drop(verbs) -> None:
                              "it reaches the network")
     parser.add_argument("--remove", action="store_true",
                         help="with --leftovers, remove what would go; refused, after "
-                             "the dry run, until sweep.armed is true")
+                             "the dry run, while sweep.armed is false, and with --refs "
+                             "until sweep.refs_armed is true as well, when no folder "
+                             "goes either")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="with --leftovers, print the account as JSON")
     _writes(parser)
@@ -3949,9 +3995,13 @@ def _drop_build(args, out) -> int:
 
 
 def _leftovers(args, out) -> int:
-    """`drop --leftovers [--remove]`: the sweep of ended builds' folders."""
+    """`drop --leftovers [--refs] [--remove]`: the sweep of ended builds' folders, and
+    with `--refs` the account of CI's own refs on the remotes. `--remove` removes while
+    `sweep.armed` is true; with `--refs` it needs `sweep.refs_armed` too, and while
+    either is false it removes nothing, prints both lists and is refused."""
     import json
 
+    from . import settings as own
     from . import sweeping
 
     given = [flag for flag, value in (("ROUND", args.round), ("--by", args.by),
@@ -3962,40 +4012,79 @@ def _leftovers(args, out) -> int:
     if given:
         raise BadArgument(f"the sweep changes no record of any round, so it takes no "
                           f"{', '.join(given)}", f"{sweeping.DRY_RUN} [--remove]")
-    swept = sweeping.run(remove=args.remove)
+    settings = own.load()
+    # With --refs, a removal needs both keys: while either is off, no folder goes either.
+    held = _held_keys(settings) if args.refs and args.remove else ()
+    swept = sweeping.run(remove=args.remove and not held, settings=settings)
     refs = None
     if args.refs:
         from . import ci_refs
-        from . import settings as own
 
-        refs = ci_refs.account(own.load(), removing=swept.removing)
+        refs = ci_refs.account(
+            settings, removing=swept.removing and bool(settings["sweep.refs_armed"]))
     if args.as_json:
         found = swept.as_json()
         if refs is not None:
             found["refs"] = refs.as_json()
         print(json.dumps(found, indent=2), file=out)
     else:
-        _account_lines(swept, out)
+        _account_lines(swept, out, held)
         if refs is not None:
-            _ref_account_lines(refs, swept, out)
+            _ref_account_lines(refs, swept, out, _held_keys(settings))
+    if held:
+        raise Refused([_refs_unmet(settings, held)])
     if args.remove and not swept.armed:
-        raise Refused([Unmet("the sweep is not armed (sweep.armed is false), so it "
+        raise Refused([Unmet("the sweep is switched off (sweep.armed is false), so it "
                              "removes nothing; above is what it would remove",
-                             "read the dry run, then set armed = true under [sweep] in "
-                             "rounds' config (moxi config rounds shows the file), and "
-                             f"run {sweeping.REMOVE}")])
+                             "to let it remove, set armed = true under [sweep] in "
+                             "rounds' config (moxi config set rounds sweep.armed true), "
+                             f"then run {sweeping.REMOVE}")])
     return codes.OK
 
 
-def _account_lines(swept, out) -> None:
+#: The keys a removal of CI's refs on the remotes needs, in the order they are named.
+_REFS_KEYS = ("sweep.armed", "sweep.refs_armed")
+
+
+def _held_keys(settings) -> tuple[str, ...]:
+    """Each key a removal of CI's refs on the remotes needs that is false."""
+    return tuple(key for key in _REFS_KEYS if not settings[key])
+
+
+def _set_words(keys) -> str:
+    """How to set each of the sweep's `keys` true, in words: `set armed = true under
+    [sweep] in rounds' config`."""
+    names = " and ".join(f"{key.partition('.')[2]} = true" for key in keys)
+    return f"set {names} under [sweep] in rounds' config"
+
+
+def _refs_unmet(settings, held) -> Unmet:
+    """The refusal of `--refs --remove` while one of the keys it needs is false: it
+    names each such key, and that no folder went either. While `sweep.armed` is true it
+    names the command that removes the folders alone."""
+    from . import ci_refs, sweeping
+
+    off = " and ".join(f"{key} is false" for key in held)
+    said = (f"removing CI's own refs on a remote needs sweep.armed and "
+            f"sweep.refs_armed both true, and {off}, so nothing was removed, no "
+            "folder either; above is what would go")
+    fix = f"{_set_words(held)} (moxi config rounds shows the file), then run {ci_refs.REMOVE}"
+    if settings["sweep.armed"]:
+        fix += f"; {sweeping.REMOVE}, without --refs, removes the folders alone"
+    return Unmet(said, fix)
+
+
+def _account_lines(swept, out, held=()) -> None:
     """The sweep's account: each leftover folder and trash entry, what became of it, and
-    the command that removes what would go."""
+    the command that removes what would go. `held` are the false keys that kept a run
+    with `--refs --remove` from removing."""
     from . import sweeping
 
     if swept.removing:
         print("leftover folders of ended builds on this machine", file=out)
     else:
-        why = "" if swept.armed else ": sweep.armed is false"
+        off = held or (() if swept.armed else ("sweep.armed",))
+        why = ": " + " and ".join(f"{key} is false" for key in off) if off else ""
         print(f"leftover folders of ended builds on this machine (dry run{why})",
               file=out)
     for line in swept.lines():
@@ -4008,8 +4097,7 @@ def _account_lines(swept, out) -> None:
     goes = swept.would_go or [one for one in swept.trash
                               if one.fate == sweeping.WOULD_DELETE]
     if goes and not swept.removing:
-        arm = "" if swept.armed else ("set armed = true under [sweep] in rounds' config, "
-                                      "then: ")
+        arm = "" if swept.armed else f"{_set_words(('sweep.armed',))}, then: "
         print(f"then: {arm}{sweeping.REMOVE}", file=out)
 
 
@@ -4019,21 +4107,22 @@ def _ref_lines(refs, out) -> None:
         print(one.line(), file=out)
 
 
-def _ref_account_lines(refs, swept, out) -> None:
+def _ref_account_lines(refs, swept, out, off=()) -> None:
     """The account of CI's own refs on the remotes, and the command that removes what
-    would go."""
+    would go. `off` are the keys a removal of refs needs that are false."""
     from . import ci_refs
 
-    why = "" if swept.removing else (" (dry run)" if swept.armed
-                                     else " (dry run: sweep.armed is false)")
+    why = ""
+    if not swept.removing:
+        named = " and ".join(f"{key} is false" for key in off)
+        why = f" (dry run: {named})" if off else " (dry run)"
     print(f"CI's own refs on the remotes{why}", file=out)
     for line in refs.lines():
         print(line, file=out)
     if not refs.refs and not refs.unlisted:
         print("no ref of CI's own is on a remote", file=out)
     if refs.would_go and not swept.removing:
-        arm = "" if swept.armed else ("set armed = true under [sweep] in rounds' config, "
-                                      "then: ")
+        arm = f"{_set_words(off)}, then: " if off else ""
         print(f"then: {arm}{ci_refs.REMOVE}", file=out)
 
 
@@ -4584,7 +4673,8 @@ def _declare_list(verbs) -> None:
             "step it is at and how many questions it has open and parked; with "
             "--closed, the rounds that have ended. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
-            "decisions put to you and the jobs; then agents' work, the questions you "
+            "decisions put to you, the jobs and put-off work that needs an answer; "
+            "then agents' work, the questions you "
             "answered that are to be worded, the owed fixes, the misfiled waiting "
             "items, the decisions not put to you, the parked questions and the builds "
             "to look at; with --summary, one line that counts what waits on you. "

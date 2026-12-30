@@ -19,8 +19,10 @@ it is there, and why it can't be used now. It makes nothing.
    list joins them in one row;
 3. projects' `make_agent_project(name, from_page=True)`: the folder under the agents
    folder and the project of kind `agent` at it;
-4. the seat preset, `{identity: name, project: name}`, saved new (`presets.save` with
-   `create=True`) under the presets file's lock;
+4. the seat preset, `{identity: name, project: name}`, and the body's `start_text_off`
+   where it gives one, an empty list too, saved new (`presets.save` with `create=True`)
+   under the presets file's lock; the check of step 2 checks that list as well, so one
+   that names `launcher` is refused before anything is made;
 5. when step 4 raises anything, an interrupt included, projects' `take_back` of what step 3
    made, and the refusal with `left`, each sentence of what stays, and then no hint; an
    interrupt is raised again after it.
@@ -35,13 +37,13 @@ refusals keep projects' words (`AgentNotMade`), not those `presets` gives a read
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import pagehandlers, presets
+from . import pagehandlers, presets, start_text
 from .catalog import Refused
 
 #: The projects interface that makes an agent its own folder.
@@ -118,10 +120,13 @@ def _sentence(text: str) -> str:
     return text if text.endswith((".", "!", "?")) else f"{text}."
 
 
-def _values(name: str) -> dict[str, object]:
+def _values(name: str, off: Sequence[str] | None = None) -> dict[str, object]:
     """The seat preset a new agent with its own folder saves: its comms name and its
-    project, both the name."""
-    return {"identity": name, "project": name}
+    project, both the name, and `off` as its `start_text_off` where given, as it is."""
+    values: dict[str, object] = {"identity": name, "project": name}
+    if off is not None:
+        values[start_text.ROW] = list(off)
+    return values
 
 
 def _not_saved(detail: Mapping[str, Any]) -> dict[str, Any]:
@@ -153,11 +158,13 @@ def _judged_by_projects(problem: presets.Problem) -> bool:
 
 
 def check_seat(found: presets.Presets, name: str,
-               available: Callable[[str], bool]) -> None:
+               available: Callable[[str], bool], *,
+               off: Sequence[str] | None = None) -> None:
     """Refuse `name` when a seat preset holds it, as its name or its `identity`, case
-    ignored, or when the seat preset to come fails its check at level error, apart from
-    what projects answers next (`_judged_by_projects`). Raises `AgentNotMade` or
-    `presets.Unsaved`."""
+    ignored, or when the seat preset to come, with `off` as its `start_text_off` where
+    given, fails its check at level error, apart from what projects answers next
+    (`_judged_by_projects`). Raises `AgentNotMade`, `presets.Unsaved` or a refusal of
+    the list (`start_text.refuse`)."""
     folded = name.casefold()
     for seat_name in sorted(found.seats):
         seat = found.seats[seat_name]
@@ -166,7 +173,7 @@ def check_seat(found: presets.Presets, name: str,
                                               and identity.casefold() == folded):
             raise AgentNotMade(f"The name {name} is taken by the seat preset {seat_name}.",
                                "Pick another name.")
-    preset = presets.Preset("seat", name, _values(name))
+    preset = presets.Preset("seat", name, _values(name, off))
     problems = [problem for problem in presets.check_preset(
         preset, defaults=found.defaults, available=available)
         if not _judged_by_projects(problem)]
@@ -207,13 +214,15 @@ def new_agent(body: Mapping[str, Any]) -> dict[str, Any]:
     project and its seat preset, or the refusal, with what stays of what was made (the
     module doc)."""
     name = str(body["name"])
+    given = body.get(start_text.ROW)
+    off = None if given is None else [str(one) for one in given]
     api = projects()
     if api is None:
         return _answer(name, refused=pagehandlers._refusal(
             AgentNotMade(NO_PROJECTS, NO_PROJECTS_HINT)))
     available = pagehandlers._available()
     try:
-        check_seat(presets.read(), name, available)
+        check_seat(presets.read(), name, available, off=off)
     except AgentNotMade as exc:
         return _answer(name, refused=pagehandlers._refusal(exc))
     except pagehandlers.REFUSALS as exc:
@@ -224,7 +233,7 @@ def new_agent(body: Mapping[str, Any]) -> dict[str, Any]:
         refusal = AgentNotMade(str(exc.reason), exc.fix, busy=isinstance(exc, api.Busy))
         return _answer(name, refused=pagehandlers._refusal(refusal))
     try:
-        presets.save("seat", name, _values(name), create=True, available=available)
+        presets.save("seat", name, _values(name, off), create=True, available=available)
     except BaseException as exc:
         left = _take_back(api, made)
         if isinstance(exc, pagehandlers.REFUSALS):

@@ -46,10 +46,20 @@ recorded or marked as put, and nothing else: while it has any, the provider hold
 message's ask and counts it as those questions, so comms marks the message as kept by the
 provider's entry name (`kept_asks.py`) and counts it no more itself.
 
-**`replied(reply)`**, after a person's reply posts. `reply`: `reply_id`, `referent_id`
-(the message it answers) and `by` (the person's comms name). It answers `lines`,
-`failed` and `commands` as `record` does; a failure says `not marked` with the reason and
-each command, and never changes the send's outcome.
+**`replied(reply)`**, after a reply posts whose sender is a person or that carries a
+words line (the operator's quotes, `words.py`), whoever sent it; an agent's reply with
+neither is not handed over. Whether the words count as the operator's is the provider's
+to ask (`api.operator_words`). `reply`: `reply_id`, `referent_id` (the message it
+answers), `by` (the sender's qualified comms name) and `cures`, which says what
+the sender has to act with: `cli` (command lines and flags; the comms page's send hands
+this one too), `tool` (comms' tools and their parameters) or `connector` (the chat's
+tools, which run no command), so the provider can word what it answers for that sender.
+It answers `lines`, `failed` and `commands` as `record` does. Every line is in the
+answer the sender gets: printed at the terminal, among the send's notes in comms'
+tools and the chat's, and on the comms page after the words of the delivery
+(`SendResult.reply_notes`). A failure says `not marked` with the reason. The terminal
+and comms' tools then list each command. The chat and the comms page follow the reason
+with "What was not marked is still open." A failure leaves the reply posted.
 
 An exception from `prepare` refuses a send that names questions, and lets a send the
 gate only had to decide post with a NOTE. An exception from `record` or `replied` is

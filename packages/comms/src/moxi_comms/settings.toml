@@ -26,12 +26,12 @@ line = "Empty: comms.db in comms' state folder."
 
 [local.retain_days]
 type = "int"
-default = 90
-doc = "How many days the local record keeps a message body; 0 keeps every one."
+default = 0
+doc = "0 keeps every message. Set a positive number of days to trim older messages once nobody is waiting for them."
 read = "start"
 env = "MOXI_COMMS_LOCAL_RETAIN_DAYS"
-label = "Keep message bodies for"
-line = "0 keeps every one."
+label = "Keep messages for"
+line = "0 keeps every message."
 unit = "days"
 
 [threads.reply_cap]
@@ -241,7 +241,7 @@ line = "Comms names, beside the queue notice owner."
 [connector.steer_words]
 type = "bool"
 default = true
-doc = "A message the connector's send carries the operator's own words in (its words input) goes into the recipient agent's running turn, between two of its tool calls, as --interrupt mail does. Off, it waits until that turn ends, as every other message from the chat does. Read at each send."
+doc = "A message the connector's send carries the operator's own words in (its words input) goes into the recipient agent's running turn, between two of its tool calls, as mail sent with --steer does. Off, it waits until that turn ends, as every other message from the chat does. Read at each send."
 read = "use"
 label = "Your words from the Claude app reach an agent while it works"
 line = "Between two tool calls. Off, they wait until its turn ends. What the app writes by itself always waits."

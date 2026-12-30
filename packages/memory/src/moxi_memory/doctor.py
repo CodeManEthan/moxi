@@ -1,9 +1,10 @@
 """memory's doctor checks: `rows()`, which the announcement's `DOCTOR` names.
 
 - index: the current generation, its schema and tokenizer, which secrets `redact` stored
-  its rows (`redact version N`), rows per tier, whether the first full read is still
-  filling it, a rebuild running, older generations left to remove and the sessions the
-  last rebuild dropped and kept. `warn` with no index yet, when a rebuild was killed
+  its rows (`redact version N`), rows per tier, old sessions and first-read progress,
+  a rebuild running, older generations left to remove and the sessions the last
+  rebuild dropped and kept. `warn` with no index yet, when a live root holds the
+  first read open, when a rebuild was killed
   before it finished and none has finished since, and while the redact version is below
   the installed secrets' (rows stored before may hold secrets today's `redact` catches,
   until `moxi memory reindex` redacts them again). It says how many rows record no
@@ -43,9 +44,14 @@
   which stops at its own time limit, so the row makes no network call of its own. While
   the index came from an export (config `import.from`), the row says so: ingest is off.
   `off` with no project set and no import.
-- start: memory is on turns' start list for each harness it reads that turns has a start
-  for (the others are passed by), and its listener rows import. `warn` when it is off the list (no start line, no lists); `fail` when a row
-  doesn't import.
+- start: turns' start plan for each harness memory reads that turns has a start for (the
+  others are passed by), and memory's listener rows import. `ok` when each plan holds
+  memory. With turns interface 20, memory can also be off `start.order`, which only
+  sets the place of its start line and lists. With older turns, `warn` with the command
+  to add memory to the list. `warn`
+  when a plan skips memory for another reason, naming the harness and the plan's words,
+  with `moxi install memory` as the fix for a listener registration that doesn't load or
+  holds no start row; `fail` when a row doesn't import.
 - sessions: rows in the session table, with an identity, settled, and with each launch
   kind. `warn` when memory's state store can't be opened or read.
 - links: whether comms, the launcher and notes load, and what memory does without each.
@@ -145,15 +151,16 @@ def _unreadable(exc: Exception) -> tuple[str, str | None]:
 def _index() -> Row:
     import sqlite3
 
-    from . import index, ingest
+    from . import index, ingest, search, status
     from . import state as state_mod
     from .ingest import REPLACED_KEY
 
+    scope = search.old_session_scope()
     try:
         reader = index.open_read()
     except index.IndexMissing:
-        return Row(MODULE, "index", "warn", "no index yet; the first ingest makes it",
-                   REINDEX)
+        said, fix = search.missing_index(scope)
+        return Row(MODULE, "index", "warn", f"no index yet. {said}", fix)
     except index.IndexUnreadable as exc:
         said, fix = _unreadable(exc)
         return Row(MODULE, "index", "fail", f"the index can't be read: {said}", fix)
@@ -163,7 +170,7 @@ def _index() -> Row:
         tails = conn.execute("SELECT count(*) FROM tails").fetchone()[0]
         schema = index.meta_get(conn, "schema")
         tokenizer = index.meta_get(conn, "tokenizer")
-        filling = str(index.meta_get(conn, "first_read") or "0") in ("0", "")
+        progress = search.filling(conn, scope=scope)
         dropped = index.meta_get(conn, "dropped")
         kept = index.meta_get(conn, "kept")
         replaced = index.meta_get(conn, REPLACED_KEY)
@@ -190,9 +197,7 @@ def _index() -> Row:
                      "redact them again")
         state = "warn"
     if not delivered:
-        from .status import DELIVERED_BEHIND
-
-        parts.append(DELIVERED_BEHIND)
+        parts.append(status.DELIVERED_BEHIND)
     if unwritten is None:
         parts.append("its rows record no writer until memory next writes to the index")
     else:
@@ -207,9 +212,10 @@ def _index() -> Row:
     if waiting:
         parts.append(f"{_plural(waiting, 'session')} waiting on a folder that didn't "
                      "answer: each walk reads them again until they read cleanly")
-    if filling:
-        parts.append("still filling: the first full read hasn't finished")
     running = index.rebuild_running()
+    removal = status.removal_detail(scope, running)
+    old_sessions = status.old_session_detail(scope, progress, removal)
+    parts.append(f"old sessions: {old_sessions}")
     if running is not None:
         from .clock import show
 
@@ -236,8 +242,10 @@ def _index() -> Row:
 
         parts.append(f"a rebuild started at {show(unfinished)} did not finish")
         state = "warn"
-    return Row(MODULE, "index", state, "; ".join(parts),
-               REINDEX if state == "warn" else None)
+    fix = REINDEX if state == "warn" else None
+    if scope.is_on is not False and progress is not None and progress.blocked:
+        state = "warn"
+    return Row(MODULE, "index", state, "; ".join(parts), fix)
 
 
 # -- ingest -----------------------------------------------------------------------------
@@ -247,7 +255,7 @@ def _ingest(harnesses) -> Row:
 
     from moxi_sessions import api
 
-    from . import index, ingest, status
+    from . import index, ingest, search, status
     from .clock import show
 
     waiting, waiting_warn = _waiting()
@@ -258,13 +266,17 @@ def _ingest(harnesses) -> Row:
         reader = index.open_read()
     except (index.IndexMissing, index.IndexUnreadable) as exc:
         is_missing = isinstance(exc, index.IndexMissing)
-        fix = REINDEX if is_missing else _unreadable(exc)[1]
-        said = ("no index yet, so nothing is ingested" if is_missing else
-                "the index can't be read, as its row says")
+        if is_missing:
+            fix = search.missing_index(search.old_session_scope())[1]
+            said = "no index yet, so nothing is ingested"
+        else:
+            fix = _unreadable(exc)[1]
+            said = "the index can't be read, as its row says"
         return Row(MODULE, "ingest", "warn", "; ".join([said, *too_old, *waiting]),
                    "; ".join([UPDATE_SESSIONS] * bool(old) + [fix] * bool(fix)) or None)
     with reader as r:
         walks = {h: index.meta_get(r.conn, f"last_walk.{h}") for h in harnesses}
+        first_read_done = index.meta_get(r.conn, "first_read") == "1"
         compressed = ingest.not_read(r.conn)
         # the count `moxi memory status` shows as its backlog
         backlog = status.backlog(r.conn) or {}
@@ -280,7 +292,8 @@ def _ingest(harnesses) -> Row:
             continue
         if last is None:
             parts.append(f"{harness}: no walk yet")
-            state = "warn"
+            if first_read_done:
+                state = "warn"
             continue
         behind = backlog.get(harness)
         said = (f"{_plural(behind, 'source')} changed since" if behind is not None
@@ -329,7 +342,7 @@ def _roots_row(harnesses) -> Row:
     count = sum(len(recs) for recs in records.values())
     if not lines:
         if not count:
-            return Row(MODULE, "folders", "ok", "no walk yet")
+            return Row(MODULE, "folders", "ok", "no folders recorded yet")
         named = ", ".join(f"{h} {r.held_in} {r.path}"
                           for h, recs in sorted(records.items()) for r in recs)
         return Row(MODULE, "folders", "ok",
@@ -483,10 +496,21 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
 
 # -- start ------------------------------------------------------------------------------
 
+ON_LIST = "moxi config set turns start.order --add memory"
+REINSTALL = "moxi install memory"
+#: The turns interface that asks unlisted start rows.
+UNLISTED_START_INTERFACE = 20
+#: turns' reason for a module with a start row that its list leaves out.
+NOT_LISTED = "not on start.order"
+#: turns' reasons that installing memory again mends: its listener registration.
+MENDED_BY_INSTALL = ("its listener registration does not load", "registers no start row")
+
+
 def _start(harnesses) -> Row:
     import importlib
 
     import moxi_turns
+    from moxi import modules
 
     from .listeners import LISTENERS
 
@@ -500,21 +524,37 @@ def _start(harnesses) -> Row:
             broken.append(f"{target}: {exc}")
     if broken:
         return Row(MODULE, "start", "fail", "listener rows don't import: "
-                   + "; ".join(broken), "reinstall memory: moxi install memory")
-    off = []
+                   + "; ".join(broken), f"reinstall memory: {REINSTALL}")
+    turns = modules.load("turns")
+    asks_unlisted = UNLISTED_START_INTERFACE in turns.interfaces
+    skipped, is_off_list = [], False
     for harness in harnesses:
         try:
             plan = moxi_turns.start_plan(harness)
         except ValueError:      # turns has no start for this harness
             continue
-        if not any(e.name == MODULE for e in plan.entries):
-            why = dict(plan.skipped).get(MODULE, "not on start.order")
-            off.append(f"{harness} ({why})")
-    if off:
-        return Row(MODULE, "start", "warn", "memory adds no start line or lists for "
-                   + ", ".join(off), "moxi config set turns start.order --add memory")
-    return Row(MODULE, "start", "ok", f"on turns' start list; {len(LISTENERS)} listener "
-               "rows import")
+        if any(e.name == MODULE for e in plan.entries):
+            continue
+        said = [why for name, why in plan.skipped if name == MODULE]
+        other = [why for why in said if NOT_LISTED not in why]
+        if other:
+            skipped.append(f"{harness} ({'; '.join(other)})")
+        elif said or not asks_unlisted:
+            is_off_list = True
+            if not asks_unlisted:
+                why = "; ".join(said) or NOT_LISTED
+                skipped.append(f"{harness} ({why})")
+    if skipped:
+        words = ", ".join(skipped)
+        fix = REINSTALL if any(known in words for known in MENDED_BY_INSTALL) else None
+        if fix is None and is_off_list and not asks_unlisted:
+            fix = ON_LIST
+        return Row(MODULE, "start", "warn", "turns skips memory, so it adds no start line "
+                   f"or lists for {words}", fix)
+    place = (f"; {MODULE} is not on turns' start.order, which only sets their place"
+             if is_off_list else "")
+    return Row(MODULE, "start", "ok", "turns asks memory at each start for its start line "
+               f"and lists{place}; {len(LISTENERS)} listener rows import")
 
 
 # -- sessions ---------------------------------------------------------------------------

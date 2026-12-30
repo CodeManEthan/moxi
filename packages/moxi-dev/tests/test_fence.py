@@ -32,16 +32,16 @@ from moxi_dev.testing import FenceError
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the password database, Unix sockets and /tmp are POSIX")
 COPIED_NO_CONFTEST = Path(__file__).parent / "fixtures" / "copied-no-conftest"
-#: The tests that need launcher and memory, which only moxi-dev's dev group installs: a
+#: The tests that need launcher and memory, which moxi-dev's dev group installs: a
 #: release test, which installs no workspace member of that group, skips them.
 DEV_MEMBERS = pytest.mark.skipif(
     find_spec("moxi_launcher") is None or find_spec("moxi_memory") is None,
     reason="needs moxi-launcher and moxi-memory, which only the dev group installs")
-#: The tests that import every pytest plugin in the workspace, moxi-ui's among them, which
-#: neither moxi-dev's requirements nor its dev group install.
+#: The tests that import every pytest plugin in the workspace, moxi-ui's among them. A
+#: release install of moxi-dev's requirements leaves the dev group out, so these skip.
 UI_PLUGIN = pytest.mark.skipif(
     find_spec("moxi_ui") is None,
-    reason="needs moxi-ui, whose test plugin is one of the workspace's plugins")
+    reason="needs moxi-ui, which a release install of the requirements leaves out")
 
 
 def real_home() -> Path:

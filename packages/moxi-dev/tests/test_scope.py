@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
-from moxi import _cap, proc
+from moxi import _cap, _kills, proc
 
 from moxi_dev import scope
 from moxi_dev.scope import (Figures, Host, Outer, Sample, ScopeError, System, Watch,
@@ -838,8 +838,8 @@ def test_only_a_record_whose_task_was_in_this_scope_counts_and_the_earliest_wins
               + oom_line(TESTS_SLICE, at="1796680921.0"))
     rig = killed_rig(tmp_path, "oom-kill", 9500 * MIB, kernel=kernel)
     assert rig.run().memory == "killed at its cap (max 9.3G, peak 9.3G)"
-    assert scope.tied_record(oom_line(TESTS_SLICE, other), CHECK_SCOPE) is None
-    assert scope.tied_record(oom_line(TESTS_SLICE, CHECK_SCOPE + "x"), CHECK_SCOPE) is None
+    assert _kills.scope_kills(oom_line(TESTS_SLICE, other), CHECK_SCOPE) == []
+    assert _kills.scope_kills(oom_line(TESTS_SLICE, CHECK_SCOPE + "x"), CHECK_SCOPE) == []
 
 
 def test_a_late_kernel_record_is_looked_for_again_up_to_2s_in_total(tmp_path):
@@ -998,9 +998,11 @@ def test_a_scope_never_found_says_so(tmp_path):
         in rig.said[0]
 
 
-def test_kernel_records_read_each_form():
-    assert scope.kernel_records(GROUP_KILL + oom_line(None) + "noise\n") == [
-        scope.KernelRecord(TESTS_SLICE, CHECK_SCOPE), scope.KernelRecord(None, CHECK_SCOPE)]
+def test_the_cores_reading_takes_each_form_of_the_kernels_line():
+    found = _kills.scope_kills(GROUP_KILL + oom_line(None) + "noise\n", CHECK_SCOPE)
+    assert [(kill.cap, kill.oom_memcg, kill.task_memcg, kill.task) for kill in found] == [
+        ("group", TESTS_SLICE, CHECK_SCOPE, "chrome-headless"),
+        ("machine", None, CHECK_SCOPE, "python3")]
 
 
 def test_the_peak_is_memory_peak_then_memory_peak_read_then_current(tmp_path):
@@ -1234,3 +1236,44 @@ def test_a_followed_run_with_no_unit_only_waits(tmp_path):
     rig = LineRig(tmp_path, backend="watch")
     rig.child.steps = rig.at_the_line(scope.LINE_HOLD_S + 3)
     assert rig.follow("timed") == 0 and rig.calls.calls == []
+
+
+def test_every_word_of_a_memory_kills_end_is_pinned(tmp_path):
+    """Each of the five ends a memory kill can have, whole: the line said and the field."""
+    own = killed_rig(tmp_path / "own", "oom-kill", 9500 * MIB, kernel=oom_line(CHECK_SCOPE))
+    assert own.run().memory == "killed at its cap (max 9.3G, peak 9.3G)"
+    assert own.said == [
+        f"moxi-dev check: killed for memory: {CHECK_UNIT} reached its cap, MemoryMax 9.3G "
+        f"(peak 9.3G; the default for 8 workers). A check that grows past its usual size "
+        f"has a test that leaks; fewer workers (MOXI_TEST_WORKERS) or a higher "
+        f"MOXI_TEST_MEMORY_HIGH_MIB lets a bigger check finish."]
+    group = killed_rig(tmp_path / "group", "oom-kill", 6300 * MIB, kernel=GROUP_KILL)
+    assert group.run().memory == ("killed at its group's cap (moxi-tests.slice max 21.0G, "
+                                  "own max 9.3G, peak 6.2G)")
+    assert group.said == [
+        f"moxi-dev check: killed for memory at its group's cap: moxi-tests.slice reached its "
+        f"memory.max 21.0G (set by memory_cap.tests_max_mib), not {CHECK_UNIT}'s own "
+        f"MemoryMax 9.3G; the run held peak 6.2G. Every run in moxi-tests.slice counts "
+        f"toward that cap."]
+    machine = killed_rig(tmp_path / "machine", "oom-kill", 3000 * MIB, kernel=oom_line(None))
+    assert machine.run().memory == "killed while the machine ran out (max 9.3G, peak 2.9G)"
+    assert machine.said == [
+        f"moxi-dev check: killed for memory: the machine ran out of memory and the kernel "
+        f"ended {CHECK_UNIT} (max 9.3G, peak 2.9G)."]
+    oomd = killed_rig(tmp_path / "oomd", "oom-kill", 6700 * MIB, kernel="", user=OOMD_KILLED)
+    assert oomd.run().memory == "killed by systemd-oomd (max 9.3G, peak 6.5G)"
+    assert oomd.said == [f"moxi-dev check: killed for memory: systemd-oomd ended "
+                         f"{CHECK_UNIT} (max 9.3G, peak 6.5G)."]
+    unread = killed_rig(tmp_path / "unread", "oom-kill", 9500 * MIB, kernel="", own=(0, 0))
+    assert unread.run().memory == ("killed for memory; which cap could not be read (max "
+                                   "9.3G, peak 9.3G)")
+    assert unread.said == [
+        f"moxi-dev check: killed for memory; which cap could not be read: {CHECK_UNIT} (max "
+        f"9.3G, peak 9.3G). It could have been moxi-tests.slice memory.max 21.0G, the "
+        f"machine running out. It could not be read because the kernel's log holds no "
+        f"record naming {CHECK_UNIT}."]
+    # The reads behind them, in their order: the kernel's log, then the user journal.
+    assert [call[3:] for call in unread.calls.calls if call[0] == "journalctl"] == [
+        ["-k", "-b", "-n", "1"],
+        *[["-k", "-o", "short-unix", "--since=@1796680900.000000"]] * 11,
+        ["--user", f"--unit={CHECK_UNIT}", "-o", "short-unix"]]

@@ -231,7 +231,7 @@ def test_a_move_to_a_flow_the_config_does_not_have_is_refused(rounds):
     with pytest.raises(Refused) as by_ruling:
         rule("flow:heavy")
 
-    assert "there is no flow 'heavy'; NAME below is one of fix, small, full" in str(
+    assert "there is no flow 'heavy'; NAME below is one of track, fix, small, full" in str(
         by_lead.value)
     assert f"moxi rounds mark {ROUND} --flow NAME" in str(by_lead.value)
     assert f"moxi rounds rule {ROUND} flow:NAME --record PTR" in str(by_ruling.value)

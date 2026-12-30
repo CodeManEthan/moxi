@@ -145,6 +145,7 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 def test_the_section_is_last_under_its_own_heading_and_counts_today(
         ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
+    kit.wait_for_day(ui_times.zone)
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
     heading = _component(ui_page).get_by_role("heading")
@@ -165,6 +166,7 @@ def test_the_section_is_last_under_its_own_heading_and_counts_today(
 
 def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
+    kit.wait_for_day(ui_times.zone)
     running = seed(ui_shell, "kestrel-lead", live=True, identity="kestrel-lead")
     ended.append(running)
     gone = seed(ui_shell, "kestrel-helper")
@@ -316,11 +318,19 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
         "No launch no-such-launch is in the launch log yet.")
     # All launches shows every launch read and reads the next page in place.
     ui_page.goto("/m/ui/")
-    button = _component(ui_page).get_by_role("button", name="All launches")
-    # All launches sits at the heading's right, before Past sessions.
-    heading = _component(ui_page).locator(".head").bounding_box()
-    at = button.bounding_box()
-    past = _component(ui_page).get_by_role("link", name="Past sessions").bounding_box()
+    head = _component(ui_page).locator(".head")
+    button = head.get_by_role("button", name="All launches")
+    expect(head).to_be_visible()
+    expect(button).to_be_visible()
+    expect(head.get_by_role("link", name="Past sessions")).to_be_visible()
+    # Read all three boxes together because sections above Launches can still move them.
+    heading, at, past = head.evaluate(
+        """head => [
+            head,
+            head.querySelector('button[data-act="all"]'),
+            head.querySelector('a[data-act="past"]'),
+        ].map(element => element.getBoundingClientRect().toJSON())"""
+    )
     assert heading["y"] <= at["y"] <= heading["y"] + heading["height"], (at, heading)
     assert at["x"] + at["width"] <= past["x"], (at, past)
     assert past["x"] + past["width"] >= heading["x"] + heading["width"] - 4, (past, heading)
@@ -369,6 +379,7 @@ _CLEAR = """rows => rows.map((row) => {
 @pytest.mark.parametrize("width", [1280, 390])
 def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(
         ui_shell, ui_times, ui_browser, width):
+    kit.wait_for_day(ui_times.zone)
     today = seed(ui_shell, "kestrel-lead")
     dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(days=400))

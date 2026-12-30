@@ -95,17 +95,26 @@ def _only_loadouts(path: Path, records: list) -> bool:
     """Whether the file at `path` holds nothing but what loadout's `records` of it name."""
     from moxi_loadout import entries
     from moxi_loadout import harness as hz
+    from moxi_loadout import muse_servers
 
     try:
         if not path.read_bytes().strip():
             return True
-        doc = hz.Doc(path, "json" if path.suffix == ".json" else "text")
+        doc = entries.read_file(path, records[0].get("kind", "") if records else "")
         for r in records:
             if not r.get("prior"):
+                if r.get("kind") == muse_servers.KIND:
+                    servers = doc.data.get(muse_servers.SERVERS_KEY, {})
+                    if not isinstance(servers, dict) or servers.get(r["key"][-1]) != r["written"]:
+                        continue
                 entries.take_out(doc, r)
+        if any(r.get("kind") == muse_servers.KIND and r.get("created_file") for r in records) \
+                and muse_servers.only_schema(doc.data):
+            return True
+        left = doc.kind == "toml" and doc.dumps().strip()   # a comment is the person's too
     except (OSError, hz.Refused, AttributeError, KeyError, TypeError):
         return False   # not the shape loadout writes
-    return not (doc.data.strip() if isinstance(doc.data, str) else doc.data)
+    return not (doc.data.strip() if isinstance(doc.data, str) else doc.data or left)
 
 
 def stands(manifest, scope, section: str | None, kind: str, name: str, harness: str) -> bool:

@@ -97,9 +97,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
     trust_env    a plain harness's table of environment names and values that trust a
-                 slot launch's folder for that launch alone, set only in a slot (Grok's
-                 `GROK_FOLDER_TRUST = "0"`); a terminal, headless or ACP launch never sets
-                 them
+                 folder for one launch, outside ACP (Grok's `GROK_FOLDER_TRUST = "0"`).
+                 Where the launch leaves trust to the harness, it removes these names
+                 from the caller's environment
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -256,6 +256,10 @@ LAUNCHER = "launcher"
 EXTRA = "extra_flags"
 #: The launcher row whose `false` opts a seat out of comms' policy directors.
 TAKES_POLICY = "takes_policy_directors"
+#: The launcher row that says who may steer a session in the middle of its turn.
+STEERED_BY = "steered_by"
+#: The launcher row that gives a session comms' message tools where its shell can send.
+COMMS_TOOLS = "comms_tools"
 #: Flags with no row of their own that set what a posture row sets, per harness: the
 #: posture row each one stands in for. Passed on, each would change the posture without
 #: the posture check, so each is refused like that row, in every mode. Claude's two skip
@@ -1622,7 +1626,7 @@ class Catalog:
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `trust_env`, the names
-    and values a plain harness's slot launch sets to trust its folder; `search`, per system,
+    and values a plain launch outside ACP can set to trust its folder; `search`, per system,
     the folders its installers use; `background_stop_line`, the compiled pattern of the
     line it logs when it stops background work at its run's end; `signin`, how its
     sign-in is read; `traits`, what the launcher does with its launched session
@@ -2824,6 +2828,10 @@ class WarnMark(Refused):
 STOP_AT = "stop_at"
 #: usage's interface that has the stop: its stamps' names and `cost_multiple`.
 STOP_USAGE_INTERFACE = 3
+#: The row that switches on Tracker for a launch.
+TRACKER_ACCESS = "tracker_access"
+#: The name Tracker publishes in its announcement, even when Tracker has no API.
+TRACKER_ACCESS_ENV = "MOXI_TRACKER_ACCESS"  # noqa: MX2 -- match Tracker's published stamp
 #: The row naming which usage commands a launched agent may run: off, own or all.
 USAGE_CLI = "usage_cli"
 #: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.
@@ -3086,8 +3094,10 @@ def build_parser(harness: str, *, available: Callable[[str], bool] | None = None
     """The parser of a `harness` launch's flags: one option per row offered on this
     install on some launch target of the harness (`Row.taken_on`), the launcher's rows
     first, since a preset or `[defaults]` may set the target after the flags are read;
-    the resolver refuses a row the launch's own target doesn't take. It has no `--help`
-    of its own, abbreviates nothing, and leaves every option None unless typed."""
+    the resolver refuses a row the launch's own target doesn't take, except
+    `comms_tools`, which is parsed on every install and left out when unavailable.
+    The parser has no `--help` of its own, abbreviates nothing, and leaves every
+    option None unless typed."""
     parser = _Parser(prog=prog, add_help=False, allow_abbrev=False)
     avail = _available(available)
     rows = [*launcher(), *load(harness)]
@@ -3100,7 +3110,7 @@ def build_parser(harness: str, *, available: Callable[[str], bool] | None = None
                                 retired=row_.retired, help=argparse.SUPPRESS)
             taken.add(row_.option)
             continue
-        if not row_.taken_on(avail, harness):
+        if row_.name != COMMS_TOOLS and not row_.taken_on(avail, harness):
             continue
         taken.add(row_.option)
         _add_option(parser, row_)
@@ -3272,8 +3282,14 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
     subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
     a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
     refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
-    `--settings` (`read_settings`); without it a text is judged and a file is not."""
+    `--settings` (`read_settings`); without it a text is judged and a file is not. For
+    interactive Grok, the composer and named terminal host check the leader flags once
+    they know whether the launch has a comms name."""
     tokens = list(tokens)
+    if harness == "grok" and mode in (None, "interactive"):
+        # Keep these in the launch's extra words. Only their generic check is deferred.
+        tokens = [token for token in tokens if token != "--no-leader"
+                  and _split_passed_flag(harness, token)[0] != "--leader"]
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]

@@ -19,15 +19,12 @@ from outside its sessions (`handoffs --key`) is read in the folder of its newest
 else in the caller's directory's folder.
 
 **The file name.** `<YYYY-MM-DD>-<key>.md`, then `-2`, `-3` before `.md` when the day's name
-is taken. Files sort by their date, then that count. Read without a key (`others`), a name's
-trailing `-<n>` (n of 2 or more) is the count only when the same date holds the name
-without it; otherwise it is part of the key.
+is taken. Files sort by their date, then that count.
 
 The rule is ambiguous for a key that itself ends in `-<n>`: `2026-10-29-lead-2.md` is both
 seat `lead`'s second handoff of that day and seat `lead-2`'s first. A seat reads names
-for its own key (`parse`), so seats `lead` and `lead-2` each take that file as their own
-waiting handoff, and `lead`'s other-seat lines leave it out even on a date with no
-`2026-10-29-lead.md`. Only a read without a key uses the same-date test above.
+for its own key (`parse`), so seats `lead` and `lead-2` can both read that file as their
+own waiting handoff.
 
 Where a seat has to have written the file (`listen_handoff.describe`), `is_own` settles
 whether it counts for the seat that asks. It counts for `lead` unless `lead-2` is known as a
@@ -35,10 +32,6 @@ seat, by a launch or a picked handoff in the launch log: a seat can number its h
 no plain one beside them. It counts for `lead-2` unless the folder holds
 `2026-10-29-lead.md`. So with that name there and `lead-2` known, it counts for neither;
 with no such name and `lead-2` unknown, it counts for both.
-
-**Other seats' handoffs.** A seat's start also lists the handoffs other keys have waiting
-in its folder (`others`), newest first, at most `OTHERS_SHOWN` lines, then how many more.
-Listing one picks nothing: it waits for its own seat.
 
 **A handoff waits until it is picked.** Showing it picks nothing: the pointer comes back at
 every start of the seat. It counts as picked when the launcher gave it to a launch (unless
@@ -105,8 +98,6 @@ _ABOUT = re.compile(r"[ \t]*(?P<marks>(?:(?:[#>+*_-]|\d+[.)])[ \t]*)*)about this
 #: fence, the fence and what follows it.
 _FENCE = re.compile(r"(?P<item> {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+)?(?: {0,3})"
                     r"(?P<fence>`{3,}|~{3,})(?P<rest>.*)", re.DOTALL)
-#: How many other seats' handoffs a start lists before it counts the rest.
-OTHERS_SHOWN = 5
 
 
 class NoKey(Exception):
@@ -162,22 +153,26 @@ class Handoff:
 # -- the key -----------------------------------------------------------------------------
 
 
-def check_key(key: str | None) -> str | None:
-    """`key` when it can be part of a file name, else None (and one log line)."""
+def check_key(key: str | None, *, warn: bool = True) -> str | None:
+    """`key` when it can be part of a file name, else None (and one log line, where `warn`
+    is true)."""
     if not key:
         return None
     if _KEY.fullmatch(key):
         return key
+    if not warn:
+        return None
     log.warning("handoff key %r can't be part of a file name; no handoff is kept for it",
                 key)
     return None
 
 
-def key_of_row(row) -> str | None:
+def key_of_row(row, *, warn: bool = True) -> str | None:
     """A launch's key: its identity without the `@scope`, else its seat's name, else its
-    project key."""
+    project key. A key that can't be part of a file name is None, logged where `warn` is
+    true (`check_key`)."""
     own = _own_name(row)
-    return check_key(row.project_key if own is None else own)
+    return check_key(row.project_key if own is None else own, warn=warn)
 
 
 def own_key_of_row(row) -> str | None:
@@ -300,13 +295,13 @@ def _newest_launch(conn, key: str) -> LaunchRow | None:
     return None
 
 
-def notes_home(cwd: str | Path) -> Path | None:
+def notes_home(cwd: str | Path, *, notes_dir: str | None = None) -> Path | None:
     """The notes directory notes gives a session in `cwd`, or None: notes not installed,
     not readable, or giving that folder none. Makes nothing."""
     if not modules.available("notes"):
         return None
     try:
-        return _notes_handoff_dir(cwd, None, create=False).parent
+        return _notes_handoff_dir(cwd, notes_dir, create=False).parent
     except NoNotesDir:
         return None
 
@@ -517,12 +512,16 @@ def unpicked(where: str | Path, key: str, picked: Iterable[str]) -> list[Handoff
     return [h for h in handoffs(where, key) if newest is None or h.order > newest]
 
 
-def waiting(conn, where: str | Path, key: str) -> Handoff | None:
+def waiting(conn, where: str | Path, key: str, *,
+            given: Iterable[str] = ()) -> Handoff | None:
     """The newest handoff of `key` still waiting for its seat, or None. `conn` is the
-    launch log, or None when it was never made (nothing was picked)."""
+    launch log, or None when it was never made (nothing was picked). `given` names more
+    handoff paths that count as picked: the one given to a launch whose row isn't written
+    yet."""
     from . import store
 
-    left = unpicked(where, key, store.picked(conn, key) if conn is not None else [])
+    picked = store.picked(conn, key) if conn is not None else []
+    left = unpicked(where, key, [*picked, *given])
     return left[0] if left else None
 
 
@@ -562,65 +561,6 @@ def take_command(path: str | Path) -> str:
     from .cli import command_line
 
     return command_line(["moxi", "launcher", "handoff", "take", os.fspath(path)])
-
-
-def keyed(where: str | Path) -> list[tuple[str, Handoff]]:
-    """Every handoff file in folder `where` with the key its name gives: the date, then
-    the key, then an optional `-<n>` count that is a count only when the same date also
-    holds the name without it. Names that give no usable key are left out."""
-    try:
-        paths = [p for p in Path(where).iterdir() if p.is_file()]
-    except OSError:
-        return []
-    names = {p.name for p in paths}
-    out: list[tuple[str, Handoff]] = []
-    for path in paths:
-        match = re.fullmatch(_DATE + r"-(.+)\.md", path.name)
-        if match is None:
-            continue
-        date, rest = match.group(1), match.group(2)
-        key, count = rest, 1
-        counted = _COUNTED.fullmatch(rest)
-        if counted is not None and f"{date}-{counted.group(1)}.md" in names:
-            key, count = counted.group(1), int(counted.group(2))
-        if _KEY.fullmatch(key):
-            out.append((key, Handoff(path, date, count)))
-    return out
-
-
-def others(conn, where: str | Path, key: str | None) -> list[tuple[str, Handoff]]:
-    """Each other key's newest handoff still waiting in folder `where`, as `(key,
-    handoff)`, newest first (by date, then when the file was last written). `key` is the
-    asking seat's, left out with every file its own names read as; None leaves out
-    nothing. `conn` is the launch log, or None when it was never made."""
-    from . import store
-
-    grouped: dict[str, list[Handoff]] = {}
-    for other, found in keyed(where):
-        if other == key or (key is not None and parse(found.path, key) is not None):
-            continue
-        grouped.setdefault(other, []).append(found)
-    out: list[tuple[str, Handoff]] = []
-    for other, found in grouped.items():
-        picked = store.picked(conn, other) if conn is not None else []
-        named = [h.order for p in picked if (h := parse(p, other)) is not None]
-        newest = max(named) if named else None
-        left = [h for h in found if newest is None or h.order > newest]
-        if left:
-            out.append((other, max(left, key=lambda h: h.order)))
-    return sorted(out, key=lambda item: (item[1].date, _mtime(item[1].path), item[0]),
-                  reverse=True)
-
-
-def other_lines(found: list[tuple[str, Handoff]], shown: int | None = None) -> list[str]:
-    """The lines a seat's start shows for other keys' waiting handoffs: at most `shown`
-    (`OTHERS_SHOWN`), then one line counting the rest."""
-    shown = OTHERS_SHOWN if shown is None else shown
-    lines = [f"Another seat's handoff: {h.path} ({other}, {h.date})"
-             for other, h in found[:shown]]
-    if len(found) > shown:
-        lines.append(f"\u2026 and {len(found) - shown} more")
-    return lines
 
 
 def written_ns(found: Handoff) -> int:
@@ -882,7 +822,6 @@ __all__ = [
     "KeyFolder",
     "NoKey",
     "NoNotesDir",
-    "OTHERS_SHOWN",
     "STUB_KEPT",
     "STUB_STATE",
     "TakeRefused",
@@ -900,11 +839,8 @@ __all__ = [
     "is_picked",
     "key_of_env",
     "key_of_row",
-    "keyed",
     "newest_launch",
     "notes_home",
-    "other_lines",
-    "others",
     "own_handoffs_dir",
     "own_key_of_row",
     "parse",

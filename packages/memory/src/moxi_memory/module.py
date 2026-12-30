@@ -16,9 +16,10 @@ CLI = "moxi_memory.cli:main"
 SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's transcripts, "
            "read where the harness keeps them")
 OPTIONAL = {
-    "comms": "Each session's comms identity at start, so the start lists show an agent "
-             "its own recent sessions and name the agent behind each project session, "
-             "and moxi memory list knows whose sessions to list.",
+    "comms": "Each agent's own recent sessions at its start: each session's comms "
+             "identity, so the start lists show an agent its own recent sessions and "
+             "name the agent behind each project session, and moxi memory list knows "
+             "whose sessions to list.",
     "launcher": "Chat recall: the child preset memory ships runs through the launcher "
                 "from the recall tool. A child preset of your own can use memory's recall "
                 "brief. Without the launcher no recall child runs; search still works. "
@@ -26,18 +27,22 @@ OPTIONAL = {
                 "scratch and fork launches stay out of default search and out of the "
                 "start lists, and where each fork began, so an export holds a fork's own "
                 "turns; without it an export leaves every fork out.",
-    "connector": "search_memory and recall in the Claude apps, through the connector's "
-                 "MCP host, each hit redacted for a chat. The recall tool also needs the "
-                 "launcher, which runs its chat-recall child.",
-    "notes": "The notes a recall reads beside past sessions: the session's notes "
+    "connector": "Searching your past sessions in the Claude apps: search_memory and "
+                 "recall, through the connector's MCP host, each hit redacted for a chat. "
+                 "The recall tool also needs the launcher, which runs its chat-recall "
+                 "child.",
+    "notes": "Your notes beside past sessions in a recall: the session's notes "
              "directory, or the notes root.",
-    "projects": "The project a chat's identifier names, so the connector's Recent "
-                "sessions section lists that project's sessions beside the chat's own.",
-    "repo": "The commit and push of a project's export (moxi memory export) through "
-            "repo's committer, and a memory snapshot's clones of the repos it freezes. "
+    "projects": "A project's own sessions in the Claude apps: the project a chat's "
+                "identifier names, so the connector's Recent sessions section lists that "
+                "project's sessions beside the chat's own.",
+    "repo": "Committing and pushing a project's memory export: the commit and push of "
+            "moxi memory export go through repo's committer. A memory snapshot clones "
+            "the repos it freezes through repo's git interface. "
             "Without it the export writes its files for you to commit, and a snapshot "
             "freezes no repo.",
-    "secrets": "secrets' personal-data set, by name. secrets is already one of memory's "
+    "secrets": "Redacting personal data by name: secrets' personal-data set. secrets is "
+               "already one of memory's "
                "dependencies and the connector extra brings the set's validators, so "
                "search_memory redacts with every chat set without this extra.",
 }
@@ -62,16 +67,22 @@ SESSION_ENV = {
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
 CONFIG_CHECK = "moxi_memory.settings:check_text"
-#: Says which harness roots hold how many sessions and how long each harness keeps them,
-#: offers to turn Claude Code's auto memory off, and offers the first full ingest, whose no
-#: turns old sessions off.
+#: Says which harness roots hold how many sessions and that nothing outlives a harness's
+#: own cleanup, asks a person who typed a first install whether to turn Claude Code's auto
+#: memory off, and starts the first read in the background.
 SETUP = "moxi_memory.setup:setup"
+#: memory's own lines in the list an install ends with: whether it reads the sessions from
+#: before it was set up, and Claude Code's auto memory, which is the person's own. It only
+#: reads, and opens neither the index nor a transcript. A core that doesn't know `CHOICES`
+#: ignores it.
+CHOICES = "moxi_memory.setup:own_lines"
 #: Leaves Claude Code's settings as they are, and says so.
 TEARDOWN = "moxi_memory.setup:teardown"
 DOCTOR = "moxi_memory.doctor:rows"
 #: The timer the core writes once its switch is on: a catch-up walk outside agent
-#: sessions, for a machine where sessions end rarely or Codex runs outside turns. The
-#: install asks about its switch with its `doc`.
+#: sessions, for a machine where sessions end rarely or Codex runs outside turns. An
+#: install leaves its switch off without asking, and the list it ends with names the
+#: switch by its setting's `label`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
                      "doc": "read the transcripts that changed since the last walk "

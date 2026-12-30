@@ -401,10 +401,18 @@ ASKED = [_asked("guard.push", answered=False, suggested=True),
          _key("count", "int", 3, 1)]
 
 
+def _settled_choice():
+    item = _asked("guard.settled", answered=False, value=True)
+    item["install"]["settled"] = True
+    return item
+
+
 def test_an_install_question_carries_its_mark_and_every_other_key_none():
-    keys = _by_name(settings.descriptor("demo", item) for item in ASKED)
+    keys = _by_name(settings.descriptor("demo", item) for item in [*ASKED, _settled_choice()])
     assert keys["guard.push"]["install"] == {"question": "the guard.push question",
-                                             "answered": False, "suggested": True}
+                                             "answered": False, "settled": False, "suggested": True}
+    assert keys["guard.settled"]["install"] == {"question": "the guard.settled question",
+                                               "answered": False, "settled": True, "suggested": False}
     assert keys["guard.force"]["install"]["answered"] is True
     assert keys["count"]["install"] is None
     # An older core prints no mark; a mark of the wrong shape reads as none.
@@ -432,7 +440,7 @@ def test_an_answer_is_refused_for_a_key_no_question_names_and_a_locked_key():
     for key in ("count", "nosuch"):
         with pytest.raises(Refused) as refused:
             settings.answer("demo", key, on=True, cwd="/rt", env=None, run=run)
-        assert refused.value.text == f"{key} is not one of demo's install questions"
+        assert refused.value.text == f"{key} is not one of demo's install choices"
     with pytest.raises(Refused) as refused:
         settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None,
                         locked={"demo.guard"}, run=run)
@@ -454,7 +462,7 @@ def test_an_answer_to_a_question_answered_since_the_read_is_a_conflict_and_write
     assert run.writes == []
 
 
-def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module():
+def test_the_review_counts_drawn_open_choices_and_names_the_first_module():
     listing = [{"name": "zeta", "state": "present", "settings": "s.toml",
                 "questions": {"a": "A?"}},
                {"name": "beta", "state": "present", "settings": "s.toml", "questions": {}},
@@ -467,7 +475,7 @@ def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module()
     def section(module, keys):
         return {"module": module, "keys": [settings.descriptor(module, k) for k in keys]}
     elsewhere = _asked("hidden", answered=False, elsewhere="Set on another page.")
-    sections = [section("alpha", [_asked("x", answered=True), elsewhere]),
+    sections = [section("alpha", [_asked("x", answered=True), _settled_choice(), elsewhere]),
                 section("zeta", ASKED)]
     assert settings.review_of(sections) == {"count": 2, "module": "zeta"}
     assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
@@ -641,7 +649,7 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
                                                    "words": "Midnight neon"}
     assert keys["gateway.enabled"]["terminal"]["off"] == "moxi ui gateway disable"
     # Every key but the two gateway keys is drawn among ui's rows.
-    assert section["count"] == 4 and section["file"] == settings.file_of("ui")
+    assert section["count"] == 5 and section["file"] == settings.file_of("ui")
     settings.change("ui", "idle_s", unset=True, cwd=cwd, env=None)
     keys = _by_name(settings.read_section("ui", cwd=cwd, env=None)["keys"])
     assert keys["idle_s"]["source"] == "default"
@@ -752,10 +760,18 @@ def _request(port, method, path, browser, body=None):
     return status, json.loads(answer.split(b"\r\n\r\n", 1)[1] or b"null")
 
 
-def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
+def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site, monkeypatch):
     from moxi_ui.snapshot import ModuleSnapshot
     from test_snapshot import _serve
 
+    batches = []
+    read_shows = settings.read_shows
+
+    def read_batch(names, **kwargs):
+        batches.append(list(names))
+        return read_shows(names, **kwargs)
+
+    monkeypatch.setattr(settings, "read_shows", read_batch)
     shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
                                                    dirs=[str(site)]))
     try:
@@ -768,8 +784,9 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         sections = {section["module"]: section for section in data["sections"]}
         assert list(sections)[0] == "moxi" and "ui" in sections
         assert data["listed"] == list(sections)
+        assert batches == [data["listed"]]
         assert {k["name"] for k in sections["ui"]["keys"]} == {
-            "port", "idle_s", "theme.mode", "theme.palette", "gateway.enabled", "gateway.port"}
+            "port", "idle_s", "theme.mode", "theme.palette", "panels.keys", "gateway.enabled", "gateway.port"}
         status, data = _request(port, "POST", "/m/ui/api/settings/set", browser,
                                 {"module": "ui", "key": "idle_s", "value": "nope"})
         assert status == 422 and "not an int" in data["refused"]
@@ -778,6 +795,7 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         assert status == 200 and data["ok"] and data["warning"] is None
         status, data = _request(port, "GET", "/m/ui/api/settings?module=ui", browser)
         assert [s["module"] for s in data["sections"]] == ["ui"]
+        assert batches == [list(sections)]
         assert data["listed"][0] == "moxi" and "ui" in data["listed"]
         assert _by_name(data["sections"][0]["keys"])["idle_s"]["value"] == "60"
         status, data = _request(port, "POST", "/m/ui/api/settings/unset", browser,
@@ -1110,7 +1128,7 @@ def test_the_shipped_schema_passes_the_cores_check_and_carries_the_page_fields()
     keys = Schema.parse(text, source="moxi_ui/settings.toml").keys
     assert {name: key.label for name, key in keys.items()} == {
         "port": "Port", "idle_s": "Idle shutdown", "theme.mode": "Light or dark",
-        "theme.palette": "Look", "gateway.enabled": "Phone access",
+        "theme.palette": "Look", "panels.keys": "Panel keys", "gateway.enabled": "Phone access",
         "gateway.port": "Phone port"}
     assert [name for name, key in keys.items() if key.common] == [
         "theme.palette", "theme.mode", "port"]
@@ -1121,6 +1139,25 @@ def test_the_shipped_schema_passes_the_cores_check_and_carries_the_page_fields()
     assert keys["port"].line == "Where this page is served, on this computer only."
     assert keys["gateway.enabled"].terminal == {"on": "moxi ui gateway enable",
                                                 "off": "moxi ui gateway disable"}
+    assert keys["panels.keys"].type == "bool" and keys["panels.keys"].default is True
+    assert keys["panels.keys"].read == "use" and not keys["panels.keys"].common
+
+
+def test_the_panel_keys_setting_reads_on_unless_the_file_turns_it_off():
+    from moxi_ui import config
+
+    assert config.panel_keys() is True
+    path = Layout("ui").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[panels]\nkeys = false\n")
+    assert config.panel_keys() is False
+    path.write_text("[panels]\nkeys = true\n")
+    assert config.panel_keys() is True
+    # A file that can't be read keeps the keys, as it keeps the theme.
+    path.write_text("this is not toml = = =\n")
+    assert config.panel_keys() is True
+    assert config.panel_keys({"panels.keys": False}) is False
+    assert config.panel_keys({"panels.keys": "no"}) is True
 
 
 @pytest.mark.parametrize("module", ["nosuch", "Not A Module", "changed"])

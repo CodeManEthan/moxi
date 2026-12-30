@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- A project can keep the packages its agents aren't told about: the setting
+  `packages.left_out_by_project`, a table from a project's key to package names, empty as shipped.
+  Only the operator changes it: an agent's `moxi config set` of it becomes a request
+  (`CONFIG_FENCE`), and the page server's new `POST /api/packages-set` takes a project's
+  list only from a page opened from the operator's own terminal. `GET /api/packages`
+  lists the packages that have a text at an agent's start, with their summaries and
+  whether a project's agents are told about each. The API gains interface 5,
+  `packages_left_out(key)`.
+- Removing a project takes its entry out of `packages.left_out_by_project`, and a link module may
+  offer `on_removed(project)` to let go of what it keeps under the project's key. When
+  either fails the project is removed all the same, and the answer names what stays and
+  the command that clears it: `warning:` lines from `moxi projects remove` (`warnings`
+  with `--json`) and `warnings` in the answer of the page's remove.
+
+- A repository `moxi projects add --create`, the page's create or `moxi projects promote
+  --create` makes gets one empty first commit, `First commit`, so a build can start in
+  it at once. It is made under your own Git name and email, never a guessed one, and
+  unsigned; `git init` and the commit share the create's time limit. Without a Git name
+  and email, or when the commit fails, the add still succeeds and one warning names the
+  command that makes the commit.
+- The setting `projects_dir` (`Projects folder`, no default) names where a new project's
+  folder goes. The page server gives it back at `GET /api/new-folder`, with the home
+  folder and the system's path separator, and saves one sent to `POST /api/projects-dir`,
+  after the comparison with your terminal. `/api/folder` gains `is_empty`, whether the
+  folder holds nothing.
+- Show link questions for the typed lead in Home's Add project form and send the
+  answers when you add the project.
+
+- Preview questions for the typed lead in the Projects Add and Edit panels. Show any
+  unseen questions before the form writes, and keep Edit open when the save has a
+  warning, note or unasked question.
+
+- Let project links opt into questions after a set. The page can preview questions
+  with a project key, a lead and the fields that would change, and send answers on set.
+
+- Give Projects doctor warnings plain problem sentences and separate the
+  instructions from the commands. Add a short module summary.
+- Keep Home's Projects cards visible while the section refreshes after it is moved.
+
+- The Projects table gives short names and their pins room on one line in wider fonts.
+- The Projects table keeps short project names on one line beside the pin, including
+  when the pin appears on hover or keyboard focus.
+- Home's Projects row puts the pinned projects first, in the order they were pinned, then
+  the rest by last activity as before; the pins are ui's (kind `project`, the key as key
+  and label), heard on `ui.pins` with no request of their own. Each row of the Projects
+  page's list and of `Earlier` has `<moxi-ui-pin>` beside the project's name.
 - On narrow screens, an opened project's row link moves below the text when it would
   leave less than 180 px for the text.
 - An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's

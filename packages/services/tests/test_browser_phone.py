@@ -6,7 +6,9 @@ Stop and a Run now followed to their ends, slots' server's Stop with the count i
 no `Turn on` or `Turn off` on a Moxi row, no Remove; a waiting row's block through the
 gateway whole with the person mark and nothing of it without, and its Approve through the
 sheet; and no route of services' reached but the gateway's reads and the confirmed acts; and a block
-just under the page's cap, past ASCII, through the gateway whole.
+just under the page's cap, past ASCII, through the gateway whole. The page a phone reads
+fits 360 and 400 px with the acts off and on, on this install and on a small one (ui and
+services alone), and violates none of the gateway's policy.
 
 The gateway mounts the phone's acts only on its socket endpoint, which no system takes
 yet, so for the acts-on tests the shell's document is served with its acts flag on, and
@@ -27,7 +29,7 @@ from playwright.sync_api import expect
 
 from moxi_services import pagehandlers
 
-from browser_kit import (MARKS, acted, fake_site, forget, get, python, seed, slots_said,
+from browser_kit import (MARKS, acted, fake_site, forget, get, moxi, python, seed, slots_said,
                          unmarked, written)
 
 WAIT_MS = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_MS
@@ -60,6 +62,62 @@ REACHED = {"/api/rows", "/api/row", "/api/ends", "/api/status", "/api/events", "
 THREE = tuple({"number": n, "state": "occupied", "idle": False, "label": label}
               for n, label in ((1, "kestrel-web"), (3, "planner"), (4, "builder-1")))
 
+RELAY = "relay/forward"
+TITLE = "Document relay"
+PURPOSE = "Forwards incoming documents to the archive."
+NEEDED_BY = "New documents wait here until the relay runs again."
+RAW_SCHEDULE = "*-*-* 08..11:00:00"
+ANNOUNCEMENT = f"""\
+ANNOUNCES = 6
+SUMMARY = "Relays documents"
+DAEMONS = {{
+    "forward": {{"command": "moxi-relay-forward", "doc": "Forwarding daemon.",
+                 "title": {TITLE!r}, "purpose": {PURPOSE!r}, "needed_by": {NEEDED_BY!r}}},
+    "index": {{"command": "moxi-relay-index", "doc": "Indexes archived documents."}},
+}}
+"""
+
+
+def words_site(base, spec):
+    """A fake module with unit words and a supervisor that knows three timer schedules."""
+    setup = base / "setup.py"
+    setup.write_text(f"""\
+from moxi.units import TimerSchedule
+
+def schedule(ref):
+    if ref in ("archive.timer", "preview.timer"):
+        return TimerSchedule(ref, "systemd", at=("03:15",))
+    if ref == "sweep.timer":
+        return TimerSchedule(ref, "systemd", text={RAW_SCHEDULE!r})
+    return TimerSchedule(ref, "systemd")
+
+fake.schedule = schedule
+""", encoding="utf-8")
+    modules = {name: {"kind": "daemon", "enabled": True, "active": True}
+               for name in (RELAY, "relay/index")}
+    foreign = {name: {"kind": "timer", "enabled": True}
+               for name in ("archive.timer", "preview.timer", "sweep.timer")}
+    site = fake_site(base, {**spec, "setup": str(setup),
+                            "modules": {**spec.get("modules", {}), **modules},
+                            "foreign": {**spec.get("foreign", {}), **foreign}})
+    package = site / "moxi_relay"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "module.py").write_text(ANNOUNCEMENT, encoding="utf-8")
+    info = site / "moxi_relay-0.1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: moxi-relay\nVersion: 0.1.0\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text("[moxi.modules]\nrelay = moxi_relay.module\n", encoding="utf-8")
+    return site
+
+
+def seed_timers(shell):
+    seed(shell, written("archive", form="adopted", kind="timer", argv=None, unit="archive.timer", every="5m",
+                        doc="Archives incoming documents."),
+         written("sweep", form="adopted", kind="timer", argv=None, unit="sweep.timer"))
+
+
 
 @pytest.fixture(scope="module", params=["12-hour", "24-hour"])
 def ui_times(request):
@@ -74,12 +132,13 @@ def gw(tmp_path_factory, ui_times):
     rows seeded, the bridge to it, and where the fake slots API's answer is kept; one for
     each time arrangement."""
     base = tmp_path_factory.mktemp("services-units")
-    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fake_site(base, UNITS)])
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [words_site(base, UNITS)])
     try:
         seed(shell, written("web"), written("paused"),
              written("backup", kind="timer", every="5m", argv=["/usr/bin/true"]),
              written("nightly", kind="timer", every="1h", argv=["/usr/bin/true", "nightly-run"],
                      enabled=False))
+        seed_timers(shell)
         bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     except BaseException:
         shell.stop()
@@ -213,6 +272,96 @@ def sheet(page):
     return page.locator("moxi-ui-confirm dialog")
 
 
+def logged_errors(page) -> list[str]:
+    """The list every error `page` logs from here on is added to, as it is logged."""
+    seen: list[str] = []
+    page.on("console", lambda msg: seen.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: seen.append(str(err)))
+    return seen
+
+
+def policy_errors(seen: list[str]) -> list[str]:
+    """The logged errors that name a policy the gateway serves the page under."""
+    return [e for e in seen if "policy" in e.lower() or "trusted" in e.lower()]
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_the_phones_page_fits_the_width_with_the_acts_off_and_on_and_breaks_no_policy(
+        gw, phone, ui_width_check, width):
+    errors = logged_errors(phone)
+    phone.set_viewport_size({"width": width, "height": 800})
+    panel = services_on(phone)
+    expect(row(panel, WEB)).to_be_visible()
+    expect(panel.locator("button:visible")).to_have_count(0)
+    ui_width_check(phone, width=width)
+    acts_on(phone)
+    panel = services_on(phone)
+    acts_shown(phone)
+    part = opened(panel, WEB, "web")
+    expect(foot(part).first).to_be_visible()
+    ui_width_check(phone, width=width)
+    assert policy_errors(errors) == [], errors
+
+
+#: The modules the small install holds; the core is under every install.
+SMALL = ("services", "ui")
+SMALL_UNITS = {"written": {}, "modules": {"ui/shell": {"kind": "daemon", "enabled": True, "active": True}},
+               "health": {"ui/shell": ["ok", "the shell answers"]}, "installed": list(SMALL)}
+
+
+@pytest.fixture(scope="module")
+def small_gw(tmp_path_factory):
+    """A gateway-mode shell over ui and services alone, its supervisor holding ui's shell
+    and no service of the operator's, and the bridge to it. `gateway_shell` leaves out the
+    tunnel module alone, so the shell is made unstarted and told the rest; a shell that
+    lost its picked port to another program is made again on another."""
+    from moxi import modules
+
+    left = [found.name for found in modules.scan() if found.name not in SMALL]
+    for attempt in range(_phone.PORT_TRIES):
+        site = fake_site(tmp_path_factory.mktemp("small-units"), SMALL_UNITS)
+        shell = gateway_shell(tmp_path_factory.mktemp("small-gw"), [site], start=False)
+        shell.leave_out = tuple(dict.fromkeys([*shell.leave_out, *left]))
+        shell.start()
+        try:
+            _phone.wait_hold(shell, shell.gateway_port)
+            break
+        except AssertionError:
+            shell.stop()
+            if attempt == _phone.PORT_TRIES - 1:
+                raise
+    try:
+        bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    except BaseException:
+        shell.stop()
+        raise
+    try:
+        yield shell, bridge
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+@pytest.mark.parametrize("width", [360, 400])
+def test_the_small_installs_phone_page_fits_the_width_and_breaks_no_policy(
+        small_gw, ui_browser, ui_width_check, width):
+    shell, bridge = small_gw
+    browser = bridge.launch(ui_browser.browser_type)
+    try:
+        context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name))
+        context.set_default_timeout(WAIT_MS)
+        page = pair_page(context, shell)
+        errors = logged_errors(page)
+        page.set_viewport_size({"width": width, "height": 800})
+        panel = services_on(page)
+        expect(row(panel, "ui/shell")).to_be_visible()
+        expect(panel.locator("button:visible")).to_have_count(0)
+        ui_width_check(page, width=width)
+        assert policy_errors(errors) == [], errors
+    finally:
+        browser.close()
+
+
 def test_with_the_phones_acts_off_no_row_offers_an_act_open_or_command(gw, phone):
     seen = reached(phone)
     panel = services_on(phone)
@@ -224,6 +373,22 @@ def test_with_the_phones_acts_off_no_row_offers_an_act_open_or_command(gw, phone
     expect(panel).not_to_contain_text(COMMAND)
     expect(panel.locator('[data-line="desk"]')).to_have_count(0)
     assert set(seen) <= REACHED, seen
+
+
+def test_the_phone_cannot_read_the_log_route(gw, phone):
+    shell, bridge, _ = gw
+    acts_on(phone)
+    seen = reached(phone)
+    panel = services_on(phone)
+    part = opened(panel, WEB, "web")
+    expect(part.get_by_role("link", name="Open the full log")).to_have_count(0)
+    expect(part.locator('[data-line="Log"]')).to_have_count(0)
+    phone.goto(f"{ORIGIN}/m/services/log/web")
+    expect(phone.get_by_text("The log is read at the desk.", exact=True)).to_be_visible()
+    expect(phone.get_by_role("region", name="Log lines")).to_have_count(0)
+    assert "/api/log" not in seen
+    status, _, _ = bridge.pair(shell).request("GET", "/m/services/api/log?id=services%2Fweb&lines=5")
+    assert status == 404
 
 
 def test_his_daemons_foot_acts_go_through_the_sheet_and_stop_is_followed_to_its_end(gw, phone):
@@ -314,6 +479,94 @@ def test_a_switchs_label_reaches_the_desk_and_not_the_phone(gw, phone):
     expect(switch.locator('[data-line="text"]')).to_have_text("off" if desk["row"]["flag"] is False else "on")
     expect(switch).not_to_contain_text("Alert on failing checks")
     expect(switch).to_contain_text("alerts.enabled")
+
+
+def test_new_desk_words_do_not_change_the_phone_rows(gw, phone):
+    shell, _, _ = gw
+    acts_on(phone)
+    panel = services_on(phone)
+    desk = get(shell, f"api/row?id={RELAY}")["row"]
+    assert [desk[key] for key in ("title", "purpose", "needed_by")] == [TITLE, PURPOSE, NEEDED_BY]
+    expect(row(panel, RELAY).locator('[data-line="name"]')).to_have_text("forward")
+    with phone.expect_response(lambda r: "/m/services/api/row?" in r.url and r.status == 200) as read:
+        part = opened(panel, RELAY, "forward")
+    sent = read.value.json()["row"]
+    assert sent["name"] == desk["name"]
+    assert [sent[key] for key in ("title", "purpose", "needed_by")] == [None, None, None]
+    expect(part.locator('[data-line="For"], [data-line="Needs it"]')).to_have_count(0)
+
+    desk_schedule = get(shell, "api/row?id=services/sweep")["adopted_schedule"]
+    assert desk_schedule["text"] == RAW_SCHEDULE
+    with phone.expect_response(lambda r: "/m/services/api/row?" in r.url and r.status == 200) as read:
+        sweep = opened(panel, "services/sweep", "sweep")
+    assert read.value.json()["adopted_schedule"]["text"] is None
+    expect(sweep).not_to_contain_text("On schedule")
+    expect(sweep).not_to_contain_text(RAW_SCHEDULE)
+    expect(opened(panel, "services/archive", "archive")).not_to_contain_text("On schedule:")
+
+
+@pytest.fixture(scope="module")
+def words_shell(ui_shells, tmp_path_factory):
+    site = words_site(tmp_path_factory.mktemp("unit-words"), {"installed": ["relay", "services", "ui"]})
+    shell = ui_shells(site=[str(site)])
+    moxi(shell, "config", "set", "moxi", "time.clock", "12-hour")
+    moxi(shell, "config", "set", "moxi", "time.zone", "Pacific/Kiritimati")
+    seed_timers(shell)
+    return shell
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.parametrize("route", ["", "row/relay/forward", "row/archive", "row/sweep"])
+def test_unit_words_at_the_desk(words_shell, ui_contexts, ui_render, route):
+    desk = ui_contexts(words_shell).pages[0]
+    desk.goto(f"/m/services/{route}")
+    panel = desk.locator("#moxi-panel > moxi-services-page")
+    expect(panel.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
+    timing = "On schedule: daily at 3:15 AM machine time"
+    if route == "":
+        expect(row(panel, RELAY).locator('[data-line="name"]')).to_have_text(TITLE)
+        expect(row(panel, "relay/index").locator('[data-line="name"]')).to_have_text("index")
+        find = panel.locator('input[data-action="find"]')
+        for query in ("document relay", RELAY):
+            find.fill(query)
+            expect(panel.locator("moxi-ui-row.item")).to_have_count(1)
+            expect(row(panel, RELAY)).to_be_visible()
+        find.clear()
+    elif route == "row/relay/forward":
+        item = row(panel, RELAY)
+        expect(item.get_by_role("button", name=f"Close {TITLE}", exact=True)).to_be_visible()
+        expect(item.locator('[data-line="For"] [data-line="text"]')).to_have_text(PURPOSE)
+        expect(item.locator('[data-line="Needs it"] [data-line="text"]')).to_have_text(NEEDED_BY)
+        item.get_by_text("Details", exact=True).click()
+        expect(item.locator('[data-line="Details"]')).to_contain_text(RELAY)
+    elif route == "row/archive":
+        item = row(panel, "services/archive")
+        expect(item.get_by_text(timing, exact=True)).to_be_visible()
+        expect(item.locator('[data-line="For"]')).to_contain_text("Archives incoming documents.")
+        expect(item).not_to_contain_text("every 5 minutes")
+    else:
+        item = row(panel, "services/sweep")
+        expect(item.locator("code").get_by_text(RAW_SCHEDULE, exact=True)).to_be_visible()
+        expect(item.locator('[data-line="For"]')).to_have_count(0)
+    ui_render(desk, module="services", route=route)
+
+
+def test_adopt_panel_shows_the_typed_units_schedule(words_shell, ui_contexts, ui_clip_check):
+    desk = ui_contexts(words_shell).pages[0]
+    desk.goto("/m/services/adopt")
+    panel = desk.locator("moxi-services-panel")
+    unit = panel.get_by_label("Unit", exact=True)
+    unit.fill("preview.timer")
+    timing = panel.get_by_text("On schedule: daily at 3:15 AM machine time", exact=True)
+    expect(timing).to_be_visible()
+    ui_clip_check(desk, toggle_band=False)
+    unit.fill("sweep.timer")
+    expect(panel.locator("code").get_by_text(RAW_SCHEDULE, exact=True)).to_be_visible()
+    expect(timing).to_have_count(0)
+    unit.fill("absent.timer")
+    expect(panel.get_by_text("Your system has no unit by that name.")).to_be_visible()
+    expect(panel.get_by_text("On schedule:", exact=False)).to_have_count(0)
 
 
 def _phone_stop(page, panel, ident: str, name: str) -> None:

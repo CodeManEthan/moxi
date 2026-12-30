@@ -20,7 +20,8 @@ from its models cache, the skills a launch with a `skills` row would see
 folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
 turns' launch additions, which write nothing, for a headless Pi launch with turns,
 whether turns can serve its endpoint here (`pi_leg`), and for a Grok launch that isn't
-over ACP, whether turns' Grok hook judges its calls (`grok_points`).
+over ACP, whether turns' Grok hook judges its calls (`grok_points`) and whether
+Grok's trust record leaves folder trust to Grok (`grok_trust`).
 
 A launch on a memory snapshot (`memory_seat`) is planned here, reading only: its seat's
 stamps go with the option rows', and it is composed in the seat's folder while its values
@@ -52,9 +53,9 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
-                own_key, presets, scratch, settings, skills, slots, start_text,
-                store)
+from .. import (catalog, codex_trust, first, folder_trust, grok_config, grok_trust, handoffs,
+                identity, memory_seat, own_key, presets, scratch, settings, skills, slots,
+                start_text, store, writing_rules)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
@@ -74,12 +75,21 @@ OPENCODE_HOST = presets.OPENCODE_HOST
 #: The harnesses a launch asks turns' launch additions for, without comms.
 ADDITIONS = ("claude", "pi")
 COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
+#: The fleet interface that gives the launcher its lead's instructions.
+FLEET_INSTRUCTIONS_INTERFACE = 2
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch with its harness's composer: the general one for a plain
-    harness."""
+    harness. A launch under a comms wrapper that takes no `--steered-by` and set to
+    `steered_by = director` gets that row's warning (`common.steering_warning`); one that
+    chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
+    (`common.tools_warning`). A fleet lead gets its text with the seat's instructions
+    where the composer carries them separately from the start text."""
     harness = values.get("harness") or "claude"
+    fleet_warning = None
+    if values.get("lead_fleet") is True:
+        ctx, fleet_warning = _fleet_instructions(str(harness), values, ctx)
     if values.get("target") == acp.TARGET:
         composition = acp.compose(values, ctx)
     elif catalog.plain(harness):
@@ -91,11 +101,67 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
+    for told in (common.steering_warning(values, ctx, composition.argv),
+                 common.tools_warning(values, ctx, composition.argv),
+                 fleet_warning):
+        if told is not None:
+            composition = dataclasses.replace(
+                composition, warnings=(*composition.warnings, told))
     if not ctx.compaction_enabled and not composition.compaction_controlled:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
             composition, warnings=(*composition.warnings, warning))
+    if ctx.writing_main is not None:
+        carries_file = (composition.prompt_file is not None
+                        or composition.instructions_file is not None)
+        given = carries_file and ctx.writing_body is not None
+        composition = dataclasses.replace(
+            composition, expects_writing_main=given,
+            values={**composition.values, skills.WRITING_GIVEN: given})
+    if (values.get("lead_fleet") is True and fleet_warning is None
+            and ctx.lead_fleet_stamp == "1"
+            and not start_text.reached(composition)):
+        warning = ("this launch can't deliver the fleet lead's text. "
+                   "`moxi fleet show` prints it")
+        composition = dataclasses.replace(
+            composition, warnings=(*composition.warnings, warning))
     return composition
+
+
+def _carries_fleet_instructions(harness: str, values: Mapping[str, object],
+                               ctx: Context) -> bool:
+    """Whether the launch has an instructions file outside the start text."""
+    if values.get("target") == acp.TARGET:
+        return harness not in acp.NO_INSTRUCTIONS
+    if harness == "opencode":
+        if ctx.mode is not None:
+            return ctx.mode == "host"
+        _, hosted, _ = opencode.mode_of(str(values.get("target") or "terminal"),
+                                         identity=opencode.comms_identity(values, ctx),
+                                         turns="turns" in ctx.modules,
+                                         host_available=bool(ctx.host))
+        return hosted
+    return harness in ADDITIONS
+
+
+def _fleet_instructions(harness: str, values: Mapping[str, object],
+                        ctx: Context) -> tuple[Context, str | None]:
+    """Join fleet's text ahead of the seat's own. A failed read keeps the start stamp."""
+    if not _carries_fleet_instructions(harness, values, ctx):
+        return ctx, None
+    try:
+        found = moxi_modules.load("fleet", interface=FLEET_INSTRUCTIONS_INTERFACE)
+        if found.ok and found.api is not None:
+            text = found.api.instructions(ctx.env)
+            stamp = found.api.LEAD_IN_INSTRUCTIONS
+            if isinstance(text, str) and text.strip():
+                return dataclasses.replace(
+                    ctx, instructions=common.seat_text(text.strip(), ctx.instructions),
+                    lead_fleet_stamp=stamp), None
+    except Exception:  # noqa: BLE001 -- a fault in fleet cannot stop the launch
+        pass
+    return ctx, ("fleet couldn't give this launch its instructions. The launch "
+                 "will use fleet's start row where it can")
 
 
 def installed() -> frozenset[str]:
@@ -138,7 +204,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             replay: Mapping[str, object] | None = None,
             launch_scratch_dir: str | None = None,
             given: catalog.Settings | None = None,
-            seat: memory_seat.Seat | None = None, persons: bool = False) -> Context:
+            seat: memory_seat.Seat | None = None, persons: bool = False,
+            lead: str | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -153,15 +220,17 @@ def context(values: Mapping[str, object], *, request_id: str,
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
     launch's own scratch folder, which the composers stamp and add to `add_dir`; nothing
-    here makes it. A Codex launch off the `acp` target reads the user's `config.toml` for
-    it (`codex.user_config`). `seat` is the launch's memory
+    here makes it. A Codex launch reads its settings to place the scratch folder and
+    carry its marks to tool shells (`codex.user_config`). `seat` is the launch's memory
     snapshot seat as already planned, None to plan it here; a seat whose main session is
     a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
     the copy is made, of the session it copies. `persons` says that a person started the
     launch (`seat_names.is_persons_launch`): an ACP launch whose values carry the
     `mode_from_defaults` mark then takes its mode row unchosen (`Context.acp_saved_mode`),
     and at the row's loosest value it skips the files check and tells the host
-    `--off-posture`, since no file can make the harness ask less."""
+    `--off-posture`, since no file can make the harness ask less. `lead` is the launch's
+    lead as the launch found it (`lead.find`), which a launch with a comms name passes
+    on (`Context.lead`); this looks for none."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -191,6 +260,36 @@ def context(values: Mapping[str, object], *, request_id: str,
         handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
+    writing_main = None
+    writing_text = None
+    writing_pages = ()
+    writing_invalid_places = ()
+    writing_drafts_dir = None
+    if name := values.get(skills.WRITING_ROW):
+        if catalog.plain(harness) or harness == "copilot":
+            target = values.get("target") or "terminal"
+            if target != acp.TARGET and not values.get("identity"):
+                target = None
+            why = plain.not_carried(harness, skills.WRITING_ROW, target)
+            if why is not None:
+                raise plain.NotCarried(skills.WRITING_ROW, *why)
+        writing_main = skills.writing_main(str(name), harness, str(values.get("cwd") or ""),
+                                           launch_env, skills.added_dirs(values))
+        if writing_main is None:
+            raise Unreadable(skills.WRITING_ROW, f"writing skill {name!r} can't be found",
+                             "give the name of an installed skill or the path of its folder")
+        writing_text = _read(skills.WRITING_ROW, writing_main)
+        writing_pages, writing_invalid_places = skills.writing_pages(writing_main.parent)
+        if seat is not None:
+            notes = moxi_modules.load("notes", interface=memory_seat.NOTES_INTERFACE)
+            name = getattr(notes.api, "NOTES_DIR_ENV", None)
+            notes_path = seat.stamps.get(name) if name else None
+            notes_dir = Path(notes_path) if notes_path else None
+        else:
+            notes_dir = handoffs.notes_home(str(values.get("cwd") or ""),
+                                            notes_dir=values.get("notes_dir") or None)
+        if notes_dir is not None:
+            writing_drafts_dir = notes_dir / "drafts"
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
     # Read only for a launch set to relaunch, the one launch it changes.
@@ -248,11 +347,13 @@ def context(values: Mapping[str, object], *, request_id: str,
 
             pi_fork_file = recorded_file(str(fork_of))
     codex_config = None
-    if harness == "codex" and values.get("target") != acp.TARGET:
+    if harness == "codex":
         # A seat's Codex starts in the clone, so it never reads the live folder's own config.
+        profile = (values.get("profile") if mode != "host" and values.get("target") != acp.TARGET
+                   else None)
         codex_config = codex.user_config(
             launch_env, cwd=(values.get("cwd") or None) if seat is None else None,
-            profile=values.get("profile") or None)
+            profile=profile or None)
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -305,9 +406,16 @@ def context(values: Mapping[str, object], *, request_id: str,
     if harness == "pi" and "turns" in links and values.get("target") == "headless":
         pi_leg = pi_leg_available()
     grok_guards = None
+    grok_hold = None
+    grok_overlay = None
     if harness == "grok" and not acp_launch:
         # Grok's links leave turns out, so turns is asked whatever they say.
-        grok_guards = grok_points(scrub(launch_env, moxi_modules.session_env()))
+        grok_env = scrub(launch_env, moxi_modules.session_env())
+        grok_guards = grok_points(grok_env)
+        grok_hold = grok_trust.hold_line(
+            str(seat.seat_dir if seat is not None else values.get("cwd") or ""), grok_env)
+        if grok_hold is None and catalog.load(harness).trust_env:
+            grok_overlay = grok_config.read(grok_env)
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -315,6 +423,9 @@ def context(values: Mapping[str, object], *, request_id: str,
                    brief=str(brief) if brief else None,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
+                   writing_main=writing_main, writing_text=writing_text,
+                   writing_pages=writing_pages, writing_invalid_places=writing_invalid_places,
+                   writing_drafts_dir=writing_drafts_dir,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
@@ -342,10 +453,16 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
+                   comms_steered_by=(presets.comms_steered_by(comms_api) if comms
+                                     else frozenset()),
+                   lead=lead if comms else None,
+                   comms_tools_wrappers=(presets.comms_tools_wrappers(comms_api) if comms
+                                         else frozenset()),
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
-                   pi_leg=pi_leg, grok_points=grok_guards, seat=seat,
+                   pi_leg=pi_leg, grok_points=grok_guards, grok_trust_hold=grok_hold,
+                   grok_overlay=grok_overlay, seat=seat, env=launch_env,
                    **dict(replay or {}))
 
 
@@ -419,11 +536,13 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
           modules: frozenset[str] | None = None, create: bool = False,
           fork_of_name: str | None = None,
-          seat: memory_seat.Seat | None = None) -> Composition:
+          seat: memory_seat.Seat | None = None,
+          lead: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
     fresh fork forks ran as (`identity.shown`'s form), read from that session's
-    launch row; a replay fork reads it from its own row.
+    launch row; a replay fork reads it from its own row. `lead` is the launch's lead
+    (`lead.find`), which `preview` and the launch find once and pass here alike.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -446,8 +565,12 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
 
-    A launch whose `start_text_off` names a text that can't be left out carries a warning
-    for it (`start_text.warnings`), last.
+    The names the launch's project leaves out (`start_text.project_off`), as the
+    resolution carries them or else read now, as a replay has them, go in the values under
+    `start_text.PROJECT_ROW`, in place of any the stored values hold. A launch whose
+    `start_text_off` names a text that can't be left out carries a warning for it
+    (`start_text.warnings`), last, after the line that says the project's list can't be
+    read.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -476,6 +599,10 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["needs_guards"] = True
     if getattr(resolved, "mode_from_defaults", False):
         values[presets.MODE_FROM_DEFAULTS] = True
+    project_off = _project_off(resolved)
+    values.pop(start_text.PROJECT_ROW, None)
+    if project_off.names or project_off.passed:
+        values[start_text.PROJECT_ROW] = [*project_off.names, *project_off.passed]
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
                  by=getattr(request, "actor", None),
@@ -488,7 +615,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                      replay if replay is not None else _stamped(request), fork_of_name),
                  launch_scratch_dir=launch_scratch_dir,
                  given=getattr(resolved, "settings", None),
-                 persons=bool(getattr(resolved, "persons_launch", False)))
+                 persons=bool(getattr(resolved, "persons_launch", False)),
+                 lead=lead)
     ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
         composition = compose(values, ctx)
@@ -496,10 +624,83 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         composition = _resuming(values, ctx, session_id)
     else:
         composition = _on_seat(values, ctx)
-    told = start_text.warnings(composition.values, env=env)
+    if ctx.writing_main is not None and composition.harness == "codex" \
+            and composition.mode == "host":
+        composition = _codex_writing_start(composition, ctx, env)
+    told = (*_writing_warnings(composition, ctx),
+            *((project_off.warning,) if project_off.warning else ()),
+            *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _project_off(resolved) -> start_text.ProjectOff:
+    """What the launch's project leaves out: as the resolution carries it, else read now
+    for its project key (`start_text.project_off`), as a resume or a relaunch has it."""
+    found = getattr(resolved, "project_off", None)
+    if isinstance(found, start_text.ProjectOff):
+        return found
+    return start_text.project_off(getattr(resolved, "project_key", None))
+
+
+def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:
+    """What this launch can give the writer and which places lack a page."""
+    main = ctx.writing_main
+    if main is None:
+        return []
+    prefix = "writes in my name: "
+    harness = composition.harness
+    over_acp = composition.target == acp.TARGET
+    warnings = []
+    if not composition.expects_writing_main:
+        if harness in ("codex", "opencode") and not over_acp and composition.mode != "host":
+            reason = "this launch would need turns' host to give the main page at startup"
+        elif ctx.writing_body is not None:
+            reason = "the main page doesn't fit in this launch's start text"
+        elif len(ctx.writing_text or "") > skills.WRITING_MAIN_CHARS:
+            reason = f"the main page exceeds {skills.WRITING_MAIN_CHARS:,} characters"
+        else:
+            reason = "the main page is empty"
+        warnings.append(f"{prefix}{reason}. The agent must read {main} before writing.")
+    if composition.start_plan is not None:
+        other_chars = sum(entry.share for entry in composition.start_plan.entries
+                          if entry.name != MODULE)
+        warnings.append(f"{prefix}Codex has {other_chars:,} characters for other start entries.")
+    stop_limit = None
+    if not over_acp and harness in ("grok", "muse"):
+        stop_limit = f"{harness} in a terminal can use writing rules at startup only."
+    elif not over_acp and harness == "pi" and ctx.windows and composition.mode == "interactive":
+        stop_limit = "Pi in a window on Windows can use writing rules at startup only."
+    elif "turns" not in ctx.modules or not moxi_modules.available("sessions"):
+        stop_limit = "The stop needs turns and sessions."
+    if stop_limit:
+        delivery = "; it only gets the main page" if composition.expects_writing_main else ""
+        warnings.append(f"{prefix}this launch can't stop the agent{delivery}. {stop_limit}")
+    warnings.extend(f"{prefix}can't read the place line in {path}" for path in ctx.writing_invalid_places)
+    uncovered = writing_rules.uncovered_drafts(ctx.writing_drafts_dir, ctx.writing_pages)
+    if uncovered:
+        warnings.append(f"{prefix}no page covers {', '.join(uncovered)}")
+    return warnings
+
+
+def _codex_writing_start(composition: Composition, ctx: Context,
+                         env: Mapping[str, str] | None) -> Composition:
+    """Plan the Codex start before launch. The listener decides again at each start."""
+    from .. import listen_codex, start_preview
+
+    values = composition.values
+    row = SimpleNamespace(target=composition.target, cwd=values["cwd"],
+                          project_key=ctx.project_key, identity=values.get("identity"),
+                          scope=values.get("scope"), posture=ctx.posture_of(values),
+                          values=values)
+    seat = listen_codex.held_text(
+        row, session_id=ctx.session_id or start_preview.NO_SESSION_ID,
+        handoff_dir_of=lambda _: ctx.handoff_dir, warn=False)
+    answer = listen_codex.writing_answer(seat, ctx.writing_main, ctx.writing_text,
+                                         ctx.writing_pages, ctx.writing_drafts_dir, values, env)
+    return dataclasses.replace(composition, start_plan=answer.plan, writing_start=answer.text,
+                               keeps_writing_start=answer.kept, expects_writing_main=answer.given)
 
 
 def _resuming(values: dict[str, object], ctx: Context,
@@ -571,7 +772,7 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    run's mark, hand-off words, stop file, job id and whether its hand-off is given by its path
     (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
@@ -583,6 +784,7 @@ def _stamped(request) -> dict[str, object] | None:
             and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
+            and not getattr(request, "queued", False)
             and not getattr(request, "queue_dirs", None)
             and not getattr(request, "queue_dirs_line", None)):
         return None
@@ -596,6 +798,7 @@ def _stamped(request) -> dict[str, object] | None:
         out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
+    out["queued"] = bool(getattr(request, "queued", False))
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
     out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out

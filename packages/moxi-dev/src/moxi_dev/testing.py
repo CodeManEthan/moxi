@@ -555,6 +555,7 @@ from moxi_dev.kit_names import TIMED_SLACK_ENV as TIMED_SLACK_ENV
 from moxi_dev.kit_names import durations_journal as durations_journal
 from moxi_dev.kit_names import durations_journals as durations_journals
 from moxi_dev.kit_names import is_kept_moxi_name as is_kept_moxi_name
+from moxi_dev.kit_names import touches_match as touches_match
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
 from moxi_dev.temp import TEMP_ENV as TEMP_ENV
 
@@ -1855,47 +1856,6 @@ def findings_of(item: pytest.Item) -> set[str]:
     """The findings `item`'s `finding` marks name."""
     return {arg for mark in item.iter_markers("finding") for arg in mark.args
             if isinstance(arg, str)}
-
-
-@functools.lru_cache(maxsize=256)
-def _glob_regex(glob: str) -> re.Pattern[str]:
-    out, i, n = [], 0, len(glob)
-    while i < n:
-        if glob.startswith("**/", i):
-            out.append("(?:[^/]*/)*")
-            i += 3
-        elif glob.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif glob[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif glob[i] == "?":
-            out.append("[^/]")
-            i += 1
-        elif glob[i] == "[" and (end := glob.find("]", i + 2)) != -1:
-            body = glob[i + 1:end]
-            if body.startswith("!"):
-                body = "^" + body[1:]
-            out.append("[" + body.replace("\\", "\\\\") + "]")
-            i = end + 1
-        else:
-            out.append(re.escape(glob[i]))
-            i += 1
-    return re.compile("".join(out))
-
-
-def touches_match(glob: str, path: str) -> bool:
-    """Whether a repository path matches a `touches` glob, both relative to the
-    repository's root with `/` between parts. `*` and `?` stay within one part, `[...]`
-    is a set of characters, and `**` is any number of parts (`a/**` is everything
-    under `a`). A glob that matches a directory the path is under matches the path."""
-    glob = glob.strip().strip("/")
-    if not glob:
-        return False
-    regex = _glob_regex(glob)
-    parts = path.strip("/").split("/")
-    return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
 
 
 _ARMING_FIXTURE = "_moxi_dev_fence"

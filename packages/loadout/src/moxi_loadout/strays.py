@@ -1,9 +1,9 @@
 """What stands in a harness folder loadout places into that no placement holds, and the
 two ways to clear one.
 
-**The folders.** Each harness's skills and agents folders: the core's harness table for
-the user section, and for each project section that resolved, its root joined with that
-harness's `project_folders` entry. A folder that isn't there has nothing in it.
+**The folders.** The core harness table's and Grok's skills and agents folders. Each
+resolved project uses its root and the harness's `project_folders` entry. A folder that
+isn't there has nothing in it.
 
 **A stray** is an entry of such a folder that no placement holds: no want of the plan
 names it as a target, loadout's ledger has no record of it, and no owner's placement in
@@ -25,8 +25,9 @@ bytes are kept under the core's `displaced/` folder first, as every loadout writ
 bytes it didn't write is. It
 refuses a path that is no stray, a name the folder (in either agent form) or the section
 already holds, a skill that isn't a folder holding `SKILL.md`, an agent file that is
-neither `.md` nor `.toml`, and a `.toml` one outside Codex's agents folders: only Codex
-reads a `.toml` agent, so loadout places it for Codex alone.
+neither `.md` nor `.toml`, and one that stands in another harness's folder than the one
+whose form it has (`not_taken`): a `.md` is taken from Claude's agents folders alone and a
+`.toml` from Codex's. Each stays a stray, which can be moved aside.
 
 **Moving one aside** (`move_aside`): the stray moves under `displaced/` by the core's one
 move (`moxi.place.move_aside`), and the outcome names the command that puts it back, as
@@ -39,7 +40,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi_loadout import convert, takes
+from moxi_loadout import convert, harness, takes
 from moxi_loadout.manifest import USER, ManifestError
 
 #: The folder each kind's sources live in, under the loadout folder, and the folder name a
@@ -47,7 +48,8 @@ from moxi_loadout.manifest import USER, ManifestError
 KIND_DIRS = {"skill": "skills", "agent": "agents"}
 #: What an agent source's file name ends in: Markdown, or a Codex agent's `.toml`.
 AGENT_SUFFIXES = convert.SOURCE_FORMS
-#: The harness whose agents folders a `.toml` agent may be taken from.
+#: The harness whose agents folders a `.toml` agent may be taken from, the only one that
+#: reads it, so loadout places it there alone.
 TOML_HARNESS = takes.TOML_HARNESS
 
 
@@ -69,20 +71,21 @@ class Refused(Exception):
 
 
 def place_dirs(plan) -> list[tuple[str, str, str, Path]]:
-    """Each folder loadout places into, as `(section, harness, kind, place_dir)`: the user
-    section's from the core's harness table, then each resolved project section's. A
-    folder only loadout's own row names (`takes.Takes.place_dirs`) is not among them."""
-    from moxi import place
-
-    table, _ = place.harnesses()
+    """The user and project folders to check for strays, in that order."""
+    table = plan.table
+    adapters = [row.name for row in takes.ROWS.values() if row.scan_strays]
+    names = dict.fromkeys((*table, *adapters))
     out: list[tuple[str, str, str, Path]] = []
-    for name, row in table.items():
+    for name in names:
+        row = table.get(name)
         for kind in KIND_DIRS:
-            kind_dir = row.harness_dir(kind)
+            kind_dir = row.harness_dir(kind) if row is not None else None
+            if kind_dir is None and name in adapters:
+                kind_dir = harness.place_dir(name, kind, table)
             if kind_dir is not None:
                 out.append((USER, name, kind, Path(kind_dir)))
     for section, root in plan.roots.items():
-        for name in table:
+        for name in names:
             for kind, dir_key in KIND_DIRS.items():
                 rel = plan.project_dirs.get(name, {}).get(dir_key)
                 if rel:
@@ -105,6 +108,8 @@ def find(plan, git=None) -> list[Stray]:
              if w.step is not None and w.step.target is not None}
     held |= {place.target_key(w.item.dest) for w in plan.wants
              if w.item is not None and getattr(w.item, "dest", None) is not None}
+    held |= {place.target_key(w.item.source) for w in plan.wants
+             if w.harness == "muse" and w.kind == "skill" and w.item is not None and w.item.held}
     seen: set[str] = set()
     out: list[Stray] = []
     for section, harness, kind, place_dir in place_dirs(plan):
@@ -176,14 +181,28 @@ def source_name(stray: Stray) -> str:
                 or suffix not in AGENT_SUFFIXES:
             raise Refused(f"{stray.path} is not an agent file ending in "
                           + " or ".join(AGENT_SUFFIXES))
-        if suffix == convert.TOML_SUFFIX and stray.harness != TOML_HARNESS:
-            raise Refused(f"{stray.path} is a {suffix} agent, which only {TOML_HARNESS} "
-                          f"reads, in {stray.harness}'s agents folder; move it aside, or "
-                          f"put it in {TOML_HARNESS}'s agents folder and take it from there")
         name = stem
     if problem := name_problem(stray.kind, name):
         raise Refused(f"{stray.path}: {problem}")
     return name
+
+
+def not_taken(stray: Stray) -> str | None:
+    """Why `take` refuses an agent file for the folder it stands in; None when it doesn't.
+    A Markdown source is read by Claude's names, so another harness's file would lose its
+    limits."""
+    suffix = os.path.splitext(stray.path)[1]
+    row = takes.ROWS.get(stray.harness)
+    if stray.kind != "agent" or suffix not in AGENT_SUFFIXES \
+            or (row is not None and row.source_suffixes.get("agent") == suffix):
+        return None
+    if suffix == convert.TOML_SUFFIX:
+        return (f"it is a {suffix} agent, which only {TOML_HARNESS} reads, in "
+                f"{stray.harness}'s agents folder; move it aside, or put it in "
+                f"{TOML_HARNESS}'s agents folder and take it from there")
+    return (f"it is an agent of {stray.harness}'s, whose names for tools mean nothing to "
+            "Claude, so its limits would be lost; move it aside, or, if it was written for "
+            "Claude, put it in claude's agents folder and take it from there")
 
 
 def copy_in(stray: Stray, name: str, loadout_dir: str | os.PathLike) -> Path:
@@ -230,6 +249,8 @@ def take(path: str | os.PathLike, *, project: str | None = None, user: bool = Fa
         raise ManifestError(None, gone, exit_code=REFUSED)
     stray = stray_at(plan, path)
     name = source_name(stray)
+    if why := not_taken(stray):
+        raise Refused(f"{stray.path}: {why}")
     found = plan.manifest
     if user:
         section = found.user
@@ -295,4 +316,4 @@ def _remove(path: Path) -> None:
 
 
 __all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs",
-           "find", "stray_at", "source_name", "copy_in", "take", "move_aside"]
+           "find", "stray_at", "source_name", "not_taken", "copy_in", "take", "move_aside"]

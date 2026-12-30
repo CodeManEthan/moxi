@@ -35,6 +35,7 @@ members = [
     "packages/machines",
     "packages/remote",
     "packages/browsers",
+    "packages/tracker",
 ]
 
 [tool.uv.sources]
@@ -66,6 +67,7 @@ moxi-cloud = { workspace = true }
 moxi-machines = { workspace = true }
 moxi-remote = { workspace = true }
 moxi-browsers = { workspace = true }
+moxi-tracker = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -90,6 +92,7 @@ dev = ["moxi-dev"]
 [tool.moxi-publishing]
 not-ready = [
     "moxi-browsers",
+    "moxi-tracker",
 ]
 ready = [
     "moxi",
@@ -131,8 +134,9 @@ full-jobs = [
     "browser (cache, firefox)",
     "browser (comms, chromium)",
     "browser (comms, firefox)",
-    "browser (launcher, chromium, 1 of 2)",
-    "browser (launcher, chromium, 2 of 2)",
+    "browser (launcher, chromium, 1 of 3)",
+    "browser (launcher, chromium, 2 of 3)",
+    "browser (launcher, chromium, 3 of 3)",
     "browser (launcher, firefox, 1 of 3)",
     "browser (launcher, firefox, 2 of 3)",
     "browser (launcher, firefox, 3 of 3)",
@@ -163,11 +167,14 @@ full-jobs = [
     "other (windows-latest, group-1)",
     "other (windows-latest, group-2)",
     "other (windows-latest, group-3)",
+    "other (windows-latest, group-4)",
+    "other (windows-latest, group-5)",
     "other (macos-latest, group-1)",
     "other (macos-latest, group-2)",
     "other (macos-latest, group-3)",
     "rounds-windows (first)",
     "rounds-windows (second)",
+    "rounds-windows (third)",
     "rounds-windows (rest)",
     "rounds-macos (first)",
     "rounds-macos (second)",

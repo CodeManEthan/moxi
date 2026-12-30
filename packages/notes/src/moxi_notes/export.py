@@ -16,8 +16,10 @@ again and written into the row's clone.
    is installed but can't be loaded or read refuses the pass), and leaves out with a
    rule: the row's `exclude`
    globs (`notes/excluded`), symbolic links (`notes/symlink`) and submodules
-   (`notes/submodule`), files over `max_mib` (`notes/too-large`) and, unless the row
-   takes them, binary files (`notes/binary`).
+   (`notes/submodule`), files over `max_mib` (`notes/too-large`), files over the row's
+   own limit (`notes/over-limit`: the row's `max_file_mib`, else the module key
+   `export.max_file_mib`, 0 for none) and, unless the row takes them, binary files
+   (`notes/binary`).
 3. It judges what changed with notes' own judge, at each file's notes-repo path and
    against the notes repo's two allowlists. A file with a finding is left out with its
    rule, never its text. A file is not judged again while the fingerprint is the same and
@@ -44,12 +46,17 @@ step 1 to the end, so two passes of one row never overlap, runs `write`, then:
 
 6. It commits and pushes through repo's one committer with the spec `notes/export.<name>`
    (`export_spec`): the whole clone, the snapshot's author, no cadence, push to `origin`
-   (none with `push=False`), and the prepare step `prepare`. That step judges each staged
-   blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the marker at its own
-   path) unless the row's cache holds that path and blob as judged clean under the
+   (none with `push=False`), and the prepare step `prepare`. The committer stages a
+   bounded number of paths a commit, so the pass commits without a push until a commit
+   finds nothing left, at most `COMMIT_PASSES` times, and only then pushes: the remote
+   never holds a part of the copy under a marker that counts the whole. A pass that
+   still has paths left after that many commits ends `failed`, unpushed. That step
+   judges each staged blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the
+   marker at its own path) unless the row's cache holds that path and blob as judged clean under the
    current fingerprint, so what step 3 judged is not judged twice and a hand edit in the
    clone is judged before it is pushed. It drops a blob with a finding, a binary blob the
-   row doesn't take, and any path outside `notes/` but the marker.
+   row doesn't take, a blob under `notes/` over the row's own limit, and any path outside
+   `notes/` but the marker.
 7. It gives one `Ran`: its `line` (`exported <name>: <files> files, <n> left out,
    pushed`, or `clean`, `committed, not pushed`; `export <name>: refused: <reason>` or
    `failed: <reason>`), a line per file left out, and the `history:` line when the pass
@@ -87,6 +94,8 @@ BINARY = "notes/binary"
 SYMLINK = "notes/symlink"
 SUBMODULE = "notes/submodule"
 EXCLUDED = "notes/excluded"
+#: The rule for a file over the row's own size limit.
+OVER_LIMIT = "notes/over-limit"
 #: git's binary test reads this many bytes for a NUL.
 BINARY_PROBE = 8000
 #: The most bytes of blobs read from git at once.
@@ -665,6 +674,7 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     nested = other_dirs(row, row_dir, places, rows)
     globs = [glob_regex(g) for g in row.exclude]
     cap = judge.max_bytes(settings)
+    limit_bytes = exports.max_file_bytes(row, settings)
     left: list = []
     candidates = []
     modes = {}
@@ -679,6 +689,8 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
             left.append((e.path, SUBMODULE))
         elif e.size is not None and e.size > cap:
             left.append((e.path, judge.TOO_LARGE))
+        elif limit_bytes is not None and e.size is not None and e.size > limit_bytes:
+            left.append((e.path, OVER_LIMIT))
         else:
             candidates.append(e)
             modes[e.path] = e.mode
@@ -764,6 +776,9 @@ SPEC_PREFIX = "notes/export."
 PREPARE = "moxi_notes.export:prepare"
 #: Seconds a pass waits for the committer's lock on the clone; the row's lock is held.
 COMMIT_WAIT_S = 30.0
+#: The most commits one pass makes before its push: repo's committer stages a bounded
+#: number of paths a commit, and the rest waits for the next.
+COMMIT_PASSES = 100
 #: The `Ran` states: what `export` and `--json` report per row.
 STATES = ("done", "clean", "last-pushed", "refused", "failed")
 
@@ -891,23 +906,36 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
         ran.state, ran.reason = "refused", author
         return
     ran.committer_ran = True
-    result = commit(spec, wait_s=COMMIT_WAIT_S)
-    prefix = NOTES + "/"
-    for path, why in result.left:
-        short = path[len(prefix):] if path.startswith(prefix) else path
-        why = why.removeprefix("dropped: ")
-        ran.left_out.append((short, why))
-        ran.lines.append(f"left out: {short} ({why})")
-        if path.startswith(prefix):
-            ran.files -= 1
-    ran.commit = result.sha
+    dropped: set = set()
+    committed = False
+    result = None
+    # Every pass but the last commits without a push; the push goes with the pass that
+    # found nothing left, so the remote never holds a part of the copy.
+    for _ in range(COMMIT_PASSES):
+        result = commit(export_spec(row, places.settings, push=False),
+                        wait_s=COMMIT_WAIT_S)
+        _take_left(ran, result, dropped)
+        if result.status != "committed":
+            break
+        committed = True
+        ran.commit = result.sha
+    if result.status == "committed":
+        ran.state = "failed"
+        ran.reason = (f"paths were still left to commit after {COMMIT_PASSES} commits, so "
+                      f"nothing was pushed; run moxi notes export {row.name} again")
+        return
+    if result.status == "clean" and push:
+        result = commit(spec, wait_s=COMMIT_WAIT_S)
+        _take_left(ran, result, dropped)
+        if result.status == "committed":
+            committed = True
+            ran.commit = result.sha
     ran.pushed = bool(result.pushed)
     if result.status in ("committed", "clean"):
         export_state.update(row.name, tip_dir=written.rel_dir)
-    if result.status in ("committed", "clean"):
         if result.push_error:
             ran.state, ran.reason = "failed", f"push: {result.push_error}"
-        elif result.status == "committed" or result.pushed:
+        elif committed or result.pushed:
             ran.state = "done"
         else:
             ran.state = "clean"
@@ -918,11 +946,27 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
         ran.reason = f"{result.status}: {result.detail}" if result.detail else result.status
     if ran.pushed:
         export_state.update(row.name, made=_now())
-    if result.status == "committed" and written.history:
+    if committed and written.history:
         _keep_history(row.name, origin, len(written.history))
         ran.history = len(written.history)
         ran.lines.append(f"history: {ran.history} files taken out now stay in "
                          f"{remote_name(row, origin)}'s history")
+
+
+def _take_left(ran: Ran, result, dropped: set) -> None:
+    """Add the paths the committer's pass `result` left out to `ran`, each once however
+    many passes named it."""
+    prefix = NOTES + "/"
+    for path, why in result.left:
+        if path in dropped:
+            continue
+        dropped.add(path)
+        short = path[len(prefix):] if path.startswith(prefix) else path
+        why = why.removeprefix("dropped: ")
+        ran.left_out.append((short, why))
+        ran.lines.append(f"left out: {short} ({why})")
+        if path.startswith(prefix):
+            ran.files -= 1
 
 
 def _author_problem(author, places) -> str | None:
@@ -1116,7 +1160,7 @@ def touched_rows(paths, rows, places) -> list:
     return out
 
 
-def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
+def after_snapshot(paths, *, places=None, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
     """With `export.after_snapshot` on, the pass of each row `touched_rows` gives for
     `paths`, the paths a snapshot's commit touched, one after another, each waiting up to
     `wait_s` for the row's lock. A pass that ends refused or failed before repo's
@@ -1126,7 +1170,7 @@ def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
     from moxi.config import ConfigError
 
     try:
-        places = _settings.read()
+        places = places or _settings.read()
         if not places.settings["export.after_snapshot"]:
             return []
         rows = exports.rows(places=places)
@@ -1144,9 +1188,15 @@ def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
 def _leave_record(name: str, ran: Ran) -> None:
     from moxi import doctor
 
+    refused = ("Notes refused to export a notes folder after a snapshot, so its copy "
+               "is behind")
+    failed = "The export of a notes folder after a snapshot failed, so its copy is behind"
     doctor.record(_settings.MODULE, f"the export of {name} after a snapshot ended "
                                     f"{ran.state}: {ran.reason}",
-                  key=RECORD_PREFIX + name, fix=f"moxi notes export {name}")
+                  key=RECORD_PREFIX + name,
+                  problem=refused if ran.state == "refused" else failed,
+                  fix_words="Run the export by hand, which says what stops it",
+                  fix_command=["moxi", "notes", "export", name])
 
 
 def _clear_record(name: str) -> None:
@@ -1237,6 +1287,7 @@ def _prepared(ctx, name: str):
     allow, problem = judge.allowlist(places.root, found.common_dir)
     take = exports.takes_binaries(row, settings)
     cap = judge.max_bytes(settings)
+    limit_bytes = exports.max_file_bytes(row, settings)
     drop: list = []
     pending = []
     prefix = NOTES + "/"
@@ -1265,6 +1316,9 @@ def _prepared(ctx, name: str):
         if not take and b"\0" in data[:BINARY_PROBE]:
             drop.append((path, BINARY))
             continue
+        if limit_bytes is not None and path != MARKER and len(data) > limit_bytes:
+            drop.append((path, OVER_LIMIT))
+            continue
         hits = judge.scan(blobs.text(data), notes_path, allow)
         if hits:
             drop.append((path, judge.words(hits)))
@@ -1272,10 +1326,10 @@ def _prepared(ctx, name: str):
 
 
 __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBMODULE",
-           "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
+           "EXCLUDED", "OVER_LIMIT", "Refusal", "Written", "write", "fingerprint", "check_clone",
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_dirs",
-           "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
-           "exit_code", "remote_name", "run", "prepare", "Export", "describe",
-           "remote_label", "row_for", "project_checkout", "Exported", "export",
+           "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "COMMIT_PASSES", "STATES", "Ran",
+           "export_spec", "exit_code", "remote_name", "run", "prepare", "Export",
+           "describe", "remote_label", "row_for", "project_checkout", "Exported", "export",
            "RECORD_PREFIX", "touched_rows", "after_snapshot"]

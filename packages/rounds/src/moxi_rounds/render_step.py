@@ -17,8 +17,11 @@ open), or (2) a commit since `A`, the last render verdict, changes a path the re
 `render.ran` of the build with `shot_at = "tip"`, exit 0, no page, no missing page and no
 problem, recorded while no render finding was open. With neither it is the build's base.
 The commits since `A` are those of `git rev-list --first-parent A..T`, each read by the
-paths it changes against its first parent, so a merge of the target into the branch is
-read as the change it brings. Where git does not hold `A`, or `A` is neither `T` nor an
+paths it changes against its first parent. A merge of the target into the branch (a
+merge with a parent past the first that is the target's head or under it) is read by
+the paths it changes against its first parent that also differ from that parent, the
+target's side: a clean merge of the target changes none, and a path whose conflict
+the merge resolved, or that both sides changed, is changed. Where git does not hold `A`, or `A` is neither `T` nor an
 ancestor of it, the commits can't be read and the step is owed.
 
 `owed` reads this from git into an `Owed`, which `checking.seen_of` keeps as
@@ -38,9 +41,19 @@ path, with the round's lock held only to read and to append:
 2. With the round's lock released, the machine's check lock is taken, as a check takes
    it; only once it is held is the set's folder emptied (at the base, its `base` folder,
    and the base's worktree made), so a run refused for a busy lock changes nothing on
-   disk. The command runs in the worktree with its output in `render-<n>.log` in the
+   disk. The run declares the project's `render.memory_mib` and `render.workers` to the
+   line, so it may start beside running checks by the line's own rules
+   (`check_line.decide`); with no `memory_mib` it runs only alone. Both are the live
+   settings' whatever the commission recorded, since they say what a run needs of this
+   machine. Its peaks are kept under its own step, so with `check_lock.by_package` its
+   need comes from them or from what it declares, never from a check's. With the core's
+   `memory_cap.checks` on, a run that declares `memory_mib` runs under a cap of that size
+   (`checking.check_cap`), planned before the place is asked for; one that declares none
+   runs under no cap of its own.
+   The command runs in the worktree with its output in `render-<n>.log` in the
    scratch folder, under `render.timeout_s`. Its words are split with no shell and
-   filled from `checking.PLACEHOLDERS` and `RENDER_PLACEHOLDERS` (`fill`): `{root}` is
+   filled from the table's own `{memory_mib}` and `{workers}` (`command_of`) and from
+   `checking.PLACEHOLDERS` and `RENDER_PLACEHOLDERS` (`fill`): `{root}` is
    the folder it runs in, `{shots}` the set's folder, `{widths}`, `{dark_widths}` and
    `{pages}` comma-joined, `{max_pages}` the sample's cap, `{since}` `A`, and
    `{shot_at}` `tip`.
@@ -87,7 +100,8 @@ do not ask, and the base run that failed, when the newest since they were marked
 step and the newest render verdict read `T`, so shooting `T` again shows the same
 pages); else the verb is to run.
 
-**The owed item** (`owed_item`, `owed_question`): a build whose commission recorded
+**The owed item** (`owed_item`, `owed_question`): in a round whose flow has a `render`
+step, a build whose commission recorded
 render settings with `enabled` true and `command_set` false is judged by no one, so the
 first such build under a repo key to finish with web files opens one question on the
 project's list, `P<n>`, about `render.command:<key>`. Its web files are the paths the
@@ -104,6 +118,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -111,7 +126,8 @@ from pathlib import Path, PurePosixPath
 
 from moxi import names
 
-from . import builds, drift, findings, folders, paths, places, pointers, questions, stages
+from . import builds, drift, findings, flows, folders, paths, places, pointers, questions
+from . import stages
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -270,13 +286,25 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
     globs = tuple(str(one) for one in render.get("paths") or ())
     changed: dict[str, frozenset[str] | None] = {}
 
-    def owes(commit: str) -> bool:
+    target = git.branch(build.target)
+
+    def own_change(commit: str) -> frozenset[str] | None:
         # A commit's own change, against its first parent; a root commit has none to
-        # read against, so it owes.
+        # read against, so it owes. A merge of the target changes only the paths
+        # where its tree differs from the target's side as well.
+        parents = git.parents(commit)
+        if not parents:
+            return None
+        found = git.changed_paths(parents[0], commit)
+        theirs = [one for one in parents[1:]
+                  if target is not None and git.is_ancestor(one, target)]
+        for one in theirs:
+            found &= git.changed_paths(one, commit)
+        return found
+
+    def owes(commit: str) -> bool:
         if commit not in changed:
-            parents = git.parents(commit)
-            changed[commit] = (git.changed_paths(parents[0], commit) if parents
-                               else None)
+            changed[commit] = own_change(commit)
         found = changed[commit]
         return found is None or any(drift.is_shared(path, globs) for path in found)
 
@@ -540,8 +568,11 @@ def owed_item(state: states.State, build: builds.Build, git: Git, *, tip: str,
               target_before: str | None) -> OwedItem | None:
     """The owed item of `build` finished at `tip`, `target_before` being that of the
     finish's merge action in state `ok` or `found` (None with no such action). None
-    when the build's commission recorded no render settings, `enabled` false or a
-    render command: no question is asked for it."""
+    when the round's flow has no `render` step (`flows.has`), or the build's commission
+    recorded no render settings, `enabled` false or a render command: no question is
+    asked for it."""
+    if not flows.has(state.steps, RENDER):
+        return None
     render = recorded(state, build)
     if render is None or not render.get("enabled") or render.get("command_set"):
         return None
@@ -635,12 +666,14 @@ def copy_name(stage: str, head: str, *, base: bool = False) -> str:
 
 
 def command_of(settings, repo: str) -> list[str] | None:
-    """The words of the project `repo`'s `render.command`, None when it sets none."""
+    """The words of the project `repo`'s `render.command`, `{memory_mib}` and `{workers}`
+    filled from the same table as a check's are (`settings.fill_figures`); None when it
+    sets none."""
     table = own.project_table(settings, repo).get(own.RENDER_KEY)
     words = table.get("command") if isinstance(table, Mapping) else None
     if not isinstance(words, list) or not words:
         return None
-    return [str(word) for word in words]
+    return own.fill_figures(words, table)
 
 
 def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
@@ -876,7 +909,8 @@ class Rendered:
     the round's folder (None with no set), the `pages` its index lists (None with no
     set), its `missing` and the index's `problems`, whether it is an `empty` set, the
     folders it `removed` and those it `kept` though they were to go, the `event`
-    written, and the after-append callbacks that `failed`."""
+    written, the after-append callbacks that `failed`, and its memory cap's figure and
+    end (`cap`, as `checking.cap_fields` gives them; empty for a run with no cap)."""
 
     name: str
     stage: str
@@ -897,6 +931,7 @@ class Rendered:
     kept: tuple = ()
     event: dict = field(default_factory=dict)
     failed: tuple = ()
+    cap: Mapping = field(default_factory=dict)
 
     @property
     def has_set(self) -> bool:
@@ -1087,8 +1122,8 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
     at its tip, and record the run (the module's docstring says how); with `at_base`,
     shoot the pages of its open `before` findings at its merge base instead.
     `max_pages` is the sample's cap for this run, in place of the recorded one.
-    `wait` says whether to wait for the machine's check lock while another run holds
-    it, and `say` gets the waiting lines.
+    `wait` says whether to wait for a place of the machine's check lock while none can be
+    taken, and `say` gets the waiting lines.
 
     Raises `BadArgument` for no stage or a cap below 0; what `folders.home` raises for
     a round that can't be found; and `Refused` with every condition that does not hold
@@ -1136,14 +1171,23 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                   "pages": ",".join(found.pages), "max_pages": str(cap),
                   "since": head if at_base else found.since, "shot_at": shot_at}
         argv = fill(found.words, values)
-        timeout_s = float(own.render_settings(settings, build.repo)["timeout_s"])
+        live = own.render_settings(settings, build.repo)
+        timeout_s = float(live["timeout_s"])
+        memory_mib = own.memory_mib(live)
+        fix = f"fix projects.{build.repo}.render.command, then {again}"
+        try:
+            plan = None if memory_mib is None else checking.check_cap(memory_mib, env=env)
+        except OSError as exc:
+            raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
+                              f"{found.worktree}: {exc}", fix) from None
         fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,
                   "repo": build.repo}
         added = False
         try:
-            with check_line.slot(checking.lock_file(env), fields, root=found.worktree,
+            with check_line.slot(checking.lock_file(env), fields, memory_mib=memory_mib,
+                                 workers=own.workers(live), root=found.worktree,
                                  limits=checking.LockLimits(settings), wait=wait,
-                                 say=say) as taken:
+                                 say=say, available=check_line.available_mib) as taken:
                 _clear_set(shots_dir, at_base=at_base)
                 if at_base:
                     if cwd.exists():
@@ -1158,18 +1202,19 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                 output = _output_file(found.scratch)
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=cwd, output=output, timeout_s=timeout_s,
-                    fix=f"fix projects.{build.repo}.render.command, then {again}")
+                    fix=fix, cap=plan)
         except check_line.NotFree as exc:
             raise Refused([Unmet(exc.words, f"run it again once those are done: {again}")]
                           ) from None
         finally:
             if added:
                 _drop_worktree(found.root, cwd)
-        return argv, code, duration_s, output, shots_dir, head
+        return (argv, code, duration_s, output, shots_dir, head,
+                checking.cap_fields(plan, code, output))
 
     def event(view, result):
         found = first[0]
-        argv, code, duration_s, output, shots_dir, head = result
+        argv, code, duration_s, output, shots_dir, head, cap = result
         try:
             now = checking.read_tip(found.worktree, found.build.branch)
         except GitError as exc:
@@ -1211,7 +1256,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                     mode=0o644)
         empty = (not at_base and pages == 0 and not missing
                  and not open_findings(view.state, found.build))
-        done.append((copy, empty, duration_s, output))
+        done.append((copy, empty, duration_s, output, cap))
         return write.Entry(RAN, {
             "stage": stage, SHOT_AT: shot_at, "argv": checking.recorded_argv(argv),
             "tip": found.tip, "exit_code": code, "folder": places.contract_home(shots_dir),
@@ -1223,7 +1268,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                            **({} if wait_s is None else {"wait_s": wait_s}))
     found = first[0]
     one = written.events[-1]
-    copy, empty, duration_s, output = done[-1]
+    copy, empty, duration_s, output, cap = done[-1]
     shots_dir = Path(places.expand_home(str(one["folder"])))
     removed, kept = (), ()
     if not at_base:
@@ -1235,7 +1280,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                     duration_s=duration_s, output=output, shots_dir=shots_dir, copy=copy,
                     pages=one["pages"], missing=tuple(one["missing"] or ()),
                     problems=tuple(one["problems"] or ()), empty=empty, removed=removed,
-                    kept=kept, event=one, failed=written.failed)
+                    kept=kept, event=one, failed=written.failed, cap=cap)
 
 
 __all__ = [

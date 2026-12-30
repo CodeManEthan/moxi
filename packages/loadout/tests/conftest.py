@@ -29,9 +29,11 @@ import pytest
 
 import moxi.modules
 
+from moxi_loadout import harness
+
 #: The variables that place a harness's home.
 HARNESS_HOMES = ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
-                 "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR")
+                 "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "GROK_HOME")
 
 
 @pytest.fixture(scope="session")
@@ -55,6 +57,9 @@ def _loadout_fence(tmp_path, monkeypatch, fence, stand_ins):
         value = os.environ.get(key)
         if value:
             assert under(value, fence.roots), f"{key}={value} is outside the test's tmp"
+    for name in harness.HARNESSES:
+        home = harness.home(name)
+        assert under(home, fence.roots), f"{name}'s home, {home}, is outside the test's tmp"
     yield
     stand_ins.check()
 

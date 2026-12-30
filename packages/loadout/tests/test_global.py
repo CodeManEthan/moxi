@@ -12,7 +12,7 @@ import pytest
 from moxi.paths import link_target
 from moxi_dev.testing import need_symlinks, toml_string
 
-from moxi_loadout import cli, displaced, harness, install
+from moxi_loadout import cli, displaced, grok_global, harness, install
 from moxi_loadout.planner import Scope
 
 TEXT = "Be brief.\n"
@@ -532,6 +532,586 @@ def test_if_absent_places_a_generated_file_for_a_harness_with_a_part(lo):
     assert not _gen("claude").exists()
 
 
+def _grok_global(out):
+    row, = [r for r in out.rows if (r.kind, r.harness) == ("global", "grok")]
+    return row
+
+
+@pytest.mark.parametrize("claude_part", [None, "Claude only.\n"])
+def test_grok_reads_loadouts_inline_claude_text_once_in_if_absent(lo, claude_part):
+    kit.use_grok()
+    if claude_part:
+        (lo / "global.claude.md").write_text(claude_part)
+    mode(lo, "if-absent")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    assert _grok_global(install.status()).state == "missing"
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert out.code == 0 and row.target == str(claude)
+        assert row.state == ("partly" if claude_part else "ok")
+        assert ("global.claude.md" in row.reason) == bool(claude_part)
+    assert TEXT in claude.read_text() and not grok.exists()
+    preview = next(f for f in install.global_preview()["files"] if f["harness"] == "grok")
+    assert preview["file"] == str(claude) and not preview["changes"]
+    assert preview["parts"] == ([str(lo / "global.md"), str(lo / "global.claude.md")]
+                                if claude_part else [str(lo / "global.md")])
+
+
+def test_grok_uses_its_own_global_file_when_claude_compat_is_off(lo, monkeypatch):
+    kit.use_grok()
+    mode(lo, "if-absent")
+    grok = harness.global_file("grok")
+    config = harness.settings_file("grok")
+    config.write_text("[compat.claude]\nagents = false\n", encoding="utf-8")
+    assert _grok_global(install.install()).target == str(grok)
+    assert grok.read_text() == TEXT
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "yes")
+    assert _grok_global(install.install()).target == str(harness.global_file("claude"))
+    assert not grok.exists()
+    config.unlink()
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    assert _grok_global(install.install()).target == str(grok)
+    assert grok.read_text() == TEXT
+
+
+def test_grok_does_not_count_a_claude_at_line_as_the_shared_text(lo):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text(f"@{lo / 'global.md'}\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    row = _grok_global(install.install())
+    assert row.state == "ok" and row.target == str(grok)
+    assert grok.read_text() == TEXT
+    assert claude.read_text() == f"@{lo / 'global.md'}\n"
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "home"])
+def test_grok_names_a_real_import_in_the_shared_instructions(lo, global_mode, spelling):
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude = harness.global_file("claude")
+    import_dir = lo if global_mode == "managed" else claude.parent
+    import_dir.mkdir(parents=True, exist_ok=True)
+    target = import_dir / "extra instructions.md"
+    if spelling == "home":
+        target = claude.parent.parent / target.name
+        entry = f"~/{target.name}"
+    else:
+        entry = target.as_posix() if spelling == "absolute" else target.name
+    entry = entry.replace(" ", "\\ ")
+    prefix = {"absolute": "", "relative": "See ", "home": "- "}[spelling]
+    (lo / "global.md").write_text(f"{TEXT}{prefix}@{entry}\n", encoding="utf-8")
+    target.write_text("Imported text.\n", encoding="utf-8")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and not row.mendable
+        assert "only Claude follows" in row.reason
+        assert all(row.state == "ok" for row in out.rows
+                   if row.kind == "global" and row.harness == "codex")
+        written = Path(row.target).read_text(encoding="utf-8")
+        assert f"@{entry}" in written and "Imported text." not in written
+
+
+def test_grok_ignores_missing_imports_addresses_and_code_examples(lo):
+    kit.use_grok()
+    mode(lo, "managed")
+    (lo / "exists.md").write_text("Example text.\n", encoding="utf-8")
+    (lo / "global.md").write_text(
+        f"{TEXT}@missing.md\na@exists.md\nSee `@exists.md` or ``@exists.md``.\n"
+        "```markdown\nSee @exists.md\n```\n", encoding="utf-8"
+    )
+    assert _grok_global(install.install()).state == "ok"
+
+
+def _grok_import_rows(lo, global_mode, text):
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude = harness.global_file("claude")
+    import_dir = lo if global_mode == "managed" else claude.parent
+    import_dir.mkdir(parents=True, exist_ok=True)
+    (import_dir / "extra.md").write_text("Imported text.\n", encoding="utf-8")
+    (lo / "global.md").write_bytes((TEXT + text).encode("utf-8"))
+    return _grok_global(install.install()), _grok_global(install.status())
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("text", [
+    pytest.param("Press ` to quote.\r\n\r\n@extra.md\r\n\r\nThen ` again.\r\n", id="blank-crlf"),
+    pytest.param("Press ` to quote.\n# A heading\n@extra.md\nThen ` again.\n", id="heading"),
+    pytest.param("Press ` to quote.\n- @extra.md\n- Then ` again.\n", id="list"),
+    pytest.param("Press ` to quote.\n> @extra.md\nThen ` again.\n", id="quote"),
+    pytest.param("Press ` to quote.\n```\ncode\n```\n@extra.md\nThen ` again.\n", id="after-fence"),
+    pytest.param("Press `\n---\n@extra.md\nThen `", id="setext-dashes"),
+    pytest.param("Press `\n===\n@extra.md\nThen `", id="setext-equals"),
+    pytest.param("Press `\n***\n@extra.md\nThen `", id="thematic-asterisks"),
+    pytest.param("Press `\n___\n@extra.md\nThen `", id="thematic-underscores"),
+    pytest.param("A paragraph.\n\n    code `\n\n@extra.md `", id="after-indented-code"),
+    pytest.param("    See @extra.md", id="indented-code"),
+    pytest.param("Type \\` to quote.\n@extra.md\nThen `", id="escaped-across-lines"),
+    pytest.param("Type \\` and see @extra.md before `.", id="escaped-opening"),
+    pytest.param("Use x` and see @extra.md before `.", id="opening-after-word"),
+    pytest.param("Use ` and see @extra.md before `x.", id="closing-before-word"),
+    pytest.param("The `id`s are in @extra.md (`x`).", id="word-after-first-close"),
+    pytest.param("call foo`()` then @extra.md `x`", id="word-after-first-close-in-call"),
+    pytest.param("``@extra.md `", id="opening-after-backtick"),
+    pytest.param("` @extra.md ``", id="closing-before-backtick"),
+    pytest.param("> a `\n>\n> @extra.md b `", id="empty-quote-line"),
+    pytest.param("> a `\n>> @extra.md\n>> `", id="nested-quote"),
+    pytest.param("> # a `\n> @extra.md `", id="quoted-heading"),
+    pytest.param("> - a `\n> - @extra.md b `", id="quoted-list"),
+    pytest.param("- one\n    - two `\n    - @extra.md x`", id="nested-list"),
+    pytest.param("> Run `git\nlog` and see @extra.md in `x`.", id="wrapped-quote"),
+    pytest.param("Since `version\n2019. 1` see @extra.md in `x`.", id="wrapped-numeral"),
+    pytest.param("```x``` is code.\n\n@extra.md", id="inline-triple-backticks"),
+    pytest.param("```x```\n@extra.md\n```", id="inline-triple-backticks-before-fence"),
+    pytest.param("- a\n\n  ```\n  code\n\nSee @extra.md", id="unclosed-list-fence"),
+    pytest.param("- a\n\n  ```\n  code\n\nSee @extra.md\n\n```\nc\n```", id="dedented-list-fence"),
+    pytest.param("  ```\n  @extra.md\n```", id="dedented-close"),
+    pytest.param("``` @extra.md\ncode", id="unclosed-fence-opening"),
+    pytest.param("```\n@extra.md\n~~~\n``\n``` trailing text", id="no-valid-close"),
+    pytest.param("> ```\n> @extra.md\n> ```", id="quoted-fence"),
+    pytest.param("    ```\n    @extra.md\n    ```", id="deep-fence"),
+    pytest.param("`See\n@extra.md` done.\n", id="multiline-span"),
+    pytest.param("``See\n@extra.md`` done.\n", id="multiline-double-span"),
+    pytest.param("Run `a\n@extra.md b` now", id="multiline-span-with-text"),
+])
+def test_grok_sees_an_import_outside_plain_code(lo, global_mode, text):
+    for row in _grok_import_rows(lo, global_mode, text):
+        assert row.state == "partly" and not row.mendable
+        assert "only Claude follows" in row.reason
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("text", [
+    pytest.param("See `@extra.md` done.\n", id="inline"),
+    pytest.param("See ``a ` @extra.md`` done.", id="inline-double"),
+    pytest.param("the `id`s, then `@extra.md` in code", id="inline-after-rejected-close"),
+    pytest.param("(`@extra.md`)", id="inline-parentheses"),
+    pytest.param("- `cat @extra.md`: x", id="inline-in-list"),
+    pytest.param("**`@extra.md`**", id="inline-bold"),
+    pytest.param("a ` q\n`@extra.md`", id="inline-after-stray-backtick"),
+    pytest.param("```\r\n@extra.md\r\n```\r\n", id="fenced-crlf"),
+    pytest.param("~~~md\n@extra.md\n~~~", id="tilde-fence"),
+    pytest.param("```py\n@extra.md\n````  \nx", id="longer-close"),
+    pytest.param("  ```\n  @extra.md\n\n   ```", id="indented-fence"),
+])
+def test_grok_ignores_an_import_in_plain_code(lo, global_mode, text):
+    for row in _grok_import_rows(lo, global_mode, text):
+        assert row.state == "ok"
+
+
+def test_grok_places_its_text_when_claudes_home_is_elsewhere(lo, monkeypatch):
+    kit.use_grok()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(lo / "claude-elsewhere"))
+    mode(lo, "if-absent")
+    row = _grok_global(install.install())
+    grok = harness.global_file("grok")
+    assert row.state == "ok" and row.target == str(grok)
+    assert grok.read_text() == TEXT
+
+
+def test_grok_keeps_its_own_global_file_in_if_absent_and_gets_a_managed_block(lo):
+    kit.use_grok()
+    grok = harness.global_file("grok")
+    grok.write_text("The user's Grok text.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    first = _grok_global(install.install())
+    assert first.target == str(harness.global_file("claude")) and first.state == "ok"
+    assert grok.read_text() == "The user's Grok text.\n"
+    mode(lo, "managed")
+    assert _grok_global(install.install()).state == "ok"
+    assert grok.read_text().startswith("The user's Grok text.\n")
+    assert grok.read_text().count(TEXT) == 1
+    assert grok.read_text().rstrip().endswith("<!-- moxi loadout end -->")
+
+
+def test_grok_reports_its_own_part_as_skipped_when_it_reads_the_claude_file(lo):
+    kit.use_grok()
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and "it skips" in row.reason and "global.grok.md" in row.reason
+        assert row.mendable
+        assert "agents = false under [compat.claude]" in row.reason
+        assert "GROK_CLAUDE_AGENTS_ENABLED=false" in row.reason
+    assert not harness.global_file("grok").exists()
+    harness.settings_file("grok").write_text("[compat.claude]\nagents = false\n", encoding="utf-8")
+    row = _grok_global(install.install())
+    assert row.state == "ok" and not row.mendable
+    assert "Grok only." in harness.global_file("grok").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mention", ["@dataclass", "@alice owns this."])
+def test_an_at_line_does_not_duplicate_groks_shared_text(lo, mention):
+    kit.use_grok()
+    (lo / "global.md").write_text(f"{TEXT}{mention}\n", encoding="utf-8")
+    (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and "global.claude.md" in row.reason
+    assert not harness.global_file("grok").exists()
+
+
+@pytest.mark.parametrize("form", ["saved-over-link", "copy", "generated"])
+def test_grok_reads_an_edited_claude_placement(lo, form):
+    from moxi import config
+
+    kit.use_grok()
+    if form == "copy":
+        config.set_value("moxi", "skills.form", "copy", by="test")
+    else:
+        need_symlinks()
+    if form == "generated":
+        (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+    claude = harness.global_file("claude")
+    mode(lo, "if-absent")
+    install.install()
+    text = claude.read_text(encoding="utf-8") + "Hand edit.\n"
+    if form == "saved-over-link":
+        assert claude.is_symlink()
+        claude.unlink()
+    claude.write_text(text, encoding="utf-8")
+    for out in (install.status(), install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and row.target == str(claude)
+        assert "edited by hand" in row.reason
+    assert claude.read_text(encoding="utf-8") == text
+    assert not harness.global_file("grok").exists()
+
+
+def test_grok_reports_claudes_placed_part_after_its_source_is_removed(lo):
+    kit.use_grok()
+    part = lo / "global.claude.md"
+    part.write_text("Claude only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    assert _grok_global(install.install()).state == "partly"
+    part.unlink()
+    row = _grok_global(install.status())
+    assert row.state == "partly" and f"an earlier copy of {part}" in row.reason
+    assert _grok_global(install.install()).state == "ok"
+
+
+@pytest.mark.parametrize("global_mode, linked", [
+    ("managed", False), ("managed", True), ("if-absent", False),
+])
+def test_grok_reads_shared_text_in_the_persons_claude_file(lo, global_mode, linked):
+    kit.use_grok()
+    claude = harness.global_file("claude")
+    claude.parent.mkdir(parents=True)
+    if linked:
+        need_symlinks()
+        claude.symlink_to(lo / "global.md")
+    else:
+        claude.write_text(TEXT, encoding="utf-8")
+    mode(lo, global_mode)
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "ok" and row.target == str(claude)
+    assert not harness.global_file("grok").exists()
+
+
+def test_grok_reads_the_persons_claude_link_after_one_mode_change(lo):
+    need_symlinks()
+    kit.use_grok()
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    claude = harness.global_file("claude")
+    claude.parent.mkdir(parents=True)
+    claude.symlink_to(lo / "global.md")
+    mode(lo, "managed")
+    assert _grok_global(install.install()).state == "partly"
+    assert cli.main(["global", "mode", "if-absent"]) == 0
+    row = _grok_global(install.status())
+    assert row.state == "partly" and row.target == str(claude)
+    assert "it skips" in row.reason
+    assert not harness.global_file("grok").exists()
+    assert claude.is_symlink() and claude.read_text(encoding="utf-8") == TEXT
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+def test_grok_follows_a_link_at_the_claude_home(lo, monkeypatch, global_mode):
+    need_symlinks()
+    kit.use_grok()
+    default = harness.global_file("claude").parent
+    elsewhere = lo / "claude-home"
+    elsewhere.mkdir()
+    default.symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(elsewhere))
+    (elsewhere / "CLAUDE.md").write_text(TEXT, encoding="utf-8")
+    mode(lo, global_mode)
+    row = _grok_global(install.install())
+    assert row.state == "ok" and row.target == str(default / "CLAUDE.md")
+    assert not harness.global_file("grok").exists()
+
+
+def test_grok_reports_borrowed_and_skipped_parts_with_the_persons_agents_file(lo):
+    kit.use_grok()
+    (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    grok = harness.global_file("grok")
+    grok.write_text("The user's Grok text.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly"
+        assert "it also reads" in row.reason and "global.claude.md" in row.reason
+        assert "it skips" in row.reason and "global.grok.md" in row.reason
+        assert not row.mendable
+    assert grok.read_text(encoding="utf-8") == "The user's Grok text.\n"
+
+
+def test_grok_reports_none_of_the_text_when_both_files_are_the_persons(lo):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    claude.write_text("The user's Claude text.\n", encoding="utf-8")
+    grok.write_text("The user's Grok text.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    for out in (install.status(), install.install()):
+        row = _grok_global(out)
+        assert row.state == "missing" and "Grok gets none" in row.reason
+    assert claude.read_text(encoding="utf-8") == "The user's Claude text.\n"
+    assert grok.read_text(encoding="utf-8") == "The user's Grok text.\n"
+
+
+def test_grok_reports_one_stale_row_when_borrowing_is_switched_back_on(lo, monkeypatch):
+    from moxi import config
+
+    config.set_value("moxi", "skills.form", "copy", by="test")
+    kit.use_grok()
+    mode(lo, "if-absent")
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    assert _grok_global(install.install()).state == "ok"
+    monkeypatch.delenv("GROK_CLAUDE_AGENTS_ENABLED")
+    row = _grok_global(install.status())
+    assert row.state == "stale" and "2 copies" in row.reason
+    assert _grok_global(install.install()).state == "ok"
+    assert not harness.global_file("grok").exists()
+
+
+def test_grok_keeps_an_edited_copy_when_borrowing_is_switched_back_on(lo, monkeypatch):
+    from moxi import config
+
+    kit.use_grok()
+    mode(lo, "if-absent")
+    config.set_value("moxi", "skills.form", "copy", by="test")
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    assert _grok_global(install.install()).state == "ok"
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    assert claude.read_text(encoding="utf-8") == TEXT and not grok.is_symlink()
+    edited = (TEXT + "Keep my Grok instructions.\n").encode()
+    grok.write_bytes(edited)
+    monkeypatch.delenv("GROK_CLAUDE_AGENTS_ENABLED")
+
+    for outcome in (install.status(), install.install(), install.status()):
+        row = _grok_global(outcome)
+        assert (row.state, row.code, row.target) == ("modified", 3, str(grok))
+        assert row.replaceable and "reads 2 copies" in row.reason
+    assert grok.read_bytes() == edited
+
+
+@pytest.mark.parametrize("global_mode, form", [
+    ("managed", "block"), ("if-absent", "link"), ("if-absent", "copy"),
+])
+@pytest.mark.parametrize("borrows", [False, True])
+def test_edited_grok_global_keeps_its_refusal_and_replace_command(
+        lo, global_mode, form, borrows):
+    from moxi import config
+
+    kit.use_grok()
+    if form == "link":
+        need_symlinks()
+    if form == "copy":
+        config.set_value("moxi", "skills.form", "copy", by="test")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    part = lo / "global.grok.md"
+    part.write_text("Old Grok part.\n", encoding="utf-8")
+    claude.parent.mkdir(parents=True)
+    claude.write_text("Personal Claude text.\n", encoding="utf-8")
+    mode(lo, global_mode)
+    assert _grok_global(install.install()).state == "ok"
+    edited = grok.read_text(encoding="utf-8").replace(TEXT, TEXT + "Hand edit.\n")
+    grok.write_text(edited, encoding="utf-8")
+    if borrows:
+        claude.write_text(TEXT, encoding="utf-8")
+    part.write_text("New Grok part.\n", encoding="utf-8")
+
+    report = install.status()
+    applied = install.install()
+    assert applied.code == 3
+    for out in (report, applied, install.status()):
+        row = _grok_global(out)
+        assert (row.state, row.code, row.target) == ("modified", 3, str(grok))
+        assert row.replaceable and row.needs_you and not row.mendable
+        assert "--replace" in row.reason
+        assert ("reads 2 copies" in row.reason) == borrows
+    assert grok.read_text(encoding="utf-8") == edited
+
+    out = install.install(replace=["global:global@grok"], accept_diff=True)
+    assert out.code == 0, out.text()
+    assert _grok_global(out).state == _grok_global(install.status()).state
+    if borrows:
+        assert _grok_global(out).state == "partly"
+        assert not grok.exists()
+    else:
+        assert _grok_global(out).state == "ok"
+        assert "New Grok part." in grok.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "invalid"])
+def test_grok_reports_the_text_it_can_read_in_claudes_file(lo, global_mode, encoding):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    data = TEXT.encode(encoding) if encoding != "invalid" else b"\xff" + TEXT.encode()
+    claude.write_bytes(data)
+    mode(lo, global_mode)
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        if encoding == "invalid":
+            assert row.state == "partly" and "can't read" in row.reason
+            assert str(claude) in row.reason
+        else:
+            assert row.state == "ok" and row.target == str(claude)
+            assert not grok.exists()
+    if global_mode == "managed":
+        # Claude's regular writer may append its own import. Its original bytes stay.
+        assert claude.read_bytes().startswith(data)
+    else:
+        assert claude.read_bytes() == data
+
+
+def test_replacing_claudes_global_places_it_before_groks_fallback(lo):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    claude.write_text("Personal Claude text.\n", encoding="utf-8")
+    (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    assert _grok_global(install.install()).state == "ok"
+    assert grok.exists()
+
+    applied = install.install(replace=["global:global@claude"], accept_diff=True)
+    assert applied.code == 0, applied.text()
+    for out in (applied, install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and row.target == str(claude)
+        assert "2 copies" not in row.reason
+    assert not grok.exists()
+    assert claude.read_text(encoding="utf-8").count(TEXT) == 1
+
+
+def test_grok_checks_the_claude_text_it_already_borrows_before_replacement(lo, monkeypatch):
+    kit.use_grok()
+    mode(lo, "if-absent")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    original = (TEXT + "My Claude instructions.\n").encode()
+    claude.write_bytes(original)
+    hold_placement = grok_global.hold_placement
+    seen = []
+
+    def check_then_hold(plan, **kwargs):
+        seen.append(claude.read_bytes())
+        hold_placement(plan, **kwargs)
+
+    monkeypatch.setattr(grok_global, "hold_placement", check_then_hold)
+    out = install.install(replace=["global:global@claude"], accept_diff=True)
+    assert out.code == 0, out.text()
+    assert seen == [original]
+    assert claude.read_text(encoding="utf-8") == TEXT
+    assert _grok_global(out).target == str(claude) and not grok.exists()
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("content, expected, detail", [
+    ("none", "missing", "gets none of the shared text"),
+    ("whole", "ok", ""),
+    ("twice", "partly", "reads 2 copies"),
+    ("claude-part", "partly", "also reads"),
+    ("skipped-part", "partly", "it skips"),
+    ("import", "partly", "only Claude follows"),
+    ("unreadable", "partly", "can't read"),
+])
+def test_grok_global_placement_states_take_precedence_over_reading(
+        lo, global_mode, content, expected, detail):
+    from moxi_loadout import grok_global
+    from moxi_loadout.planner import STATE_CODES, Row
+
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    import_dir = claude.parent if global_mode == "if-absent" else lo
+    shared = lo / "global.md"
+    if content == "import":
+        (import_dir / "extra.md").write_text("Imported.\n", encoding="utf-8")
+        shared.write_text(TEXT + "See @extra.md\n", encoding="utf-8")
+    if content == "unreadable":
+        claude.write_bytes(b"\xff")
+    if content == "claude-part":
+        (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+        claude.write_text(TEXT + "\nClaude only.\n", encoding="utf-8")
+    if content == "skipped-part":
+        (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+        claude.write_text(TEXT, encoding="utf-8")
+    if content == "twice":
+        claude.write_text(TEXT, encoding="utf-8")
+    if content in ("whole", "twice", "import", "unreadable"):
+        grok.write_text(shared.read_text(encoding="utf-8"), encoding="utf-8")
+
+    reading = grok_global.reading(shared)
+    args = {"import_dir": import_dir, "if_absent": global_mode == "if-absent"}
+    for state, code in {"ok": 0, **STATE_CODES}.items():
+        base = Row("user", "global", "global", "grok", state, "placement reason", str(grok),
+                   code, replaceable=state == "modified")
+        row = reading.row(base, **args)
+        assert row.state == (expected if state == "ok" else state)
+        assert "placement reason" in row.reason and detail in row.reason
+        if state != "ok":
+            assert row.reason.startswith(base.reason)
+            assert (row.target, row.code, row.replaceable) == (base.target, code, base.replaceable)
+
+
+@pytest.mark.parametrize("failure", ["git", "write"])
+def test_grok_keeps_its_fallback_when_claudes_placement_fails(lo, monkeypatch, failure):
+    from moxi import place
+
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    mode(lo, "if-absent")
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    # Claude has no file, regardless of why its first placement fails.
+    claude.parent.mkdir(parents=True)
+    if failure == "git":
+        from test_would_commit import git
+
+        git(claude.parent, "init", "-q")
+        (claude.parent / ".gitignore").write_text("different.md\n", encoding="utf-8")
+    else:
+        apply_step = place._apply_step
+
+        def fail_claude(step, *args, **kwargs):
+            if step.target == claude:
+                raise PermissionError("read-only Claude home")
+            return apply_step(step, *args, **kwargs)
+
+        monkeypatch.setattr(place, "_apply_step", fail_claude)
+    assert _grok_global(install.install()).state == "ok"
+    assert grok.read_text(encoding="utf-8") == TEXT
+    monkeypatch.delenv("GROK_CLAUDE_AGENTS_ENABLED")
+    out = install.install()
+    row = _grok_global(out)
+    assert row.state == "ok" and row.target == str(grok)
+    assert grok.read_text(encoding="utf-8") == TEXT
+    assert not claude.exists()
+
+
 def test_an_empty_assembled_text_is_the_marker_line_alone(lo):
     (lo / "global.md").write_text("")
     (lo / "global.codex.md").write_text("\n")
@@ -939,6 +1519,10 @@ def test_a_codex_override_file_warns_that_the_block_doesnt_reach_codex(lo):
     assert out.code == 0 and any("AGENTS.override.md" in line for line in out.lines)
     row = _doctor_global()
     assert row.state == "warn" and "AGENTS.override.md" in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_words == "Compare each harness file with what loadout would write"
+    assert row.fix_command == "moxi loadout global show --diff"
     assert override.read_text() == "Override.\n"
     mode(lo, "off")
     assert install.install().code == 0
@@ -957,6 +1541,9 @@ def test_harness_files_that_are_one_file_warn_in_the_doctor_row(lo):
     row = _doctor_global()
     assert row.state == "warn" and "are one file" in row.detail
     assert str(claude) in row.detail and str(codex) in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_command == "moxi loadout global show --diff"
 
 
 # -- OpenCode's home and its reading of Claude's file -----------------------------------------
@@ -997,6 +1584,10 @@ def test_opencode_reading_claudes_part_is_warned(lo, tmp_path, monkeypatch, name
     assert len(_reads_claude(install.status())) == 1
     row = _doctor_global()
     assert row.state == "warn" and "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT" in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_words == "Compare each harness file with what loadout would write"
+    assert row.fix_command == "moxi loadout global show --diff"
     # Fixed: the block is written, and nothing is said.
     (lo / "global.opencode.md").rmdir()
     out = install.install()

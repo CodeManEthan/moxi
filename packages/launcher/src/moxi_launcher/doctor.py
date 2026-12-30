@@ -42,6 +42,9 @@ in comms, no `watch.queue_stop_to` and no job that waits or runs with a notify n
 it names the settings that name one; `ok` otherwise, naming who is told. Without comms it
 is `ok` and says a stop shows only here and in the run lines.
 
+`memory.warning` reports whether the enabled memory warning can use comms. Without
+comms it warns that nobody will hear. The last reading is in `moxi launcher memory`.
+
 `queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
 reason starts `put aside: `), and is a `warn` that lists each one's id and words with
 `moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
@@ -94,23 +97,24 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 
 With cache installed it also adds `session.clock`, after `keep-warm.timer`: whether a live
 launch has a setting that acts only through cache's clock while cache's watcher doesn't
-cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`) and
-`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), each only where its row is
-offered for the launch's harness here. It reads cache's interface 2 (`uncovered` and
-`clock_records`) and the launch log, starts nothing and writes nothing. An uncovered entry
+cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`),
+`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), and `handoff_before_expiry`
+on. Each counts only where its row is offered for the launch's harness here. It reads
+cache's interface 2 (`uncovered` and `clock_records`) and the launch log, starts nothing
+and writes nothing. An uncovered entry
 is a launch's when its session id is one the launch holds (`store.session_ids`), or its
 process is the launch's own by pid and start time (`store.is_launch_parent`); two live
 launches holding one id are both named. The first of these that holds:
 
 * `warn`: the launch log can't be read.
-* no row: no live launch has either setting, and cache doesn't say what it covers.
-* `ok`: no live launch has either setting.
+* no row: no live launch has any of these settings, and cache doesn't say what it covers.
+* `ok`: no live launch has any of these settings.
 * `warn`: the installed cache has no `uncovered` (it offers no interface 2), so whether
   its watcher covers these launches isn't known. cache is upgraded first.
 * `warn`: `uncovered` answers None, since the watcher isn't reading; cache's own row says
   why.
-* `fail`: a live launch with either setting has an uncovered session: each launch by name
-  or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
+* `fail`: a live launch with one of these settings has an uncovered session: each launch
+  by name or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
 * `ok`: none of these.
 
 `old-code.<session id>` (`old_code_rows`), a `warn`, names a live session the launcher
@@ -129,18 +133,23 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import queue
 import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Hashable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from moxi import harnesses as harness_table, modules, proc, units
 from moxi import times
+from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -149,6 +158,8 @@ from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
+from . import handoff_prompt
+from . import jobcap
 from . import joiner
 from . import keepwarm
 from . import live
@@ -167,6 +178,8 @@ from . import usage_client
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.
 SHOWN = 8
+#: How many harness `--help` commands run side by side, at most.
+HELPS_AT_ONCE = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
 #: What the keep-warm row adds while it times a launched Codex session.
@@ -185,6 +198,8 @@ QUEUE_ASIDE = "queue.put-aside"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
+#: When to stop waiting for the scratch scan, from the start of the rows.
+SCRATCH_DEADLINE_S = 8.5
 SCRATCH_CODEX_POLICY = "scratch.codex-policy"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
@@ -430,19 +445,60 @@ def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
     return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
 
 
+def memory_cap_row() -> Row:
+    name = "memory cap"
+    try:
+        reserve_mib = proc.cap_policy().reserve_mib
+        suggestion = proc.suggested_cap()
+        figures = jobcap.figures(jobcap.SESSION)
+    except (ConfigError, OSError, ValueError) as exc:
+        return Row(MODULE, name, "warn", f"Session memory limits could not be checked. {exc}")
+    gate = (" With the queue's memory gate on, each session also holds the part of its "
+            "limit it doesn't use, and queue jobs may wait for it." if reserve_mib > 0 else "")
+    if suggestion.max_mib is None:
+        return Row(MODULE, name, "off",
+                   f"No session memory limit can be made here ({suggestion.why}).{gate}")
+    suggested_words = (f"For this computer: {suggestion.max_mib} MiB, "
+                       f"and {suggestion.swap_max_mib} MiB of swap.{gate}")
+    if figures.on and figures.max_mib:
+        return Row(MODULE, name, "ok",
+                   f"Sessions have a configured memory limit of {figures.max_mib} MiB and "
+                   f"{figures.swap_mib} MiB of swap. {suggested_words}")
+    return Row(MODULE, name, "off", f"Sessions have no memory limit. {suggested_words}",
+               fix_words=f"Turn it on with `moxi config set {MODULE} {figures.max_key} "
+                         f"{suggestion.max_mib}`, then `moxi config set {MODULE} "
+                         f"{figures.swap_key} {suggestion.swap_max_mib}`")
+
+
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
-    """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
-    harness in tests."""
+    """Every row the launcher adds to `moxi doctor`. The scratch scan runs beside the
+    harnesses' help reads. `read` stands in for running the harness in tests."""
+    deadline = time.monotonic() + SCRATCH_DEADLINE_S
+    scan = Future()
+
+    def read_scratch() -> None:
+        try:
+            scan.set_result(scratch_row())
+        except BaseException as exc:  # the row reader raises the worker's error
+            scan.set_exception(exc)
+
+    threading.Thread(target=read_scratch, daemon=True, name="launcher-doctor scratch").start()
+    helps = _helps_ahead(catalog.HARNESSES, read=read)
     for harness in catalog.HARNESSES:
-        yield from catalog_rows(catalog.diff(harness, read=read))
+        yield from catalog_rows(catalog.diff(harness, read=helps[harness]))
     for saved in SAVED:
         yield asking_row(saved)
     yield queue_row()
     if (aside_row := queue_aside_row()) is not None:
         yield aside_row
     yield queue_path_row()
+    if (memory_row := memory_warning_row()) is not None:
+        yield memory_row
     yield relaunch_fallback_row()
-    yield scratch_row()
+    yield memory_cap_row()
+    scratch_ready = scan.done()
+    if scratch_ready:
+        yield scan.result()
     if (policy_row := scratch_policy_row()) is not None:
         yield policy_row
     yield usage_store_row()
@@ -460,6 +516,61 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
             yield clock_row
     yield from child_rows()
     yield from old_code_rows()
+    if not scratch_ready:
+        done, _ = wait([scan], timeout=max(0.0, deadline - time.monotonic()))
+        if done:
+            yield scan.result()
+        else:
+            yield Row(
+                MODULE, SCRATCH, "warn", "the scratch scan had not finished when the "
+                "doctor stopped waiting",
+                problem="The scratch scan had not finished when the doctor stopped waiting",
+                fix_words="Try the launcher checks again",
+                fix_command=["moxi", "doctor", MODULE])
+
+
+def _helps_ahead(harnesses: Sequence[str], *,
+                 read: catalog.Reader | None = None) -> dict[str, catalog.Reader]:
+    """A reader for `catalog.diff` for each of `harnesses`, over commands already running:
+    every `--help` and `--version` the diffs ask for, started now, no more than
+    `HELPS_AT_ONCE` or the machine's processors at once. A reader waits for its command
+    and gives its output or raises what it raised, as `read` does (`diff`'s own by
+    default). The threads are daemons: a harness that hangs holds back nobody who has
+    stopped waiting."""
+    wanted: queue.SimpleQueue = queue.SimpleQueue()
+    readers: dict[str, catalog.Reader] = {}
+    count = 0
+    for harness in harnesses:
+        found = catalog.load(harness)
+        run = read or partial(catalog._run_help, remove=found.env_remove)
+        answers: dict[tuple[str, ...], Future] = {}
+        for help_ in found.helps:
+            for argv in (tuple(help_.command), (help_.command[0], "--version")):
+                if argv not in answers:
+                    answers[argv] = Future()
+                    wanted.put((run, argv, answers[argv]))
+                    count += 1
+        readers[harness] = partial(_answered, answers)
+
+    def work() -> None:
+        while True:
+            try:
+                run, argv, answer = wanted.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                answer.set_result(run(list(argv)))
+            except BaseException as exc:  # noqa: BLE001 -- raised again where it is read
+                answer.set_exception(exc)
+
+    for number in range(min(count, HELPS_AT_ONCE, os.cpu_count() or 1)):
+        threading.Thread(target=work, daemon=True,
+                         name=f"launcher-doctor-help-{number}").start()
+    return readers
+
+
+def _answered(answers: Mapping[tuple[str, ...], Future], argv: Sequence[str]) -> str | None:
+    return answers[tuple(argv)].result()
 
 
 def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
@@ -496,7 +607,7 @@ def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
 
 def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
     """The `old-code` row of one live turns session, or None."""
-    from . import selfrecycle
+    from . import queue_store, selfrecycle
 
     try:
         info = session.info
@@ -523,10 +634,15 @@ def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
         if isinstance(packages, list) else []
     changed = f" ({' and '.join(names)} changed)" if names else ""
     who = f"{row.identity} (session {sid})" if row.identity else f"session {sid}"
+    # A queue run or a child session leaves a default relaunch out, so the row names
+    # that session's own preset. Any other session can take the default.
+    own = (bool(row.child_of or row.child)
+           or queue_store.of_request(conn, row.request_id) is not None)
+    where = "in its preset" if own else "in its preset or in [defaults]"
     return Row(MODULE, f"old-code.{sid}", "warn",
                f"{who} runs Moxi from before the update at {when}{changed}, and isn't "
                "asked to restart because its launch doesn't relaunch itself: set "
-               'recycle_at_limit = "relaunch" in its preset or in [defaults], which a '
+               f'recycle_at_limit = "relaunch" {where}, which a '
                "fresh launch takes",
                f"exit the session, then moxi launcher resume {sid}, which keeps the "
                "conversation")
@@ -919,6 +1035,30 @@ def _rotation_commands() -> list[str]:
     return [catalog.load(harness).command or harness for harness in harnesses]
 
 
+def memory_warning_row() -> Row | None:
+    """Check delivery for the enabled memory warning."""
+    from moxi.config import ConfigError
+
+    from . import watch
+
+    try:
+        current = settings.unchecked()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, "memory.warning", "warn", f"can't read memory warning settings: {exc}",
+                   problem="The launcher can't read the memory warning settings",
+                   fix_words="Check the launcher configuration",
+                   fix_command=["moxi", "config", "launcher", "check"])
+    if not current["memory_warning.enabled"]:
+        return None
+    if watch.comms_of() is None:
+        return Row(MODULE, "memory.warning", "warn",
+                   "comms is unavailable. The timer saves its readings and shortage updates for "
+                   "moxi launcher memory, and nobody will hear a warning.",
+                   problem="Nobody will hear memory warnings because comms is unavailable",
+                   fix_words="Install or update comms", fix_command=["moxi", "install", "comms"])
+    return Row(MODULE, "memory.warning", "ok", "memory warnings are enabled and comms is available")
+
+
 def queue_row() -> Row:
     """Whether the run queue is on, whether its newest ticks fail, and who the watch tells
     when it stops."""
@@ -1191,34 +1331,36 @@ def session_clock_row(cache: Any | None) -> Row | None:
     except (StoreError, sqlite3.Error, OSError) as exc:
         return Row(MODULE, SESSION_CLOCK, "warn",
                    f"the launch log could not be read ({exc}), so whether a live launch's "
-                   "keep-warm or clear or compact at expiry waits on a session cache's "
-                   "watcher doesn't cover is not known")
+                   "keep-warm, clear or compact at expiry, or handoff before expiry waits "
+                   "on a session cache's watcher doesn't cover is not known")
     uncovered = getattr(cache, "uncovered", None)
     entries = uncovered() if uncovered is not None else None
     if not waiting:
         if entries is None:
             return None
         return Row(MODULE, SESSION_CLOCK, "ok",
-                   "no live launch has keep-warm on or a clear or compact at expiry set")
+                   "no live launch has keep-warm on, a clear or compact at expiry set, "
+                   "or handoff before expiry on")
     count = len(waiting)
     launches = "launch has" if count == 1 else "launches have"
     if uncovered is None:
         return Row(MODULE, SESSION_CLOCK, "warn",
-                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
-                   "set, and the installed moxi-cache is too old to say which sessions its "
-                   "watcher doesn't cover, so whether these act is not known; upgrade "
-                   "moxi-cache")
+                   f"{count} live {launches} keep-warm on, a clear or compact at expiry "
+                   "set, or handoff before expiry on, and the installed moxi-cache is "
+                   "too old to say which sessions its watcher doesn't cover. Upgrade "
+                   "moxi-cache to find out whether these settings can act")
     if entries is None:
         return Row(MODULE, SESSION_CLOCK, "warn",
-                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
-                   "set, and cache's watcher isn't reading, so whether it covers their "
-                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+                   f"{count} live {launches} keep-warm on, a clear or compact at expiry "
+                   "set, or handoff before expiry on, and cache's watcher isn't reading, "
+                   "so whether it covers their sessions is not known. Cache's own row "
+                   "says why", "moxi cache doctor")
     named = [(launch, own) for launch in waiting
              if (own := _own_entries(launch, entries, cache))]
     if not named:
         return Row(MODULE, SESSION_CLOCK, "ok",
                    "cache's watcher covers the session of every live launch with keep-warm "
-                   "on or a clear or compact at expiry set")
+                   "on, a clear or compact at expiry set, or handoff before expiry on")
     return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
                cache.uncovered_fix([entry for _, own in named for entry in own]))
 
@@ -1249,6 +1391,9 @@ def _clock_settings(row: store.LaunchRow) -> list[str]:
     if (expiry in recycle.EXPIRY
             and catalog.launcher()["recycle_on_expiry"].offered(harness=row.harness)):
         settings.append(f"{expiry} at expiry")
+    if (row.values.get(handoff_prompt.ROW) == "on"
+            and catalog.launcher()[handoff_prompt.ROW].offered(harness=row.harness)):
+        settings.append("handoff before expiry")
     return settings
 
 
@@ -1289,9 +1434,9 @@ def _uncovered_words(named, cache: Any) -> str:
         shown.append(f"and {count - NAMED_MAX} more")
     return (f"{count} live {launches} a setting that acts only on a session with a clock, "
             "and cache's watcher doesn't cover the session: " + ", ".join(shown)
-            + "; until the watcher covers the folder no keep-warm nudge is sent and no "
-            "clear or compact happens by itself at expiry (a hand-run moxi launcher "
-            "clear-expired still works)")
+            + ". Until the watcher covers the folder, no keep-warm nudge or handoff "
+            "prompt is sent and no clear or compact happens by itself at expiry "
+            "(a hand-run moxi launcher clear-expired still works)")
 
 
 def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:

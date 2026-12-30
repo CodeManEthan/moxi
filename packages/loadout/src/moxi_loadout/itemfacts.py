@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from moxi_loadout import convert
+from moxi_loadout import convert, takes
 
 ITEM_TEXT_BYTES = 256 * 1024
 FORM_TEXT_BYTES = 256 * 1024
@@ -114,7 +114,8 @@ def summaries(done, listed: list[dict], git) -> dict:
         description = _description_of(done, stray.section, stray.kind, name, source)
         strays.append({"harness": stray.harness, "kind": stray.kind, "name": name,
                        "path": stray.path, "description": _first_sentence(description),
-                       "description_chars": len(description or "")})
+                       "description_chars": len(description or ""),
+                       "not_taken": strays_mod.not_taken(stray)})
     return {"items": entries, "strays": strays}
 
 
@@ -171,6 +172,9 @@ def _forms(done, section: str, kind: str, name: str,
     for harness in done.plan.harnesses:
         its = sorted(by_harness.get(harness, ()), key=lambda r: _LEAD.index(r["state"]))
         row = its[0] if its else None
+        adapter = takes.ROWS.get(harness)
+        if row is None and adapter and adapter.hide_absent_forms and harness in done.plan.absent:
+            continue
         reasons = dict.fromkeys(r["reason"] for r in its if r["reason"])
         want = wants.get((section, kind, name, harness))
         form_text = None

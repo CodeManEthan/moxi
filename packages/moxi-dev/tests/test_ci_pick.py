@@ -73,13 +73,13 @@ def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
     assert "browser-other (ui, macos-latest, webkit)" in jobs(["ui"])["browser-other (*)"]
 
 
-def test_rounds_alone_runs_its_six_legs():
+def test_rounds_alone_runs_its_seven_legs_four_on_windows():
     assert jobs(["rounds"]) == {
         "browser (*)": ["browser (rounds, chromium)", "browser (rounds, firefox)",
                         "browser (every part)"],
         "scoped (*)": ["rounds"],
         "rounds-windows (*)": ["rounds-windows (first)", "rounds-windows (second)",
-                              "rounds-windows (rest)"],
+                              "rounds-windows (third)", "rounds-windows (rest)"],
         "rounds-macos (*)": ["rounds-macos (first)", "rounds-macos (second)",
                             "rounds-macos (rest)"],
     }
@@ -87,13 +87,19 @@ def test_rounds_alone_runs_its_six_legs():
 
 def test_a_split_package_s_parts_are_named_and_numbered_from_1_to_n_per_engine():
     assert PICK.picked_for(["launcher"])["browser (*)"] == [
-        "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
-        "browser (launcher, firefox, 1 of 3)", "browser (launcher, firefox, 2 of 3)",
-        "browser (launcher, firefox, 3 of 3)", "browser (every part)"]
+        "browser (launcher, chromium, 1 of 3)",
+        "browser (launcher, chromium, 2 of 3)",
+        "browser (launcher, chromium, 3 of 3)",
+        "browser (launcher, firefox, 1 of 3)",
+        "browser (launcher, firefox, 2 of 3)",
+        "browser (launcher, firefox, 3 of 3)",
+        "browser (every part)",
+    ]
     assert [(row["engine"], row["part"], row["traces"])
             for row in PICK.rows(["launcher"])["browser"]] == [
-        ("chromium", "1/2", "ui-traces-launcher-chromium-1-of-2"),
-        ("chromium", "2/2", "ui-traces-launcher-chromium-2-of-2"),
+        ("chromium", "1/3", "ui-traces-launcher-chromium-1-of-3"),
+        ("chromium", "2/3", "ui-traces-launcher-chromium-2-of-3"),
+        ("chromium", "3/3", "ui-traces-launcher-chromium-3-of-3"),
         ("firefox", "1/3", "ui-traces-launcher-firefox-1-of-3"),
         ("firefox", "2/3", "ui-traces-launcher-firefox-2-of-3"),
         ("firefox", "3/3", "ui-traces-launcher-firefox-3-of-3")]
@@ -113,9 +119,11 @@ def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_mo
     for (package, engine), parts in PICK.BROWSER_PARTS.items():
         assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
         assert isinstance(parts, int) and parts >= 2, (package, engine)
-    # An entry for one engine wins over the package's entry for both.
+    # Launcher shares a count across both engines. UI splits Firefox only.
+    assert PICK.browser_parts("launcher", "chromium") == 3
     assert PICK.browser_parts("launcher", "firefox") == 3
-    assert PICK.browser_parts("cache", "firefox") == 1
+    assert PICK.browser_parts("ui", "chromium") == 1
+    assert PICK.browser_parts("ui", "firefox") == 2
 
 
 def test_nothing_picked_runs_no_job_and_names_every_pattern():
@@ -125,9 +133,30 @@ def test_nothing_picked_runs_no_job_and_names_every_pattern():
 
 def test_a_group_leg_holds_only_its_picked_packages_in_the_group_s_order():
     [windows, macos] = PICK.rows(["ui", "turns"])["other"]
-    assert (windows["os"], windows["group"]) == ("windows-latest", "group-2")
+    assert (windows["os"], windows["group"]) == ("windows-latest", "group-4")
     assert windows["packages"] == ["turns", "ui"]
-    assert macos["os"] == "macos-latest" and macos["packages"] == ["turns", "ui"]
+    assert (macos["os"], macos["group"]) == ("macos-latest", "group-2")
+    assert macos["packages"] == ["turns", "ui"]
+
+
+def test_windows_splits_group_2_and_group_3_and_macos_runs_them_whole():
+    windows, macos = PICK.group_legs("windows-latest"), PICK.group_legs("macos-latest")
+    assert macos == PICK.GROUPS
+    assert list(windows) == ["group-1", "group-2", "group-3", "group-4", "group-5"]
+    assert windows["group-1"] == PICK.GROUPS["group-1"]
+    assert windows["group-2"] == ("launcher", "repo", "slots")
+    assert windows["group-4"] == ("turns", "services", "ui", "notes")
+    assert windows["group-3"] == ("usage", "moxi-dev", "secrets", "projects", "loadout",
+                                  "tunnel")
+    assert windows["group-5"] == ("publishing", "memory", "directories", "fleet", "cloud",
+                                  "machines", "remote", "browsers", "tracker")
+    for source in ("group-2", "group-3"):
+        split = [group for group, (named, _moved) in PICK.SPLITS["windows-latest"].items()
+                 if named == source]
+        assert sorted(name for group in (source, *split) for name in windows[group]) == \
+            sorted(PICK.GROUPS[source])
+    assert [row["group"] for row in PICK.rows(["launcher", "turns", "cloud"])["other"]] == [
+        "group-2", "group-4", "group-5", "group-2", "group-3"]
 
 
 def test_the_scoped_list_puts_the_slow_suites_first():
@@ -217,7 +246,7 @@ def test_main_ci_and_plain_ci_full_are_whole_without_the_check_s_pick(scratch, r
     every = PICK.workspace(scratch[0])
     assert json.loads(outputs["scoped"]) == PICK.scoped(every)
     assert [row["group"] for row in json.loads(outputs["other"])] == \
-        [group for _system in PICK.SYSTEMS for group in PICK.GROUPS]
+        [group for system in PICK.SYSTEMS for group in PICK.group_legs(system)]
     names_every_pattern(log)
     assert f"picked: {json.dumps(every)}" in log
     rows = PICK.rows(every)["browser"]
@@ -236,8 +265,8 @@ def test_a_base_in_the_history_is_scoped_by_the_check_s_pick(scratch, form):
                        "--pick", "--with-dependents", "--base", base]]
     assert outputs["whole"] == "false" and outputs["base"] == base
     assert json.loads(outputs["other"]) == [
-        {"os": system, "group": "group-3", "packages": ["remote"]}
-        for system in PICK.SYSTEMS]
+        {"os": "windows-latest", "group": "group-5", "packages": ["remote"]},
+        {"os": "macos-latest", "group": "group-3", "packages": ["remote"]}]
     for empty in ("browser", "rounds_windows", "rounds_macos", "every_os",
                   "browser_other", "secrets"):
         assert outputs[empty] == "[]", empty

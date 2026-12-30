@@ -16,6 +16,7 @@ What the drawn page proves:
   counted, while its asker still reaches the seeded tools section as a `waiting on you`
   session fact alongside the unkept asker;
 - no text of any message appears anywhere on the page;
+- an ask sent while Home is open appears in the right feed and opens its thread;
 - when comms' reads fail, the count line names Comms under `couldn't read` and keeps the
   last items until the reads recover;
 - without a seeded desk, at desktop width and at 390 px, Home shows comms' one line as
@@ -268,6 +269,34 @@ def _expect_no_message_text(page: Any, ui_times: Any, *texts: str) -> None:
         assert text not in shown, f"message text {text!r} leaked onto Home"
 
 
+def test_an_ask_appears_in_the_right_feed_and_opens_its_thread(home_shell, rig, ui_contexts, ui_times):
+    _send_unrun_mail(rig)
+    shell = home_shell()
+    page = _open_home(shell, ui_times)
+    page.get_by_role("button", name=re.compile(r"^Needs you")).click()
+    side = page.get_by_role("complementary", name="Needs you")
+    tile = side.get_by_role("button", name=re.compile(r"^Waiting on you"))
+    expect(tile.locator(".moxi-tile-figure")).to_have_text("1")
+    expect(tile).to_contain_text("1 agent")
+    expect(_count(page).get_by_role("button", name="1 needs you")).to_be_visible()
+    side.get_by_role("tab", name="All", exact=True).click()
+    expect(side.get_by_text("Nothing has happened in the last day.")).to_be_visible()
+    page.evaluate("document.documentElement.dataset.feedTest = 'open'")
+
+    code, out = rig.cli(["send", "--posture", "once", "operator", ASK_TEXT],
+                        name="planner", scope="proj-a")
+    assert code == 0, out
+
+    link = side.get_by_role("link", name=re.compile(r"planner@proj-a asks you"))
+    expect(link).to_be_visible(timeout=55_000)
+    expect(page.locator("html")).to_have_attribute("data-feed-test", "open")
+    expect(link).to_have_attribute("href", "/m/comms/thread/operator/planner%40proj-a")
+    _expect_no_message_text(page, ui_times, ASK_TEXT)
+    link.click()
+    expect(page).to_have_url(f"{shell.url}/m/comms/thread/operator/planner%40proj-a")
+    expect(page.locator('[data-message^="thread:"]').get_by_text(ASK_TEXT, exact=True)).to_be_visible()
+
+
 def test_desk_shows_mail_and_unkept_ask_items_skips_kept_ask_and_hides_message_text(
         home_shell, rig, ui_contexts, ui_times):
     _send_unrun_mail(rig)
@@ -411,12 +440,16 @@ def test_without_a_seeded_desk_home_shows_comms_one_line_at_desk_and_390_px(
     # At 390 px Home keeps comms' one line, with label and time on the first line and the
     # fact wrapped under them, and no horizontal overflow.
     page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator("#moxi-pages")).to_be_hidden()
     expect(home.locator("moxi-ui-home-count")).to_have_count(0)
     expect(line).to_be_visible()
     expect(line.locator(".fact")).to_have_text("1 message waiting · main isn't running")
-    label = line.locator(".label").bounding_box()
-    when = line.locator(".time").bounding_box()
-    fact = line.locator(".fact").bounding_box()
+    label, when, fact = line.evaluate(
+        """(row) => [".label", ".time", ".fact"].map((selector) => {
+            const cell = row.querySelector(selector);
+            return cell?.getClientRects().length ? cell.getBoundingClientRect().toJSON() : null;
+        })"""
+    )
     assert label is not None and when is not None and fact is not None
     assert label["y"] == when["y"] and fact["y"] >= label["y"] + label["height"]
     assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")

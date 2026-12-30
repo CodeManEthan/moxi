@@ -35,9 +35,11 @@
 # own, and browser (every part) fails the run when a browser job the pick gave is
 # missing, listed twice or skipped. The web job runs on all three systems; it also
 # checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
-# here they wait for the jobs that decide a landing: they need pick, scoped-tree, scoped
-# and browser, start once those have ended, and are skipped when one of them failed or
-# was cancelled. A needed matrix the pick skipped does not hold them back (the
+# here they wait for the jobs that decide a landing: they need pick, scoped-tree,
+# scoped, browser and browser-every-part, start once those have ended, and are skipped
+# when one of them failed or was cancelled. browser-every-part starts only after the
+# last browser job, so without that need the six would take the free runners first and
+# it would wait behind them. A need the pick skipped does not hold them back (the
 # !cancelled() in their if stops a skipped need from skipping them). web is not waited
 # for: it is one matrix over all three systems, so a red Windows or macOS web leg would
 # skip every leg. In ci.yml every system starts side by side.
@@ -322,7 +324,7 @@ jobs:
         run: uv run --no-project --python 3.12 python tools/ci/every_part.py
 
   other:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.other != '[]' }}
     strategy:
       fail-fast: false
@@ -330,8 +332,9 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
-    # Longer than rounds-macos's hour: the launcher's group takes about 54 minutes on
-    # Windows, and its suite may take 7 more. rounds on macOS has room in the hour.
+    # Longer than rounds-macos's hour: the launcher's group, whole on macOS, takes about
+    # 52 minutes there, and its suite may take 7 more. On Windows it runs split
+    # (tools/ci/pick.py's SPLITS). rounds on macOS has room in the hour.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -376,10 +379,10 @@ jobs:
   rounds-windows:
     # rounds' Windows check, out of other's Windows leg so each finishes inside its
     # limit. rounds alone runs past one job's limit, so its test files are split over
-    # legs: `first` and `second` each run the files named in their steps, sized from
-    # per-file times so each stays inside the hour, and `rest` runs every other file,
-    # one added later included.
-    needs: [pick, scoped-tree, scoped, browser]
+    # legs: `first`, `second` and `third` each run the files named in their steps, sized
+    # from per-file times, and `rest` runs every other file, one added later included.
+    # The legs are ci.yml's twin's, since the pick gives both workflows the same rows.
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:
       fail-fast: false
@@ -416,11 +419,16 @@ jobs:
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
         run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_page_answers.py --test-file test_check.py --test-file test_queue_telling.py --test-file test_waits.py
+      - name: check rounds' third leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'third'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_check_in_cloud_send.py --test-file test_check_cloud_choice.py --test-file test_precheck_owed.py --test-file test_check_cloud_moves_on.py --test-file test_queue_local_check.py --test-file test_queue_carry_builds.py --test-file test_check_places_moves_on.py --test-file test_queue_survivors.py --test-file test_check_in_cloud.py --test-file test_quiet_places.py --test-file test_critical_hold.py --test-file test_check_counts.py --test-file test_level_mark.py --test-file test_lane_check.py --test-file test_check_choice.py --test-file test_check_cloud_flags.py --test-file test_done_when.py --test-file test_queue_settled_files.py --test-file test_serve.py --test-file test_rule.py --test-file test_kept_rows.py --test-file test_queue_retest.py --test-file test_small_fixes.py --test-file test_cut_notices.py --test-file test_check_parked.py --test-file test_list.py --test-file test_render_step.py --test-file test_check_wait_ended.py --test-file test_exists.py --test-file test_next.py
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
+        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py --leave-out-test-file test_check_in_cloud_send.py --leave-out-test-file test_check_cloud_choice.py --leave-out-test-file test_precheck_owed.py --leave-out-test-file test_check_cloud_moves_on.py --leave-out-test-file test_queue_local_check.py --leave-out-test-file test_queue_carry_builds.py --leave-out-test-file test_check_places_moves_on.py --leave-out-test-file test_queue_survivors.py --leave-out-test-file test_check_in_cloud.py --leave-out-test-file test_quiet_places.py --leave-out-test-file test_critical_hold.py --leave-out-test-file test_check_counts.py --leave-out-test-file test_level_mark.py --leave-out-test-file test_lane_check.py --leave-out-test-file test_check_choice.py --leave-out-test-file test_check_cloud_flags.py --leave-out-test-file test_done_when.py --leave-out-test-file test_queue_settled_files.py --leave-out-test-file test_serve.py --leave-out-test-file test_rule.py --leave-out-test-file test_kept_rows.py --leave-out-test-file test_queue_retest.py --leave-out-test-file test_small_fixes.py --leave-out-test-file test_cut_notices.py --leave-out-test-file test_check_parked.py --leave-out-test-file test_list.py --leave-out-test-file test_render_step.py --leave-out-test-file test_check_wait_ended.py --leave-out-test-file test_exists.py --leave-out-test-file test_next.py
       - name: a cut rounds run's evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -433,8 +441,8 @@ jobs:
           if-no-files-found: ignore
 
   rounds-macos:
-    # rounds' macOS check, in legs matching the Windows job's shape.
-    needs: [pick, scoped-tree, scoped, browser]
+    # rounds' macOS check, in the Windows job's legs but `third`: its `rest` fits.
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_macos != '[]' }}
     strategy:
       fail-fast: false
@@ -490,7 +498,7 @@ jobs:
           if-no-files-found: ignore
 
   every-os:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.every_os != '[]' }}
     strategy:
       fail-fast: false
@@ -535,7 +543,7 @@ jobs:
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
     # the full workspace like the Linux ones.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.browser_other != '[]' }}
     strategy:
       fail-fast: false
@@ -582,7 +590,7 @@ jobs:
     # leave them alone, so line-ending conversion is turned on before the checkout.
     # Only secrets is synced, so another package failing on Windows does not fail
     # this job.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     # It runs once or not at all, so it has no matrix: GitHub adds a matrix's values to
     # a job's name that reads none of them, and the name the release gate and the pick
     # read is secrets-windows alone.

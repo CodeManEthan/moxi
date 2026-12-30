@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+- The strict reading of a tool call's shell text no longer refuses a command for the words
+  it opens with, a long PowerShell command, a long word with a `${name:-default}` or many
+  `${a[` subscripts: turns' shell reader reads each of these in time that grows with the
+  text. `strictread` drops `CHAINED`, `PS_WORDS`, `SPLIT_CHARS` and `INDEX_CHARS`. A long
+  text's start is still read before the whole, so one past a bound is refused early.
+- `moxi sessions read` pages back: a read that leaves earlier turns out prints where its
+  turns start, on a `position:` line and as `position` in `--json`, and
+  `--before-position POSITION` reads the turns before it. `--json` also says the
+  position a read was asked for, as `before_position`.
+- A cloud session made under a Claude Code account that is not the default one of the
+  core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
+  default first, keeps the account that held the session for later pulls, and counts "no
+  such session" once when every account gave it. The same spending stop applies to every
+  account. If a try uses a model, it leaves the stop in place and Moxi asks no account
+  until the stop is cleared.
+- The doctor gives both remedies when Cowork or Codex has two faults, names the path
+  when a sessions folder is a file, and advises updating Moxi when an older sessions
+  index was written by a newer version.
+- The doctor now explains every Sessions problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Sessions' short line, and the timer that pulls cloud sessions has a name and
+  says what it is for.
+- A paired phone's Sessions page replaces the no-agent line when the latest request read
+  fails and shows the failure in heavier text.
+- On a paired phone, the Sessions page that names no session says `No agent is waiting on
+  you.` once turns has answered that no request is open, and `Can't read what is waiting
+  on you right now.` when that read fails; before an answer it says nothing, and the desk
+  is unchanged. The page announces `phone_needs`, `["turns"]`: it is a page a paired phone
+  reads, and its phone screen is made of turns' reads and acts. A browser UI shell that
+  doesn't read the field shows the page as before.
+- The retention lines for Claude Code and Muse Code read a settings file that starts with
+  a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
+  cannot be parsed.
+- With `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set in the shell that starts the reading
+  process, the harness's default folder (`~/.claude`, `~/.codex`) stays a live root when
+  it exists, so its sessions no longer leave the Sessions page or read as an archive.
+  The retention lines read that folder too, and `moxi sessions root` names it. A root
+  setting (`claude.projects`, `codex.sessions`) that names the root leaves it out.
+- Sessions threads show the quotes and questions carried by Comms messages.
+- Sessions has a local index for older sessions and a read-only walk per archive folder.
+  Walks reuse completed reads and keep entries when a folder goes offline. `moxi doctor
+  sessions` reports the index and each folder's walk status.
+- `moxi install sessions` says nothing of Cowork while `cowork.enabled` is off. An install
+  leaves Cowork, the cloud sessions' pull and the transcript-read guard off without asking,
+  and the list it ends with names the three switches;
+  `moxi config set sessions cowork.enabled true` turns one on. With Cowork on, setup's
+  line is as it was.
+- Sessions checks older launches for pins as filters or Find reveal their rows, and
+  stops paging once the launch history covers the sessions shown.
+- A session the launcher launched can be pinned from its row on the Sessions page.
+  The control is on that row, including one that is still running, and a session
+  started by hand has none. Pinning it shows the session on the left side.
+- Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
+  When two endpoints share a Sessions route, their cards show the requests without
+  links or launcher locations, and the shared row carries no ask summary.
+- At the desk, Claude Code requests lead their Sessions rows and appear in Waiting
+  on you with the full request and where to answer it.
+- Sessions find clears old excerpts from paged name results when prompt search is unavailable.
+  Bold text follows the search's case matching for each word.
+- Sessions find includes matches from your typed prompts when they can be searched.
+  Matching rows show an excerpt with the matched words in bold.
 - Waiting on you cards omit the session link and show the subagent ID when two live
   sessions share an ID. Live chat also uses the subagent ID in that case.
 - Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request

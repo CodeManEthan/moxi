@@ -41,7 +41,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import board, build_count, builds, right_now, stretches, workers
+from . import board, build_count, builds, right_now, workers
 
 #: What a lead's key starts with.
 LEAD_MARK = "@"
@@ -85,7 +85,7 @@ def of_part(part_: board.Part, items: board.Items) -> RoundWork | None:
         return None
     current = {(one.stage, one.n): one for one in builds.builds(state)}
     open_ = []
-    histories = stretches.by_build(state.history)
+    histories = part_.histories
     for one in made:
         if one.ended is not None:
             continue

@@ -1,10 +1,17 @@
 // <moxi-projects-home-projects>: Home's Projects section (`home_as: "projects"`).
 //
-// Shows as many project tiles as fit one row at the column's width, ordered by last
-// activity (running sessions first, then newest launch or project time), with
+// Shows as many project tiles as fit one row at the column's width: the pinned projects
+// first, in the pins' order, then the rest by last activity (running sessions first, then
+// newest launch or project time), with
 // `All N projects` (opening the Projects page) and `Add project` (opening the add form in
 // a modal `<dialog>`). Each tile opens the project on the Projects page (`open/<key>`).
 // With no projects yet it shows the empty state with `Add project`.
+//
+// The pins are ui's, of the kind `project` with the key as key and label, heard through
+// `pins` while the row is connected; a pin of a project that isn't there is passed over.
+// The row first draws once both its read and the pins are in, or `PINS_WAIT_MS` after its
+// read. A change of the pins moves the tiles at once, and the focus stays where it was.
+// On reconnect it keeps its last answer, pins and launcher activity while it reads again.
 //
 // When launcher is installed it makes at most two optional reads for all projects
 // (`/api/running` and one page of `/api/launches?limit=200` on desktop), falling back to
@@ -15,13 +22,16 @@
 // projects goes away (404). Never reports `needs`.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, gateway, installed, navigate, times } from "/m/ui/client.js";
+import type { PropertyValues } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { api, gateway, installed, navigate, pins, times } from "/m/ui/client.js";
+import type { Pin } from "/m/ui/client.js";
 
 import "./add.ts";
 import { CHANGED, Feed, parseListing } from "./feed.ts";
 import type { Listing } from "./feed.ts";
 import {
-  homeProjectsView, LAUNCHES_PATH, parseLauncherLaunches, parseLauncherRunning, RUNNING_PATH, tilesThatFit,
+  homeProjectsView, LAUNCHES_PATH, parseLauncherLaunches, parseLauncherRunning, PIN_KIND, RUNNING_PATH, tilesThatFit,
   withLauncherActivity,
 } from "./home-projects-model.ts";
 import type { RunningActivity } from "./home-projects-model.ts";
@@ -29,6 +39,8 @@ import { BASE } from "./styles.ts";
 
 const TAG = "moxi-projects-home-projects";
 const HOME_ROW = "moxi-home-row";
+/** How long after the row's own read its first tiles wait for the pins, at most. */
+const PINS_WAIT_MS = 500;
 
 const STYLES = [BASE, css`
   :host { display: block; min-width: 0; font-size: 14px; line-height: 1.45; }
@@ -134,10 +146,17 @@ export class HomeProjects extends LitElement {
   static properties = {
     dialogOpen: { state: true },
     widthPx: { state: true },
+    pinned: { state: true },
+    drawn: { state: true },
   };
 
   dialogOpen = false;
   widthPx = 0;
+  /** The projects' pins as the shell last gave them, or null until it has. */
+  pinned: Pin[] | null = null;
+  /** Whether the row draws: once the pins are heard, or `PINS_WAIT_MS` after the row's own
+   * read, so tiles don't change places as the page opens. */
+  drawn = false;
 
   #feed: Feed<Listing> | null = null;
   #running: Map<string, RunningActivity> | null = null;
@@ -146,6 +165,8 @@ export class HomeProjects extends LitElement {
   #launcherAgain = false;
   #observer: ResizeObserver | null = null;
   #trigger: HTMLElement | null = null;
+  #stopPins: (() => void) | null = null;
+  #drawLater: ReturnType<typeof setTimeout> | undefined;
   #again = (): void => {
     void this.#feed?.refresh();
     void this.#readLauncher();
@@ -159,9 +180,22 @@ export class HomeProjects extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.#feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
-    void this.#feed.refresh();
+    const previous = this.#feed;
+    const feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
+    if (previous !== null) {
+      feed.value = previous.value;
+      feed.failure = previous.failure;
+      feed.gone = previous.gone;
+      feed.loading = previous.loading;
+      if (feed.value !== null) this.drawn = true;
+    }
+    this.#feed = feed;
+    void feed.refresh();
     void this.#readLauncher();
+    this.#stopPins = pins((list) => {
+      this.pinned = list.filter((one) => one.kind === PIN_KIND);
+      this.drawn = true;
+    });
     document.addEventListener(CHANGED, this.#again);
     document.addEventListener("visibilitychange", this.#shown);
     if (typeof ResizeObserver !== "undefined") {
@@ -180,7 +214,12 @@ export class HomeProjects extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#feed?.close();
-    this.#feed = null;
+    this.#launcherOut = false;
+    this.#launcherAgain = false;
+    this.#stopPins?.();
+    this.#stopPins = null;
+    clearTimeout(this.#drawLater);
+    this.#drawLater = undefined;
     this.#observer?.disconnect();
     this.#observer = null;
     document.removeEventListener(CHANGED, this.#again);
@@ -191,7 +230,8 @@ export class HomeProjects extends LitElement {
    * two reads for all projects). One pass at a time; a read that fails or is absent leaves
    * projects' own time in place with no error on Home. */
   async #readLauncher(): Promise<void> {
-    if (!installed("launcher")) return;
+    const feed = this.#feed;
+    if (feed === null || !installed("launcher")) return;
     if (this.#launcherOut) {
       this.#launcherAgain = true;
       return;
@@ -205,14 +245,14 @@ export class HomeProjects extends LitElement {
           safeApi(RUNNING_PATH),
           gateway() ? Promise.resolve(null) : safeApi(LAUNCHES_PATH),
         ]);
-        if (!this.isConnected) return;
+        if (!this.isConnected || this.#feed !== feed) return;
         this.#running = runningRes.status === 200 ? parseLauncherRunning(runningRes.data) : null;
         this.#launches = launchesRes !== null && launchesRes.status === 200
           ? parseLauncherLaunches(launchesRes.data) : null;
         this.requestUpdate();
       } while (this.#launcherAgain);
     } finally {
-      this.#launcherOut = false;
+      if (this.#feed === feed) this.#launcherOut = false;
     }
   }
 
@@ -222,7 +262,20 @@ export class HomeProjects extends LitElement {
     if (feed.gone) this.#report(null);
     else if (feed.failure !== null) this.#report({ parts: [], unread: true });
     else if (feed.value !== null) this.#report({ parts: [] });
+    if (feed.value !== null && !this.drawn && this.#drawLater === undefined) {
+      this.#drawLater = setTimeout(() => {
+        this.drawn = true;
+      }, PINS_WAIT_MS);
+    }
     this.requestUpdate();
+  }
+
+  /** Draws, keeping the focus on the element that held it while the tiles move. */
+  protected update(changed: PropertyValues<this>): void {
+    const root = this.renderRoot as ShadowRoot | undefined;
+    const focused = root?.activeElement instanceof HTMLElement ? root.activeElement : null;
+    super.update(changed);
+    if (focused !== null && focused.isConnected && root?.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
   #report(detail: { parts: never[]; unread?: boolean } | null): void {
@@ -302,13 +355,14 @@ export class HomeProjects extends LitElement {
     const feed = this.#feed;
     if (feed === null || feed.gone) return nothing;
     if (feed.loading && feed.value === null) return nothing;
+    if (feed.value !== null && !this.drawn) return nothing;
     if (feed.value === null) {
       return html`<div class="sh"><h2>Projects</h2></div>
         <p class="dim" data-line="failed">Projects couldn't be read right now.</p>`;
     }
     const projects = withLauncherActivity(feed.value.projects, this.#running, this.#launches);
     const width = this.widthPx > 0 ? this.widthPx : this.getBoundingClientRect().width;
-    const view = homeProjectsView(projects, width, { now: Date.now() / 1000, times });
+    const view = homeProjectsView(projects, width, { now: Date.now() / 1000, times }, this.pinned ?? []);
     return html`${projects.length === 0 ? this.#empty() : this.#row(view)}
       ${this.dialogOpen ? this.#dialog() : nothing}`;
   }
@@ -335,7 +389,7 @@ export class HomeProjects extends LitElement {
         </button>
       </div>
       <div class="pjs" data-part="tiles" data-cols=${String(view.columns)}>
-        ${view.tiles.map((tile) => html`<a class="pj" data-project=${tile.key} href=${tile.href}
+        ${repeat(view.tiles, (tile) => tile.key, (tile) => html`<a class="pj" data-project=${tile.key} href=${tile.href}
           @click=${(event: MouseEvent) => this.#openProject(event, tile.route)}>
           <moxi-ui-icon name="project"></moxi-ui-icon>
           <span class="name">${tile.key}</span>

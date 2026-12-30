@@ -51,6 +51,7 @@ ROUTES = [
     "/api/child-preset-remove",
     "/api/cloud-notes",
     "/api/cloud-start",
+    "/api/ended",
     "/api/events",
     "/api/form",
     "/api/last",
@@ -72,9 +73,12 @@ ROUTES = [
     "/api/recent",
     "/api/recents",
     "/api/resume",
+    "/api/run-sessions",
     "/api/running",
     "/api/runs",
     "/api/sessions",
+    "/api/start-count",
+    "/api/start-texts",
     "/api/state",
     "/api/targets",
     "/api/title",
@@ -224,6 +228,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/queue-remove",
         "/api/queue-tick",
         "/api/resume",
+        "/api/start-count",
         "/api/title",
         # keep-sorted end
     }
@@ -251,8 +256,9 @@ def test_the_removed_keep_warm_route_is_not_found():
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["agents.js", "build-stamp.txt", "launch-names.js",
-                                  "launches.js", "project-facts.js", "prompt.js",
-                                  "queue-row.js", "queue.js", "running.js", "sessions.js",
+                                  "launches.js", "panel-feed.js", "project-facts.js", "prompt.js",
+                                  "queue-row.js", "queue.js", "recent-sessions.js",
+                                  "running.js", "session-pin.js", "sessions.js",
                                   "state.js", "tools.js"]
 
 
@@ -471,9 +477,10 @@ EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
 #: The rows a launch on `acp` answers for apart from the harness's other targets, for a
 #: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
-#: instructions a plain launch carries there alone.
-ACP_ROWS = ("director", "headless_exit", "identity", "instructions", "instructions_file",
-            "posture", "scope", "takes_policy_directors")
+#: instructions a plain launch carries there, including the writing skill.
+ACP_ROWS = ("comms_tools", "director", "headless_exit", "identity", "instructions",
+            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors",
+            "writing_skill")
 
 
 @pytest.mark.parametrize("links", [(), EVERY_LINK])
@@ -712,7 +719,7 @@ def test_the_form_lays_each_shipped_harness_as_a_launch_on_some_target_of_it(mon
     # whose acp mode alone links comms: Grok's and Muse's terminal mode links it too.
     on_target = presets.layered(presets.Request(), harness=harness, available=slots.links)
     assert set(laid.values) - set(on_target.values) == (
-        {"director", "headless_exit", "takes_policy_directors"}
+        {"comms_tools", "director", "headless_exit", "steered_by", "takes_policy_directors"}
         if harness == "antigravity" else set())
 
 
@@ -1004,6 +1011,31 @@ def conn():
     seed(conn, "r3", "2026-01-03T00:00:00.000000Z")
     yield conn
     conn.close()
+
+
+def test_ended_answers_with_the_count_and_newest_ends(conn):
+    at = "2026-01-02T06:00:00.000000Z"
+    store.add_event(conn, "ended", request_id="r1", at=at)
+    store.set_title(conn, "r1", "Past midnight")
+    store.add_event(conn, "gone", request_id="r2", at="2026-01-02T05:59:59.999999Z")
+    status, said, _ = get("/api/ended", "since=2026-01-02T00:00:00-06:00")
+    assert status == 200
+    assert said == {"count": 1, "items": [
+        {"at": at, "harness": "claude", "name": "Past midnight",
+         "request_id": "r1", "session_id": SID},
+    ]}
+
+
+def test_ended_refuses_a_bad_since():
+    status, said, _ = get("/api/ended", "since=midnight")
+    assert status == 422
+    assert "since must be an ISO time" in said["refused"]
+
+
+def test_ended_with_no_log_reads_zero():
+    status, said, _ = get("/api/ended", "since=2026-01-01T00:00:00Z")
+    assert status == 200
+    assert said == {"count": 0, "items": []}
 
 
 def test_launches_come_newest_first_cut_to_what_the_page_shows(conn):
@@ -1705,17 +1737,27 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         "agents": "block",
         "launch-names": "block",
         "launches": "block",
+        "panel-feed": "block",
         "project-facts": "inline",
         "prompt": "block",
         "queue": "block",
         "queue-row": "block",
+        "recent-sessions": "block",
         "running": "block",
+        "session-pin": "block",
         "session-titles": "block",
         "sessions": "block",
         "state": "inline",
         "tools": "block",
     }
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == places
+    assert module.COMPONENTS["panel-feed"]["panel"] == "right"
+    recent = module.COMPONENTS["recent-sessions"]
+    assert (recent["panel"], recent["icon"], "home" in recent, "attributes" in recent) == (
+        "left", "time", False, False)
+    pin = module.COMPONENTS["session-pin"]
+    assert (pin["pin_kind"], set(pin["attributes"])) == ("session", {"find", "key"})
+    assert {attr["type"] for attr in pin["attributes"].values()} == {"string"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1792,12 +1834,13 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         # Each imports only the shared client, by its absolute URL, and defines its
         # element once. Only an import's or an export's `from` is read: page text that
         # ends in "from" is not one.
-        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        sources = set(re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text))
+        assert sources == {"/m/ui/client.js"}, (name, sources)
         assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.
-        if decl["script"] not in ("launch-names.js", "project-facts.js"):
+        if decl["script"] not in ("launch-names.js", "panel-feed.js", "project-facts.js"):
             assert "lit-html" in text and "SPDX-License-Identifier: BSD-3-Clause" in text
 
 

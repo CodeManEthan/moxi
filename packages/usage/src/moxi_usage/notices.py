@@ -205,13 +205,18 @@ def _comms_for(row: Notice, comms):
     return comms if callable(getattr(comms, "queue_owner", None)) else None
 
 
-def _tell(comms, row: Notice, firing: dict[str, Any], *, dry_run: bool):
+def tell_route(row: Notice) -> dict:
+    """The addresses for a notice itself, without its copy."""
     owner = {"to_queue_owner": True} if row.tell_queue_owner else {}
-    return comms.tell(MODULE, MODULE, key=tuple(firing["key"]), to=row.to,
-                      text=firing["text"], to_live_agents=row.tell_live_agents,
-                      to_directors=row.tell_directors, split=True, expires=row.expires,
+    return dict(to=row.to, to_live_agents=row.tell_live_agents,
+                to_directors=row.tell_directors, **owner)
+
+
+def _tell(comms, row: Notice, firing: dict[str, Any], *, dry_run: bool):
+    return comms.tell(MODULE, MODULE, key=tuple(firing["key"]), text=firing["text"],
+                      split=True, expires=row.expires,
                       interrupt=row.interrupt, keep_days=KEEP_DAYS, dry_run=dry_run,
-                      **owner)
+                      **tell_route(row))
 
 
 def _tell_copy(comms, row: Notice, firing: dict[str, Any], told, *, dry_run: bool):

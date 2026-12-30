@@ -84,8 +84,10 @@ KINDS = ("text", "skill", "tools")
 START_LIST = "start-list"
 LAUNCH = "launch"
 ROUTES = (START_LIST, LAUNCH)
-#: How many characters make a token, for every count here.
-CHARS_PER_TOKEN = 4
+#: Claude makes more tokens from the same text: Moxi's start texts measured about 2.8
+#: characters a token on Claude and 4.0 with OpenAI's public tokenizer.
+CHARS_PER_TOKEN = {"claude": 3}
+DEFAULT_CHARS_PER_TOKEN = 4
 #: How long `start_parts` waits for the previews, together, in seconds.
 WAIT_S = 2.0
 #: What a row says the agent misses without it when its package said nothing.
@@ -124,13 +126,13 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 class PreviewRequest:
     """What a preview is asked about: the launch about to start. `cwd` may not exist yet;
     `name` is the agent's name, or None; `settings` the launch's settings (`model` among
-    them); `env` the launch's environment, kept out of the `repr`. A preview gets its own
-    read-only copies of both."""
+    them); and `env` the launch's environment. A preview gets its own read-only copies
+    of `settings` and `env`, both kept out of the `repr`."""
 
     harness: str
     cwd: str
     name: str | None = None
-    settings: Mapping[str, object] = field(default_factory=dict)
+    settings: Mapping[str, object] = field(default_factory=dict, repr=False)
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
@@ -290,12 +292,12 @@ class StartCost:
         }
 
 
-def rounded_tokens(chars: int) -> int:
-    """`chars` characters as tokens (`CHARS_PER_TOKEN` to a token), rounded to the nearest
-    5 under 100 and to the nearest 10 from there on. A text that isn't empty is never 0."""
+def rounded_tokens(chars: int, harness: str) -> int:
+    """Estimate tokens for `harness` from `chars`. Round to the nearest 5 under 100 and to
+    the nearest 10 from there on. A text that isn't empty is never 0."""
     if chars <= 0:
         return 0
-    tokens = chars / CHARS_PER_TOKEN
+    tokens = chars / CHARS_PER_TOKEN.get(harness, DEFAULT_CHARS_PER_TOKEN)
     step = 5 if tokens < 100 else 10
     return int(tokens / step + 0.5) * step or step
 
@@ -498,7 +500,7 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
     for one in listings:
         if one.reason is None and not (one.kept or one.plain):
             continue
-        rows.append(_listed_row(one, now.get(one.name), whole.get(one.name),
+        rows.append(_listed_row(parts.harness, one, now.get(one.name), whole.get(one.name),
                                 is_off=one.name in text_off, reached=reached))
     on_list = {e.name for e in parts.listed}
     rank = {e.name: i for i, e in enumerate(parts.listed)}
@@ -506,7 +508,8 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
         answer = parts.answers[name]
         if answer.reason is not None:
             if name not in on_list:
-                rows.append(_row(name, None, None, chars=None, reason=answer.reason))
+                rows.append(_row(parts.harness, name, None, None, chars=None,
+                                 reason=answer.reason))
             continue
         for kind in KINDS:
             for route in ROUTES:
@@ -521,9 +524,10 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
              and not (row.kind == "text" and row.route == START_LIST)]
     total = used + sum(known)
     later = sum(row.later_chars for row in rows)
-    return StartCost(parts.harness, tuple(rows), total, rounded_tokens(total),
+    return StartCost(parts.harness, tuple(rows), total, rounded_tokens(total, parts.harness),
                      any(not row.is_known for row in rows), parts.room_chars, used, later,
-                     rounded_tokens(later), parts.unlisted, reached, parts.own_files)
+                     rounded_tokens(later, parts.harness), parts.unlisted, reached,
+                     parts.own_files)
 
 
 def _listing(parts: StartParts, entry: _Listed) -> _Listing:
@@ -580,7 +584,7 @@ def _piece_chars(piece) -> tuple[int, int]:
             piece.kept_chars + piece.plain_chars + whole_inner)
 
 
-def _row(name: str, kind: str | None, route: str | None, *, chars: int | None,
+def _row(harness: str, name: str, kind: str | None, route: str | None, *, chars: int | None,
          uncut_chars: int | None = None, reason: str | None = None, is_off: bool = False,
          is_cut: bool = False, whole_by_off: bool = False, later_chars: int = 0,
          most: int | None = None, note: str = "", if_off: str = NO_IF_OFF,
@@ -588,13 +592,14 @@ def _row(name: str, kind: str | None, route: str | None, *, chars: int | None,
     """A row, its tokens rounded from its characters; known unless it has a `reason`."""
     return StartCostRow(
         name=name, kind=kind, route=route, is_known=reason is None, reason=reason,
-        is_off=is_off, chars=chars, tokens=_tokens(chars), uncut_chars=uncut_chars,
+        is_off=is_off, chars=chars, tokens=_tokens(chars, harness), uncut_chars=uncut_chars,
         is_cut=is_cut, whole_by_off=whole_by_off, later_chars=later_chars,
-        later_tokens=rounded_tokens(later_chars), most_chars=most, most_tokens=_tokens(most),
+        later_tokens=rounded_tokens(later_chars, harness), most_chars=most,
+        most_tokens=_tokens(most, harness),
         note=note, if_off=if_off, sized_at=sized_at, sized_elsewhere=sized_elsewhere)
 
 
-def _listed_row(one: _Listing, piece, whole_piece, *, is_off: bool,
+def _listed_row(harness: str, one: _Listing, piece, whole_piece, *, is_off: bool,
                 reached: bool) -> StartCostRow:
     from . import listeners
 
@@ -605,40 +610,42 @@ def _listed_row(one: _Listing, piece, whole_piece, *, is_off: bool,
              "sized_elsewhere": one.sized_elsewhere}
     if one.reason is not None:
         if is_off or not reached:
-            return _row(one.name, "text", START_LIST, chars=0, is_off=is_off, **about)
-        return _row(one.name, "text", START_LIST, chars=None, reason=one.reason, **about)
+            return _row(harness, one.name, "text", START_LIST, chars=0, is_off=is_off, **about)
+        return _row(harness, one.name, "text", START_LIST, chars=None, reason=one.reason,
+                    **about)
     inner = len(listeners.JOIN) if one.kept and one.plain else 0
     uncut = len(one.kept) + len(one.plain) + inner
     if is_off or piece is None:
-        return _row(one.name, "text", START_LIST, chars=0, uncut_chars=uncut,
+        return _row(harness, one.name, "text", START_LIST, chars=0, uncut_chars=uncut,
                     is_off=is_off, **about)
     chars, _ = _piece_chars(piece)
     is_cut = chars < uncut
     was_cut = whole_piece is not None and _piece_chars(whole_piece)[0] < uncut
     if not reached:
         chars, is_cut = 0, False
-    return _row(one.name, "text", START_LIST, chars=chars, uncut_chars=uncut,
+    return _row(harness, one.name, "text", START_LIST, chars=chars, uncut_chars=uncut,
                 is_cut=is_cut, whole_by_off=reached and was_cut and not is_cut, **about)
 
 
 def _part_row(parts: StartParts, name: str, kind: str, route: str,
               group: list[StartPart], *, is_off: bool) -> StartCostRow:
+    harness = parts.harness
     note, if_off, most = _about(tuple(group))
     about = {"most": most, "note": note, "if_off": if_off}
     text_chars = sum(len(p.text) for p in group)
     later_chars = sum(len(p.later_text) for p in group)
     if kind == "text":
-        return _row(name, kind, route, chars=0 if is_off else text_chars,
+        return _row(harness, name, kind, route, chars=0 if is_off else text_chars,
                     uncut_chars=text_chars, is_off=is_off, **about)
     if kind == "skill":
-        return _row(name, kind, route, chars=text_chars, uncut_chars=text_chars, **about)
-    loads = _tool_loading(parts.harness, parts.tool_search)
+        return _row(harness, name, kind, route, chars=text_chars, uncut_chars=text_chars, **about)
+    loads = _tool_loading(harness, parts.tool_search)
     if loads is None:
-        why = ("Claude Code's tool search may be on or off" if parts.harness == "claude"
-               else f"turns does not know how {parts.harness} loads tools")
-        return _row(name, kind, route, chars=None, reason=why, **about)
+        why = ("Claude Code's tool search may be on or off" if harness == "claude"
+               else f"turns does not know how {harness} loads tools")
+        return _row(harness, name, kind, route, chars=None, reason=why, **about)
     chars, later = (text_chars, later_chars) if loads == "names" else (later_chars, 0)
-    return _row(name, kind, route, chars=chars, uncut_chars=chars, later_chars=later,
+    return _row(harness, name, kind, route, chars=chars, uncut_chars=chars, later_chars=later,
                 **about)
 
 
@@ -652,8 +659,8 @@ def _about(group: tuple[StartPart, ...]) -> tuple[str, str, int | None]:
     return "; ".join(notes), "; ".join(misses) or NO_IF_OFF, most
 
 
-def _tokens(chars: int | None) -> int | None:
-    return None if chars is None else rounded_tokens(chars)
+def _tokens(chars: int | None, harness: str) -> int | None:
+    return None if chars is None else rounded_tokens(chars, harness)
 
 
 def _tool_loading(harness: str, tool_search: str | None) -> str | None:

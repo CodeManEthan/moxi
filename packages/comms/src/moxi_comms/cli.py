@@ -3,13 +3,13 @@
     moxi comms send <name[,name...]> "text"   --posture none|optional|once|open
                                          [--cap N | --no-cap] [--standing]
                                          [--reply-to ID] [--audience NAME] [--held]
-                                         [--interrupt] [--expires DURATION|never]
+                                         [--steer] [--expires DURATION|never]
                                          [--new] [--new-name] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
     moxi comms reply <message-id> "text"      [--posture none|optional|once|open]
                                          [--cap N | --no-cap] [--standing]
-                                         [--audience NAME] [--held] [--interrupt]
+                                         [--audience NAME] [--held] [--steer]
                                          [--expires DURATION|never] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
@@ -154,7 +154,7 @@ wakes it for this message alone. It holds a warm recipient too. It reads the rec
 caches like any send and is accepted for every recipient; to the operator it is ignored,
 with a NOTE.
 
-`--interrupt` asks the daemon, in the same `session` read, whether each bound recipient's
+`--steer` asks the daemon, in the same `session` read, whether each bound recipient's
 session would take this sender's message mid-turn, by what its adapter told. A recipient
 it answers no for gets a NOTE that the message waits until the turn ends; the message is
 posted all the same, exit 0. Where the adapter told nothing, nothing is said.
@@ -222,7 +222,8 @@ def cmd_send(args, ctx: Context) -> int:
     With `--as NAME`, a program's send under the send-only name NAME
     (`cmd_send_under`). On the operator's lane the send runs the person test, and a
     test that holds marks the message (`sending.PERSON_TEST`). With `--message-file`,
-    the text and the operator's words come from the file (`_take_message_file`)."""
+    the text and the operator's words come from the file (`_take_message_file`), which
+    goes once it is sent (`_remove_message_file`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
     if getattr(args, "as_name", None) is not None:
         if getattr(args, "message_file", None) is not None:
@@ -236,6 +237,7 @@ def cmd_send(args, ctx: Context) -> int:
         return taken
     args.person = sending.PERSON_TEST
     result = sending.run(ctx, args, tags=tags)
+    _remove_message_file(args, ctx, result, taken)
     return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
@@ -251,7 +253,7 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
     """`moxi comms send --as NAME TO TEXT`: a send under NAME, a send-only name a program
     registered with `moxi comms send-only add`, with no claim socket: its token is read
     through this process's credential chain, as `api.send_under` does. The posture is
-    always `none`; `--expires`, `--interrupt` and `--check` combine with it, and every
+    always `none`; `--expires`, `--steer` and `--check` combine with it, and every
     other send flag is a usage error."""
     for field_name, flag in _NOT_WITH_AS:
         if getattr(args, field_name, None):
@@ -284,6 +286,7 @@ def cmd_reply(args, ctx: Context) -> int:
         return taken
     args.person = sending.PERSON_TEST
     result = sending.run(ctx, args)
+    _remove_message_file(args, ctx, result, taken)
     return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
@@ -338,7 +341,9 @@ def _take_message_file(args, ctx: Context):
     (`message_file.MessageFile`), None when the command gives no file, or the exit code
     once a refusal is said. Text on the command line and the file both, or neither, is
     a usage refusal. No refusal quotes the file."""
-    from . import message_file
+    import functools
+
+    from . import message_dir, message_file
 
     path = getattr(args, "message_file", None)
     verb = getattr(args, "verb", None) or "send"
@@ -353,7 +358,9 @@ def _take_message_file(args, ctx: Context):
                 "the text. Leave the text off the command line; nothing was sent")
         return moxi_exit.USAGE
     try:
-        taken = message_file.read(path)
+        taken = message_file.read(path, new_file=functools.partial(
+            message_dir.new_message_file, ctx.env,
+            encoding=message_dir.output_encoding(ctx.out), sweep=False))
     except message_file.FileRefused as exc:
         log.info("message file refused: %s", exc.code)
         ctx.say(f"--message-file {path}: {exc} Nothing was sent.")
@@ -362,6 +369,31 @@ def _take_message_file(args, ctx: Context):
     args.words = None if taken.said is None else list(taken.said)
     args.asked = taken.asked
     return taken
+
+
+#: What a send says of its message file once it is posted: gone, or still there.
+MESSAGE_FILE_REMOVED = ("the message file was sent and is removed; write a new one for "
+                        "another message")
+MESSAGE_FILE_LEFT = ("NOTE: the message was sent, but its message file could not be removed "
+                     "({why})")
+
+
+def _remove_message_file(args, ctx: Context, result: sending.SendResult, taken) -> None:
+    """Remove the message file `taken` was read from once its message is posted, where it
+    lies in the folder comms names for such files (`message_dir.remove_sent`), and say so
+    in one line; a removal that fails is a NOTE. The lines come before the send's own, so
+    its last line stays last. Nothing after `--check`, a refusal or an outcome comms can't
+    tell, and nothing for a file anywhere else."""
+    if taken is None or not result.posted:
+        return
+    from . import message_dir
+
+    gone = message_dir.remove_sent(args.message_file, taken.identity, ctx.env)
+    if gone is True:
+        ctx.say(MESSAGE_FILE_REMOVED)
+    elif gone:
+        log.info("message file of msg %s not removed: %s", result.message_id, gone)
+        ctx.say(MESSAGE_FILE_LEFT.format(why=gone))
 
 
 #: What a send from a message file says when the record doesn't give its words back.
@@ -409,8 +441,7 @@ def cmd_agents(args, ctx: Context) -> int:
     """`moxi comms agents`: who can be messaged.
 
     The text forms, with and without `--seats`, render the daemon's `agents` answer
-    through `roster_view.render_agents`, the function the session-start snapshot calls,
-    so the snapshot is this verb's text by construction; they stay on that answer.
+    through `roster_view.render_agents`.
     `--seats` adds the mail waiting for each name, which no API function carries.
 
     `--json` prints `api.roster_rows()`, the rows comms' page shows, as one object:
@@ -1620,11 +1651,10 @@ CAP_HELP = ("on an open thread you opened: close it after N replies. On the send
 NO_CAP_HELP = ("on an open thread you opened: no reply limit (it still closes after an "
                "hour with no message). On the send, or on any reply of yours in the thread")
 
-INTERRUPT_HELP = ("go into the recipient's running turn where its harness can take it "
-                  "there, instead of waiting for the turn to end. A recipient whose cache "
-                  "is cold still gets it at its next release point. The recipient's "
-                  "setup decides who may, and the send says when this one can't. Not "
-                  "with --held")
+STEER_HELP = ("go into the recipient's running turn where its harness can take it "
+              "there, instead of waiting for the turn to end. A recipient whose cache is "
+              "cold still gets it at its next release point. The recipient's setup "
+              "decides who may, and the send says when this one can't. Not with --held")
 EXPIRES_HELP = ("drop the message undelivered if it still waits after this long: a whole "
                 "number with s, m, h or d (30m, 6h, 3d), or never. The default is the "
                 "config's [delivery] expiry (24h). The sender is not told")
@@ -1682,26 +1712,39 @@ MESSAGE_FILE_HELP = ("take the text, and the operator's exact words, from FILE, 
                      "operator's quotes, exactly as heard) and asked (the question they "
                      "answered). Write it whole, as one literal piece of text, with your "
                      "own file tool or, in bash or zsh, a here-document whose end word is "
-                     "quoted; write it into the working folder. Don't put it together "
+                     "quoted, to the new file the example below names. A relative path is "
+                     "read from the working folder. Don't put it together "
                      "from pieces: then the mark can be exact and a word changed. After "
                      "the post the words are printed back as the record holds them. Not "
                      "with the text on the command line")
 
 
-def _message_file_epilog(verb: str) -> str:
-    """The example the help of `send` and `reply` ends with: a message file, and how a
-    shell writes one."""
+def _message_file_epilog(verb: str, new) -> str:
+    """The example the help of `send` and `reply` ends with: a message file, the new file
+    `new` (`message_dir.new_message_file`) to write it to, how a shell writes one, and
+    what becomes of it."""
     from . import message_file
 
     target = "NAME --posture none" if verb == "send" else "ID"
+    more = ("For a second recipient, name\nboth in one send or write a new file."
+            if verb == "send" else "For another reply, write\na new file.")
+    if new.outside:
+        where, after = "to this new file in the message-file folder", (
+            "Each message gets its own file, and each file is sent once: this help names a\n"
+            f"new one each time, and comms removes it after the send. {more}\n"
+            "comms removes no file that lies anywhere else.\n")
+    else:
+        where, after = "to a new file in the working folder, such as", (
+            "Each message gets its own file: this help names a new one each time. comms\n"
+            "removes no file from the working folder: delete yours after the send.\n")
     return ("a message file (--message-file), written whole as one literal piece of\n"
-            "text, in the working folder:\n\n"
+            f"text, {where}:\n\n  {new.path}\n\nIt holds:\n\n"
             + textwrap.indent(message_file.example(), "  ")
             + "\n\nin bash or zsh, with the here-document's end word quoted (at the left\n"
             "margin, so that a copy of it ends where it should):\n\n"
-            "cat > message.json <<'EOF'\n"
+            f"cat > {new.quoted} <<'EOF'\n"
             + message_file.example()
-            + f"\nEOF\nmoxi comms {verb} {target} --message-file message.json\n")
+            + f"\nEOF\nmoxi comms {verb} {target} --message-file {new.quoted}\n\n{after}")
 
 
 class _ExampleHelpFormatter(argparse.HelpFormatter):
@@ -1714,17 +1757,72 @@ class _ExampleHelpFormatter(argparse.HelpFormatter):
         return super()._fill_text(text, width, indent)
 
 
-def _exact_help(parser) -> None:
-    """Print `parser`'s help so the example's mark is exact on any terminal: as it is
+def _steer_options(parser) -> None:
+    """`--steer`, and `--interrupt`, which means the same and is left out of the help.
+    Both set `interrupt`, the typed wish to steer (`sending._send_checks`)."""
+    parser.add_argument("--steer", dest="interrupt", action="store_true", help=STEER_HELP)
+    parser.add_argument("--interrupt", dest="interrupt", action="store_true",
+                        help=argparse.SUPPRESS)
+
+
+#: A shortened flag that begins two flags of `send` and `reply`, which argparse would
+#: refuse as ambiguous, and the one flag it is read as.
+_SHORT_FLAGS = {"--st": "--standing"}
+
+
+def _keep_short_flags(parser) -> None:
+    """Read each shortened flag of `_SHORT_FLAGS` as its flag in `parser`'s arguments, up
+    to a `--`: `--st` begins both `--standing` and `--steer`, and is `--standing`."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if args is not None:
+            args = list(args)
+            for at, item in enumerate(args):
+                if item == "--":
+                    break
+                if item in _SHORT_FLAGS:
+                    args[at] = _SHORT_FLAGS[item]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _flag_as_term(parser) -> None:
+    """Read `help`'s one word as the term when it is written as a flag (`--steer`): the
+    glossary names flags among its words. The parser reads `-h`, `--help` and its
+    abbreviations as help flags."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if (args is not None and len(args) == 1 and args[0].startswith("--")
+                and not "--help".startswith(args[0])):
+            args = ["--", args[0]]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _exact_help(parser, verb: str) -> None:
+    """End `parser`'s help with the message file's example (`_message_file_epilog`), whose
+    new file is named when the help is asked for, never when the parser is built, and
+    print it so the example's mark is exact on any terminal: as it is
     when the output's encoding writes every character, else with the example's
     characters outside ASCII as JSON escapes, which a message file reads as the same
     mark (and any other such character of the help as a backslash escape)."""
-    from . import message_file
+    from . import message_dir, message_file
+
+    plain = parser.format_help
+
+    def format_help(encoding: str | None = None) -> str:
+        parser.epilog = _message_file_epilog(
+            verb, message_dir.new_message_file(encoding=encoding))
+        return plain()
 
     def print_help(file=None) -> None:
         file = file if file is not None else sys.stdout
-        text = parser.format_help()
-        encoding = getattr(file, "encoding", None) or "utf-8"
+        encoding = message_dir.output_encoding(file)
+        text = format_help(encoding)
         try:
             text.encode(encoding)
         except (UnicodeEncodeError, LookupError):
@@ -1738,6 +1836,7 @@ def _exact_help(parser) -> None:
                 text = text.encode("ascii", "backslashreplace").decode("ascii")
         file.write(text)
 
+    parser.format_help = format_help
     parser.print_help = print_help
 
 
@@ -1811,7 +1910,6 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "comms` itself, such as --backend, do not apply to it")
 
     s = sub.add_parser("send", help="message an identity by name",
-                       epilog=_message_file_epilog("send"),
                        formatter_class=_ExampleHelpFormatter)
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
     s.add_argument("text", nargs="?", help=TEXT_HELP)
@@ -1830,7 +1928,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    s.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(s)
     s.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     s.add_argument("--posture", choices=machine_line.POSTURES,
                    help="required on a new message: what you want back. none: no reply "
@@ -1853,12 +1951,13 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     s.add_argument("--as", dest="as_name", metavar="NAME",
                    help="send under NAME, a send-only name registered with `moxi comms "
                         "send-only add`, from outside every session; the posture is "
-                        "none, and only --expires, --interrupt and --check go with it")
+                        "none, and only --expires, --steer and --check go with it")
     s.set_defaults(func=cmd_send)
-    _exact_help(s)
+    _exact_help(s, "send")
     _text_after_flags(s)
+    _keep_short_flags(s)
 
-    r = sub.add_parser("reply", help="answer a message", epilog=_message_file_epilog("reply"),
+    r = sub.add_parser("reply", help="answer a message",
                        formatter_class=_ExampleHelpFormatter)
     r.add_argument("message_id")
     r.add_argument("text", nargs="?", help=TEXT_HELP)
@@ -1876,7 +1975,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    r.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(r)
     r.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     r.add_argument("--posture", choices=machine_line.POSTURES,
                    help="leave it out: a reply takes its posture from the message it "
@@ -1886,8 +1985,9 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     _question_options(r)
     r.add_argument("--check", action="store_true", help=CHECK_HELP)
     r.set_defaults(func=cmd_reply, reply_to=None)
-    _exact_help(r)
+    _exact_help(r, "reply")
     _text_after_flags(r)
+    _keep_short_flags(r)
 
     dl = sub.add_parser("remove", help="withdraw a message you sent from every recipient "
                                        "that hasn't had it yet")
@@ -1915,6 +2015,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the word, as you saw it — marks resolve with or without "
                         "their punctuation ((unverified), [no reply], re:)")
     g.set_defaults(func=cmd_help)
+    _flag_as_term(g)
 
     w = sub.add_parser("whois", help="read the card an identity wrote about itself")
     w.add_argument("name",

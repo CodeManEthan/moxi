@@ -293,14 +293,14 @@ def set_code(rig, state):
 
 @pytest.mark.parametrize("state", ["old", *TODAY])
 @pytest.mark.parametrize("starts", ["while-asked", "after-the-end"])
-def test_a_persons_turn_holds_an_old_session_ten_minutes_from_its_end(rig, passes, state,
-                                                                      starts):
+def test_a_persons_turn_holds_an_old_session_three_minutes_from_its_end(rig, passes, state,
+                                                                        starts):
     set_code(rig, state)
     if starts == "after-the-end":
         rig.go.clear()
     run_id = rig.asked_by_person()
     rig.go.set()
-    holds, goes = (9 * MINUTE, 11 * MINUTE) if state == "old" else (1 * MINUTE, 3 * MINUTE)
+    holds, goes = (2.5 * MINUTE, 4 * MINUTE) if state == "old" else (1 * MINUTE, 3 * MINUTE)
     rig.waiting_on(run_id, "person")
     rig.later_s = holds
     passes()
@@ -312,11 +312,11 @@ def test_a_persons_turn_holds_an_old_session_ten_minutes_from_its_end(rig, passe
 
 
 @pytest.mark.parametrize("state", ["old", *TODAY])
-def test_a_clients_activity_holds_an_old_session_ten_minutes(rig, passes, state):
+def test_a_clients_activity_holds_an_old_session_three_minutes(rig, passes, state):
     set_code(rig, state)
     rig.slots.activity_at = time.time()
     run_id = rig.asked_at_work()
-    holds, goes = (9 * MINUTE, 11 * MINUTE) if state == "old" else (1 * MINUTE, 3 * MINUTE)
+    holds, goes = (2.5 * MINUTE, 4 * MINUTE) if state == "old" else (1 * MINUTE, 3 * MINUTE)
     rig.waiting_on(run_id, "person")
     rig.later_s = holds
     passes()
@@ -329,7 +329,7 @@ def test_a_clients_activity_holds_an_old_session_ten_minutes(rig, passes, state)
 def test_a_clients_activity_at_the_exit_dialog_is_held_by_the_same_window(rig, state):
     set_code(rig, state)
     rig.slots.dialog = True
-    rig.slots.activity_at = time.time() - 9 * MINUTE
+    rig.slots.activity_at = time.time() - 2.5 * MINUTE
     rig.slots.activity_after_exit = True
     run_id = rig.asked_at_work()
     if state == "old":
@@ -348,10 +348,10 @@ def test_a_session_that_turns_old_while_the_job_waits_waits_as_an_old_one(rig, p
     passes()
     rig.session.code = OLD
     wait_for(lambda: oldcode.OLD_CODE in rig.kinds(run_id), PROC_WAIT_S)
-    rig.later_s = 3 * MINUTE
+    rig.later_s = 2.5 * MINUTE
     passes()
     assert rig.run(run_id).open and rig.session.exits == []
-    rig.later_s = 11 * MINUTE
+    rig.later_s = 4 * MINUTE
     assert rig.ended(run_id) == ("relaunched", None)
     [event] = [e for e in rig.events(run_id) if e.kind == oldcode.OLD_CODE]
     assert event.detail == {"packages": ["launcher"], "since": OLD["since"]}
@@ -387,12 +387,12 @@ def test_the_window_settings_win_when_they_are_longer(rig, passes):
     assert rig.run(run_id).open
     rig.later_s = 16 * MINUTE
     assert rig.ended(run_id) == ("relaunched", None)
-    assert oldcode.person_s(120, old=True) == 600 and oldcode.wait_s(900, old=True) == 3600
+    assert oldcode.person_s(120, old=True) == 180 and oldcode.wait_s(900, old=True) == 3600
     assert oldcode.person_s(900, old=True) == 900 and oldcode.wait_s(7200, old=True) == 7200
     assert oldcode.person_s(120, old=False) == 120 and oldcode.wait_s(900, old=False) == 900
 
 
-@pytest.mark.parametrize("state,words", [("old", "10 minutes"), ("current", "2 minutes"),
+@pytest.mark.parametrize("state,words", [("old", "3 minutes"), ("current", "2 minutes"),
                                          ("compared", "2 minutes"), ("none", "2 minutes")])
 def test_the_arm_names_the_person_window_the_job_will_wait_by(rig, state, words):
     set_code(rig, state)
@@ -574,6 +574,7 @@ def test_unsettled_then_old_the_job_never_exits(rig):
     rig.own.answers, rig.own.after = [COMPARED], OLD
     run_id = rig.asked_at_work()
     assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    rig.job_done(run_id)
     assert rig.session.exits == []
     assert any(e.kind == "wait" and e.detail["word"] == oldcode.CODE_UNSETTLED
                for e in rig.events(run_id))
@@ -624,6 +625,7 @@ def test_an_unsettled_end_at_the_exit_past_the_waiting_time_ends_the_run(rig):
     rig.check = late_check
     run_id = rig.asked_at_work()
     assert rig.ended(run_id) == ("expired", oldcode.CODE_UNSETTLED)
+    rig.job_done(run_id)
     assert "again" not in rig.kinds(run_id) and "exit" not in rig.kinds(run_id)
     assert rig.session.exits == [] and rig.slots.holder is None
 
@@ -647,6 +649,7 @@ def test_a_session_that_settles_current_still_has_the_job_look_at_itself(rig):
     assert rig.own.looks == 0
     rig.session.code = CURRENT
     assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    rig.job_done(run_id)
     assert rig.session.exits == [] and rig.own.looks == 1
 
 

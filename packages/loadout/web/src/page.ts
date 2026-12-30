@@ -103,9 +103,10 @@ import {
   GLOBAL_PLACE, GONE, INSTALL_ALL_PLACE, itemPlace, jobPlace, noteGroup, pageState, parseShownOnly, PLACED_PLACE,
   problemPlace, READING, READING_AFTER_MS, REFRESH_MS, SETTINGS_LINK, SETTINGS_ROUTE,
 } from "./frame-model.ts";
+import { disabledDetail } from "./items-model.ts";
 import { followLine, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
-import { fromParts, openedGlobal, openedItem, replaceArgv, whatLines } from "./opened-model.ts";
+import { fromParts, openedGlobal, openedItem, replaceArgv, sentences, whatLines } from "./opened-model.ts";
 import type { HarnessLine, OpenedGlobal, OpenedItem } from "./opened-model.ts";
 import { COPY_BACK, INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
 import type { CopyBack, PlacedView, Problem, ProblemAct } from "./placed-model.ts";
@@ -410,6 +411,7 @@ const STYLES = css`
   .lane .harness { font-weight: 600; }
   .lane .lane-main { min-width: 0; }
   .loss { display: block; color: var(--moxi-text-dim); }
+  .form-picker { display: none; }
   .reader { margin-top: 14px; }
   .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 14px; }
   .side .form { min-width: 0; }
@@ -425,6 +427,8 @@ const STYLES = css`
     .cf.in { margin-left: 0; }
     .shelf .c-loads { justify-content: flex-start; }
     .pane-head { margin-top: 4px; }
+    .form-tabs { display: none; }
+    .form-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; }
   }
 `;
 
@@ -1070,7 +1074,8 @@ export class LoadoutPage extends LitElement {
           const next = { ...this.#at };
           next.show = show === "" ? undefined : show;
           this.#open(next);
-        }}><option value="">Show: all</option>${view.shown.map((harness) => html`<option value=${harness}>Show: what ${
+        }}><option value="" ?selected=${this.#at.show === undefined}>Show: all</option>${view.shown.map((harness) => html`<option
+          value=${harness} ?selected=${harness === this.#at.show}>Show: what ${
           harnessWord(harness)} gets</option>`)}</select>
         ${shown.unused !== null && (shown.unused.count > 0 || this.#at.only === "unused") ? html`<button class="moxi-button"
           type="button" data-action="only-unused" aria-pressed=${this.#at.only === "unused" ? "true" : "false"}
@@ -1291,6 +1296,8 @@ export class LoadoutPage extends LitElement {
 
   #detailPane(detail: ItemDetail, ctx: Ctx, at: Extract<Address, { piece: "item" | "global" | "stray" }>) {
     const canAct = !gateway() && !inWindow();
+    const opened = canAct ? ctx.opened : null;
+    const hasFrom = at.piece === "item" && opened !== null;
     const owner = at.piece === "item" ? (at.section === "user" ? "Yours" : `Held by ${at.section}`)
       : at.piece === "stray" ? `${harnessWord(at.harness)} folder` : "Yours";
     const item = at.piece !== "item" ? null : ctx.view.items.find((one) => one.scope === at.section
@@ -1318,25 +1325,32 @@ export class LoadoutPage extends LitElement {
     return html`${this.#paneHeader(detail.name)}<p class="facts" data-line="facts">${summary}.</p>
       ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
       ${this.#paneUse(ctx.uses, at, detail.kind)}
-      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane"
-        data-lane=${form.harness}>
-        <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
-          form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
-            ? html`<span class="loss">${form.target}</span>` : nothing}${form.reason !== ""
-              ? html`<span class="loss">${form.reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}${
-          kept.filter((line) => line.harness === form.harness).map((line) => this.#keptLine(line, canAct))}</span>
-      </div>`)}` : nothing}
-      ${canAct && at.piece === "item" && ctx.opened !== null ? this.#opened(ctx.opened,
+      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => {
+        const borrowing = disabledDetail(form);
+        const reason = borrowing === null ? form.reason : hasFrom ? "disabled" : borrowing;
+        return html`<div class="lane" data-lane=${form.harness}>
+          <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
+            form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
+              ? html`<span class="loss">${form.target}</span>` : nothing}${reason !== ""
+                ? html`<span class="loss">${reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}${
+            kept.filter((line) => line.harness === form.harness).map((line) => this.#keptLine(line, canAct))}</span>
+        </div>`;
+      })}` : nothing}
+      ${hasFrom ? this.#opened(opened,
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
-      ${canAct && at.piece === "stray" ? html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
-        Move into your loadout…</button></p>` : nothing}
-      ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
+      ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
+      ${entry && what.length > 0 ? html`<h3>${detail.kind === "hook" ? "Hook from loadout.toml" : "What it writes"}</h3>
+        <div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
-      ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
+      ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);
       }}>${documents.map((one) => html`<moxi-ui-tab key=${one.key} ?selected=${one.key === document.key}>${
-        one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>` : nothing}
+        one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>
+        <label class="form-picker">Read it as <select class="pick" @change=${(event: Event) => {
+          this.#readAs((event.target as HTMLSelectElement).value);
+        }}>${documents.map((one) => html`<option value=${one.key} ?selected=${one.key === document.key}>${
+          one.label}</option>`)}</select></label>` : nothing}
       ${detail.files.length > 0 ? html`<h3>Files</h3><ul class="files">${detail.files.map((file) => html`<li>${
         file.path} · ${this.#bytes(file.size_bytes)}</li>`)}${detail.more_files > 0 ? html`<li>and ${detail.more_files} more</li>` : nothing}</ul>` : nothing}
       ${detail.commits.length > 0 ? html`<h3>Changes</h3><ul class="changes">${detail.commits.map((commit) => html`<li>${
@@ -1363,6 +1377,15 @@ export class LoadoutPage extends LitElement {
   async #dismissKept(copy: string): Promise<void> {
     await api("loadout", "api/kept-dismiss", { copy });
     void this.#keptLines?.refresh();
+  }
+
+  /** The act that moves a stray into the loadout, or why it can't be. */
+  #moveInPart(at: Extract<Address, { piece: "stray" }>, kind: string) {
+    const why = this.#facts?.value?.strays.find((one) => one.harness === at.harness && one.kind === kind
+      && one.name === at.name)?.not_taken ?? null;
+    return why !== null ? html`<p class="d" data-line="not-taken">It can't move into your loadout: ${why}.</p>`
+      : html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
+        Move into your loadout…</button></p>`;
   }
 
   async #moveIn(at: Extract<Address, { piece: "stray" }>): Promise<void> {
@@ -1584,16 +1607,16 @@ export class LoadoutPage extends LitElement {
   }
 
   #harnessLine(line: HarnessLine, typed: boolean, opened: OpenedItem, ctx: Ctx) {
-    const sub = [line.why, ...line.notes].filter((text): text is string => text !== null && text !== "");
+    const sub = sentences([line.why, ...line.notes]);
     // A line that can be replaced offers Replace, which opens its confirm under the line;
     // else its toggle. An edited copy offers Copy your edit into the folder before either.
     const replace = line.replace;
     const toggle = replace === null ? line.toggle : null;
     const argv = line.replace !== null ? replaceArgv(line.replace) : toggle?.act.argv ?? null;
     return html`<div class="r" data-harness=${line.harness}><span class="k">${line.label}</span><span class="f">${
-      line.word !== null ? html`<span class=${line.tone === "heavy" ? "h" : ""} data-line="word">${line.word}</span>` : nothing}${
+      html`<span class=${line.tone === "heavy" ? "h" : ""} data-line="word">${line.word}</span>`}${
       line.where !== null ? html` <span class="d" data-line="where">· ${line.where}</span>` : nothing}${
-      sub.length > 0 ? html`<span class="sub" data-line="why">${sub.join(" ")}</span>` : nothing}${
+      sub !== null ? html`<span class="sub" data-line="why">${sub}</span>` : nothing}${
       typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}${
       typed && line.copyBack !== null ? this.#typed(copyBackAct(line.copyBack.id, sectionOf(line.copyBack.section), "").argv,
                                                     `${line.harness}:copy-back`) : nothing}</span>${

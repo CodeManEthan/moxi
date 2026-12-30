@@ -27,7 +27,9 @@ classifiers = [
 dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
-# The first turn, readiness, Codex ids, the start listeners and the wake guard.
+# The first turn, readiness, Codex ids, the start listeners and the wake guard. The start
+# count `preview` prints needs turns' interface 18, which no released turns carries yet:
+# with an older one `preview` says so in one line, and the floor stays.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 # Identities, scopes, directors, the with: posture and the console name.
 comms = ["moxi-comms>=0.3.4,<0.4"]
@@ -81,10 +83,19 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 launcher = "moxi_launcher.module"
 
+# The launch settings offered when projects adds or changes a lead.
+[project.entry-points."moxi.projects"]
+launcher = "moxi_launcher.projects_link"
+
 # The ready recorder, the Codex seat listener, the handoff pointer and the line about a
 # session, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 launcher = "moxi_launcher.listeners"
+
+# The launcher's share of a launch's start, read by turns' start count (`moxi launcher
+# preview`).
+[project.entry-points."moxi.turns.start_previews"]
+launcher = "moxi_launcher.start_preview:preview"
 
 # The wake guard, which refuses ending a cold session's background work from outside it,
 # read by turns' guard loader.
@@ -119,6 +130,7 @@ launcher = "moxi_launcher.notices:hold_line"
 # command, one pass; and the watch's timer command, one pass.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
+moxi-launcher-memory = "moxi_launcher.memory_warning:main"
 moxi-launcher-queue = "moxi_launcher.tick:main"
 moxi-launcher-scratch = "moxi_launcher.scratch:main"
 moxi-launcher-watch = "moxi_launcher.watch:main"
@@ -127,8 +139,10 @@ moxi-launcher-watch = "moxi_launcher.watch:main"
 # moxi-ui's pytest plugin runs the launcher's components in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too. The tests that
 # launch Codex go through turns' host for it, which needs websockets.
+# Tracker publishes the name the launcher stamps when Tracker is installed.
 dev = [
     "moxi-dev",
+    "moxi-tracker",
     "moxi-ui[testing]",
     "playwright>=1.56,<2",
     "pytest",

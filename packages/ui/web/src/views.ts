@@ -147,6 +147,10 @@ export interface ModuleView {
   reason: string;
   version: string;
   summary: string;
+  /** Its few words for Installed; "" or absent when it declares none. */
+  short_summary?: string;
+  /** Where its work shows on another module's page: module to words. */
+  shown_on?: Record<string, string>;
   page: boolean;
   mounted: boolean;
   export_error: string | null;

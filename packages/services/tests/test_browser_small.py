@@ -111,7 +111,8 @@ def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_
     ui_width_check(page, width=width)
     row = checked_row(small)
     item = panel.locator(f'.item[data-id="{SHELL}"]')
-    item.get_by_role("button", name=f"Open {row['name']}", exact=True).click()
+    name = row["title"] or row["name"]
+    item.get_by_role("button", name=f"Open {name}", exact=True).click()
     opened = item.locator('[data-part="opened"]')
     expect(opened).to_be_visible()
     # The page shows the newest health pass's time; one may begin while the row opens.

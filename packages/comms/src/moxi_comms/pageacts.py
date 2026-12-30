@@ -9,6 +9,9 @@ own input, so each line with something in it goes as one quote, exactly as typed
 `asked` (a question typed in the box is itself a quote). Text with more lines than one
 words line carries, or more characters, goes as an ordinary message with no words,
 never refused for it; `api.operator_words` says why such a message carries none.
+A body's `steer` true is the verb's `--steer`: `check` then also asks whether each recipient
+can be steered, which changes nothing else in its answer, and `send` asks for the message
+to go into the recipient's running turn; beside `held` both refuse, as the verb does.
 `take_back` runs `api.delete` (`moxi comms remove`) the same way. Each gives every daemon call
 `ACT_TIMEOUT_S`. The verb reads the operator's credential from its chain in this process for the one
 call and keeps nothing; no answer carries it. The verb closes the record it opened before
@@ -112,22 +115,25 @@ def operator_id(env=None) -> str | None:
 
 
 def refused(code: str, outcome: str = OUTCOME_REFUSED) -> dict[str, Any]:
-    """An answer that posted nothing, with `code`."""
+    """An answer that posted nothing, with `code`: the page server's own, given without
+    the verb's result, so it has no `reply_notes`."""
     return {"outcome": outcome, "message_id": None, "recipients": [],
             "refusal": {"code": code}}
 
 
 def answered(result: api.SendResult) -> dict[str, Any]:
     """`result` as `page.SENT`: the outcome, the message id, each recipient's delivery and
-    the refusal's code. The verb's text, its refusal's and each recipient's note, is
-    left out."""
+    `steers`, the refusal's code, and what was answered about a reply (`reply_notes`).
+    The verb's other text, its refusal's and each recipient's note, is left out."""
     return {
         "outcome": result.outcome,
         "message_id": None if result.message_id is None else str(result.message_id),
         "recipients": [{"qualified": r.qualified, "delivery": r.delivery,
-                        "cold_at": None if r.cold_at is None else float(r.cold_at)}
+                        "cold_at": None if r.cold_at is None else float(r.cold_at),
+                        "steers": r.steers}
                        for r in result.recipients],
         "refusal": None if result.refusal is None else {"code": result.refusal.code},
+        "reply_notes": [str(note) for note in result.reply_notes],
     }
 
 
@@ -151,7 +157,8 @@ def _act(call: Any, verb: Callable[..., api.SendResult], broke: str) -> dict[str
         result = verb(api.Sender.operator(user), [body["to"]], body["text"],
                       posture=body["posture"], reply_to=body.get("reply_to"),
                       held=body["held"], new_name=True, timeout_s=ACT_TIMEOUT_S,
-                      words=None if said is None else list(said.said))
+                      words=None if said is None else list(said.said),
+                      steer=body.get("steer") is True)
     except Exception as exc:
         _log_once(exc, "the page's send box failed")
         return refused(PAGE_ERROR, broke)

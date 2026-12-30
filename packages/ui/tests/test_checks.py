@@ -14,13 +14,23 @@ from moxi_dev.testing import PROC_WAIT_S
 from moxi_ui import page
 from moxi_ui.checks import CHECKS_FILE, STALE_AFTER, Checks, read_kept
 
+#: A kept row's texts from a doctor that gave none of them.
+NO_WORDS = {"problem": None, "fix_words": None, "fix_command": None}
 ROW = {"module": "ui", "name": "shell", "state": "ok", "detail": "running", "fix": None,
-       "needs": None}
+       **NO_WORDS, "needs": None}
 FAIL = {"module": "cache", "name": "watcher", "state": "fail", "detail": "not running",
-        "fix": "moxi cache watch", "needs": None}
+        "fix": "moxi cache watch", **NO_WORDS, "needs": None}
 OFFER = {"module": "ui", "name": "gateway", "state": "off",
          "detail": "gateway.enabled is off and there is no ui/gateway tunnel entry",
-         "fix": None, "needs": "ui[gateway]"}
+         "fix": None, **NO_WORDS, "needs": "ui[gateway]"}
+#: A row with its sentence and its fix in parts, as a newer core gives it.
+WORDED = {"module": "repo", "name": "hook", "state": "fail",
+          "detail": "code/docs: inkwell/prose-check",
+          "fix": "Remove it. Run: moxi repo git-hooks remove code/docs inkwell/prose-check",
+          "problem": "A git hook in docs names a check no installed module provides",
+          "fix_words": "Remove it",
+          "fix_command": "moxi repo git-hooks remove code/docs inkwell/prose-check",
+          "needs": None}
 
 
 class _Doctor:
@@ -149,7 +159,8 @@ def test_the_value_has_the_routes_declared_shape(tmp_path):
     assert set(value["rows"][0]) == set(page.CHECKS_SHAPE["rows"].items.items)
     marks = {key: out.mark for key, out in page.CHECKS_SHAPE["rows"].items.items.items()}
     assert marks == {"module": None, "name": "scrub", "state": None, "detail": "redact",
-                     "fix": "redact", "needs": None}
+                     "fix": "redact", "problem": "redact", "fix_words": "redact",
+                     "fix_command": "redact", "needs": None}
     assert page.CHECKS_SHAPE["rows"].items.items["needs"].nullable
     assert page.CHECKS_SHAPE["error"].mark == "redact"
 
@@ -264,6 +275,29 @@ def test_closing_cancels_the_run_kills_its_doctor_and_keeps_the_earlier_run(tmp_
     assert read_kept(path) == earlier
 
 
+def test_a_run_keeps_a_rows_sentence_and_its_fix_in_parts(tmp_path):
+    async def scene():
+        doctor = _Doctor({"rows": [WORDED, ROW], "error": None})
+        doctor.go.set()
+        checks = Checks(tmp_path / CHECKS_FILE, run=doctor)
+        checks.ask()
+        await _ended(checks)
+        return checks.value()
+
+    assert asyncio.run(scene())["rows"] == [WORDED, ROW]
+    assert read_kept(tmp_path / CHECKS_FILE)["rows"] == [WORDED, ROW]
+
+
+def test_a_kept_run_from_before_the_sentence_reads_with_null_for_it(tmp_path):
+    path = tmp_path / CHECKS_FILE
+    old = {key: value for key, value in FAIL.items() if key not in NO_WORDS}
+    path.write_text(json.dumps({"at": "2026-01-01T00:00:00Z", "rows": [old], "error": None}))
+    assert read_kept(path)["rows"] == [FAIL]
+    odd = {**FAIL, "problem": 3, "fix_words": ["x"], "fix_command": {"a": 1}}
+    path.write_text(json.dumps({"at": "2026-01-01T00:00:00Z", "rows": [odd], "error": None}))
+    assert read_kept(path)["rows"] == [FAIL], "a value that is no text reads as none"
+
+
 # --- the gateway's view ------------------------------------------------------------------
 
 
@@ -275,13 +309,15 @@ def test_the_gateway_reaches_the_read_and_the_topic_and_gets_no_free_text():
     built = table({"ui": export(page.PAGE)})
     assert built.find("GET", "/m/ui/api/checks") is not None
     assert built.find("POST", "/m/ui/api/checks/run") is None, "the phone starts no run"
-    value = {"at": "2026-01-01T00:00:00Z", "running": False, "rows": [FAIL, OFFER],
+    value = {"at": "2026-01-01T00:00:00Z", "running": False, "rows": [FAIL, OFFER, WORDED],
              "error": "moxi doctor ran past 60 s"}
     want = {"at": "2026-01-01T00:00:00Z", "running": False, "error": None,
             "rows": [{"module": "cache", "name": "watcher", "state": "fail",
-                      "detail": None, "fix": None, "needs": None},
+                      "detail": None, "fix": None, **NO_WORDS, "needs": None},
                      {"module": "ui", "name": "gateway", "state": "off",
-                      "detail": None, "fix": None, "needs": "ui[gateway]"}]}
+                      "detail": None, "fix": None, **NO_WORDS, "needs": "ui[gateway]"},
+                     {"module": "repo", "name": "hook", "state": "fail",
+                      "detail": None, "fix": None, **NO_WORDS, "needs": None}]}
     assert redact(value, shape_data(page.CHECKS_SHAPE), b"k" * 32) == want
     assert "checks" in OWN_TOPICS
     assert own_shapes()["checks"]["items"] == shape_data(page.CHECKS_SHAPE)

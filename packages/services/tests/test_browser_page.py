@@ -233,8 +233,10 @@ def test_the_summary_keeps_the_contract_and_counts_the_rows_by_verdict(seeded, u
 
 def test_the_page_keeps_the_contract(seeded, ui_page, ui_component_check):
     # The page draws in text tokens and no accent but a focus ring, so the check follows
-    # the text token.
-    check = ui_component_check(ui_page, "services", "page", keep=True, tokens=("text",))
+    # the text token. A marked row's list reads launcher, and usage when a launch names
+    # a session.
+    check = ui_component_check(ui_page, "services", "page", keep=True, tokens=("text",),
+                               allow=("launcher", "usage"))
     assert check.element == "moxi-services-page"
     expect(check.locator.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
 
@@ -323,15 +325,22 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
     expect(panel.locator('header [data-line="count"]')).to_have_text(f"{len(listed)} services")
     expect(panel.locator("header").get_by_role("button", name="Add a service", exact=True)).to_have_count(1)
 
-    # Every fail by name, then failed last runs oldest first, then rows it can't tell.
+    # Every fail, the one that went down first first; then failed last runs oldest first;
+    # then rows it can't tell. A missing time goes after the times; ties go by the name the
+    # page shows (title, else name), case aside as the page's localeCompare has it, then id.
+    def moment(at: str | None) -> tuple:
+        return (1, 0.0) if not at else (0, datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+
     def rank(r: dict) -> tuple | None:
         cause, state = r["verdict"]["cause"], r["verdict"]["state"]
+        shown = r["title"] or r["name"]
+        tie = (shown.casefold(), shown, r["id"])
         if state == "fail":
-            return (0, "", r["name"])
+            return (0, moment(r.get("ended")), *tie)
         if cause == "last-run":
-            return (1, r["last_run"]["at"] or "~", r["name"])
+            return (1, moment((r.get("last_run") or {}).get("at")), *tie)
         if cause == "unknown":
-            return (2, "", r["name"])
+            return (2, (0, 0.0), *tie)
         return None
     want = [r["id"] for r in sorted((r for r in listed if rank(r) is not None), key=rank)]
     assert {"services/queue-worker", "services/sync-down", "services/dep-audit"} <= set(want), want
@@ -397,11 +406,12 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
     # By module then name, the rows switched off last.
-    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"], r["name"]))
+    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off",
+                                       r["module"], r["title"] or r["name"]))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
-        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["name"])
+        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["title"] or r["name"])
         expect(drawn.locator(".c-what")).to_have_text(re.compile(rf"^{re.escape(r['module'])}\b"))
     # No row of the operator's is in it; services' own timer is a module row, not theirs.
     his = {r["id"] for r in listed if r["form"] != "module"}
@@ -494,7 +504,7 @@ def test_a_moxi_row_opened_links_its_module_and_settings(seeded, ui_shell, ui_pa
     listed = get(ui_shell, "api/rows")["rows"]
     mod = next(r for r in listed if r["form"] == "module")
     panel = panel_of(ui_page)
-    part = opened(panel, mod["id"], mod["name"])
+    part = opened(panel, mod["id"], mod["title"] or mod["name"])
     expect(label(part, "State")).to_have_count(1)
     expect(label(part, "Command")).to_have_count(0)
     links = part.locator('[data-part="links"] a')
@@ -928,8 +938,8 @@ def _failed_start_with_rows_held(ui_shell, ui_page, *, late_ms: int = 0):
     after = deepcopy(listed)
     before_rows = {found["id"]: found for found in before["rows"]}
     after_rows = {found["id"]: found for found in after["rows"]}
-    state_fields = ("checked", "detail", "enabled", "last_run", "pid", "since", "state",
-                    "stopped", "streak", "verdict")
+    state_fields = ("checked", "detail", "enabled", "ended", "exit", "last_run", "next_run",
+                    "pid", "since", "state", "stopped", "streak", "verdict")
     for field in state_fields:
         before_rows["services/nostart"][field] = deepcopy(before_rows["services/paused"][field])
         after_rows["services/nostart"][field] = deepcopy(after_rows["services/sync-down"][field])
@@ -1055,7 +1065,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_so_and_does_not_rise(seeded, ui_she
     assert "cache/watch" in listed, sorted(listed)
     panel = panel_of(ui_page)
     item = row(panel, "cache/watch")
-    part = opened(panel, "cache/watch", listed["cache/watch"]["name"])
+    part = opened(panel, "cache/watch",
+                  listed["cache/watch"]["title"] or listed["cache/watch"]["name"])
     foot = part.locator('[data-part="foot"] button')
     expect(foot).to_have_text(["Restart", "Stop"])
     expect(part.locator('[data-line="stop-lasts"]')).to_have_count(0)
@@ -1136,7 +1147,8 @@ def confirm_of(part):
 
 
 def name_of(shell, ident: str) -> str:
-    return {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]
+    return listed["title"] or listed["name"]
 
 
 def done_after(page, press) -> dict:

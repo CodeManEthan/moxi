@@ -446,11 +446,111 @@ watcher runs. It does from the session's start or resume where the session reads
 Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
 or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
 in a session that runs none of those, what is written stays in the session until one
-runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
-The watcher commits only what the watcher itself commits, scanned with the
-credentials set; a commit an agent makes by hand on the session branch is not pushed
-by the watcher, and its doctor row says so.
+runs.
 
-The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
-ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
-notes written in a cloud session.
+The watcher looks at each notes clone about every five seconds and saves what the session
+wrote there, whatever branch the clone is on and whoever commits. It saves from its own
+work tree in cloud's state folder under `notes-trees/`, which `git worktree list` in the
+clone shows beside the branch `notes-cloud/<id>`. The clone keeps its files, index, branch
+and HEAD. The watcher registers the push gate through the clone's local Git configuration
+or hooks directory, depending on the Git version.
+
+- **New text is saved:** what is in a note's file, and what a commit brings that the
+  export doesn't have yet, whether an agent made it, on its own branch too, or it was merged,
+  pulled or picked from somewhere else.
+- **An older text or a deletion needs a clear sign:** git can put an older text into a file,
+  or take the file away, just as a person can. So a note goes back to an older text, or is
+  deleted, in what is saved only when git did nothing but commit since the last look:
+  no switch of branch, pull, reset, stash or cherry-pick, and no merge or rebase begun or
+  ended. Then it was done by hand, as with an editor, `rm`, `git restore`,
+  `git checkout -- <file>` or `git clean`. `git revert` counts as done by hand too. When it isn't clear, the
+  saved note stays as it is and the doctor's row names it. Delete the note on its own, or
+  put the older text in, a few seconds away from other git commands.
+- **What is taken back is taken back:** when such a deletion or older text is undone in the
+  clone, by hand or by a reset or a stash, or a merge or rebase is aborted, the saved note
+  has its earlier text again.
+- **When:** a commit goes out at the next look, a changed file once it has held still for 15
+  seconds, or 45 seconds after the first change. A push that fails is tried again about
+  every minute. When the watcher is stopped, it saves what is left.
+- **Where to:** each clone, and each work tree an agent adds to one with `git worktree add`,
+  has a branch of its own, `notes-cloud/<id>`. The id contains only lowercase ASCII letters,
+  digits and hyphens. Landing reads that branch prefix as the contract for notes written in
+  a cloud session.
+- **Two texts of one note:** a text replaces only the text it was made from. An edit of an
+  older text, as on an older branch, is saved beside the newer one as a second copy, such as
+  `plan.copy-2.md`, and lands under that name for you to merge. So is an edit when the
+  watcher can't tell what it was made from.
+- **What isn't saved:** these stay in the session:
+  - a note with a credential finding in its text or new name, subject to the file text
+    allowance below;
+  - a file over 10 MB (10,485,760 bytes), until it is smaller;
+  - a new note that git ignores, by a line in `.gitignore` for one. A note that was saved
+    before such a line was added is still saved when it changes;
+  - a link or a nested repository under `notes/`;
+  - a note with git's conflict markers in it, until they are gone;
+  - a text that was written and undone again before the watcher's next look, about five
+    seconds, and never committed;
+  - a text a commit brings when the saved note already has the one that followed it: an edit
+    the commit left out, or the earlier text, put back before that look.
+
+`moxi doctor cloud` in the session has a `notes watcher` row. It is `ok` while the watcher
+runs and nothing keeps a note back. It warns, with the clone and the reason, when a note has
+waited more than two minutes, a push is refused, a file is held, a note has conflict markers,
+or a clone can't be read or saved. A note on its way only shows in the count of paths not
+pushed. The row names these without a warning:
+
+- a second copy;
+- a note whose older text or missing file in the clone didn't change what is saved;
+- a new note that git ignores;
+- a clone whose export the session's catalogue doesn't list: it comes home only where a
+  machine has an export row for it.
+
+### The notes push gate
+
+The watcher registers `cloud/notes-push-gate` in each watched clone. The gate needs
+`moxi-repo` interface 6 and the `credentials` scan in `moxi-secrets`. It checks changed
+files, commit messages and new file names in outgoing commits, even when a later commit
+removes the credential. A refusal names the rule and where to look. If the name itself has
+a finding, the refusal uses a number for the path. If Git or the scanner can't supply what
+the gate needs to check the push, it refuses with the reason.
+
+The watcher checks note text and new names before it commits. Both checks can reuse a
+credential in note text if any file under `notes/` at the last fetched default tip has the
+same finding. This requires exactly one origin fetch address and one origin push address,
+and they must match. A manual push must also go to that address. A new name or a commit
+message gets no such allowance.
+
+The last fetched default tip may be out of date: you changed the origin URLs, or the
+remote's history was rewritten. So before the gate lets a credential through, it asks the
+destination whether it has every commit of that tip. If it doesn't, or it gives no answer,
+the push is refused.
+
+When the watcher first pushes a new branch, the gate asks the destination whether it
+already has the branch's base and the last fetched default tip. If it lacks either, the
+gate scans every commit the push would send, older ones too. The destination has 90 seconds
+to answer, including the time to fetch what the gate needs to compare. In the watcher's last
+pass, when it is stopped, it has 5 seconds, so that a slow destination doesn't hold up the
+other clones. Without an answer the gate refuses that push, and the watcher tries again on a
+later pass, about a minute after the refusal.
+
+If the commits the gate scans have a credential the destination lacks, the export's history
+was rewritten or its address changed. The row then says where this session's notes still
+are. Set the address back if it is wrong, or make a fresh clone of the export and copy the
+notes into it.
+
+The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
+new note, deletions wait too. Take the credential out of that note, or rename it if the
+finding is in its name. The deletions go with the next save. The `notes watcher` row gives
+the clone's path and a numbered reference for any held name that has a finding.
+
+Git 2.54 and newer run the gate from a local config entry. Older Git uses a small script in
+the hooks directory when that directory is inside Git's directory. If an older Git uses an
+external hooks directory, the `notes watcher` row gives the line to add to its pre-push hook.
+The row also warns when the gate is disabled or can't be registered. The watcher leaves a
+disabled gate off.
+
+The gate runs only through Git's pre-push hook. It can't check pushes that bypass the hook,
+writes through a hosting API or connector, or pushes made before the watcher registers the
+gate. The scan covers outgoing commits. It skips tag annotations, branch and tag names,
+author and committer lines, and changes a clone's commit hooks add to the watcher's commits
+after its scan.

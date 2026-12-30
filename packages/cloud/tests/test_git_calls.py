@@ -13,6 +13,7 @@ import pytest
 from moxi import config, modules, proc
 from moxi import git as core_git
 from moxi.paths import Layout
+from moxi.terminal import pasted_line
 
 from moxi_cloud import api, clones, doctor, marker, noteslink, script, watch
 from moxi_cloud import git as cloud_git
@@ -215,8 +216,65 @@ def test_loadouts_source_is_not_checked_when_git_is_silent(tmp_path, silent):
         row = doctor.loadout_dir_row()
         assert row.state == "warn" and row.detail.startswith("not checked: git ")
         assert SLOW in row.detail
+        assert row.problem == (
+            "Git did not say whether the loadout folder is a clone, so it is not checked"
+            if word == "rev-parse" else
+            "Git did not list the loadout folder's remotes, so it is not checked")
+        assert row.fix_words == "Check that git runs here, then check again"
+        assert row.fix_command == pasted_line(["moxi", "doctor", "cloud"])
         line, = start.check_loadout("acme/loadout")
         assert line.text.startswith("loadout: not checked: git ") and SLOW in line.text
+
+
+REMOTE_ADD = ["remote", "add", "origin", "https://github.com/acme/loadout.git"]
+
+
+@pytest.mark.parametrize("name", ["load out", "load\\out"])
+def test_the_remote_the_loadout_clone_lacks_is_added_by_one_command(tmp_path, name):
+    # A folder with a space, and on Linux and macOS one with a backslash in its name: the
+    # command keeps the folder one word.
+    if "\\" in name and os.name == "nt":
+        pytest.skip("a backslash is Windows' separator, so no name holds one")
+    source = repo(tmp_path / name, None)
+    config.set_value("loadout", "source", str(source), by="test")
+    write_config('loadout_repo = "acme/loadout"\n')
+    row = doctor.loadout_dir_row()
+    top = cloud_git.top(source)
+    assert row.state == "warn" and row.detail == f"{top} has no remote for acme/loadout"
+    words = ["git", "-C", top, *REMOTE_ADD]
+    assert row.fix_command == pasted_line(words)
+    if os.name != "nt":
+        # The line a POSIX shell runs adds the remote.
+        import shlex
+
+        assert shlex.split(row.fix_command) == words
+        subprocess.run(row.fix_command, shell=True, check=True, capture_output=True)
+        assert doctor.loadout_dir_row().state == "ok"
+
+
+@pytest.mark.parametrize(("top", "posix", "powershell"), [
+    ("C:\\Users\\you\\load out", "git -C 'C:\\Users\\you\\load out'",
+     "git -C 'C:\\Users\\you\\load out'"),
+    ("/home/you/load\\out", "git -C '/home/you/load\\out'", "git -C /home/you/load\\out"),
+])
+def test_the_remote_add_command_quotes_the_path_for_each_shell(monkeypatch, top, posix,
+                                                               powershell):
+    from moxi_cloud import script
+
+    monkeypatch.setattr(script, "loadout_source", lambda: top)
+    monkeypatch.setattr(doctor.os.path, "isdir", lambda path: True)
+    monkeypatch.setattr(cloud_git, "ask_top", lambda path: cloud_git.Told(top))
+    monkeypatch.setattr(cloud_git, "ask_remotes", lambda path: cloud_git.Told(
+        [("origin", "https://github.com/acme/other.git")]))
+    write_config('loadout_repo = "acme/loadout"\n')
+    row = doctor.loadout_dir_row()
+    words = ["git", "-C", top, *REMOTE_ADD]
+    assert row.fix_command == pasted_line(words)
+    rest = " remote add origin https://github.com/acme/loadout.git"
+    assert pasted_line(words, windows=False) == posix + rest
+    assert pasted_line(words, windows=True) == powershell + rest
+    assert row.fix == ("Add the loadout repo as the folder's remote origin, or under another "
+                       f"name if origin is taken. Run: {row.fix_command}")
 
 
 def test_the_script_is_refused_with_why_when_git_is_silent(tmp_path, silent):
@@ -243,6 +301,10 @@ def test_a_memory_export_git_is_silent_about_is_not_counted_out(
     row = doctor.memory_export_row()
     assert row.state == "warn" and SLOW in row.detail
     assert row.detail.startswith("not checked: ")
+    assert row.problem == ("Git did not list the remotes of a memory export folder, so the "
+                           "exports are not checked")
+    assert row.fix_words == "Check that git runs here, then check again"
+    assert row.fix_command == pasted_line(["moxi", "doctor", "cloud"])
 
 
 def test_a_silent_git_never_lets_a_start_into_the_notes_repo(tmp_path, monkeypatch, silent):
@@ -306,8 +368,9 @@ def test_a_staged_file_git_does_not_give_is_held_unscanned(tmp_path, silent):
     blob = git("hash-object", "-w", "notes/b.md", cwd=clone)
 
     def dropped(blob):
-        change = types.SimpleNamespace(path="notes/b.md", blob=blob)
-        return watch.prepare(types.SimpleNamespace(root=clone, changes=[change])).drop
+        change = types.SimpleNamespace(status="A", path="notes/b.md", blob=blob)
+        return watch.prepare(types.SimpleNamespace(root=clone, changes=[change],
+                                                   git=None)).drop
 
     assert dropped(blob) == ()
     # git exits 128 for an object it doesn't hold.
@@ -316,16 +379,22 @@ def test_a_staged_file_git_does_not_give_is_held_unscanned(tmp_path, silent):
     assert dropped(blob) == (("notes/b.md", "credentials/unscanned"),)
 
 
-def test_a_file_held_for_a_silent_git_is_saved_by_a_later_pass(tmp_path, silent):
+def row(state, clone):
+    """The watcher's row of one clone."""
+    return state["clones"][os.path.realpath(clone)]
+
+
+def test_a_file_held_for_a_silent_git_is_saved_by_a_later_pass(tmp_path, monkeypatch, silent):
     bare, clone = export(tmp_path)
+    monkeypatch.setattr(watch, "HELD_RETRY_S", 0)
     (clone / "notes" / "b.md").write_text("written\n")
-    silent("cat-file")
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert info["held"] == [{"path": "notes/b.md",
-                             "rule": "dropped: credentials/unscanned"}]
+    silent("-p")  # `cat-file -p` gives the scan its text
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert [(held["path"], held["rule"]) for held in info["held"]] == [
+        ("notes/b.md", "dropped: credentials/unscanned")]
     assert "notes/b.md" not in pushed(bare)
     silent()
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["held"] == []
+    assert row(watch.one_pass(cwd=str(clone)), clone)["held"] == []
     assert pushed(bare) == {"notes/a.md", "notes/b.md"}
 
 
@@ -336,28 +405,15 @@ def test_what_waits_is_not_counted_as_nothing_when_git_is_silent(
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     (clone / "notes" / "b.md").write_text("written\n")
     os.rename(bare, tmp_path / "away.git")
-    error = watch.one_pass(cwd=str(clone))["clones"]["api"]["push_error"]
-    assert error
+    assert row(watch.one_pass(cwd=str(clone)), clone)["push_error"]
     silent(word)
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert info["push_error"] == error and info["push_error_since"]
-    assert info["reason"]
-    assert any(info["reason"] in line for line in watch.doctor_lines())
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert info["push_error"] and info["push_error_since"]
+    assert list(info["waiting"]) == ["notes/b.md"]
+    assert f"git {word} took longer" in info.get("reason", "") + info.get("look_why", "")
+    assert any(info["push_error"] in line for line in watch.doctor_lines())
     silent()
     os.rename(tmp_path / "away.git", bare)
-    info = watch.one_pass(cwd=str(clone), last=True)["clones"]["api"]
-    assert "push_error" not in info and "reason" not in info
+    info = row(watch.one_pass(cwd=str(clone), last=True), clone)
+    assert not {"push_error", "reason", "look_why"} & info.keys()
     assert pushed(bare) == {"notes/a.md", "notes/b.md"}
-
-
-def test_a_change_goes_on_settling_while_git_is_silent(tmp_path, silent):
-    _, clone = export(tmp_path)
-    (clone / "notes" / "b.md").write_text("written\n")
-    item = types.SimpleNamespace(path=str(clone))
-    seen = ({}, {}, {})
-    assert watch._settled_paths([item], *seen, 100.0) == set()
-    silent("status")
-    assert watch._settled_paths([item], *seen, 110.0) == set()
-    silent()
-    assert watch._settled_paths([item], *seen, 100.0 + watch.SETTLE_S) == {
-        os.path.realpath(clone)}

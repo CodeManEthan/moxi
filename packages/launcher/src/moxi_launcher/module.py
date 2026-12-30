@@ -64,7 +64,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: Interface 18 adds `saved_asking`: what a harness's own settings files hold about asking
 #: (its values, its permission rules, and each file read or not), a project's files too,
 #: as a `SavedReading` of `SavedValue` and `SavedRule`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
+#: Interface 19 adds three more fields to each `stage_jobs` row: `run_ids`, the request
+#: ids of the job's agent runs, and `brief_round` and `brief_stage`, the round and stage
+#: of rounds' fixed line in the brief of a job with no round step.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+                        19})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -75,8 +79,9 @@ OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
-             "pointed to at its start, and the line a handoff holds about its session is "
-             "kept at a turn's end. Without it the brief is the harness's opening prompt.",
+             "pointed to at its start, the line a handoff holds about its session is "
+             "kept at a turn's end, and preview counts what a launch's agent reads at its "
+             "start. Without it the brief is the harness's opening prompt.",
     "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved; stuck-session "
@@ -171,6 +176,8 @@ INTERNAL_ENV = {
                               "comes in its first turn",
     "MOXI_LAUNCHER_SCRATCH": "launcher stamp: the absolute path of the launch's own "
                              "scratch folder, for its probes, logs and test output",
+    "MOXI_LAUNCHER_WRITING_SKILL": "launcher stamp: the skill and drafts folders for "
+                                   "a launch with writing_skill",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
                                "cache's timer asks without it, by the launch log, and "
                                "only a user's own subscription may filter by it",
@@ -190,9 +197,8 @@ CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: The install questions: the switch of each startup screen a slot launch may answer, each
-#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
-#: setting needs slots, so install asks them once slots is installed.
+#: The install choices for answering startup screens in slot launches. Each needs slots.
+#: Install records their current values with slots present and lists them at the end.
 QUESTIONS = {
     "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
                             "(mark the launch folder's git root trusted in Claude Code's "
@@ -247,6 +253,9 @@ COMPONENTS = {
                  "place": "block", "home": True, "home_as": "log", "order": 999,
                  "doc": "The launch log: the newest launches that ended, each with its state, "
                         "why one failed and its folder, and every launch read in place"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Ended today", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200, "icon": "time",
+                   "doc": "Today's ended sessions and the launcher activity in Home's feed"},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
               "doc": "The run queue: rotation entries, queued agent and command jobs, "
@@ -257,6 +266,18 @@ COMPONENTS = {
     "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
                   "home": True, "home_as": "row", "order": 400,
                   "doc": "How many queued jobs run, wait and are held, as Home's figures"},
+    "recent-sessions": {"script": "recent-sessions.js", "title": "Recent sessions",
+                        "contract": 1, "place": "block", "panel": "left", "order": 100,
+                        "icon": "time",
+                        "doc": "The sessions the launcher launched, newest activity first, "
+                               "for Home's left side"},
+    "session-pin": {"script": "session-pin.js", "title": "Sessions", "contract": 1,
+                    "place": "block", "pin_kind": "session", "icon": "start",
+                    "doc": "A pinned session the launcher launched",
+                    "attributes": {"key": {"type": "string",
+                                           "doc": "the pin's key, <harness>/<session id>"},
+                                   "find": {"type": "string",
+                                            "doc": "the text to find sessions by"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -283,9 +304,13 @@ COMPONENTS = {
 ANNOUNCES = 3
 #: The run queue's tick, every minute behind its switch. What a tick starts (a run's
 #: waiter and the harness under it) outlives the tick: `stop = "process"`.
-TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
-                    "switch": "queue.enabled", "stop": "process",
-                    "doc": "run the next queued jobs that have room"}}
+TIMERS = {
+    "memory": {"command": "moxi-launcher-memory", "every": "1m",
+               "switch": "memory_warning.enabled", "doc": "check for a memory shortage"},
+    "queue": {"command": "moxi-launcher-queue", "every": "1m",
+              "switch": "queue.enabled", "stop": "process",
+              "doc": "run the next queued jobs that have room"},
+}
 #: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
 #: every 15 minutes), declared at run time because neither has a switch: a config file
 #: the gate can't read would stop a gated timer with the queue's, so each reads its own
@@ -301,6 +326,9 @@ STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
+    "memory-warning": {"root": "state", "path": "memory-warning.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": True,
+                       "lazy": True},
     "runs": {"root": "state", "path": "runs", "kind": "dir",
              "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
     "skills": {"root": "state", "path": "skills", "kind": "dir",
@@ -331,12 +359,16 @@ DOCTOR = "moxi_launcher.doctor:rows"
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
     "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
-    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
-                              "pointer",
+    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch with a handoff. The session's first start "
+                              "shows no handoff pointer. A later clear or resume shows the "
+                              "pointer if a handoff is waiting",
     "MOXI_LAUNCHER_SCRATCH": "the absolute path of the launch's own scratch folder",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
+    "MOXI_LAUNCHER_WRITING_SKILL": "the writing skill and drafts folders for this launch",
+    "MOXI_TRACKER_ACCESS": "whether this launch may use the tracker. The launcher carries "
+                           "its launch marks into Codex tool shells",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
     "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "

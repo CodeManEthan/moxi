@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -57,9 +58,17 @@ def far_argv(login: list[str] | None = None) -> list[str] | str:
     return [*login, far.command(SYSTEM)] if login else far.command(SYSTEM)
 
 
+def prepare_script(os_name: str = SYSTEM, *, run_name: str | None = None, **values):
+    return far.script(os_name, "prepare", run_name=run_name or "r" + secrets.token_hex(4),
+                      **values)
+
+
 def invoke(action: str, *, tail: bytes = b"", timeout_s: float = 30,
            login: list[str] | None = None, env: dict[str, str] | None = None, **values):
-    script = far.script(SYSTEM, action, **values)
+    if action == "prepare":
+        script = prepare_script(**values)
+    else:
+        script = far.script(SYSTEM, action, **values)
     return run_far(far_argv(login), shell=login is None, data=far.packet(script, tail),
                    timeout_s=timeout_s, env=env)
 
@@ -281,9 +290,9 @@ def test_each_system_has_one_fixed_command_line():
 
 def test_both_far_prepares_write_the_progress_line_the_near_side_knows():
     for os_name in ("linux", "windows"):
-        assert far.PROGRESS_MARK in far.script(os_name, "prepare", work_dir="w", job="j",
-                                               from_name="n", age_hours=1,
-                                               tar_bytes=1).decode()
+        script = prepare_script(os_name, work_dir="w", job="j", from_name="n",
+                                age_hours=1, tar_bytes=1)
+        assert far.PROGRESS_MARK in script.decode()
 
 
 def test_each_session_sends_only_the_functions_it_uses():
@@ -459,8 +468,8 @@ def test_prepare_writes_the_marker_first_and_receives_a_tree(tmp_path):
 @pytest.mark.parametrize("held_open", [True, False], ids=["stalled", "ended-short"])
 def test_prepare_removes_its_run_dir_when_the_tree_stalls_or_ends_short(tmp_path, held_open):
     work = tmp_path / "moxi-work"
-    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="stall", from_name="near",
-                        age_hours=24, tar_bytes=1000, silence_s=2)
+    script = prepare_script(work_dir=str(work), job="stall", from_name="near",
+                            age_hours=24, tar_bytes=1000, silence_s=2)
     child = subprocess.Popen(far.command(SYSTEM), shell=True, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     child.stdin.write(far.packet(script, b"x" * 10))
@@ -491,8 +500,8 @@ def prepare_with_free(work: Path, tree: bytes, min_free_bytes: int,
                       free: str | None = None) -> subprocess.CompletedProcess:
     """Prepare `tree` under a floor of `min_free_bytes`. `free` replaces the far side's
     reading of the disk: a count of bytes, or "unread" for a disk it can't read."""
-    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="room", from_name="near",
-                        age_hours=24, tar_bytes=len(tree), min_free_bytes=min_free_bytes)
+    script = prepare_script(work_dir=str(work), job="room", from_name="near",
+                            age_hours=24, tar_bytes=len(tree), min_free_bytes=min_free_bytes)
     if free is not None and POSIX:
         body = "return 1" if free == "unread" else f"printf '{free}\\n'"
         script = script.replace(b"\nremote_prepare ",
@@ -544,17 +553,13 @@ def test_prepare_runs_as_before_on_a_disk_it_cannot_read_or_with_no_floor(tmp_pa
     assert (run_dir / "tree" / "file").read_bytes() == b"payload"
 
 
-@pytest.mark.skipif(not POSIX, reason="the POSIX folder name is replaced in the script")
 def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
     work = tmp_path / "moxi-work"
-    taken = work / "clash-deadbeef"
+    taken = work / "rdeadbeef"
     taken.mkdir(parents=True)
     (taken / "theirs").write_text("keep")
-    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="clash", from_name="near",
-                        age_hours=24, tar_bytes=0)
-    script = script.replace(b"\nremote_prepare ",
-                            b"\nremote_random() { printf 'deadbeef\\n'; }\nremote_prepare ", 1)
-    done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=30)
+    done = invoke("prepare", work_dir=str(work), job="clash", from_name="near",
+                  run_name=taken.name, age_hours=24, tar_bytes=0)
     assert done.returncode == 125
     assert (taken / "theirs").read_text() == "keep"
     assert not (taken / "moxi-work.marker").exists()
@@ -562,13 +567,15 @@ def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
 
 def test_prepare_beside_another_jobs_run_dir_names_its_own_for_its_own_job(tmp_path):
     work = tmp_path / "moxi-work"
-    other = work / "other-0badf00d"
+    other = work / "r0badf00d"
     marker(other, made=stamp(0), job="other")
     run_dir = prepare(work, job="mine")
-    assert run_dir.parent == work and run_dir.name.startswith("mine-"), run_dir
+    assert run_dir.parent == work and re.fullmatch(r"r[0-9a-f]{8}", run_dir.name), run_dir
     lines = (run_dir / "moxi-work.marker").read_text(encoding="utf-8-sig").splitlines()
     assert lines[:2] == ["tool=moxi remote run", "job=mine"]
-    assert children(work) == sorted([other.name, run_dir.name])
+    done = invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+    assert done.returncode == 0, said(done)
+    assert children(work) == [other.name]
 
 
 # The lifeline.
@@ -916,7 +923,7 @@ def test_far_guard_refuses_home_its_ancestors_and_links(tmp_path, case):
         done = invoke(action, env=env, work_dir=str(work), **values)
         assert done.returncode == 125, (action, said(done))
     assert kept.is_dir()
-    assert not [path for path in kept.parent.iterdir() if path.name.startswith("x-")]
+    assert not any(re.fullmatch(r"r[0-9a-f]{8}", path.name) for path in kept.parent.iterdir())
     assert not list(kept.parent.glob("moxi-sweep.seen*"))
 
 
@@ -925,13 +932,14 @@ def test_far_guard_refuses_home_its_ancestors_and_links(tmp_path, case):
 def test_sweep_removes_only_old_marked_direct_children(tmp_path):
     work = tmp_path / "moxi-work"
     work.mkdir()
-    old = work / "old"; marker(old, made=stamp(2))
-    young = work / "young"; marker(young, made=stamp(0))
-    unmarked = work / "unmarked"; unmarked.mkdir()
+    old = work / "rdeadbeef"; marker(old, made=stamp(2), job="an old job with a long name")
+    legacy = work / "old-01234567"; marker(legacy, made=stamp(2), job="old")
+    young = work / "r01234567"; marker(young, made=stamp(0))
+    unmarked = work / "r00000000"; unmarked.mkdir()
     other = work / "other"; marker(other, made=stamp(2), tool="another tool")
     outside = tmp_path / "outside"; marker(outside, made=stamp(2))
     sweep(work)
-    assert not old.exists()
+    assert not old.exists() and not legacy.exists()
     assert young.exists() and unmarked.exists() and other.exists() and outside.exists()
 
 
@@ -1176,8 +1184,8 @@ def wait_path(path: Path, child: subprocess.Popen, timeout_s: float = 30) -> Non
 
 def prepare_started(work: Path, job: str, env: dict[str, str] | None = None
                     ) -> subprocess.Popen:
-    script = far.script(SYSTEM, "prepare", work_dir=str(work), job=job, from_name="near",
-                        age_hours=1, tar_bytes=0)
+    script = prepare_script(work_dir=str(work), job=job, from_name="near",
+                            age_hours=1, tar_bytes=0)
     child = subprocess.Popen(far.command(SYSTEM), shell=True, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     child.stdin.write(far.packet(script))
@@ -1212,7 +1220,7 @@ def test_two_starts_whose_sweeps_overlap_both_succeed(tmp_path):
         written = notes(work)
         assert len(written) == 1, written
         second = prepare(work, job="second")
-        assert second.name.startswith("second-")
+        assert re.fullmatch(r"r[0-9a-f]{8}", second.name)
         # The second sweep left the note the first is still writing.
         assert notes(work) == written
         go.touch()
@@ -1224,7 +1232,7 @@ def test_two_starts_whose_sweeps_overlap_both_succeed(tmp_path):
         first.wait()
     out = first.stdout.read().decode()
     first.stdout.close(); first.stderr.close()
-    assert Path(out.strip().splitlines()[-1]).name.startswith("first-")
+    assert Path(out.strip().splitlines()[-1]) != second
     assert notes(work) == []
     assert "unread" in seen_lines(work)
 
@@ -1235,8 +1243,8 @@ def test_a_start_succeeds_when_its_note_cannot_be_written(tmp_path, fails):
     work = tmp_path / "moxi-work"; work.mkdir()
     marker(work / "unread", made=None)
     env: dict[str, str] | None = None
-    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="note", from_name="near",
-                        age_hours=1, tar_bytes=0)
+    script = prepare_script(work_dir=str(work), job="note", from_name="near",
+                            age_hours=1, tar_bytes=0)
     if fails == "write":
         # A note named into a folder that doesn't exist can't be written.
         script = script.replace(
@@ -1253,7 +1261,7 @@ def test_a_start_succeeds_when_its_note_cannot_be_written(tmp_path, fails):
     done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=30,
                    env=env)
     assert done.returncode == 0, said(done)
-    assert Path(done.stdout.decode().strip().splitlines()[-1]).name.startswith("note-")
+    assert re.fullmatch(r"r[0-9a-f]{8}", Path(done.stdout.decode().strip()).name)
     assert notes(work) == []
     assert "first-seen state was not written" in said(done)
     assert not (work / "moxi-sweep.seen").exists()
@@ -1277,7 +1285,7 @@ def test_a_start_succeeds_while_another_process_holds_the_seen_file(tmp_path):
         done = invoke("prepare", work_dir=str(work), job="held", from_name="near",
                       age_hours=1, tar_bytes=0)
         assert done.returncode == 0, said(done)
-        assert Path(done.stdout.decode().strip().splitlines()[-1]).name.startswith("held-")
+        assert re.fullmatch(r"r[0-9a-f]{8}", Path(done.stdout.decode().strip()).name)
         assert "first-seen state was not written" in said(done)
         assert notes(work) == []
     finally:

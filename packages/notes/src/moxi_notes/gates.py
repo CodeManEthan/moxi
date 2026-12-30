@@ -25,9 +25,10 @@ commit:
   passes, so a quiet pass leaves no record.
 
 **The push gate** judges, for each ref the push updates, every commit the remote lacks,
-as the push address git hands the hook lists them, read through repo's shared reader 200
-commits at a time, saying how far it is on a long push: each new blob, and each author and committer as
-`git log` prints them, scanned for private names at the path `@author`. It also judges
+as the push address git hands the hook lists them. Repo's shared push scanner judges the
+whole blobs, messages and new names 200 commits at a time and reports progress on long
+pushes. Notes separately judges each author and committer as `git log` prints them, for
+private names at the path `@author`. The push gate judges
 each commit's message, line by line at the path `@message`, and the name of each file the
 commit adds, by its number among the commit's new files at the path `@path`, with the
 credentials set only: a private name in a message or a file name is not judged. Neither
@@ -71,6 +72,7 @@ from __future__ import annotations
 import os
 import sys
 import unicodedata
+from collections import defaultdict
 
 #: What a hand commit concludes, by the file or folder git keeps in the git dir, with the
 #: command that abandons it.
@@ -397,6 +399,9 @@ def _pushed(ctx):
         raise _Refusal("notes' push gate needs a newer moxi-repo, one that asks the push "
                        "address what it has", f"fix: {_update_repo()}",
                        reason="repo-too-old")
+    if not hasattr(api, "scan_push"):
+        raise _Refusal("notes' push gate needs a newer moxi-repo with the shared push scan",
+                       f"fix: {_update_repo()}", reason="repo-too-old")
     url = ctx.args[1] if len(ctx.args) > 1 else ""
     try:
         found = blobs.added(ctx.git, remote=ctx.args[0] if ctx.args else "",
@@ -410,36 +415,6 @@ def _pushed(ctx):
         raise _Refusal(f"the commits to push could not be read: {exc}",
                        reason="unreadable") from None
     return [batch.commit for batch in found], url
-
-
-def _texts(commits, allow) -> tuple[list[str], dict[str, str], bool]:
-    """(one line per credential in a pushed commit's message or new file's name, the
-    locator each such name prints as, whether a scan was incomplete). A name new in
-    several pushed commits takes the
-    locator of the first, in the reader's order, whose name holds the hit. Raises
-    `moxi_secrets.SetUnavailable`."""
-    import moxi_secrets
-
-    from . import judge
-
-    def scan(text: str, path: str):
-        nonlocal has_unscanned
-        hits = moxi_secrets.scan(text, ("credentials",), path=path, allow=allow)
-        has_unscanned |= any(h.rule == "unscanned" for h in hits)
-        return [judge.of_hit(h) for h in hits]
-
-    lines: list[str] = []
-    shown: dict[str, str] = {}
-    has_unscanned = False
-    for batch in commits:
-        sha = batch.commit[:12]
-        for f in scan(batch.message.rstrip("\n"), "@message"):
-            lines.append(f"  message line {f.line} of {sha}: {f.rule}")
-        for number, path in batch.paths:
-            for f in scan(path, "@path"):
-                lines.append(f"  path {number} of {sha}: {f.rule}")
-                shown.setdefault(path, f"path {number} of {sha}")
-    return lines, shown, has_unscanned
 
 
 def pre_push(ctx):
@@ -488,64 +463,93 @@ def pre_push(ctx):
 
 def _judge_pushed(ctx, ids, url, settings, allow, sets, public_remote):
     """(findings by path, identity lines, message and name lines, the locator each name
-    with a credential prints as, whether a message, name or identity scan was incomplete)
-    for the pushed commits `ids`, read and judged 200 at a time. A blob judged in one
-    part isn't judged again."""
-    from moxi_repo.api import identity, in_parts
-    from moxi_secrets import SetUnavailable
+    with a credential prints as, whether a scan was incomplete) for the pushed commits."""
+    from moxi_repo.api import BlobReadError, ScanPlace, in_parts, scan_push
+    from moxi_secrets import Allowlist, SetUnavailable
 
     from . import blobs, judge
 
-    found: dict = {}
-    names: list[str] = []
-    texts: list[str] = []
-    shown: dict[str, str] = {}
-    judged: set = set()
-    has_unscanned = False
     name_allow, name_sets = allow, sets
     if public_remote:
-        from moxi_secrets import Allowlist
-
         name_allow, name_sets = Allowlist(), ("private-names",)
+
+    def scan(text, place):
+        if place is ScanPlace.MESSAGE or place is ScanPlace.NAME:
+            return judge.push_matches(text, place, allow, ("credentials",))
+        hits, incomplete = judge.push_matches(text, place, allow, sets)
+        if public_remote:
+            extra, extra_incomplete = judge.push_matches(text, place, name_allow, name_sets)
+            hits.extend(extra)
+            incomplete |= extra_incomplete
+        return hits, incomplete
+
+    cap = judge.max_bytes(settings)
     address = url or (ctx.args[0] if ctx.args else "")
+    parts = tuple(in_parts(ids, address, say=lambda _: None))
     try:
         to = blobs.log_encoding(ctx.git)
+        with blobs.commit_reader(ctx.git) as git:
+            try:
+                scanned = scan_push(git, ids, address, scan, max_bytes=cap)
+            except BlobReadError as exc:
+                raise _Refusal(f"the files could not be judged: {exc}",
+                               reason="unreadable") from None
+        names, incomplete = _push_identities(ctx.git, parts, to, name_allow, name_sets)
     except blobs.GitError as exc:
         raise _Refusal(f"the commits to push could not be read: {exc}",
                        reason="unreadable") from None
-    for part in in_parts(ids, address):
-        try:
-            commits = blobs.added(ctx.git, commits=part,
-                                  want=("files", "headers", "message", "paths"), to=to)
-        except blobs.GitError as exc:
-            raise _Refusal(f"the commits to push could not be read: {exc}",
-                           reason="unreadable") from None
-        pairs = [pair for pair in dict.fromkeys(pair for batch in commits
-                                                for pair in batch.files)
-                 if pair not in judged]
-        judged.update(pairs)
-        for path, findings in _judge(ctx, pairs, settings, allow, sets).items():
-            found.setdefault(path, []).extend(findings)
+    except SetUnavailable as exc:
+        raise _Refusal(f"a set notes judges with can't run: {exc}",
+                       reason="set-unavailable") from None
+    found, texts, shown = _push_findings(scanned, parts, cap, public_remote=public_remote)
+    return found, names, texts, shown, scanned.incomplete or incomplete
+
+
+def _push_identities(git, parts, to, allow, sets):
+    from moxi_repo.api import identity
+
+    from . import blobs, judge
+
+    names = []
+    incomplete = False
+    for part in parts:
+        for batch in blobs.added(git, commits=part, want=("headers",), to=to):
+            for who in ("author", "committer"):
+                for finding in judge.scan_names(identity(batch, who), allow, sets=sets):
+                    names.append(f"  {who} of {batch.commit[:12]}: {finding.rule}")
+                    incomplete |= finding.rule.endswith("/unscanned")
+    return names, incomplete
+
+
+def _push_findings(scanned, parts, cap, *, public_remote):
+    """Group the results by path in each part's configured-set then public-scan order."""
+    from . import judge
+
+    files = defaultdict(list)
+    public = defaultdict(list)
+    texts = []
+    shown = {}
+    for item in scanned.findings:
+        finding = judge.of_hit(item.hit, matched=item.matched)
+        if item.kind == "file":
+            target = public if public_remote and item.hit.set == "private-names" else files
+            target[item.commit].append((item.path, finding))
+        else:
+            texts.append(f"  {item.place}: {finding.rule}")
+            if item.kind == "name":
+                shown.setdefault(item.path, item.place)
+    for item in scanned.oversized:
+        entry = (item.path, judge.too_large(item.size_bytes, cap))
+        files[item.commit].append(entry)
         if public_remote:
-            for path, findings in _judge(ctx, pairs, settings, name_allow,
-                                         name_sets).items():
-                found.setdefault(path, []).extend(findings)
-        try:
-            for batch in commits:
-                for who in ("author", "committer"):
-                    for f in judge.scan_names(identity(batch, who), name_allow,
-                                              sets=name_sets):
-                        names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
-                        has_unscanned |= f.rule.endswith("/unscanned")
-            part_texts, part_shown, part_unscanned = _texts(commits, allow)
-        except SetUnavailable as exc:
-            raise _Refusal(f"a set notes judges with can't run: {exc}",
-                           reason="set-unavailable") from None
-        texts += part_texts
-        has_unscanned |= part_unscanned
-        for path, where in part_shown.items():
-            shown.setdefault(path, where)
-    return found, names, texts, shown, has_unscanned
+            public[item.commit].append(entry)
+    found = {}
+    for part in parts:
+        for pass_findings in (files, public):
+            for commit in part:
+                for path, finding in pass_findings.get(commit, ()):
+                    found.setdefault(path, []).append(finding)
+    return found, texts, shown
 
 
 __all__ = ["pre_commit", "pre_push", "pathspecs_off", "IN_PROGRESS"]

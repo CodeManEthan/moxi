@@ -89,11 +89,14 @@ won't import), the pass says so, keeps the spells it had, and the queue's half s
 pass still writes its record, then exits non-zero, so its own run line reads as failed.
 
 **An unread keep-warm cache.** Every pass also reads the newest session of each live
-launch keep-warm is on for. An unknown read, or cache's API not loading, opens and tells
-the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
-the spell. A Codex session is read with a read-only drift store, as the keep-warm ask
-reads it, so a model on a measured row reads warm or cold here too. A plain harness and a
-launch keep-warm is off for are not read. A dry run says the tells the fault would make
+launch keep-warm is on for, at the time of that read. A request stamped after the pass
+began, and not after the read, is not a future stamp; a clock that stepped back still
+is. An unknown read, or cache's API not loading, records an unread spell. The first
+pass of a spell tells nobody; a later pass that still can't read the session tells it
+once, through `keepwarm.unread`. A successful read closes the spell. A Codex
+session is read with a read-only drift store, as the keep-warm ask reads it, so a model
+on a measured row reads warm or cold here too. A plain harness and a launch keep-warm is
+off for are not read. A dry run says the tells the fault would make
 (`keepwarm.unread_tells`).
 
 **An unknown model.** Every pass also asks usage (interface 18, `session_estimates`)
@@ -147,7 +150,8 @@ rebuildable: a lost or unreadable record only starts the watch over. A pass hold
 `watch.lock`, so a pass by hand never runs beside the timer's. Every tell goes through
 comms' teller under the launcher's send-only name `console`, keyed, so a pass that stops
 after a send and before its record sends nothing twice. Without comms each tell is printed
-as what would be told, and kept as told.
+as what would be told, and kept as told. At `PASS_TIMEOUT_S` the process reports the
+timeout and exits, including in a dry run. The next pass reads the last complete record.
 """
 
 from __future__ import annotations
@@ -166,6 +170,8 @@ from typing import Any
 from moxi import exit as codes
 from moxi import files, times
 
+from . import pass_deadline
+
 MODULE = "launcher"
 #: The launcher's send-only comms name, which every tell goes under.
 SENDER = "console"
@@ -179,6 +185,7 @@ LOOK = object()
 #: The watch's timer, as `declared` gives it.
 EVERY = "5m"
 COMMAND = "moxi-launcher-watch"
+PASS_TIMEOUT_S = 45.0
 
 #: comms' interfaces: the teller, the queue owner route, and the heads-up.
 TELLER_INTERFACE = 4
@@ -1097,15 +1104,16 @@ def run(*, dry_run: bool = False, now: float | None = None,
     options = {"now": now, "env": env, "comms": comms, "rounds_api": rounds_api,
                "cache": cache, "turns": turns, "directing": directing, "usage": usage,
                "running": running, "say": say}
-    if dry_run:
-        return _pass(dry_run=True, **options)
-    try:
-        with files.lock(lock_path(env), timeout_s=0):
-            found = _pass(dry_run=False, **options)
-    except files.LockTimeout as exc:
-        raise WatchBusy(exc.holder) from None
-    fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
-    return found if fetched is None else replace(found, fetched=fetched)
+    with pass_deadline.exit_after(PASS_TIMEOUT_S, COMMAND, exit_code=codes.ERROR):
+        if dry_run:
+            return _pass(dry_run=True, **options)
+        try:
+            with files.lock(lock_path(env), timeout_s=0):
+                found = _pass(dry_run=False, **options)
+        except files.LockTimeout as exc:
+            raise WatchBusy(exc.holder) from None
+        fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
+        return found if fetched is None else replace(found, fetched=fetched)
 
 
 def fetch_unknown(models: Sequence[str], *, usage: Any = LOOK,
@@ -1167,8 +1175,8 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
         _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
     notice_comms = found_comms.api if isinstance(found_comms, Comms) else found_comms
     told: list[Told] = []
-    _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
-               dry_run=dry_run, told=told, say=say)
+    _keep_warm(current, env=env, comms=notice_comms, cache=cache, dry_run=dry_run,
+               told=told, say=say)
     reads = _Reads(usage, env)
     if found_comms is not None and not dry_run:
         for prefix, recheck in ((UNKNOWN_KEY, _numbers_came_in), (SAFETY_KEY, _back_under)):
@@ -1223,11 +1231,12 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                    leads_checked=current.enabled)
 
 
-def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
-               comms: Any, cache: Any, dry_run: bool, told: list[Told],
+def _keep_warm(current: Settings, *, env: Mapping[str, str] | None, comms: Any,
+               cache: Any, dry_run: bool, told: list[Told],
                say: Callable[[str], None]) -> None:
-    """Read and keep the unread-cache spell of every live keep-warm launch. A dry run
-    says each tell it would make and adds it to `told`."""
+    """Read and keep the unread-cache spell of every live keep-warm launch. Each session
+    is read at the time of its own read, so a request made while the pass runs is not a
+    future stamp. A dry run says each tell it would make and adds it to `told`."""
     from . import catalog, keepwarm, live, recycle, store
 
     settings = {"relaunch.fallback": current.relaunch_fallback,
@@ -1247,8 +1256,8 @@ def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
             word = code = reason = None
             try:
                 clock = recycle.cache_read(recycle.LOOK if cache is LOOK else cache, row,
-                                           session_id, read_env, now=now, strict=True,
-                                           store=recycle.LOOK)
+                                           session_id, read_env, now=time.time(),
+                                           strict=True, store=recycle.LOOK)
             except recycle.CacheUnloadable as exc:
                 word = code = "cache-unloadable"
                 reason = str(exc)
@@ -1523,41 +1532,27 @@ def safety_text(row: Any, session_id: str, found: Any) -> str:
             f"{found.lead_percent - found.limit_percent}. {last}")
 
 
-def _comms_name(api: Any, name: str) -> bool:
-    """Whether `name` is of comms' form (`split_tag`, `NAME_RE`); any name is, where
-    comms gives no form."""
-    split, pattern = getattr(api, "split_tag", None), getattr(api, "NAME_RE", None)
-    if split is None or pattern is None:
-        return True
-    try:
-        bare, scope = split(name)
-        return bool(pattern.match(bare)) and (scope is None or bool(pattern.match(scope)))
-    except Exception:  # noqa: BLE001 -- a form that can't be read: the name as given
-        return True
-
-
 def safety_recipients(row: Any, job: Any | None, api: Any | None,
                       settings: Mapping[str, Any],
                       say: Callable[[str], None]) -> tuple[str, ...]:
     """Who leads a launch past its safety limit: for a queued run (`job`, the job whose
-    run it is), the name its job notifies alone; for any other launch, and for a job
-    whose name is empty, the run itself or no comms name (one line said), keep-warm's
-    recipients (`keepwarm.unread_recipients`): its directors, the policy's, then
-    `relaunch.fallback`."""
-    from . import keepwarm, notices
+    run it is), the name its job notifies alone, as `lead.notified` judges it; for any
+    other launch, and for a job whose name is empty, the run itself or no comms name (one
+    line said), keep-warm's recipients (`keepwarm.unread_recipients`): its directors, the
+    policy's, then `relaunch.fallback`."""
+    from . import keepwarm, lead
 
     name = str(getattr(job, "notify", None) or "").strip() if job is not None else ""
     if name:
-        kept = notices.without_identity(api, [name], row.identity, row.scope) \
-            if row.identity else [name]
-        if not kept:
+        found, why = lead.notified(api, name, row.identity or None, row.scope)
+        if why == lead.ITSELF:
             say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies the "
                 "run itself; its directors are told of its context")
-        elif not _comms_name(api, name):
+        elif why == lead.NOT_A_NAME:
             say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies "
                 f"{name!r}, which is no comms name; its directors are told of its context")
-        else:
-            return (name,)
+        elif found is not None:
+            return (found,)
     return tuple(keepwarm.unread_recipients(row, api, settings))
 
 
@@ -1854,10 +1849,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "cold with work out, whether keep-warm can't read a session's "
                     "cache, whether a launch runs on a model usage can't price, and "
                     "whether a launch's session is 10 points past this machine's safety "
-                    "limit on context, and tell each once. The last three are told with "
-                    "watch.enabled on or off. With usage's prices.fetch_unknown on, "
-                    "usage then fetches the price table for a model it can't price, at "
-                    "most once a day.")
+                    "limit on context, and tell each once. An unread keep-warm cache is "
+                    "recorded on its first pass and told on the next pass of that spell. "
+                    "The last three are told with watch.enabled on or off. With usage's "
+                    "prices.fetch_unknown on, usage then fetches the price table for a "
+                    "model it can't price, at most once a day.")
     parser.add_argument("--dry-run", action="store_true",
                         help="read and print what would be told; write and send nothing")
     args = parser.parse_args(argv)

@@ -32,6 +32,8 @@
                         the user opens on claude.ai, with the notes picked: cloud's
                         lines, then the link or cloud's refusal; nothing goes in the
                         launch log
+    GET  /api/ended     the count of sessions ended since an ISO time and the newest 100
+                        ends, one per session id and excluding sessions now running
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
@@ -49,8 +51,9 @@
                         template, or from a template being edited, with what saving
                         that template would write
     POST /api/new-agent one agent made with its own folder: the folder under the agents
-                        folder, its project of kind `agent` and its seat preset, or the
-                        refusal with what stays of what was made
+                        folder, its project of kind `agent` and its seat preset, with
+                        the `start_text_off` the body gives, or the refusal with what
+                        stays of what was made
     GET  /api/places    where this user last launched: a project or a folder each, newest
                         first, and whether a launch here may name a project; with
                         projects every projects row and its kind, with notes every inbox
@@ -82,12 +85,27 @@
                         again, newest first, one for each request
     POST /api/resume    a past session resumed: a slot one as a detached job (202), a
                         terminal one answered with the command to copy
+    GET  /api/run-sessions
+                        sessions launched by units' runs in the last seven days
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
-                        with `session` or `request`, each asked alone, the one entry
-                        that session id or launch belongs to
+                        with `actor`, only that actor's launches, and with
+                        `with_session`, only launches known by a session id; with `recent`,
+                        Home's ten sessions by activity, omitting `exclude`'s pin keys; with
+                        `session` or `request`, each asked alone, the one entry that
+                        session id or launch belongs to
+    POST /api/start-count
+                        what a launch not saved yet would get at its start, as turns
+                        counts it, with the start texts `off` names switched off: its
+                        total, room, rows and the person's own instruction files, and an
+                        id that counts it again without asking the packages; starts and
+                        writes nothing; not the gateway's
+    GET  /api/start-texts
+                        the start texts a launch's switches can take away, from turns'
+                        start plan, and what `[defaults]` leaves out; asks no package;
+                        not the gateway's
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/targets   where a launch may run now: each slot with whether it is free and
                         which launch took it, whether a new slot can be made, and the
@@ -295,7 +313,8 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 #: (its own agent project), `project`, `folder` or null, and `folder_missing` that its
 #: folder is gone. `running` is how many live launches carry the name, `open` the newest
 #: one's request id and `session` its claim, `<harness>/<session id>`; `last_started` and
-#: `last_request` are its newest launch's.
+#: `last_request` are its newest launch's, and `again` is the request id of the newest
+#: launch under the name that the reader may run again, or null.
 AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(nullable=True),
                seats=_texts(),
                presets=Out("list", items=_table(name=_text(), project=_text(nullable=True))),
@@ -303,7 +322,7 @@ AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(null
                works=_text(nullable=True), folder_missing=Out("bool"),
                harness=_text(nullable=True), running=Out("int"), open=_text(nullable=True),
                session=_text(nullable=True), last_started=_text(nullable=True),
-               last_request=_text(nullable=True))
+               last_request=_text(nullable=True), again=_text(nullable=True))
 #: The agents, running first: `total` counts every one, `more` the names only the launch
 #: log knows that `limit` left out; `projects` is whether projects was read, and `unread`
 #: says which source could not be read.
@@ -318,8 +337,15 @@ AGENTS = {**STANDING, "agents": Out("list", items=AGENT), "total": Out("int"),
 AGENTS_DIR = {**STANDING, "own_folder": Out("bool"), "path": _text(nullable=True, mark="path"),
               "exists": Out("bool"), "problem": _text(nullable=True, mark="scrub"),
               "hint": _text(nullable=True, mark="scrub")}
-#: New agent's own folder as the page asks for it: the agent's name.
-NEW_AGENT = {"name": Field("string", max=QUERY_MAX)}
+#: The most names a list of start texts switched off takes.
+START_TEXTS_MAX = 256
+#: The start texts a launch goes without, by name, as a body gives them.
+START_TEXT_NAMES = Field("list", required=False, max=START_TEXTS_MAX,
+                         items=Field("string", max=PATH_MAX))
+#: New agent's own folder as the page asks for it: the agent's name, and the start texts
+#: it goes without, saved as its seat preset's `start_text_off` where given, an empty
+#: list too.
+NEW_AGENT = {"name": Field("string", max=QUERY_MAX), "start_text_off": START_TEXT_NAMES}
 #: What New agent's own folder came to: `refused`, or null when it was made; `name` as
 #: asked; `path` the agent's folder, null when refused; `left` a sentence for each thing a
 #: refusal after the folder was made leaves; `warnings` what the add went ahead without.
@@ -382,9 +408,9 @@ RECENT_SHOWS = _table(nullable=True, harness=_text(), model=_text(nullable=True)
                       cwd=_text(nullable=True, mark="path"),
                       project_key=_text(nullable=True), off_posture=_texts(),
                       danger=_texts(), not_offered=_texts())
-#: One earlier launch run again: `request` and `shows`, or, when it can't run again,
-#: both null and `refused`.
-RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
+#: One earlier launch run again: `request`, `shows` and the version of that resolution,
+#: or, when it can't run again, a refusal.
+RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS, "resolution": _text(nullable=True),
           "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: The launch form for one harness: the harness drawn, the value of each row offered for
@@ -392,9 +418,11 @@ RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
 #: `modes` has one entry per value of the `target` row, in the row's order, for a launch
 #: under the comms name the query's `identity` gives. `accounts` holds the harness's listed
 #: accounts when it has more than one, else none: a launch then has no account to pick.
+#: `form_version` names the saved launch inputs that filled the rows.
 FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "accounts": Out("list", items=FORM_ACCOUNT),
+        "form_version": _text(nullable=True),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: One launch log row, cut to what the page shows: none of its argv, environment or brief,
@@ -425,9 +453,18 @@ LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
             "refused": Out("table", items=REFUSAL.items, nullable=True),
             "why": _text(nullable=True, mark="redact"), "slot_made": Out("bool")}
 
+#: Ended sessions since the requested time, with the newest ends named for Home's feed.
+ENDED = {"count": Out("int"), "items": Out("list", items=_table(
+    at=_text(), harness=_text(), name=_text(), request_id=_text(), session_id=_text(),
+))}
+
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
-#: park entry keeps for the session, null when none does.
+#: park entry keeps for the session, null when none does. `name` is what the launch is
+#: called wherever it is listed (`names.shown`) and `title` the title the user gave its
+#: session, null for none. `last_at` is when the newest message of its session's
+#: transcript was written (`joiner.transcript_facts`), and `typed_name` the name typed
+#: in its last turn, each null when unknown. `scope` is its recorded Comms scope.
 PAST = _table(
     request_id=_text(), created_at=_text(), harness=_text(), target=_text(),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
@@ -436,7 +473,8 @@ PAST = _table(
     resumable=Out("bool"), why=_text(nullable=True), hint=_text(nullable=True),
     unread=_text(nullable=True), held_by=_text(nullable=True),
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
-    parked=Out("int", nullable=True),
+    parked=Out("int", nullable=True), name=_text(), title=_text(nullable=True),
+    last_at=_text(nullable=True), scope=_text(nullable=True), typed_name=_text(nullable=True),
 )
 #: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
 #: newest launch that holds it, or nothing when no launch does.
@@ -450,10 +488,10 @@ _RUN_LINE_OR_NONE = Out("table", items=RUN_LINE.items, nullable=True)
 #: One direct tell to the operator about a session: `key` names what it was about, `copy`
 #: and `ring` say how its copy and its ring went, `why` says why one failed.
 OPERATOR_TELL = _table(key=_texts(), copy=_text(), ring=_text(), why=_text(nullable=True))
-#: A launched session's state: its relaunch, recycle and keep-warm, its direct tells to the
-#: operator, and whether it is red. When one launch's state could not be read, its entry
-#: names the launch, says why in `unreadable`, holds null for its relaunch, recycle and
-#: keep-warm and no tells; the others stand.
+#: A launched session's state: its relaunch, recycle, keep-warm and handoff prompt, its
+#: direct tells to the operator, and whether it is red. When one launch's state could not
+#: be read, its entry names the launch, says why in `unreadable`, holds null for its
+#: relaunch, recycle, keep-warm and handoff prompt and no tells; the others stand.
 SESSION_STATE = _table(
     session_id=_text(), request_id=_text(),
     relaunch=_table(state=_text(nullable=True), run=_RUN_LINE_OR_NONE,
@@ -463,6 +501,8 @@ SESSION_STATE = _table(
                    told_at=_text(nullable=True), mark=_text(nullable=True), nullable=True),
     keep_warm=_table(on=Out("bool"), holds=_texts(), nudges=Out("int"),
                      last=_RUN_LINE_OR_NONE, window=_text(nullable=True), nullable=True),
+    handoff_before_expiry=_table(on=Out("bool"), prompted_at=_text(nullable=True),
+                                 nullable=True),
     red=Out("bool"), operators=Out("list", items=OPERATOR_TELL),
     since=_text(nullable=True), why=_text(nullable=True),
     word=_text(nullable=True), run_id=_text(nullable=True),
@@ -726,6 +766,8 @@ REQUEST = {
     "off_posture": Field("bool", required=False),
     "filled": Field("list", required=False, max=len(VALUES),
                     items=Field("string", max=QUERY_MAX)),
+    "form_version": Field("string", required=False, max=64),
+    "resolution": Field("string", required=False, max=64),
 }
 
 #: The keys of a preset's table the page can send: every settable row, of the launcher
@@ -807,7 +849,7 @@ PREVIEW = {
     "removes": _texts(), "children": Out("list", items=PREVIEW_CHILD),
     "command": _text(nullable=True, mark="redact"),
     "request_id": _text(nullable=True), "ticket": _text(nullable=True),
-    "expires_at": _text(nullable=True),
+    "expires_at": _text(nullable=True), "resolution": _text(nullable=True),
 }
 
 #: A refusal a page launch or resume meets before anything runs; null when it went ahead
@@ -892,6 +934,56 @@ CLOUD_STARTED = {**ACTED, "lines": Out("list", items=CLOUD_LINE),
                  "link": _text(nullable=True, mark="redact"),
                  "project": _text(nullable=True)}
 
+#: How a start count read stands: `state` and `detail` as `STANDING`'s, `detail` saying
+#: why with `why` set: `no-turns`, `old-turns`, `refused` (a start count's alone) or
+#: `failed`; null when it stands up.
+START_STANDING = {"state": _text(), "detail": _text(nullable=True, mark="scrub"),
+                  "why": _text(nullable=True)}
+#: One start text a switch can take away: its name on turns' start list, what the page
+#: calls it, and why it has no switch (`always there`), null where it has one.
+START_TEXT = _table(name=_text(), label=_text(), fixed=_text(nullable=True))
+#: The start texts of turns' start plan, in order (none without turns at interface 18),
+#: and `off`, the names `[defaults]` switches off.
+START_TEXTS = {**START_STANDING, "names": Out("list", items=START_TEXT), "off": _texts()}
+#: A start count the page asks for: the launch as `/api/preview` takes it, whether it
+#: starts in a folder of its own that may not be there yet (its identity's name in the
+#: agents folder), the names switched off (left out: the launch's own list), and the id
+#: an earlier answer gave.
+START_COUNT_ASK = {"launch": Field("table", items=REQUEST),
+                   "own_folder": Field("bool", required=False),
+                   "off": START_TEXT_NAMES,
+                   "count": Field("string", required=False, max=QUERY_MAX)}
+#: One row of a start count, in turns' order: `key`, unique in the count; the start
+#: text's `name` and `label`; turns' `kind`, null where it gives none; `tokens`, null
+#: where not known or locked; whether it is off, and locked (start-list text on a launch
+#: no start text reaches); its words (`about`), and why it has no switch (`fixed`), null
+#: where it has one.
+START_ROW = _table(key=_text(), name=_text(), label=_text(), kind=_text(nullable=True),
+                   tokens=Out("int", nullable=True), is_off=Out("bool"),
+                   is_locked=Out("bool"), about=_text(mark="scrub"),
+                   fixed=_text(nullable=True))
+#: The instruction files of the person's own the tool reads: known or not, their tokens
+#: in all and in each scope, whether that is a lower bound, and `reasons`, why nothing is
+#: known, or what is missing, at most five and then how many more.
+OWN_FILES = _table(nullable=True, is_known=Out("bool"), total_tokens=Out("int", nullable=True),
+                   at_least=Out("bool"), every_project_tokens=Out("int", nullable=True),
+                   this_folder_tokens=Out("int", nullable=True),
+                   reasons=_texts(mark="scrub"))
+#: A start count: the id that counts it again, the tool's name, whether it is counted in
+#: the home folder for want of a place, whether start text reaches the launch, turns'
+#: figures, its rows, the modules off for every agent by label, the person's own files,
+#: how the count is made and what it leaves out. Without a count the figures are null
+#: and the lists empty.
+START_COUNT = {**START_STANDING, "count": _text(nullable=True),
+               "harness_name": _text(nullable=True), "is_home": Out("bool"),
+               "reached": Out("bool", nullable=True),
+               "total_tokens": Out("int", nullable=True),
+               "at_least": Out("bool", nullable=True),
+               "used_tokens": Out("int", nullable=True),
+               "room_tokens": Out("int", nullable=True),
+               "rows": Out("list", items=START_ROW), "unlisted": _texts(),
+               "own": OWN_FILES, "estimate": _text(), "not_counted": _text(nullable=True)}
+
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
 _WHOSE = {"seat": Field("string", required=False, max=QUERY_MAX),
@@ -933,6 +1025,8 @@ PAGE = lb.Page(
                  returns=CLOUD_NOTES),
         lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
                  returns=CLOUD_STARTED),
+        lb.Route("/api/ended", "read", _target("read_ended"),
+                 query={"since": Field("string", max=QUERY_MAX)}, returns=ENDED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),
@@ -1003,6 +1097,10 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
+        lb.Route("/api/run-sessions", "read", "moxi_launcher.run_sessions:read_run_sessions",
+                 returns={**STANDING, "sessions": Out("list", items=_table(
+                     run_unit=_text(), started_at=_text(), name=_text(),
+                     harness=_text(), session_id=_text(nullable=True)))}),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/runs", "read", _target("read_runs"),
@@ -1011,9 +1109,17 @@ PAGE = lb.Page(
                  returns=RUNS),
         lb.Route("/api/sessions", "read", _target("read_sessions"),
                  query={**_PAGED,
+                        "actor": Field("string", required=False, max=QUERY_MAX),
+                        "exclude": Field("string", required=False),
+                        "recent": Field("bool", required=False),
                         "request": Field("string", required=False, max=QUERY_MAX),
-                        "session": Field("string", required=False, max=QUERY_MAX)},
+                        "session": Field("string", required=False, max=QUERY_MAX),
+                        "with_session": Field("bool", required=False)},
                  returns=SESSIONS),
+        lb.Route("/api/start-count", "act", "moxi_launcher.start_count_page:count_start",
+                 body=START_COUNT_ASK, returns=START_COUNT),
+        lb.Route("/api/start-texts", "read",
+                 "moxi_launcher.start_count_page:read_start_texts", returns=START_TEXTS),
         lb.Route("/api/state", "read", _target("read_state"),
                  query={"session": Field("string", required=False, max=QUERY_MAX)},
                  returns=STATE),
@@ -1065,6 +1171,7 @@ __all__ = [
     "NEW_AGENT_MADE",
     "NOTES_CHOICE",
     "NOTES_MAX",
+    "OWN_FILES",
     "PAGE",
     "PAST",
     "PATH_MAX",
@@ -1101,6 +1208,14 @@ __all__ = [
     "SESSION_STATE",
     "SLOT",
     "STANDING",
+    "START_COUNT",
+    "START_COUNT_ASK",
+    "START_ROW",
+    "START_STANDING",
+    "START_TEXT",
+    "START_TEXTS",
+    "START_TEXTS_MAX",
+    "START_TEXT_NAMES",
     "STATE",
     "TARGETS",
     "TEMPLATE_MAX",

@@ -410,7 +410,13 @@ def _statuses(statuses: dict[str, str | None]) -> str:
 def _doctor_record(text: str, key: str, fix: str) -> None:
     from moxi import doctor
 
-    doctor.record(RECORD_MODULE, text, key=key, fix=fix)
+    if fix == RECORD_FIX:
+        doctor.record(RECORD_MODULE, text, key=key,
+                      problem="An MCP server in a Codex session has not connected",
+                      fix_words="Relaunch the session")
+    else:
+        doctor.record(RECORD_MODULE, text, key=key, fix=fix,
+                      problem="An MCP server in a Codex session has not connected")
 
 
 def _doctor_clear(key: str) -> None:

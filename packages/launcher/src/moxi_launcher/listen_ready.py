@@ -9,6 +9,9 @@ endpoint process, and ignores its answer. For a launch this endpoint holds
   (`acp` for a startup on the `acp` target), and becomes the row's id when it has none; the row moves to `ready` when it is still
   `spawning` or `started`. So a clear, a resume or a compaction in the launched session
   adds its new id, and a nested session's ids never join;
+- at `ready`, a `session-took-over` event with the id it named and the previous id
+  is written in the same transaction. A move to `ready` marks it as the launch's
+  start. A ready with no id or with the same id as the last such event adds none;
 - at `ready`, the event's `record_path`, the file the harness writes this session's
   records to (turns' Pi adapter fills it), is kept with the session id as a
   `record-path` event (`RECORD_EVENT`), unless the newest one for that id names the same
@@ -138,15 +141,17 @@ def _record(conn, row: store.LaunchRow, event) -> None:
         if session_id and store.learn_session(conn, row.request_id, session_id, "load"):
             _load_added = learned
         return
-    if session_id:
-        store.learn_session(conn, row.request_id, session_id, _source(row, event),
-                            replace_load=learned == _load_added)
-        path = getattr(event, "record_path", None)
-        if (isinstance(path, str) and path
-                and recorded_path(conn, row.request_id, session_id) != path):
-            store.add_event(conn, RECORD_EVENT, {"path": path}, request_id=row.request_id,
-                            session_id=session_id)
-    store.set_state(conn, row.request_id, "ready")
+    with store.writing(conn):
+        start = store.set_state(conn, row.request_id, "ready")
+        if session_id:
+            store.learn_session(conn, row.request_id, session_id, _source(row, event),
+                                replace_load=learned == _load_added)
+            store.record_session_takeover(conn, row.request_id, session_id, start=start)
+            path = getattr(event, "record_path", None)
+            if (isinstance(path, str) and path
+                    and recorded_path(conn, row.request_id, session_id) != path):
+                store.add_event(conn, RECORD_EVENT, {"path": path}, request_id=row.request_id,
+                                session_id=session_id)
 
 
 def _source(row: store.LaunchRow, event) -> str:

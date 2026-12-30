@@ -26,6 +26,12 @@ index. It holds these tables:
 - `first_setup`, one row: when memory was set up here (`moment`, empty until
   `moxi_memory.old_sessions.settle` writes it, once), and whether the store already held a
   session when it gained this table (`earlier`), which shows an older memory was in use.
+- `removal`, at most one row: when someone asked for old sessions to be taken out of
+  memory (`ask_removal`), when a child last began to (`begin_removal`), and whether it is
+  to derive labels again too. It stands until a rebuild has built an index without them
+  (`finish_removal`), or until they are turned on again (`clear_removal`), so a kill
+  doesn't lose it. A rebuild asked for meanwhile is no request beside it: it joins this one
+  (`join_removal`).
 
 **Requests.** A walk, a full read, a rebuild or a relabel someone asked for is never lost
 to a held writer lock. The child started for it records it here before it tries the
@@ -85,7 +91,8 @@ PROMPT_NOTE_KEEP_S = 90 * 86400
 #: again. The sixth step adds `prompt_notes`. The seventh adds `sessions.is_cloud`, 1 for
 #: a session read from sessions' store of pulled cloud copies; a row written before the
 #: step holds 0 until a child reads the session again. The eighth adds `first_setup` with
-#: its one row, whose `earlier` says whether the store held a session at that step.
+#: its one row, whose `earlier` says whether the store held a session at that step. The
+#: ninth adds `removal`.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -178,6 +185,14 @@ SCHEMA = (
     );
     INSERT INTO first_setup (one, moment, earlier)
         SELECT 1, NULL, EXISTS (SELECT 1 FROM sessions);
+    """,
+    """
+    CREATE TABLE removal (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        asked REAL NOT NULL,
+        tried REAL,
+        relabel INTEGER NOT NULL DEFAULT 0
+    );
     """,
 )
 
@@ -330,6 +345,57 @@ def write_moment(conn: sqlite3.Connection, moment: float) -> None:
     """Record when memory was set up here; a moment already there stays."""
     conn.execute("UPDATE first_setup SET moment = ? WHERE one = 1 AND moment IS NULL",
                  (moment,))
+
+
+# -- taking old sessions out ------------------------------------------------------------
+
+def ask_removal(conn: sqlite3.Connection, asked: float | None = None) -> None:
+    """Record that someone asked, at `asked` (now by default), for old sessions to be taken
+    out. One that stands already keeps its time, and counts as not tried yet."""
+    conn.execute("INSERT INTO removal (one, asked) VALUES (1, ?) ON CONFLICT (one) DO "
+                 "UPDATE SET tried = NULL", (time.time() if asked is None else asked,))
+
+
+def read_removal(conn: sqlite3.Connection) -> float | None:
+    """When someone asked for old sessions to be taken out, while that is still to be
+    done; None when nobody has. Reads only."""
+    row = conn.execute("SELECT asked FROM removal WHERE one = 1").fetchone()
+    return None if row is None else float(row[0])
+
+
+def join_removal(conn: sqlite3.Connection, *, relabel: bool) -> bool:
+    """Where old sessions are still to be taken out, let that be the rebuild someone asks for
+    now, which derives labels again with `relabel`; it counts as not tried yet. Returns
+    whether it is. It is one statement, so a removal that ends meanwhile has either done
+    this too or is gone, and then nothing is recorded."""
+    return conn.execute("UPDATE removal SET tried = NULL, relabel = max(relabel, ?)",
+                        (int(relabel),)).rowcount > 0
+
+
+def begin_removal(conn: sqlite3.Connection, *, relabel: bool) -> bool:
+    """Record that a child starts to take old sessions out now, and derives labels again
+    with `relabel`. Returns whether it is to, which someone may have asked for already."""
+    conn.execute("UPDATE removal SET tried = ?, relabel = max(relabel, ?)",
+                 (time.time(), int(relabel)))
+    row = conn.execute("SELECT relabel FROM removal WHERE one = 1").fetchone()
+    return relabel if row is None else bool(row[0])
+
+
+def is_removal_tried(conn: sqlite3.Connection) -> bool:
+    """Whether a child has started to take old sessions out since that was last asked for.
+    Reads only."""
+    return conn.execute("SELECT 1 FROM removal WHERE tried IS NOT NULL").fetchone() is not None
+
+
+def finish_removal(conn: sqlite3.Connection, *, relabeled: bool) -> None:
+    """Old sessions are taken out. Where someone asked meanwhile for labels to be derived
+    again and this rebuild didn't (`relabeled`), the note stays and the next one does."""
+    conn.execute("DELETE FROM removal WHERE relabel <= ?", (int(relabeled),))
+
+
+def clear_removal(conn: sqlite3.Connection) -> None:
+    """Forget that old sessions are to be taken out, since they were turned on again."""
+    conn.execute("DELETE FROM removal")
 
 
 # -- the rebuild entry ----------------------------------------------------------------
@@ -527,6 +593,33 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
         conn.close()
 
 
+def peek_removal(env: Mapping[str, str] | None = None) -> float | None:
+    """When someone asked for old sessions to be taken out, while that is still to be done
+    (`read_removal`), read as `peek` reads; None also where it can't be read."""
+    removal = peek_removal_times(env)
+    return removal[0] if removal is not None else None
+
+
+def peek_removal_times(env: Mapping[str, str] | None = None) -> tuple[float, float | None] | None:
+    """When a pending removal was asked for and when a child last tried it."""
+    import sqlite3
+
+    from moxi import store
+
+    try:
+        conn = store.connect(path(env), create=False, timeout_s=0.25)
+    except (store.StoreError, sqlite3.Error):
+        return None
+    try:
+        conn.execute("PRAGMA query_only = 1")
+        row = conn.execute("SELECT asked, tried FROM removal WHERE one = 1").fetchone()
+        return None if row is None else (float(row[0]), row[1])
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 # -- a read that leaves the store as it is --------------------------------------------
 
 def read_quietly(read: Callable[[sqlite3.Connection], T],
@@ -590,4 +683,6 @@ __all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptN
            "take_request", "peek", "write_unfinished", "clear_unfinished",
            "read_unfinished", "read_quietly", "attach", "Waiting", "read_waiting",
            "write_waiting", "has_waiting", "waiting_sessions", "FirstSetup",
-           "read_first_setup", "write_moment"]
+           "read_first_setup", "write_moment", "ask_removal", "join_removal",
+           "begin_removal", "finish_removal", "read_removal", "clear_removal",
+           "is_removal_tried", "peek_removal"]

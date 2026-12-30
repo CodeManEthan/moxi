@@ -4,9 +4,9 @@ Each is a plain function, which loopback's base runs off the event loop on its t
 so every store call, contribution and `git init` here runs off the loop. None calls
 `moxi.aio.offload` itself: a worker thread has no loop to offload from.
 
-`/api/questions` lists the questions an add of a project at a typed path would put
-(contribution interface 3), so the Add panel shows them as fields; the add sends the
-answers as `answers` and answers what it didn't put as `asked`.
+`/api/questions` lists the questions an add or set at a typed path would put. The Add
+panel shows its questions as fields. Both writes accept `answers` and list unanswered
+questions in `asked`.
 
 **Reads** call the read API's functions (`list_projects`, `get`, `kinds`) and the remove
 status read, and never write. `/api/github` gives the GitHub repo one project's root
@@ -14,8 +14,11 @@ names, asked of git through `pagestat.github`, which waits at most its own bound
 never holds up another read. The list adds whether each root is a directory now, asked
 through `pagestat`, which never lets a read wait on a hung mount past its bound, the home
 folder this server places and whether notes is installed. `/api/folder` says what is at
-a typed path for the Add panel: whether it is a directory and a git repository (through
-`pagestat` too), the project it is in by `for_path` and how, and the key it would make. `/api/browse` lists the folders in one folder under
+a typed path for the Add panel: whether it is a directory, a git repository and empty
+(through `pagestat` too), the project it is in by `for_path` and how, and the key it would
+make. `/api/new-folder` gives what a form that makes a new project's folder starts from:
+the projects folder the setting `projects_dir` names, this server's home folder and the
+separator this system's paths use. `/api/browse` lists the folders in one folder under
 Browse's roots for the Add form, resolving and listing on a bounded pool of its own
 (`moxi_projects.browse`). `/api/remove-check` gathers what a remove would be refused with now, as the remove
 asks it, without removing. `/api/where` names the store file this server reads and the
@@ -24,10 +27,12 @@ not the terminal's, and the two can differ. Its `note` is the line a write would
 refused with now (below), or null.
 
 **The terminal comparison.** Before anything else, the key lookup included, every write
-route (add, with or without create, set, agents add, agents remove and remove) asks
-`pagecheck.line()`: ui's check, over the store file, the home folder and the folders of
-every contribution the route consults, placed once from the core's record of the user's
-last run in a terminal and once from this server's environment. A difference, no record,
+route (add, with or without create, set, agents add, agents remove, remove and the save
+of the projects folder) asks `pagecheck.line()`: ui's check, over the store file, the home
+folder and the folders of every contribution the route consults, placed once from the
+core's record of the user's last run in a terminal and once from this server's
+environment. The save of the projects folder consults no contribution; it compares
+projects' own folders, the config folder it writes among them. A difference, no record,
 or no ui check to ask is a 422 at once, whose text says what differs and the fix; nothing
 is made or written, a remove keeps no row for it, and a repeat is answered the same. An
 add, a set and a remove load the contributions once and hand the act the same ones they
@@ -42,15 +47,33 @@ expanded, only once the terminal comparison has passed and only with the home fo
 `moxi.paths.home()` places, the resolver the comparison itself placed the home with; the
 comparison refuses while that home differs from the terminal's, so the expansion is the
 terminal's own. `~user`, and a `~` path while nothing places the home, are left as sent
-and refused as not absolute. Besides the terminal
-comparison, the one change from the verb is a create's bound: `git init` gets
-`GIT_TIMEOUT`, 20 seconds, so a mint that hangs answers, with its message naming what is
+and refused as not absolute. `/api/projects-dir` saves the setting `projects_dir` through
+`moxi.config.set_value`, the write `moxi config set projects projects_dir` makes, with
+the path expanded the same way and made normal; a path that is relative, `~user`, or a
+`~` path while nothing places the home is refused in the setting's words, and so is
+whatever the config refuses. Besides the terminal comparison, the one change from the
+verb is a create's bound: `git init` and the first commit together get `GIT_TIMEOUT`, 20
+seconds, so a mint that hangs answers, with its message naming what is
 left and how to finish, inside the shell's 30 second deadline for an act.
 
 **A refusal** is answered as the verb's exit code says: exit 1, 2 and 3 are a 422 whose
 text is the reason and the fix, and a store locked past the wait (exit 75) is a 409, try
 again. A create refused for want of git also names the lasting fix, since the shell's
 PATH is the service manager's.
+
+**The packages a project's agents aren't told about** (`packages.left_out_by_project`) are the
+operator's alone to change. `/api/packages` lists the packages that have a text at an
+agent's start, as turns' start plan names them now: each module with a `start` row,
+whether or not `start.order` holds it, the launcher's own left out, since a launch that
+leaves its text out is refused; none without turns, or with one that can't say. Each
+comes with the two lines of its announcement and whether the agents of the project `key`
+are told about it. `/api/packages-set` writes one project's list, after the terminal
+comparison and only for a request that carries ui's person mark, which the shell gives a
+page opened from the operator's own terminal. The mark is read through ui at interface 4
+for that one question (`page_person`), while the page itself runs on interface 3: a ui
+too old for 4, or a mark that can't be read, counts as no mark. Without it the write is
+a 422 with `NO_MARK`, and the list's read says so beforehand (`changeable`, `note`). This
+guides agents that follow their rules; it is not a security boundary.
 
 **Remove** is a plain act: the page's own step in place is the confirmation, and the
 body carries `job`, 32 hexadecimal characters the page mints for each press. It answers
@@ -63,7 +86,9 @@ at once and a restart all answer the first outcome; a `job` kept for another pro
 422. A refusal that is the store's own (newer than this code, unreadable, locked, or no
 store file yet) can't be kept there, so it is answered at once by the map above, and
 nothing is written. `/api/remove-status?job=` reads a kept outcome again, for a page
-whose answer was lost.
+whose answer was lost. A remove that was made also lets go of what is kept under the
+project's key (`acts.remove`); what it could not clear is in that one answer's
+`warnings`, and is not kept.
 """
 
 from __future__ import annotations
@@ -73,15 +98,20 @@ import re
 import shutil
 from typing import Any
 
+import moxi.config
+import moxi.modules
+import moxi.names
 import moxi.paths
 
-from moxi_projects import acts, api, contributions, pagecheck, pagestat, rules, store
+from moxi_projects import (acts, api, contributions, pagecheck, pagestat, rules, settings,
+                           store)
 from moxi_projects import browse as _browse
 from moxi_projects.api import DEFAULT_KIND, Busy, Project, ProjectsError
 from moxi_projects.errors import NoGit
 from moxi_projects.page import lb
 
-#: How long a create from the page lets `git init` run, in seconds. With the mkdir, the
+#: How long a create from the page lets `git init` and the first commit run together, in
+#: seconds. With the mkdir, the
 #: kill and reap after a timeout and the row's write, the answer still comes inside the
 #: shell's 30 second deadline for an act. The verb keeps `acts.GIT_TIMEOUT`.
 GIT_TIMEOUT = 20
@@ -91,6 +121,23 @@ KEY_REUSED = "this job was used for another request"
 #: A remove's `job`: hexadecimal characters, this many, which the page mints per press.
 JOB_CHARS = 32
 _JOB = re.compile(f"[0-9a-f]{{{JOB_CHARS}}}")
+
+#: ui's interface that has the person mark of a page request.
+UI_MARK_INTERFACE = 4
+#: The refusal of a change of a project's packages from a page without the person mark,
+#: and the note its list carries.
+NO_MARK = ("Which packages a project's agents are told about is for the operator to "
+           "change, and this page was signed in from a run that isn't the operator's own "
+           "terminal. Open the page with `moxi ui open` there.")
+#: Who the core's settings history names for a list the page wrote.
+PAGE_BY = "projects page"
+#: The harness whose start plan is read for the packages list, which is one for all.
+PLAN_HARNESS = "claude"
+#: The launcher's entry in a start plan, which the list never shows.
+LAUNCHER = "launcher"
+#: What turns' start plan says of a module that has a `start` row and is not on
+#: `start.order`: it has a text, so it is listed.
+OFF_ORDER = "registers a start row but is not on start.order"
 
 
 def _answer(exc: ProjectsError) -> Exception:
@@ -109,6 +156,14 @@ def _compare(found: contributions.Contributions | None = None) -> None:
     than the user's terminal, or can't tell. `found` is the contributions the route
     consults (none for an agent's add or remove)."""
     said = pagecheck.line(() if found is None else (c.module for c in found.loaded))
+    if said is not None:
+        raise lb.Refused(said)
+
+
+def _compare_own() -> None:
+    """Refuse a write of projects' own config, 422, as `_compare` does, with projects'
+    folders, the config folder among them, compared beside the store and the home."""
+    said = pagecheck.line((settings.MODULE,))
     if said is not None:
         raise lb.Refused(said)
 
@@ -226,8 +281,8 @@ def _how(path: str, root: str) -> str:
         here = parent
 
 
-_AT_PATH_NONE = dict.fromkeys(("path", "exists", "has_git", "project", "how", "key",
-                               "taken"))
+_AT_PATH_NONE = dict.fromkeys(("path", "exists", "has_git", "is_empty", "project", "how",
+                               "key", "taken"))
 #: `<path>/.git` exists, as a directory or a worktree's file.
 _GIT = {pagestat.DIR: True, pagestat.OTHER: True, pagestat.MISSING: False, None: None}
 
@@ -235,32 +290,47 @@ _GIT = {pagestat.DIR: True, pagestat.OTHER: True, pagestat.MISSING: False, None:
 def at_path(call: Any) -> dict[str, Any]:
     """`GET /api/folder?path=P`: what the Add panel says under its folder field (the
     route's shape says each field). A read: no write, no `mkdir`, no git process. The two
-    `stat`s go through `pagestat`, under the list's bound. Finding the project the path is
-    in and how touches the path again, unbounded, so it runs only once the path's own
+    `stat`s and the look for a first entry go through `pagestat.look_dir`, together under
+    the list's bound. Finding the project the path is in and how touches the path again, unbounded, so it runs only once the path's own
     `stat` has answered: one that hangs (a mount that doesn't answer) leaves `project` and
     `how` null rather than hold this server's thread."""
     typed = expand_tilde(call.query["path"], _home())
     if typed is None or "\0" in typed or not os.path.isabs(typed):
         return dict(_AT_PATH_NONE)
     path = os.path.normpath(typed)
-    git_path = os.path.join(path, ".git")
-    seen = pagestat.look([path, git_path])
-    exists = _EXISTS[seen[path]]
+    seen, seen_git, is_empty = pagestat.look_dir(path)
+    exists = _EXISTS[seen]
     try:
         key = rules.check_key(os.path.basename(path))
     except ProjectsError:
         key = None
     try:
-        found = api.for_path(path) if seen[path] is not None else None
+        found = api.for_path(path) if seen is not None else None
         taken = (None if key is None else
                  any(p.key.casefold() == key.casefold() for p in api.list_projects()))
     except ProjectsError:
         found = taken = None
     return {"path": path, "exists": exists,
-            "has_git": None if exists is False else _GIT[seen[git_path]],
+            "has_git": None if exists is False else _GIT[seen_git],
+            "is_empty": is_empty,
             "project": found.key if found else None,
             "how": _how(path, found.root) if found else None,
             "key": key, "taken": taken}
+
+
+def _new_dir() -> dict[str, Any]:
+    try:
+        parent = settings.projects_dir()
+    except moxi.config.ConfigError:
+        parent = None
+    return {"parent": parent, "home": _home(), "separator": os.sep}
+
+
+def new_dir(call: Any) -> dict[str, Any]:
+    """`GET /api/new-folder`: `parent`, the projects folder the setting `projects_dir`
+    names, null when it isn't set or projects' config can't be read; `home`; and
+    `separator`, the one this system's paths use. A read: it makes nothing."""
+    return _new_dir()
 
 
 #: A root's `state` in Browse's answer, from what `pagestat.look` found there.
@@ -319,23 +389,28 @@ def browse(call: Any) -> dict[str, Any]:
 
 
 def questions(call: Any) -> dict[str, Any]:
-    """`GET /api/questions?path=P[&kind=K][&create=true]`: the questions an add of a
-    project at P of kind K (default: the verb's) would put, with `create` the mint that
-    kind's create makes. A read: the contributions' `questions` do local reads only. A
-    path this server can't take answers none."""
-    typed = expand_tilde(call.query["path"], _home())
+    """Preview questions for the project fields typed so far. A comma-separated
+    `changed` lists the fields of a set. Otherwise `create` can preview an add's mint.
+    A path this server can't take answers no questions."""
+    query = call.query
+    typed = expand_tilde(query["path"], _home())
     if typed is None or "\0" in typed or not os.path.isabs(typed):
         return {"questions": []}
     found = contributions.load()
-    kind = call.query.get("kind") or DEFAULT_KIND
+    kind = query.get("kind") or DEFAULT_KIND
+    changed = query.get("changed")
     mint = None
-    if call.query.get("create"):
+    if changed is None and query.get("create"):
         try:
             mint = found.kind(kind, "add").kind.mint
         except ProjectsError:
             mint = None
-    fields = {"key": "", "root": os.path.normpath(typed), "kind": kind, "lead": None,
-              "notes_root": None, "mint": mint}
+    fields: dict[str, object] = {
+        "key": query.get("key", ""), "root": os.path.normpath(typed), "kind": kind,
+        "lead": query.get("lead") or None, "notes_root": None, "mint": mint,
+    }
+    if changed is not None:
+        fields["changed"] = [name for name in map(str.strip, changed.split(",")) if name]
     put, _warnings = found.questions(fields)
     return {"questions": [q.as_dict() for q in put]}
 
@@ -371,6 +446,56 @@ def where(call: Any) -> dict[str, Any]:
     found = contributions.load()
     return {"store": store.path(), "git": shutil.which("git"),
             "note": pagecheck.line(c.module for c in found.loaded)}
+
+
+def page_person() -> bool:
+    """Whether the request this thread answers carries ui's person mark. Any failure, a
+    ui without the mark among them, is no mark."""
+    try:
+        found = moxi.modules.load("ui", interface=UI_MARK_INTERFACE)
+        return bool(found.ok) and found.api.person() is True
+    except Exception:  # noqa: BLE001 - a mark that can't be read is no mark
+        return False
+
+
+def start_packages() -> list[str]:
+    """The names of the packages that have a text at an agent's start now, sorted: each
+    module turns' start plan asks, and each it names as having a `start` row off
+    `start.order`; the launcher's own left out. Empty without turns, with a turns that
+    won't load, and with a plan that can't be read."""
+    if not moxi.modules.available("turns"):
+        return []
+    try:
+        found = moxi.modules.load("turns")
+        if not found.ok:
+            return []
+        plan = found.api.start_plan(PLAN_HARNESS)
+        asked = [entry.name for entry in plan.entries if entry.kind == "listener"]
+        off_order = [name for name, why in plan.skipped if why == OFF_ORDER]
+    except Exception:  # noqa: BLE001 - a plan that can't be read lists nothing
+        return []
+    return sorted(name for name in {*asked, *off_order}
+                  if moxi.names.is_module_name(name) and name != LAUNCHER)
+
+
+def packages(call: Any) -> dict[str, Any]:
+    """`GET /api/packages[?key=K]`: the packages that have a text at an agent's start
+    (`start_packages`), each with its announcement's `short_summary` and `summary` and
+    `ticked`, false for one project K's list leaves out (K matched ignoring case, and
+    needing no project yet); every one ticked without `key`. `changeable` and `note` say
+    whether this request may change the list. 422 when projects' config can't be read."""
+    key = call.query.get("key")
+    try:
+        left_out = () if not key else api.packages_left_out(key)
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    rows = []
+    for name in start_packages():
+        found = moxi.modules.announced(name)
+        rows.append({"name": name, "short_summary": found.short_summary or "",
+                     "summary": found.summary or "", "ticked": name not in left_out})
+    marked = page_person()
+    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK}
 
 
 def remove_check(call: Any) -> dict[str, Any]:
@@ -465,16 +590,39 @@ def add(call: Any) -> dict[str, Any]:
                          f"{_no_git_fix(body)}") from None
     except ProjectsError as exc:
         raise _answer(exc) from None
-    return {"project": _project(added.project), "notes": list(added.notes),
-            "warnings": list(added.warnings), "asked": list(added.asked)}
+    return _written(added)
+
+
+def _dir_refused(path: str) -> Exception:
+    return lb.Refused(f"projects_dir cannot be the path {path!r}; fix: give an absolute "
+                      "path, or one starting with ~/")
+
+
+def save_projects_dir(call: Any) -> dict[str, Any]:
+    """`POST /api/projects-dir`: `moxi config set projects projects_dir PATH`, with a
+    leading `~` in `path` expanded as an add's root is, after the terminal comparison, and
+    the path made normal. The folder itself is not looked at, and nothing is made. Answers
+    as `/api/new-folder` does, with the folder now saved."""
+    _compare_own()
+    sent = call.body["path"]
+    path = expand_tilde(sent, _home())
+    if path is None or "\0" in path or not os.path.isabs(path):
+        raise _dir_refused(sent)
+    try:
+        moxi.config.set_value(settings.MODULE, "projects_dir", os.path.normpath(path),
+                              by="ui")
+    except moxi.config.ConfigError as exc:
+        raise lb.Refused(str(exc)) from None
+    return _new_dir()
 
 
 def set_fields(call: Any) -> dict[str, Any]:
     """`POST /api/set`: `moxi projects set`; `no_lead` and `no_notes_root` are its
-    `--no-lead` and `--no-notes-root`."""
+    `--no-lead` and `--no-notes-root`. `answers` takes the same entries as an add."""
     found = contributions.load()
     _compare(found)
     body = _expand_homes(call.body)
+    answers = _answers(body.get("answers"))
     changes: dict[str, str | None] = {}
     for name in ("root", "kind"):
         if body.get(name) is not None:
@@ -489,11 +637,15 @@ def set_fields(call: Any) -> dict[str, Any]:
         elif clear:
             changes[name] = None
     try:
-        project = acts.set_fields(body["key"], contributions=found, **changes)
+        written = acts.set_fields(body["key"], contributions=found, answers=answers, **changes)
     except ProjectsError as exc:
         raise _answer(exc) from None
-    note = acts.root_note(project.root) if "root" in changes else None
-    return {"project": _project(project), "notes": [note] if note else []}
+    return _written(written)
+
+
+def _written(written: acts.Written) -> dict[str, Any]:
+    return {"project": _project(written.project), "notes": list(written.notes),
+            "warnings": list(written.warnings), "asked": list(written.asked)}
 
 
 def agents_add(call: Any) -> dict[str, Any]:
@@ -514,12 +666,38 @@ def agents_remove(call: Any) -> dict[str, Any]:
         raise _answer(exc) from None
 
 
+def set_left_out(call: Any) -> dict[str, Any]:
+    """`POST /api/packages-set`: make `left_out` the packages the agents of project `key`
+    aren't told about, in projects' setting `packages.left_out_by_project`; empty leaves the project
+    no entry. After the terminal comparison it is refused, 422 with `NO_MARK`, for a
+    request without ui's person mark, and nothing is asked of anyone. 422 too for no such
+    project, a name no package could have and a config that refuses the write; 409 while
+    the config file stays locked or keeps changing. Answers the key as stored and the
+    list as kept now."""
+    _compare()
+    if not page_person():
+        raise lb.Refused(NO_MARK)
+    try:
+        found = api.get(call.body["key"])
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    try:
+        settings.write_left_out(found.key, call.body["left_out"], by=PAGE_BY)
+        kept = settings.left_out_of(settings.read_packages_left_out(), found.key)
+    except moxi.config.ConfigError as exc:
+        text = f"{exc.problem}; fix: {exc.fix}" if exc.fix else str(exc.problem)
+        if exc.exit_code == 75:
+            raise lb.Conflict(text) from None
+        raise lb.Refused(text) from None
+    return {"key": found.key, "left_out": list(kept)}
+
+
 def _status(kept: dict) -> dict[str, Any]:
-    """A kept remove outcome as the `STATUS` shape gives it."""
+    """A kept remove outcome as the `STATUS` shape gives it, with no `warnings`."""
     return {"job": kept["job"], "project": kept["project"], "created": kept["created"],
             "state": kept["state"], "key": kept["key"], "reason": kept.get("reason"),
             "fix": kept.get("fix"), "sentences": list(kept.get("sentences") or []),
-            "exit_code": kept.get("exit_code")}
+            "exit_code": kept.get("exit_code"), "warnings": []}
 
 
 def _kept(job: str, key: str) -> dict[str, Any] | None:
@@ -552,7 +730,10 @@ def remove(call: Any) -> dict[str, Any]:
 
     The terminal comparison comes first, before the kept row is looked up: while it
     refuses, a repeat is refused too, though `/api/remove-status` still reads the kept
-    outcome."""
+    outcome.
+
+    `warnings` is what this remove could not clear of what is kept under the project's
+    key; a repeat of the `job` has none."""
     found = contributions.load()
     _compare(found)
     key, job = call.body["key"], call.body["job"]
@@ -562,8 +743,10 @@ def remove(call: Any) -> dict[str, Any]:
     kept = _kept(job, key)
     if kept is not None:
         return kept
+    warnings: list[str] = []
     try:
-        acts.remove(key, contributions=found, record=acts.record_status(job))
+        acts.remove(key, contributions=found, record=acts.record_status(job),
+                    say=warnings.append)
     except ProjectsError as exc:
         # A refusal the store kept has its row; any other is answered here.
         kept = _kept(job, key)
@@ -574,9 +757,11 @@ def remove(call: Any) -> dict[str, Any]:
     if kept is None:
         raise lb.Refused("the remove was made, but its outcome can't be read back; fix: "
                          "read the list again")
-    return kept
+    return {**kept, "warnings": warnings}
 
 
-__all__ = ["GIT_TIMEOUT", "JOB_CHARS", "KEY_REUSED", "expand_tilde", "projects", "project", "at_path",
-           "kinds", "questions", "where", "remove_check", "remove_status", "add", "set_fields",
-           "agents_add", "agents_remove", "remove"]
+__all__ = ["GIT_TIMEOUT", "JOB_CHARS", "KEY_REUSED", "NO_MARK", "UI_MARK_INTERFACE", "expand_tilde",
+           "projects", "project", "at_path", "kinds", "new_dir", "questions", "where", "packages",
+           "page_person", "start_packages", "remove_check", "remove_status", "add",
+           "save_projects_dir", "set_fields",
+           "set_left_out", "agents_add", "agents_remove", "remove"]

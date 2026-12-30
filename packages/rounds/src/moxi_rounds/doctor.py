@@ -15,15 +15,21 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - log: `fail` for each log that can't be read, a round's or a project's own, with the
   file, the line and the way back. Every verb on that log refuses until then.
 - index: `warn` when the index says something else than the logs do, naming each log
-  it differs on. Every read still answers right, from the log itself; `moxi rounds
+  it differs on. Every log is held against the bytes its row was made from; what the
+  row says is worked out again for the `WHOLE_LOGS` logs written last alone, and with
+  more logs than that the row says so. Every read still answers right, from the log itself; `moxi rounds
   list` brings the index up to the logs.
 - ci: for each repo that declares `ci`, `warn` when the first word of its `status` or
   `ids` command, or of its `jobs` command where a workflow is read by its jobs, is not
   on PATH, or, where they are the default `gh` commands, when
-  `gh auth status` does not exit 0 (only its exit code is read), naming `moxi rounds
-  check --full` as the way through; else `ok`. A repo whose `ci.local` is `"none"` is
+  `gh auth status` does not exit 0 (only its exit code is read) or the desktop keyring
+  is locked; else `ok`. The warning says how to restore CI access. For a missing command
+  or unverified login, it also names `moxi rounds check --full` as a way through. A repo
+  whose `ci.local` is `"none"` is
   named as meeting the check gate on CI alone, and a queue project whose builds are
   checked by CI (`check_by = "ci"`) as such, with the build workflows it reads.
+  Pending CI rows are read at the end. If they are still pending at the lanes'
+  deadline, the doctor ends the probe and gives a CI warning.
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
@@ -106,8 +112,15 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line, with where it ran (a tree holds none of the private
   files a check brings; `_ran_words`). A far side whose answer doesn't say where its
-  lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
-  that is down costs only its own checks.
+  lines ran reads as one that ran them all in a scratch folder. A project's lines that a
+  check got through on that lane in the last `preflight_passes.STANDS_S` are not run
+  again, and the row says when they passed. It never fails: a lane
+  that is down costs only its own checks. The lanes are asked side by side, from the
+  first rows on, and the doctor reads their answers here in the order the projects name
+  them, waiting up to `LANES_WAIT_S` from when they were asked. Lanes still out give
+  their rows after small fixes, alongside leftovers as each is ready. The doctor stops
+  waiting for lanes `LANES_DEADLINE_S` after the check began. A lane still unanswered
+  when read gets a `warn` row of its own.
 - bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
   is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
   the fix, moving its globs there; no row where none does.
@@ -121,7 +134,11 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
-  would go. Like every row it only reads: it takes no lock and removes nothing.
+  would go, after the key to set where `sweep.armed` was set to false. The scan starts when the logs have been read. If it is still running at
+  the lanes' deadline, its row warns that it did not finish. A log that the log
+  rows found readable is folded only when it names a folder still on this machine. Like
+  every row it
+  only reads: it takes no lock and removes nothing.
 
 The doctor only reads. It writes nothing in a rounds folder and nothing in the index:
 an index that is behind is reported, and left for the command that brings it up.
@@ -135,17 +152,20 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from functools import cached_property, partial
 from pathlib import Path
 
-from moxi import config, proc, store
+from moxi import config, proc, store, times
 from moxi import git as core_git
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
-from . import folders, index, paths, trial, write
-from .errors import RoundsError
+from . import folders, gh_auth, index, log, paths, sending, trial, write
+from .errors import RoundsError, SharedFolder, TooNew, UnfencedTest
 
 MODULE = "rounds"
 #: The oldest git rounds runs with: `git worktree remove` is the newest call it makes,
@@ -153,42 +173,81 @@ MODULE = "rounds"
 GIT_FLOOR = (2, 17)
 #: How long `git version` gets to answer.
 GIT_TIMEOUT_S = 5.0
+_GIT_VERSION_TIMED_OUT = "Git took too long to report its version"
 #: The command that brings the index up to the logs.
-_REBUILD = "moxi rounds list"
+_REBUILD = ("moxi", "rounds", "list")
+#: How long a lane has to answer to stand right after the check lock row.
+LANES_WAIT_S = 6.0
+#: When to stop waiting for CI, lane answers and the leftovers scan, from the start
+#: of rounds' rows. The core gives the module 10 seconds in all.
+LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
+#: How many logs the index row works out again, the newest first: with hundreds of long
+#: logs all of them would take most of the time the core gives the module.
+WHOLE_LOGS = 50
 
 
 def rows() -> Iterator[Row]:
     """Every check's row."""
+    deadline = time.monotonic() + LANES_DEADLINE_S
     yield _git()
     try:
         homes, unresolved = folders.homes()
     except (RoundsError, config.ConfigError) as exc:
         # With no settings or no projects list, no folder is known to look in.
+        problem = ("Rounds could not read its settings or the project list"
+                   if isinstance(exc, config.ConfigError)
+                   else "Rounds could not get the project list to find its folders")
         yield Row(MODULE, "rounds folders", "fail",
                   f"the projects and their rounds folders can't be read: {exc}",
-                  getattr(exc, "fix", None))
+                  fix=getattr(exc, "fix", None), problem=problem)
         return
-    yield from _round_dirs(len(homes), unresolved)
-    yield from _logs(homes)
-    yield _index(homes)
-    yield from _ci()
-    yield from _queues()
-    yield from _notice_timer()
-    yield from _locks()
-    yield _check_lock()
-    yield from _lanes()
-    yield from _legacy()
-    yield from _private_files()
-    yield from _small_fixes()
-    yield from _leftovers()
+    wait_until = min(deadline, time.monotonic() + LANES_WAIT_S)
+    asked = _ask_lanes()
+    # `gh` asks its server, which the rows before it needn't wait for.
+    auth = _CiAuth()
+    ci = _Asked("ci", lambda: list(_ci(auth)))
+    try:
+        yield from _round_dirs(len(homes), unresolved)
+        readable: dict[Path, bool] = {}
+        yield from _logs(homes, readable)
+        scan = _Asked("leftovers", partial(_leftovers, readable, deadline=deadline))
+        yield _index(homes)
+        ci_ready = ci.answered(time.monotonic())
+        if ci_ready:
+            yield from ci.row()
+        yield from _queues()
+        yield from _notice_timer()
+        yield from _locks()
+        yield _check_lock()
+        late = []
+        for lane in asked:
+            if lane.answered(wait_until):
+                yield lane.row()
+            else:
+                late.append(lane)
+        yield from _legacy()
+        yield from _private_files()
+        yield from _small_fixes()
+        yield from _as_they_answer(late, scan, deadline)
+        if not ci_ready:
+            if ci.answered(deadline):
+                yield from ci.row()
+            else:
+                auth.close()
+                problem = "The CI check had not finished when the doctor stopped waiting"
+                yield Row(MODULE, "ci", "warn", problem, problem=problem,
+                          fix_words="Try the rounds checks again. If this persists, check gh auth status",
+                          fix_command=["moxi", "doctor", MODULE])
+    finally:
+        auth.close()
 
 
 # -- queues ------------------------------------------------------------------------------
 
 def _queues() -> Iterator[Row]:
-    from . import lander, pass_record, queue_file
+    from . import lander, pass_record, queue_file, telling
     from . import settings as own
 
     try:
@@ -206,43 +265,59 @@ def _queues() -> Iterator[Row]:
             yield Row(MODULE, f"queue {repo}", "warn",
                       "the queue file ends in a line with no line end, so nothing joins "
                       "or lands",
-                      f"mend or remove the last line of {queue_file.queue_file(repo)}")
+                      problem="The merge queue ends with an incomplete line, so builds cannot join or land",
+                      fix_words=f"Repair or remove the last line of {queue_file.queue_file(repo)}")
             continue
         name = f"queue {repo}"
-        bad = queue_file.bad_line(repo)
-        if bad is not None:
-            yield Row(MODULE, name, "warn",
-                      f"line {bad.line} of the queue file can't be read ({bad.why}), so "
-                      "each pass of the lander fails at it and nothing of the queue "
-                      f"moves{failing}",
-                      f"mend or remove line {bad.line} of {queue_file.queue_file(repo)}")
-            continue
         try:
-            queue = queue_file.read(repo)
+            queue = queue_file.read_or_bad(repo)
         except (ValueError, TypeError, AttributeError, KeyError) as exc:
-            # A line `bad_line` passes whose fields can't be folded.
+            # A line that is an object, but whose fields can't be folded.
             yield Row(MODULE, name, "warn",
                       f"the queue file can't be read ({type(exc).__name__}: {exc}), so "
                       "each pass of the lander fails at it and nothing of the queue "
                       f"moves{failing}",
-                      f"find the line of {queue_file.queue_file(repo)} whose fields "
-                      "don't fold, and mend or remove it")
+                      problem="An entry has invalid fields, so the merge queue cannot advance",
+                      fix_words=f"Find the entry with invalid fields in {queue_file.queue_file(repo)} "
+                      "and repair or remove it")
             continue
+        if isinstance(queue, queue_file.BadLine):
+            yield Row(MODULE, name, "warn",
+                      f"line {queue.line} of the queue file can't be read ({queue.why}), so "
+                      "each pass of the lander fails at it and nothing of the queue "
+                      f"moves{failing}",
+                      problem="The merge queue cannot advance because it cannot read an entry",
+                      fix_words=f"Repair or remove line {queue.line} of {queue_file.queue_file(repo)}")
+            continue
+        refused = [one for one in telling.unresolved(queue)
+                   if one.get("delivery") == telling.REFUSED and one.get("short_notice")]
+        if refused:
+            latest = refused[-1]
+            yield Row(MODULE, f"queue {repo} notices", "fail",
+                      f"{len(refused)} notice delivery attempt(s) failed after the short retry. "
+                      f"Latest: {latest.get('why')}. Full notice: {latest['notice_file']}",
+                      problem="The lander could not send a queue notice",
+                      fix_words="Check the queue for the failed recipients and the full notice",
+                      fix_command=["moxi", "rounds", "queue", "--repo", repo])
         waiting = queue.live()
+        queue_command = ["moxi", "rounds", "queue", "--repo", repo]
         if queue.paused is not None:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
-                      f"moxi rounds queue --repo {repo} --resume, once that is dealt "
-                      "with")
+                      problem="The merge queue is paused",
+                      fix_words="Resolve the reason for the pause, then resume the queue with "
+                      + pasted_line([*queue_command, "--resume"]))
         elif record.failing:
             yield Row(MODULE, name, "warn",
                       f"{len(waiting)} member(s) wait, and the lander's {record.line()}"
                       + _nobody_words(record, repo),
-                      "mend what the words name; the lander tries again each minute, "
-                      f"and its log is {lander.log_file(repo)}")
+                      problem="The process that lands builds has failed",
+                      fix_words=f"Read the lander log at {lander.log_file(repo)} and fix the "
+                      "reported error. The lander tries again each minute")
         elif waiting and not lander.seen_running(repo):
             yield Row(MODULE, name, "warn",
                       f"{len(waiting)} member(s) wait and no lander runs{told}",
-                      f"moxi rounds queue --repo {repo}, which starts one")
+                      problem="Builds are waiting in the merge queue and no lander is running",
+                      fix_words="Start the lander for this merge queue", fix_command=queue_command)
         else:
             yield Row(MODULE, name, "ok",
                       f"{len(waiting)} member(s) wait" + (", a lander runs" if waiting
@@ -262,10 +337,11 @@ def _notice_timer() -> Iterator[Row]:
     failed = driving.failed_rounds()
     said: list[str] = []
     fixes: list[str] = []
-    if record.failing and timer_on:
+    timer_failed = record.failing and timer_on
+    if timer_failed:
         said.append(f"the timer's {record.line()}" + _timer_nobody(record))
-        fixes.append("mend what the words name; the timer tries again at each pass, every "
-                     "15 minutes, and its own log has the words of each")
+        fixes.append("Read the notice timer log and fix the reported error. "
+                     "The timer tries again every 15 minutes")
     elif record.failing:
         said.append(f"notices.timer is off, so no pass runs; its count of {record.failed} "
                     f"failed pass(es) in a row (the newest at the step {record.step}) is "
@@ -274,12 +350,18 @@ def _notice_timer() -> Iterator[Row]:
         said.append(f"{len(failed)} round(s) stay due for the driver with an error: "
                     + "; ".join(_failed_words(name, entry)
                                 for name, entry in sorted(failed.items())))
-        fixes.append("mend what each round's words name; moxi rounds drive ROUND tries it "
-                     "now")
+        fixes.append("Fix the reported error for each round, then retry it with "
+                     "moxi rounds drive ROUND using its round name in place of ROUND")
     if not said:
         return
+    if timer_failed and failed:
+        problem = "The notice timer has failed and some rounds could not advance"
+    elif timer_failed:
+        problem = "The notice timer has failed"
+    else:
+        problem = "Some rounds could not advance when the driver tried them"
     yield Row(MODULE, "notice timer", "warn" if fixes else "ok", "; ".join(said),
-              "; ".join(fixes) or None)
+              problem=problem, fix_words=". ".join(fixes) or None)
 
 
 def _failed_words(name: str, entry: dict) -> str:
@@ -319,7 +401,7 @@ def _nobody_words(record, repo: str) -> str:
 AUTH_TIMEOUT_S = 10.0
 
 
-def _ci() -> Iterator[Row]:
+def _ci(auth: _CiAuth) -> Iterator[Row]:
     from . import checking, ci
     from . import settings as own
 
@@ -328,11 +410,12 @@ def _ci() -> Iterator[Row]:
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
         return
+    local_fix = "run the full check locally with moxi rounds check ROUND B<n> --full"
     for repo, table in settings["projects"].items():
         if not isinstance(table, dict) or "ci" not in table:
             continue
         found = ci.declared(settings, repo)
-        name, way = f"ci {repo}", "moxi rounds check ROUND B<n> --full, in place of CI"
+        name = f"ci {repo}"
         # Each such repo is named at any level of its row: its check rests on CI.
         about = (" It meets the check gate on CI alone: its ci.local is \"none\"."
                  if found.local is None else "")
@@ -345,29 +428,72 @@ def _ci() -> Iterator[Row]:
         if missing:
             yield Row(MODULE, name, "warn",
                       f"{', '.join(dict.fromkeys(missing))} is not on PATH, so CI can't be "
-                      f"read for a build in it.{about}", way)
+                      f"read for a build in it.{about}",
+                      problem="Moxi cannot read CI because it cannot find a command it needs",
+                      fix_words=f"Make the missing command available on PATH, or {local_fix}")
             continue
         uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
                            or (found.reads_jobs and found.jobs is None))
-        if uses_default_gh and not _gh_logged_in():
+        if uses_default_gh and auth.logged_in is None:
+            yield Row(MODULE, name, "warn",
+                      f"GitHub CI is waiting because {gh_auth.LOCKED}.{about}",
+                      problem="The desktop keyring is locked, so Moxi cannot read GitHub CI",
+                      fix_words=gh_auth.UNLOCK.removesuffix("."))
+            continue
+        if uses_default_gh and not auth.logged_in:
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
-                      f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
+                      f"host, so CI can't be read.{about}",
+                      problem="Moxi could not verify your GitHub CLI login to read CI",
+                      fix_words=f"Sign in with the GitHub CLI, or {local_fix}",
+                      fix_command=["gh", "auth", "login"])
             continue
         yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
 
 
-def _gh_logged_in() -> bool:
-    from .gitreads import git_env
+class _CiAuth:
+    """Own the active gh process while the CI rows are being read."""
 
-    # gh gets the caller's environment less every GIT_ variable, as every process
-    # rounds starts does.
-    try:
-        done = proc.run(["gh", "auth", "status"], timeout_s=AUTH_TIMEOUT_S, stdin_data="",
-                        env=git_env())
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 0
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+        self._process: proc.ProcId | None = None
+
+    @cached_property
+    def logged_in(self) -> bool | None:
+        from .gitreads import git_env
+
+        def remember(process: proc.ProcId) -> None:
+            with self._lock:
+                if self._closed:
+                    # A refusal in this callback makes proc.run end the tree.
+                    raise OSError("the doctor stopped waiting for CI")
+                self._process = process
+
+        with self._lock:
+            if self._closed:
+                return False
+        argv = ["gh", "auth", "status"]
+        env = git_env()
+        if gh_auth.locked(argv, env=env):
+            return None
+        try:
+            done = proc.run(argv, timeout_s=AUTH_TIMEOUT_S,
+                            stdin_data="", env=env, on_start=remember,
+                            end_leftovers=True, grace_s=0)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        finally:
+            with self._lock:
+                self._process = None
+        return done.returncode == 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            process, self._process = self._process, None
+        if process is not None:
+            proc.end_tree(process, grace_s=0, reap=False)
 
 
 # -- finish locks --------------------------------------------------------------------------
@@ -397,7 +523,10 @@ def _locks() -> Iterator[Row]:
         yield Row(MODULE, f"finish lock {key} {one.ref}", "warn",
                   f"held for {hours:.1f} hours, longer than finish takes, by "
                   f"{one.holder.shown}",
-                  f"ask the holder; once no finish of theirs runs: {one.clear}")
+                  problem="A build finish has held its lock for over an hour",
+                  fix_words="Ask the holder whether their finish is still running. "
+                  "Once it has stopped, clear the lock with "
+                  + pasted_line(["git", "-C", str(one.root), "update-ref", "-d", one.ref, one.oid]))
     if not old:
         yield Row(MODULE, "finish locks", "ok",
                   f"no finish lock older than an hour in the {read} "
@@ -434,28 +563,32 @@ def _check_lock() -> Row:
     placed = (f"{len(away)} placed away: " + "; ".join(
         f"{one.fields.get(write.ROUND)} {one.fields.get('stage')} on "
         f"{one.fields.get('accepted_lane')}" for one in away)) if away else ""
-    warned, fixes, parts, held = [], [], [], []
+    warnings, parts, held = [], [], []
     for k in places:
         place = _place(check_line.slot_path(path, k), k, now_s)
         if len(places) == 1:
             parts.append(place.detail)
-            warned += place.warned
+            warning = place.warning
         else:
             label = (f"check lock {k}" if limits.follows_memory
                      else f"check lock {k} of {at_once}" if k <= at_once
                      else f"check lock {k}, above check_lock.at_once")
             parts.append(f"{label}: {place.detail}")
-            warned += [f"{label}: {one}" for one in place.warned]
-        fixes += place.fixes
+            warning = (replace(place.warning, detail=f"{label}: {place.warning.detail}")
+                       if place.warning is not None else None)
+        if warning is not None:
+            warnings.append(warning)
         if place.held is not None:
             held.append(place.held)
     for one in line:
         if one.stale(now_s):
             untouched = int(now_s - one.touched_s)
-            warned.append(f"the ticket of pid {one.fields.get('pid')} has not been "
-                          f"touched for {untouched} s, so it is passed over")
-            fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
-                         "or suspended): resume it to take its place back, or end it")
+            pid = one.fields.get("pid")
+            warnings.append(_CheckWarning(
+                "The check queue is skipping a ticket that stopped updating",
+                f"the ticket of pid {pid} has not been touched for {untouched} s, "
+                "so it is passed over",
+                f"Resume process {pid} to restore its place in line, or end it"))
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
     first = check_line.front(path, held, limits)
     for more in (_limits_words(limits, held, path=path,
@@ -464,21 +597,29 @@ def _check_lock() -> Row:
                  _waiting_words(first)):
         if more:
             detail = f"{detail}; {more}"
-    if warned:
-        return Row(MODULE, "check lock", "warn", f"{detail}; " + "; ".join(warned),
-                   "; ".join(fixes))
+    if warnings:
+        problems = {one.problem for one in warnings}
+        problem = (warnings[0].problem if len(problems) == 1 else
+                   "Several problems affect running or waiting checks")
+        return Row(MODULE, "check lock", "warn",
+                   f"{detail}; " + "; ".join(one.detail for one in warnings),
+                   problem=problem, fix_words=". ".join(one.fix_words for one in warnings))
     return Row(MODULE, "check lock", "ok", detail)
 
 
 @dataclass(frozen=True)
+class _CheckWarning:
+    problem: str
+    detail: str
+    fix_words: str
+
+
+@dataclass(frozen=True)
 class _Place:
-    """What the doctor reads of one place of the check lock: its words (`detail`), what
-    it warns of and the fixes, and the place as held (`check_line.Held`), None when
-    free."""
+    """A check lock place, with its warning if any and its holder when taken."""
 
     detail: str
-    warned: list
-    fixes: list
+    warning: _CheckWarning | None = None
     held: object = None
 
 
@@ -490,15 +631,16 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
 
     found = check_line.holder(path)
     if found is not None:
-        warned, fixes = [], []
+        warning = None
         if check_line.quiet(found, now_s):
-            warned.append("it may be hung")
             output = found.get("output") or "no output file named"
-            fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
-                         "is hung, end it: the lock frees with the process and the next "
-                         "in line takes it")
+            warning = _CheckWarning(
+                "A running check has gone quiet and may be stuck",
+                "it may be hung",
+                f"Inspect process {found.get('pid')} and its output ({output}). "
+                "If it is stuck, end it to free the place for the next check")
         return _Place(f"held by {_holder_words(found)}; {_output_words(found, now_s)}",
-                      warned, fixes, check_line.Held(k, found))
+                      warning, check_line.Held(k, found))
     gone = check_line.orphan(path)
     if gone is not None:
         run = (f"pid {gone['run_pid']}" if gone.get("run_pid") is not None
@@ -506,18 +648,22 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
         return _Place(
             f"its holder, pid {gone.get('pid')} ({check_line.run_name(gone)}), "
             f"is gone, but its run still runs, so it stays taken",
-            [f"the run of a gone holder still runs: {run}"],
-            [f"look at {run} ({check_line.run_name(gone)}): the place frees "
-             "once every process of its run has ended; end them if it is hung"],
+            _CheckWarning(
+                "A check is still running and holding its place after its owner exited",
+                f"the run of a gone holder still runs: {run}",
+                f"Inspect {run} ({check_line.run_name(gone)}). If the check is stuck, "
+                "end all its processes to free the place"),
             check_line.Held(k, gone, orphan=True))
     pid = check_line.lock_pid(path)
     if pid is not None and proc.identity(pid) is not None:
         return _Place(f"held by pid {pid}, which wrote no holder record",
-                      ["a check that keeps no holder record holds it"],
-                      [f"look at pid {pid}: the lock frees with the process"],
+                      _CheckWarning(
+                          "A process holds a place in the check queue without identifying its run",
+                          "a check that keeps no holder record holds it",
+                          f"Inspect process {pid}. The lock is released when that process exits"),
                       check_line.Held(k, None))
     # No pid, or the process died holding it, so the system freed the lock.
-    return _Place("free", [], [])
+    return _Place("free")
 
 
 def _whole(value) -> int | None:
@@ -730,28 +876,123 @@ def _ago(gone_s: float) -> str:
 
 # -- lanes ---------------------------------------------------------------------------------
 
-def _lanes() -> Iterator[Row]:
+class _Asked[T]:
+    """One row being worked out in a thread of its own. A daemon thread: the doctor's end
+    doesn't wait for it."""
+
+    def __init__(self, name: str, work: Callable[[], T]):
+        self.name = name
+        self._out: list[T | Exception] = []
+
+        def run() -> None:
+            found: T | Exception
+            try:
+                try:
+                    found = work()
+                except UnfencedTest:
+                    raise
+                except Exception as exc:
+                    found = exc
+            except UnfencedTest as exc:
+                # Pass the fence refusal across the thread boundary to the row reader.
+                found = exc
+            self._out.append(found)
+
+        self._thread = threading.Thread(target=run, daemon=True, name=f"rounds-doctor {name}")
+        self._thread.start()
+
+    def answered(self, until: float) -> bool:
+        """Wait up to `until` for an answer and report whether one is there."""
+        if not self._out:
+            self._thread.join(max(0.0, until - time.monotonic()))
+        return bool(self._out)
+
+    def succeeded(self) -> bool:
+        """Whether the work returned an answer without raising."""
+        return bool(self._out and not isinstance(self._out[0], Exception))
+
+    def row(self) -> T:
+        """The row, waited for; raises what working it out raised."""
+        if not self._out:
+            self._thread.join()
+        [found] = self._out
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def unanswered(self) -> Row:
+        return Row(MODULE, self.name, "warn", "the probe had not answered yet when the "
+                   "doctor stopped waiting, so this run can't tell whether the lane works",
+                   problem="The lane had not answered when the doctor stopped waiting",
+                   fix_words="Try the rounds checks again. If this persists, test SSH to "
+                   "the lane's host from this machine",
+                   fix_command=["moxi", "doctor", MODULE])
+
+
+def _as_they_answer(asked: list[_Asked[Row]], scan: _Asked[Row | None] | None,
+                   deadline: float) -> Iterator[Row]:
+    """Read ready rows and stop waiting for lanes and the scan at `deadline`."""
+    left = list(asked)
+    while left:
+        # A scan error is raised after the lane rows.
+        if scan is not None and scan.succeeded():
+            row = scan.row()
+            if row is not None:
+                yield row
+            scan = None
+        now = time.monotonic()
+        if now >= deadline:
+            for one in left:
+                yield one.row() if one.answered(deadline) else one.unanswered()
+            break
+        done = [one for one in left if one.answered(now)]
+        for one in done:
+            yield one.row()
+        left = [one for one in left if one not in done]
+        if left and not done:
+            left[0].answered(min(deadline, time.monotonic() + 0.1))
+    if scan is not None:
+        row = scan.row() if scan.answered(deadline) else _leftovers_late()
+        if row is not None:
+            yield row
+
+
+def _ask_lanes() -> list[_Asked[Row]]:
+    """Every lane a project names, asked side by side, in the order they are named; one
+    `lanes` row in their place where machines isn't installed."""
     from . import settings as own
 
     try:
         settings = own.load()
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
-        return
+        return []
     named = _named_lanes(settings)
-    if not named:
-        return
-    if own.machines_api() is None:
-        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
-                  f"(the projects name {', '.join(named)})", "moxi install machines")
-        return
-    for name in named:
-        lane = own.lane(settings, name)
-        if lane is None:
-            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
-            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
-            continue
-        yield _lane(name, lane, _preflights(settings, name))
+    if named and own.machines_api() is None:
+        absent = Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                     f"(the projects name {', '.join(named)})",
+                     problem="Rounds cannot use the configured lanes without the machines module",
+                     fix_words="Install the machines module to use the lanes",
+                     fix_command=["moxi", "install", "machines"])
+        return [_Asked("lanes", lambda: absent)]
+    return [_Asked(f"lane {name}", partial(_lane_row, settings, name)) for name in named]
+
+
+def _lane_row(settings, name: str) -> Row:
+    """The lane `name`'s row: why its machine can't be used, else what its probe found."""
+    from . import settings as own
+
+    lane = own.lane(settings, name)
+    if lane is None:
+        reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+        if reason.startswith("the machines record can't be read: "):
+            return Row(MODULE, f"lane {name}", "warn", reason,
+                       problem="Rounds could not read the machines record, so it cannot use this lane",
+                       fix_words="Check the machines configuration and correct the reported error",
+                       fix_command=["moxi", "config", "machines", "check"])
+        return Row(MODULE, f"lane {name}", "warn", reason, fix=fix,
+                   problem="The lane has no machine that Rounds can use over SSH")
+    return _lane(name, lane, _preflights(settings, name))
 
 
 def _named_lanes(settings) -> list[str]:
@@ -781,35 +1022,43 @@ def _preflights(settings, name: str) -> dict[str, list[str]]:
 
 
 def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
-    """The lane `name`'s row, by the doctor's probe."""
-    from . import sending
-
+    """The lane `name`'s row, by the doctor's probe. A project's preflight lines that a
+    check got through there lately (`preflight_passes.stands`) are not run again."""
+    from . import preflight_passes
     from . import settings as own
 
     row, machine = f"lane {name}", lane["machine"]
+    stands = {repo: at for repo, lines in preflight.items()
+              if (at := preflight_passes.stands(name, str(lane["host"]), repo, lines))}
+    preflight = {repo: lines for repo, lines in preflight.items() if repo not in stands}
     api = own.machines_api()
     if not api.client_found(machine):
         client = machine.ssh[0]
         fix = api.unreached(machine, error=FileNotFoundError(client)).fix
         return Row(MODULE, row, "warn", f"no ssh client here: {client!r}, the first of "
                    f"the machine {machine.name}'s ssh words, is neither on PATH nor a file, "
-                   f"so {lane['host']} can't be reached", fix)
+                   f"so {lane['host']} can't be reached", fix=fix,
+                   problem="Rounds cannot find the SSH client configured for this lane")
     try:
         found = sending.probe(name, lane, preflight)
     except sending.LaneError as exc:
-        return Row(MODULE, row, "warn", exc.reason, exc.fix)
+        return Row(MODULE, row, "warn", exc.reason, fix=exc.fix,
+                   problem="The lane did not return a usable response to the test over SSH")
     far = str(found.get("host") or lane["host"])
     said = _far_words(far, found)
     differed = _differed(found)
     if differed:
+        problem, detail = differed
         return Row(MODULE, row, "warn", "the ssh session here does not carry binary "
-                   f"stdin or its end: {differed}; {said}",
-                   f"use an ssh client and server for {lane['host']} that pass stdin as "
-                   f"it is and pass on its end, or moxi machines set {machine.name} "
-                   "--ssh <words>")
+                   f"stdin or its end: {detail}; {said}", problem=problem,
+                   fix_words=f"Use an SSH client and server for {lane['host']} that pass "
+                   "input unchanged and signal its end, or set the client's words with "
+                   + pasted_line(["moxi", "machines", "set", machine.name, "--ssh"])
+                   + " followed by the SSH command words")
     if not found.get("git"):
         return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
-                   f"{said}", f"install git on {far}, on the PATH its ssh sessions get")
+                   f"{said}", problem="Git is missing from the lane's SSH session",
+                   fix_words=f"Install Git on {far} and put it on the PATH used by SSH sessions")
     results = found.get("preflight") if isinstance(found.get("preflight"), dict) else {}
     where = (found.get("preflight_where") if isinstance(found.get("preflight_where"), dict)
              else {})
@@ -818,11 +1067,16 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
         if failed:
             tail = f"; its output ended: {failed['tail']}" if failed.get("tail") else ""
             ran = _ran_words(where.get(repo))
+            problem = ("A project's preflight check failed on this lane" if repo in results
+                       else "The lane did not report the result of a project's preflight check")
             return Row(MODULE, row, "warn", f"project {repo}'s preflight fails on {far}: "
                        f"{failed.get('reason')}{tail}{'; ' + ran if ran else ''}; {said}",
-                       f"fix {far}, or the line in [projects.{repo}.lanes.{name}]'s "
-                       "preflight")
-    passed = "; ".join(_passed_words(preflight, where))
+                       problem=problem,
+                       fix_words=f"Fix the reported problem on {far} or correct the preflight "
+                       f"line under [projects.{repo}.lanes.{name}]")
+    passed = "; ".join(_passed_words(preflight, where) + [
+        f"the preflight of {repo} is not run again: a check got through it there at "
+        f"{times.near(at)}" for repo, at in stands.items()])
     return Row(MODULE, row, "ok", f"{said}; the probe's {len(sending.PROBE_PAYLOAD)} bytes "
                f"and their end came through{'; ' + passed if passed else ''}")
 
@@ -867,21 +1121,24 @@ def _passed_words(preflight: dict[str, list[str]], where: dict) -> list[str]:
     return said
 
 
-def _differed(found: dict) -> str:
+def _differed(found: dict) -> tuple[str, str] | None:
     """How the probe's payload as the far side read it differs from what was sent: its
-    length, its bytes, or its end not seen; nothing when it came through."""
+    length, its bytes, or its end not seen. Return the problem and detail if it differs."""
     import hashlib
 
     from . import sending
 
     sent = sending.PROBE_PAYLOAD
     if found.get("length") != len(sent):
-        return f"the far side read {found.get('length')} bytes of the {len(sent)} sent"
+        return ("The lane received a different amount of input than SSH sent",
+                f"the far side read {found.get('length')} bytes of the {len(sent)} sent")
     if found.get("sha256") != hashlib.sha256(sent).hexdigest():
-        return f"the {len(sent)} bytes the far side read differ from those sent"
+        return ("The input reached the lane with different bytes than were sent over SSH",
+                f"the {len(sent)} bytes the far side read differ from those sent")
     if not found.get("eof"):
-        return "the far side did not see stdin's end after the payload"
-    return ""
+        return ("The lane did not see the end of its input over SSH",
+                "the far side did not see stdin's end after the payload")
+    return None
 
 
 def _far_words(far: str, found: dict) -> str:
@@ -918,7 +1175,8 @@ def _legacy() -> Iterator[Row]:
                       f"[projects.{repo}] sets {bookkeeping.LEGACY_KEY} "
                       f"({', '.join(globs)}), which is read as more globs of "
                       f"{bookkeeping.KEY}.paths",
-                      f"move its globs to {bookkeeping.KEY}.paths and remove "
+                      problem="The project still uses the old setting for bookkeeping file patterns",
+                      fix_words=f"Move its patterns to {bookkeeping.KEY}.paths and remove "
                       f"{bookkeeping.LEGACY_KEY}")
 
 
@@ -942,17 +1200,21 @@ def _private_files() -> Iterator[Row]:
         name = f"private files {key}"
         if not root.is_dir():
             yield Row(MODULE, name, "warn", f"the project's root {root} is not there, so "
-                      "its private files can't be read", "moxi projects list")
+                      "its private files can't be read",
+                      problem="Rounds cannot read private files because the project root is missing",
+                      fix_words="Check the project's configured root in the project list",
+                      fix_command=["moxi", "projects", "list"])
             continue
         try:
             found = private_files.doctor_warnings(Git(root), entries)
         except GitError as exc:
             yield Row(MODULE, name, "warn", f"git can't read {root}: {exc.reason}",
-                      exc.fix)
+                      fix=exc.fix, problem="Git could not check the project's private files")
             continue
         if found:
             yield Row(MODULE, name, "warn", "; ".join(found),
-                      "commission refuses until each is fixed")
+                      problem="The project lists private files that would block commissioning a build",
+                      fix_words="Correct the listed private file entries before commissioning a build")
         else:
             yield Row(MODULE, name, "ok",
                       f"{len(entries)} private file{'' if len(entries) == 1 else 's'}, "
@@ -972,41 +1234,66 @@ def _small_fixes() -> Iterator[Row]:
         # The settings' own row says what is wrong with them.
         return
     for one in found:
-        yield Row(MODULE, f"small fixes {one.project}", "warn", one.said, one.command)
+        yield Row(MODULE, f"small fixes {one.project}", "warn", one.said,
+                  problem="Small fixes are due for grouping and the notice timer is off",
+                  fix_words="Open the groups of small fixes that are due for this project",
+                  fix_command=["moxi", "rounds", "fix", "group", one.project, "--open"])
 
 
 # -- leftovers -------------------------------------------------------------------------------
 
-def _leftovers() -> Iterator[Row]:
+def _leftovers_late() -> Row:
+    return Row(MODULE, "leftovers", "warn", "the leftovers scan had not finished when "
+               "the doctor stopped waiting",
+               problem="The leftovers scan had not finished when the doctor stopped waiting",
+               fix_words="Try the rounds checks again",
+               fix_command=["moxi", "doctor", MODULE])
+
+
+def _leftovers(readable: Mapping[Path, bool] | None = None, *,
+               deadline: float | None = None) -> Row | None:
     from . import settings as own
     from . import sweeping
+    from .gitreads import SweepDeadline
 
+    preview_command = ["moxi", "rounds", "drop", "--leftovers"]
     try:
         settings = own.load()
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
-        return
+        return None
     try:
-        swept = sweeping.account(settings=settings)
+        swept = sweeping.account(settings=settings, readable=readable or {}, deadline=deadline)
+    except SweepDeadline:
+        return _leftovers_late()
     except (RoundsError, OSError) as exc:
-        yield Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
-                  f"ended builds left: {getattr(exc, 'reason', exc)}")
-        return
+        return Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
+                   f"ended builds left: {getattr(exc, 'reason', exc)}",
+                   problem="The sweep could not check for leftovers from ended builds",
+                   fix_words="Address the reported error, then retry the sweep in dry-run mode",
+                   fix_command=preview_command)
     if swept.clear:
-        yield Row(MODULE, "leftovers", "ok",
-                  "no folder of an ended build is left on this machine")
-        return
+        return Row(MODULE, "leftovers", "ok", "no folder of an ended build is left on this machine")
     lines = swept.lines()
     more = len(lines) - _NAMED
     detail = "; ".join(lines[:_NAMED]) + (f"; and {more} more" if more > 0 else "")
     goes = swept.would_go or any(one.fate == sweeping.WOULD_DELETE
                                  for one in swept.trash)
-    fix = None
-    if goes:
-        fix = (sweeping.REMOVE if swept.armed else "read the dry run with "
-               f"{sweeping.DRY_RUN}, set armed = true under [sweep] in rounds' config, "
-               f"then: {sweeping.REMOVE}")
-    yield Row(MODULE, "leftovers", "warn", detail, fix)
+    if not goes:
+        return Row(MODULE, "leftovers", "warn", detail,
+                   problem="The sweep found leftovers it cannot safely remove",
+                   fix_words="Review the reason the sweep kept each leftover and address it before retrying")
+    problem = "The sweep found leftovers to clean up after ended builds"
+    remove_command = [*preview_command, "--remove"]
+    if swept.armed:
+        return Row(MODULE, "leftovers", "warn", detail, problem=problem,
+                   fix_words="Remove the leftovers that the sweep can safely clean up",
+                   fix_command=remove_command)
+    return Row(MODULE, "leftovers", "warn", detail, problem=problem,
+               fix_words="The sweep is switched off (sweep.armed is false). The command only "
+               "previews what the sweep would remove. To remove the leftovers, set armed = true "
+               "under [sweep] in rounds' config and run " + pasted_line(remove_command),
+               fix_command=preview_command)
 
 
 # -- git -----------------------------------------------------------------------------------
@@ -1018,34 +1305,50 @@ def _floor() -> str:
 def git_version() -> tuple[tuple[int, ...] | None, str]:
     """The version of the git on PATH as numbers, and in words what it said: the
     numbers are None when there is no git, or it gave no version."""
+    version, detail, _problem = _git_version()
+    return version, detail
+
+
+def _git_version() -> tuple[tuple[int, ...] | None, str, str | None]:
+    """Read the version, its detail and the problem if the read failed."""
     from .gitreads import git_env
 
     answer = core_git.run(None, "version", timeout_s=GIT_TIMEOUT_S, env=git_env())
     if answer.state == core_git.NOT_RUN:
         if isinstance(answer.error, FileNotFoundError):
-            return None, "no git is on PATH"
-        return None, f"the git on PATH can't be run: {answer.error}"
+            return None, "no git is on PATH", "Rounds cannot find Git on PATH"
+        return (None, f"the git on PATH can't be run: {answer.error}",
+                "Rounds could not start the Git it found on PATH")
     if answer.state == core_git.TIMED_OUT:
-        return None, f"`git version` gave no answer in {GIT_TIMEOUT_S:g} seconds"
+        return (None, f"`git version` gave no answer in {GIT_TIMEOUT_S:g} seconds",
+                _GIT_VERSION_TIMED_OUT)
     said = " ".join(answer.shown.split())
     found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", said)
     if not answer.ok or found is None:
-        return None, (f"`git version` exited {answer.code} and gave no version"
-                      + (f": {said[:80]}" if said else ""))
-    return tuple(int(part) for part in found.groups() if part is not None), said
+        detail = (f"`git version` exited {answer.code} and gave no version"
+                  + (f": {said[:80]}" if said else ""))
+        return None, detail, "Git did not return a usable version"
+    return tuple(int(part) for part in found.groups() if part is not None), said, None
 
 
 def _git() -> Row:
-    version, said = git_version()
-    install = f"install git {_floor()} or later, and put it first on PATH"
+    version, said, problem = _git_version()
+    install = f"Install Git {_floor()} or later and put it first on PATH"
     if version is None:
-        return Row(MODULE, "git", "fail",
-                   f"{said}; rounds needs git {_floor()} or later", install)
+        assert problem is not None
+        detail = f"{said}; rounds needs git {_floor()} or later"
+        if problem == _GIT_VERSION_TIMED_OUT:
+            return Row(MODULE, "git", "fail", detail, problem=problem,
+                       fix_words="Try the rounds checks again. If Git still takes too long, "
+                       "check the Git executable on PATH",
+                       fix_command=["moxi", "doctor", "rounds"])
+        return Row(MODULE, "git", "fail", detail, problem=problem, fix_words=install)
     if version[:2] < GIT_FLOOR:
         return Row(MODULE, "git", "fail",
                    f"{said}, which is older than {_floor()}: rounds removes a build's "
                    "worktree with `git worktree remove`, which that git does not have",
-                   install)
+                   problem="This version of Git is too old for Rounds to remove build worktrees",
+                   fix_words=install)
     trial_projects = _trial_projects()
     if trial_projects and version[:2] < trial.GIT_NEEDED:
         return Row(MODULE, "git", "warn",
@@ -1053,7 +1356,8 @@ def _git() -> Row:
                    f"{', '.join(trial_projects)} needs that git for its trial merge, and "
                    "with none read each drift re-check, and each meeting of bookkeeping "
                    "files, merges the target as before",
-                   f"install git {trial.needed()} or later, and put it first on PATH")
+                   problem="This version of Git is too old to try a merge without changing the build branch",
+                   fix_words=f"Install Git {trial.needed()} or later and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
 
 
@@ -1089,13 +1393,18 @@ def _round_dirs(resolved: int, unresolved: list) -> Iterator[Row]:
                   f"project{'' if resolved == 1 else 's'} can be worked out")
         return
     for error in unresolved:
+        problem = ("Two projects share a rounds folder, so Rounds cannot use it"
+                   if isinstance(error, SharedFolder)
+                   else "Rounds could not determine which folder holds the project's rounds")
         yield Row(MODULE, f"rounds folder {error.project}", "warn", error.reason,
-                  error.fix)
+                  fix=error.fix, problem=problem)
 
 
 # -- the logs --------------------------------------------------------------------------------
 
-def _logs(homes: list[folders.Home]) -> Iterator[Row]:
+def _logs(homes: list[folders.Home], readable: dict[Path, bool]) -> Iterator[Row]:
+    """The log rows; adds each round's log that reads as one to `readable`, with whether
+    the round has ended."""
     count, bad = 0, False
     for home in homes:
         try:
@@ -1105,15 +1414,22 @@ def _logs(homes: list[folders.Home]) -> Iterator[Row]:
             bad = True
             yield Row(MODULE, f"log {home.project}", "fail",
                       f"the logs of {home.project} in {home.rounds_dir} can't be read: "
-                      f"{exc}", "give your user read access to the folder and its "
-                      "files")
+                      f"{exc}",
+                      problem="Rounds could not open a project's logs",
+                      fix_words="Give your account read access to the rounds folder and its files")
             continue
         for summary in found:
             count += 1
             if summary.unreadable is not None:
                 bad = True
+                problem = ("This log uses a format this version of Rounds cannot read"
+                           if isinstance(summary.unreadable, TooNew)
+                           else "Rounds cannot read this log to tell where the work stands")
                 yield Row(MODULE, f"log {summary.name}", "fail",
-                          summary.unreadable.reason, summary.unreadable.fix)
+                          summary.unreadable.reason, fix=summary.unreadable.fix,
+                          problem=problem)
+            elif summary.slug is not None:
+                readable[log.round_log(summary.log_dir)] = summary.ended is not None
     if not bad:
         yield Row(MODULE, "logs", "ok",
                   f"every log of {len(homes)} project{'' if len(homes) == 1 else 's'} "
@@ -1132,26 +1448,36 @@ def _index(homes: list[folders.Home]) -> Row:
         return Row(MODULE, "index", "ok",
                    f"no index yet at {where}: the first write makes it, and until "
                    "then every read answers from the logs")
-    rebuilt = (f"`{_REBUILD}` brings the index up to the logs; it is a cache, and "
-               "every read answers right meanwhile, from the log itself")
     if not index.usable():
         return Row(MODULE, "index", "warn",
                    f"{where} is not an index this version of moxi-rounds reads, so "
                    "every read answers from the logs",
-                   f"`{_REBUILD}` brings an older index up to this version; for one "
-                   "a newer moxi-rounds wrote, upgrade moxi-rounds here")
+                   problem="Rounds cannot use the index and is reading from the logs",
+                   fix_words="Refresh the index from the logs. If a newer version wrote the "
+                   "index, upgrade moxi-rounds",
+                   fix_command=_REBUILD)
     try:
-        differ = index.disagreements(homes)
+        compared = index.compared(homes, newest=WHOLE_LOGS)
     except (OSError, sqlite3.Error, store.StoreError) as exc:
         return Row(MODULE, "index", "warn",
-                   f"the index can't be held against the logs: {exc}", rebuilt)
+                   f"the index can't be held against the logs: {exc}",
+                   problem="Rounds could not compare the index with the logs",
+                   fix_words="Address the reported error, then refresh the index from the logs",
+                   fix_command=_REBUILD)
+    differ = compared.differ
     if not differ:
+        if compared.whole < compared.logs:
+            return Row(MODULE, "index", "ok",
+                       f"{where} was made from the {compared.logs} logs as they are now, "
+                       f"and says what the {compared.whole} written last say")
         return Row(MODULE, "index", "ok", f"{where} says what the logs say")
     named = "; ".join(f"{one.name} {one.problem}" for one in differ[:_NAMED])
     more = f"; and {len(differ) - _NAMED} more" if len(differ) > _NAMED else ""
     return Row(MODULE, "index", "warn",
                f"the index differs from the logs on {len(differ)} "
-               f"log{'' if len(differ) == 1 else 's'}: {named}{more}", rebuilt)
+               f"log{'' if len(differ) == 1 else 's'}: {named}{more}",
+               problem="The index disagrees with the logs",
+               fix_words="Refresh the index from the logs", fix_command=_REBUILD)
 
 
 __all__ = ["MODULE", "GIT_FLOOR", "GIT_TIMEOUT_S", "rows", "git_version"]

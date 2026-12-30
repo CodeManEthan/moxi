@@ -543,7 +543,13 @@ def test_the_doctor_row_reports_the_store(places, monkeypatch):
     row = uploads_row()
     assert row.state == "ok" and row.detail.startswith("1 claude")
     uploads.record_path().unlink()
-    assert uploads_row().state == "warn"
+    row = uploads_row()
+    assert row.state == "warn"
+    again = ("Upload a file when you next have one: every upload writes the record again "
+             "from the store")
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The record of your uploads does not match the uploaded sessions that are stored",
+        again, None)
 
     def boom():
         raise ImportError("gone")
@@ -552,4 +558,14 @@ def test_the_doctor_row_reports_the_store(places, monkeypatch):
     monkeypatch.setattr(formats_module, "installed",
                         lambda entries=None: installed(
                             entries=[SimpleNamespace(name="lost", load=boom)]))
-    assert "format lost won't load: gone" in uploads_row().detail
+    row = uploads_row()
+    assert "format lost won't load: gone" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Several things are wrong with the sessions you uploaded",
+        "Install again the package that brings the format the detail names; then "
+        f"{again[:1].lower()}{again[1:]}", None)
+    _upload(places.export)
+    row = uploads_row()
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An upload format cannot be loaded, so files of that kind cannot be uploaded",
+        "Install again the package that brings the format the detail names", None)

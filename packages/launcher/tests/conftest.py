@@ -1,19 +1,37 @@
 """What every test of the launcher shares: the one time its launches are named at, a
 short startup watch, a `/tmp` of its own for scratch launches, the `slot_target` mark,
 which skips a test of the slot target on native Windows unless the test is also marked
-`on_windows`, and the groups the browser test files are dealt into for xdist's workers."""
+`on_windows`, the groups the browser test files are dealt into for xdist's workers, and a
+stand-in for the start count `preview` asks for."""
 
 from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
-from moxi import config
+from moxi import config, modules
 
 import launcher_starts as starts
-from moxi_launcher import names, presets, settings, startup, store
+from moxi_launcher import api, names, presets, settings, start_count, startup, store
 from moxi_launcher.compose import common
+
+
+@pytest.fixture(autouse=True)
+def tracker_announcement(monkeypatch):
+    """Keep the optional Tracker announcement independent of the test installation."""
+    real = modules.announced
+    stamp = {}
+
+    def announced(name):
+        if name == "tracker":
+            return SimpleNamespace(ok=bool(stamp), session_env=stamp)
+        return real(name)
+
+    monkeypatch.setattr(modules, "announced", announced)
+    return stamp
+
 
 #: Why a test marked `slot_target` is skipped on native Windows.
 SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
@@ -215,3 +233,22 @@ def short_startup_watch(monkeypatch):
         return real(*args, wait_s=wait_s, **kwargs)
 
     monkeypatch.setattr(startup, "watch", watch)
+
+
+#: `api.start_count` as the launcher has it, before any test puts a stand-in there.
+_REAL_START_COUNT = api.start_count
+
+
+@pytest.fixture(autouse=True)
+def no_start_count(monkeypatch):
+    """`moxi launcher preview` asks every installed package for its share of the launch's
+    start (`api.start_count`), which waits on them: every test gets a stand-in that asks
+    nothing and answers no count. A test of the count asks for `real_start_count`."""
+    monkeypatch.setattr(api, "start_count", lambda request, composition, *, env=None:
+                        start_count.Asked(problem="not counted in this test"))
+
+
+@pytest.fixture
+def real_start_count(monkeypatch):
+    """The real `api.start_count`, in place of the suite's stand-in."""
+    monkeypatch.setattr(api, "start_count", _REAL_START_COUNT)

@@ -72,6 +72,23 @@ label = "Wait for another pass to finish"
 group = "Reading"
 unit = "seconds"
 
+[limits.claude_pull_after_s]
+type = "int"
+default = 600
+doc = "Seconds after which the latest Claude limits report counts as stale, so limits asks Claude Code for a new one. At least 60 seconds."
+read = "use"
+label = "Ask Claude Code again after"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_claude]
+type = "bool"
+default = true
+doc = "Ask Claude Code for plan limits without a prompt when an account's reports are stale. False starts no Claude Code process for limits."
+read = "use"
+label = "Read idle Claude accounts"
+group = "Limits"
+
 [limits.codex_pull_after_s]
 type = "int"
 default = 600
@@ -154,7 +171,7 @@ unit = "days"
 [points.history_days]
 type = "int"
 default = 90
-doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more."
+doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more. A labelled run of a group that is still open is kept until the group closes."
 read = "use"
 label = "Keep usage-point job observations for"
 line = "Raw limit readings keep their separate limits history."
@@ -249,7 +266,7 @@ default = false
 doc = "Run the worker ceiling, the guard that warns a subagent and then refuses its tools once its context has grown past warn_tokens and hard_tokens; naming usage.ceiling on turns' guards.run runs it too."
 read = "use"
 label = "Worker ceiling"
-line = "Warns a subagent, then refuses its tools, once its context has grown past the two numbers below. It acts only when both are above 0."
+line = "Warns a subagent, then refuses its tools, as its context grows past two token limits. It acts only when both are above 0."
 common = true
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, no subagent is warned or refused for its context's growth, unless turns' guards.run names usage.ceiling." }
 

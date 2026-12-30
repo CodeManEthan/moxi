@@ -70,7 +70,7 @@ def fresh_handlers(monkeypatch):
 @pytest.fixture(autouse=True)
 def turns(monkeypatch):
     """turns installed, with no pull to make: a stale Codex reading is never pulled."""
-    monkeypatch.setattr(limits, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: True)
     monkeypatch.setattr(limits, "_puller", lambda: (None, "the test makes no pull"))
 
 
@@ -379,16 +379,16 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts", "session-facts"}
 
 
-def test_usage_offers_interfaces_1_to_22_and_no_other():
+def test_usage_offers_interfaces_1_to_24_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == set(range(1, 23))
-    for interface in range(1, 23):
+    assert module.INTERFACES == set(range(1, 25))
+    for interface in range(1, 25):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
     # a number this version leaves out is refused, and the reason names it
-    for missing in (0, 23):
+    for missing in (0, 25):
         refused = modules.load("usage", interface=missing)
         assert not refused.ok and refused.api is None
         assert refused.reason.endswith(f"the caller speaks {missing}")
@@ -1899,7 +1899,7 @@ def test_an_opened_window_needs_a_fresh_row(monkeypatch):
     assert get("/api/window", **{**asked, "minutes": 10080})["used_percent"] == 30.0
     claude = {"harness": "claude", "limit_id": "plan", "minutes": 300}
     assert get("/api/window", **claude)["used_percent"] == 12.0
-    monkeypatch.setattr(limits, "_turns_available", lambda: False)     # as limits() has it
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: False)
     assert all(row["state"] == "unavailable" for row in get("/api/limits")["rows"]
                if row["harness"] == "claude")
     assert refused("/api/window", **claude) == "there is no fresh reading of this window"

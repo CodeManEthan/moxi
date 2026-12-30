@@ -4,7 +4,7 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
+  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runsAgain, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -65,11 +65,46 @@ test("a timer's State, Last runs and Usage", () => {
                    ["05:00 ok · 7 min 12 s", "04:00 did not start", "03:00 held off by its switch", "02:00 exit 1 · 12.4 s"]);
   assert.deepEqual(line(lines, "Usage").link, { text: "Usage", module: "usage", route: "" });
   assert.equal(line(openedLines(t, null, null, WHEN, { ...DESK, usage: false }), "Usage").link, null);
+  const openRuns = [
+    { at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 10 },
+    { at: "2026-11-03T05:00:00Z", result: "ran", exit: null, seconds: null },
+  ];
+  const start = Date.parse("2026-11-03T05:00:00Z") / 1000;
+  const launches = [
+    { runUnit: t.id, started: start + 1, name: "Week notes", harness: "claude", sessionId: "s-week" },
+    { runUnit: t.id, started: start + 20, name: "later", harness: "claude", sessionId: "s-later" },
+    { runUnit: "services/other", started: start + 1, name: "elsewhere", harness: "claude", sessionId: "s-else" },
+  ];
+  const named = openedLines(t, one({ runs: openRuns }), null, WHEN, { ...DESK, sessions: true, launches });
+  assert.deepEqual(line(named, "Last runs").more, [
+    { text: "05:00 ok", name: "later", tail: ", and 1 more",
+      link: { text: "later", module: "sessions", route: "claude/s-later" } },
+    "02:00 ok · 10 s",
+  ]);
+  const phone = openedLines(t, one({ runs: openRuns }), null, WHEN, { ...PHONE, sessions: true, launches });
+  assert.deepEqual(line(phone, "Last runs").more,
+                   line(openedLines(t, one({ runs: openRuns }), null, WHEN, PHONE), "Last runs").more);
   const more = openedLines(t, one({ today: { runs: 500, failed: 0, more: true } }), null, WHEN, DESK);
   assert.equal(line(more, "State").more[1], "500+ runs today, none failed");
   assert.equal(lengthWords(1.94), "1.9 s");
   assert.equal(lengthWords(7500), "2 h 5 min");
   assert.equal(runWords({ at: null, result: "unreadable", exit: null, seconds: null }, WHEN), "can't be read");
+});
+
+test("close runs of a timer each name their own session once", () => {
+  const t = timer({ launches_session: true });
+  const runs = [
+    { at: "2026-11-03T10:00:00Z", result: "ran", exit: 0, seconds: 0.4 },
+    { at: "2026-11-03T10:00:01Z", result: "ran", exit: 0, seconds: 0.4 },
+  ];
+  const start = Date.parse(runs[0].at) / 1000;
+  const launches = [
+    { runUnit: t.id, started: start + 0.9, name: "First notes", harness: null, sessionId: null },
+    { runUnit: t.id, started: start + 1.2, name: "Second notes", harness: null, sessionId: null },
+  ];
+  const lines = openedLines(t, one({ runs }), null, WHEN, { ...DESK, launches });
+  assert.deepEqual(line(lines, "Last runs").more.map(({ name, tail }) => [name, tail]),
+                   [["Second notes", ""], ["First notes", ""]]);
 });
 
 test("Moxi's row: its check, Switch, Unit, and the foot's links", () => {
@@ -199,4 +234,26 @@ test("the put-back part: the lines that go and come back, by file, the approved 
   assert.equal(puttingBack(changed, { digest: null, lines: null, notes: [], why: "mark" }), null);
   assert.equal(puttingBack(changed, null), null);
   assert.equal(puttingBack(moduleRow(), drawn), null);
+});
+
+test("a failed timer's State says when it runs again, only when that is known and ahead", () => {
+  const failing = (fields = {}) => timer({ verdict: verdict("warn", "last-run"), state: "active",
+    last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 }, ...fields });
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-03T13:00:00Z" }), null, null, WHEN, DESK), "State").more,
+                   ["It runs again at 13:00.", "On schedule: every 5 minutes"]);
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-04T00:00:00Z" }), null, null, WHEN, PHONE), "State").more,
+                   ["It runs again tomorrow 00:00.", "On schedule: every 5 minutes"]);
+  for (const next of [null, "2026-11-03T11:00:00Z"]) {
+    assert.deepEqual(line(openedLines(failing({ next_run: next }), null, null, WHEN, DESK), "State").more,
+                     ["On schedule: every 5 minutes"]);
+  }
+  const fine = timer({ verdict: verdict("ok", "armed"), state: "active", next_run: "2026-11-03T13:00:00Z" });
+  assert.equal(line(openedLines(fine, null, null, WHEN, DESK), "State").text, "Last ran 10:00 · next 13:00.");
+  assert.equal(runsAgain("3:15 AM"), "It runs again at 3:15 AM.");
+});
+
+test("a down daemon's State is its exit code's sentence", () => {
+  const down = row({ verdict: verdict("fail", "not-running"), state: "failed", pid: null, since: null,
+                     ended: "2026-11-03T08:19:00Z", exit: 2 });
+  assert.equal(line(openedLines(down, null, null, WHEN, DESK), "State").text, "It exited with code 2 and is not running.");
 });

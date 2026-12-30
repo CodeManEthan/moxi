@@ -25,12 +25,22 @@ directory, forks the session's adapter, and execs `claude`:
     turns asks (`moxi_comms.listener`). This wrapper writes no `--settings` file and
     no MCP config of its own: comms' tools reach the session through turns' additions.
   * **comms' tools.** Before it asks turns and before it forks the adapter, the wrapper
-    asks the daemon whether it serves comms' tools (`tools_endpoint`). When it does, the
-    wrapper mints the session's token and stamps it, `MOXI_COMMS_MCP_TOKEN`, with the
-    URL the daemon answered, `MOXI_COMMS_MCP_URL` (`stamp_tools`); comms' contribution
-    to turns' additions (`moxi_comms.mcp.additions`) then adds the server, which turns
-    renders naming the variable, never its value. When it doesn't, nothing is stamped,
-    the session starts without the tools, and the wrapper says so in one line.
+    asks the daemon whether it serves comms' tools (`tools_endpoint`), and keeps that,
+    served, apart from given: whether this agent gets them. They are given where they
+    are served and the launch passes `--comms-tools`, or its agent's shell can't be
+    shown to send (`shell_send.answer`, which reads the launch's own words before the
+    saved settings). Only given mints the session's token and stamps it,
+    `MOXI_COMMS_MCP_TOKEN`, with the URL the daemon answered, `MOXI_COMMS_MCP_URL`
+    (`stamp_tools`); comms' contribution to turns' additions (`moxi_comms.mcp.additions`)
+    then adds the server, which turns renders naming the variable, never its value, and
+    the start text is the tools form. Served and not given, no token is stamped, the
+    agent sends from its shell, and the launch print says so and how to give it the
+    tools; in `acceptEdits` the wrapper passes comms' allow rules for the shell verbs
+    (`shell_allow_rules`), also beside the tools where the agent gets them only because it
+    can't write a message file outside its project unasked. Not served, the session starts
+    without the tools, and the wrapper says so in one line. A launch that ends with
+    neither the tools nor a shell shown to send is stamped to keep its message files in
+    its working folder (`stamp_message_file_dir`).
   * **turns' launch additions.** The wrapper is the one caller of
     `moxi_turns.launch_additions("claude", ...)` on this launch path: a launcher that
     goes through it adds none itself. Their words (turns' plugins as `--plugin-dir DIR`,
@@ -93,12 +103,12 @@ opts this session out; `MOXI_COMMS_POLICY_DIRECTORS` and the claim carry which t
 Authority is the recipient's grant -- its launch and its machine's config, never a
 sender's -- it is invisible on the wire, and it dies with the session.
 
-`--steered-by anyone|director|nobody` says whose message, sent with `--interrupt`, goes into
+`--steered-by anyone|director|nobody` says whose message, sent with `--steer`, goes into
 the session's running turn (`directors.may_steer`), and `--lead NAME` who leads a session
 whose launch declares no director. Without `--lead`, a wrapper typed in an agent's shell
 takes that agent (`lead_for`). Both go to the adapter and into the session's
-environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. A launch with neither flag
-stamps neither, and every sender steers it.
+environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. The launch stamps
+`director` when `--steered-by` is absent.
 """
 
 from __future__ import annotations
@@ -116,6 +126,7 @@ from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
 from ..constants import (CLAIM_SOCKET_ENV, CLAUDE_READY_WAIT_S, COMMAND_ENV, GLOBAL_ENV,
+                         MESSAGE_FILE_CWD, MESSAGE_FILE_DIR_ENV,
                          NAME_ENV, PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
@@ -199,6 +210,7 @@ INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
+                       MESSAGE_FILE_DIR_ENV,
                        "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
@@ -612,6 +624,45 @@ def tools_off(why: str) -> str:
     return f"comms' tools are off for this session: {why}; `moxi comms send` still works"
 
 
+def tools_given(url: str | None, *, asked: bool, answer) -> bool:
+    """Whether a launch gives its agent comms' tools: the daemon serves them (`url`), and
+    the launch asked for them (`--comms-tools`) or its agent's shell can't be shown to
+    send (`answer`, `shell_send.answer`'s; None where it wasn't asked)."""
+    return url is not None and (asked or answer is None or answer.needs_tools)
+
+
+def tools_note(*, asked: bool, answer) -> str:
+    """What a launch's tools line adds after the token: ` (asked for)`, or why the agent
+    gets them."""
+    if asked:
+        return " (asked for)"
+    return "" if answer is None else f" ({answer.why})"
+
+
+def tools_line(url: str, *, asked: bool, answer) -> str:
+    """A launch print's line for comms' tools given at `url`."""
+    return (f"  tools      {url} (token in {mcp_additions.TOKEN_ENV}, minted at launch)"
+            f"{tools_note(asked=asked, answer=answer)}")
+
+
+def shell_line(answer) -> str:
+    """A launch print's line for an agent the tools are served to and not given: it
+    sends from its shell, and the flag gives it the tools."""
+    return (f"  tools      none: the agent sends from its shell ({answer.why}); "
+            f"{COMMS_TOOLS_FLAG} gives it them")
+
+
+#: The flag that gives an agent comms' tools although its shell can send.
+COMMS_TOOLS_FLAG = "--comms-tools"
+
+
+def add_comms_tools_flag(ap: argparse.ArgumentParser) -> None:
+    """The flag every wrapper in `COMMS_TOOLS_WRAPPERS` takes."""
+    ap.add_argument(COMMS_TOOLS_FLAG, dest="comms_tools", action="store_true",
+                    help="give THIS agent comms' six message tools although its shell "
+                         "can send (where comms' daemon serves them)")
+
+
 def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool:
     """Stamp comms' tools into a launch's environment when the daemon answered `url`:
     the session's token, freshly minted unless `token` is given (a dry run's
@@ -630,6 +681,16 @@ def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool
     env[mcp_additions.TOKEN_ENV] = token
     env[mcp_additions.URL_ENV] = url
     return True
+
+
+def stamp_message_file_dir(env: dict, *, given: bool, answer) -> None:
+    """Stamp `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` on a launch that carries no comms tools
+    (`given`) and isn't shown to write a words file unasked in the folder comms names for
+    them (`answer`, `shell_send.answer`'s; None where it wasn't asked): it keeps writing
+    them in its working folder. Nothing for any other launch; an inherited stamp was
+    scrubbed already (`stamped_env`)."""
+    if not given and (answer is None or answer.needs_tools):
+        env[MESSAGE_FILE_DIR_ENV] = MESSAGE_FILE_CWD
 
 
 def not_given(additions, passthrough) -> list[str]:
@@ -672,6 +733,21 @@ def not_given(additions, passthrough) -> list[str]:
     return out
 
 
+def shell_allow_rules(url: str | None, *, given: bool, answer, command: str | None
+                      ) -> list[str]:
+    """comms' allow rules for a Claude Code launch in `acceptEdits` the tools are served to
+    (`shell_send.allow_rules`, naming `command`), where they aren't given, or are only
+    because it can't write a words file in the folder for them: `moxi comms send` typed in
+    its shell runs unasked either way. None otherwise."""
+    from . import shell_send
+
+    if url is None or answer is None or not command \
+            or answer.mode != shell_send.ACCEPT_EDITS \
+            or (given and not answer.lacks_only_dir):
+        return []
+    return shell_send.allow_rules(command)
+
+
 def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | None:
     """A launch print's directors line (`directors.describe`), each policy name marked,
     and whether it holds a standing row now (`directory.provisioned`)."""
@@ -684,15 +760,15 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
 def add_steering_flags(ap: argparse.ArgumentParser) -> None:
     """The two flags every wrapper in `STEERED_BY_WRAPPERS` takes."""
     ap.add_argument("--steered-by", choices=directors_mod.STEERED_BY,
-                    help="whose message, sent with --interrupt, goes into THIS session's "
+                    help="whose message, sent with --steer, goes into THIS session's "
                          "running turn: anyone (verified), director (its directors, or "
                          "its lead when the launch declares none) or nobody. The operator "
-                         "always steers. Any other message waits for the turn's end. "
-                         "Absent, every sender steers.")
+                         "may always steer. Messages that can't steer wait for the turn's end. "
+                         "Default: director.")
     ap.add_argument("--lead", metavar="NAME",
                     help="who leads THIS session when it declares no --director "
                          "(bare -> the global identity, name@scope explicit; \"\" for "
-                         "nobody). Absent, with --steered-by, it is the agent whose "
+                         "nobody). Absent, it is the agent whose "
                          "session this command runs in, if any.")
 
 
@@ -785,6 +861,7 @@ def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session; --director still declares")
     add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--native-name", dest="native",
                     help="the label Claude Code shows for this session (-n), verbatim: "
                          "for a caller that names its sessions. Absent, -n is the "
@@ -883,6 +960,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
         choice = _claude_comms()
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
@@ -891,8 +969,8 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           comms=None if choice is None else choice.command,
                           path_class=None if choice is None else choice.path_class,
                           exit_rule=exit_rule, brief=brief,
-                          steered_by=args.steered_by,
-                          lead=lead_for(args.steered_by, args.lead, full, policy))
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -905,11 +983,23 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
               "its claim socket answers", file=sys.stderr)
         return 2
     env = session.env()
-    # comms' tools: the token is minted and stamped with the URL the daemon answered
-    # before turns is asked and before the adapter forks, so both see the pair. A dry
-    # run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # comms' tools: served is the daemon's answer; given, whether this agent gets them,
+    # by the flag or by whether its shell can send (`shell_send`). Only given mints and
+    # stamps the pair, before turns is asked and before the adapter forks, so both see
+    # it. A dry run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # The test is asked where the tools aren't served too: a launch left with neither them
+    # nor a yes keeps its words files in its working folder.
     tools_url, tools_why = tools_endpoint()
-    stamp_tools(env, tools_url, token=MINTED_AT_LAUNCH if args.dry_run else None)
+    answer = None
+    if tools_url is None or not args.comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("claude", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
+    given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
+    stamp_tools(env, tools_url if given else None,
+                token=MINTED_AT_LAUNCH if args.dry_run else None)
+    stamp_message_file_dir(env, given=given, answer=answer)
     import moxi_turns
     try:
         additions = additions_for(session, env)
@@ -920,6 +1010,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         return moxi_exit.ERROR
     if tools_url is None:
         print(f"{prog}: {tools_off(tools_why)}", file=sys.stderr)
+    # In `acceptEdits` a shell command that no rule allows is asked about: comms' allow
+    # rules for its verbs (`shell_allow_rules`).
+    added = [*additions.argv, *shell_allow_rules(tools_url, given=given, answer=answer,
+                                                 command=session.comms)]
     for note in additions.notes:
         print(f"{prog}: {note}", file=sys.stderr)
     env.update(additions.env)
@@ -934,7 +1028,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
             host = moxi_paths.script(HOST)
         except FileNotFoundError:
             host = None
-        cmd = session.host_argv(host or HOST, [*not_given(additions.argv, passthrough),
+        cmd = session.host_argv(host or HOST, [*not_given(added, passthrough),
                                                *passthrough],
                                 cwd=os.getcwd(), claude=args.claude)
         refusal = moxi_turns.claude_host_refusal(cmd[1:], env=env)
@@ -945,7 +1039,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     else:
         # The named id goes first, ahead of any `--` in the passthrough; turns' additions
         # follow the wrapper's own flags and come before the passthrough.
-        cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
+        cmd = session.claude_argv([*named_argv, *not_given(added, passthrough),
                                    *passthrough], claude=args.claude)
     session.write()
 
@@ -966,9 +1060,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
-    if tools_url is not None:
-        print(f"  tools      {tools_url} (token in {mcp_additions.TOKEN_ENV}, minted at "
-              "launch)")
+    if given:
+        print(tools_line(tools_url, asked=args.comms_tools, answer=answer))
+    elif tools_url is not None:
+        print(shell_line(answer))
     if session.headless:
         print(f"  headless   no window; ends on {', '.join(session.exit_rule.values)}, "
               "exit-session, or its host or adapter ending")

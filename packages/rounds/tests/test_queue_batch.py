@@ -12,20 +12,24 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import times as moxi_times
+from moxi import modules, terminal, times as moxi_times
 from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
                          finishing, joining, lander, log, opening, places, queue_ci,
-                         queue_file, queue_log, queue_view, settings, verdicts, write)
+                         queue_file, queue_log, queue_view, settings, telling, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused, Unmet
 
+CANCEL_LANDED_CI = ('ci = { workflows = ["ci.yml", { path = "queue.yml", '
+                    'jobs = ["gate"], reads_candidates = true }], local = "none", '
+                    'cancel_landed_runs = true }')
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 FULL = shlex.join([sys.executable, "-c", "print('the full check')"])
@@ -95,6 +99,11 @@ class FakeCi:
         self.removed: list[str] = []
         self.reruns: list[tuple[tuple[str, ...], bool]] = []
         self.rerun_refusal: str | None = None
+        #: What `red_jobs` gives, each read as `(commit, reruns asked before it)`, and
+        #: the words it fails with instead.
+        self.red_jobs_found: list[dict] = []
+        self.red_job_reads: list[tuple[str, int]] = []
+        self.red_jobs_refusal: str | None = None
         self.job_reruns: list[tuple[str, str]] = []
         self.job_rerun_refusal: str | None = None
         self.jobs: list[dict] = []
@@ -250,6 +259,10 @@ class FakeCi:
         return queue_ci.Read(self.word if candidate else self.main_word, runs,
                              self.workflows, going=going)
 
+    def read_batch(self, place, commit, ref):
+        assert (commit, ref) in self.pushes
+        return self.read(place, commit)
+
     def read_full(self, place, commit):
         self.full_reads.append(commit)
         if self.full_read_fails:
@@ -287,6 +300,12 @@ class FakeCi:
 
     def latest_jobs(self, place, commit, runs):
         return [dict(one) for one in self.jobs if str(one.get("run")) in set(runs)]
+
+    def red_jobs(self, place, commit, read, *, timeout_s=None):
+        self.red_job_reads.append((commit, len(self.reruns)))
+        if self.red_jobs_refusal is not None:
+            raise ci.ReadFailed(["gh", "api", "jobs"], self.red_jobs_refusal)
+        return [dict(one) for one in self.red_jobs_found]
 
     def move_check(self, place, commit, read, now_s):
         self.move_check_calls.append(commit)
@@ -1360,6 +1379,55 @@ def test_an_externally_cancelled_gating_run_is_rerun_once(repo, ready, fake,
     assert events(tmp_path, ROUND, ci.READ)[-1]["reading"] == ci.GREEN
 
 
+RED_JOB = {"job": "linux", "run": "101", "url": "https://ci.example/runs/101/job/11",
+           "conclusion": "failure",
+           "tests": [{"test": "tests/test_a.py::test_one", "error": "AssertionError: boom"}]}
+
+
+def test_a_red_attempt_is_kept_in_the_batchs_file_before_its_jobs_are_rerun(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.word = ci.RED
+    fake.red_jobs_found = [RED_JOB]
+    lander_pass()
+    lander_pass()
+    batch = queue().running()
+    path = batching.first_red_file("proj-a", batch.id)
+
+    assert fake.reruns == [(("101",), True)]
+    assert fake.red_job_reads == [(str(batch.candidate), 0)]
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "batch": batch.id, "candidate": str(batch.candidate), "runs": ["101"],
+        "jobs": [RED_JOB]}
+    [rerun] = [one for one in batch.runs if one.get("kind") == batching.RERUN]
+    assert rerun["first_red"] == path.name == f"{batch.id}.json"
+
+    fake.word = ci.GREEN
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert json.loads(path.read_text(encoding="utf-8"))["jobs"] == [RED_JOB]
+    assert fake.red_job_reads == [(str(batch.candidate), 0)]
+
+
+@pytest.mark.parametrize("refusal", [None, "exited 1: no network"])
+def test_a_red_attempt_that_names_no_job_or_cant_be_read_is_rerun_with_no_file(
+        repo, ready, fake, lander_pass, refusal):
+    ready()
+    fake.word = ci.RED
+    fake.red_jobs_refusal = refusal
+    lander_pass()
+    said = lander_pass()
+    batch = queue().running()
+
+    assert fake.reruns == [(("101",), True)]
+    assert not batching.first_red_file("proj-a", batch.id).exists()
+    [rerun] = [one for one in batch.runs if one.get("kind") == batching.RERUN]
+    assert "first_red" not in rerun
+    kept = [line for line in said if "could not be kept before the rerun" in line]
+    assert len(kept) == (0 if refusal is None else 1)
+    assert all(refusal in line and f"batch {batch.id}" in line for line in kept)
+
+
 @pytest.mark.parametrize("why", [batching.RED_WHY, "rebuilt without a member",
                                   batching.PAUSED_WHY])
 def test_each_non_landing_batch_end_cancels_its_unfinished_candidate(
@@ -1493,6 +1561,68 @@ def test_a_completed_candidate_is_not_cancelled_and_a_landed_one_is_never_cancel
                    and one.get("batch") == landed_batch.id for one in queue().events)
 
 
+@pytest.mark.parametrize("stacked", [False, True], ids=["waiting-build", "running-batch"])
+def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
+        repo, ready, fake, lander_pass, configure, monkeypatch, stacked):
+    configure(f"batches_at_once = {2 if stacked else 1}\n{CANCEL_LANDED_CI}")
+    fake.word = ci.PENDING
+    fake.full_word = ci.GREEN
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    first = queue().running()
+    ready(OTHER, branch="other", file="other.txt")
+    if stacked:
+        lander_pass()
+        assert queue().running().on == first.id
+        assert queue().waiting() == []
+    else:
+        assert [member.name for member in queue().waiting()] == [OTHER]
+
+    read_candidate = fake.read
+
+    def read_by_commit(place, commit):
+        if commit == first.candidate and repo.rev("main") == commit:
+            return queue_ci.Read(ci.GREEN, ("900",), going=("900",))
+        return read_candidate(place, commit)
+
+    monkeypatch.setattr(fake, "read", read_by_commit)
+    monkeypatch.setattr(fake, "read_batch",
+                        lambda place, commit, _ref: read_candidate(place, commit))
+    fake.words[first.candidate] = ci.GREEN
+    lander_pass()
+
+    assert queue().batch(first.id).why == batching.LANDED_WHY
+    assert fake.cancels == [("101",)]
+
+
+@pytest.mark.parametrize("later_join", [False, True], ids=["stays-quiet", "becomes-busy"])
+def test_a_landed_run_stays_owed_in_a_quiet_queue(
+        repo, ready, fake, lander_pass, configure, later_join):
+    configure(CANCEL_LANDED_CI)
+    fake.going = lambda: True
+    ready()
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+    lander_pass()
+
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert fake.cancels == []
+    assert [one["state"] for one in queue().events if one.get("event") == queue_file.CANCEL
+            and one.get("batch") == batch.id] == ["owed"]
+
+    if later_join:
+        ready(OTHER, branch="other", file="other.txt")
+        lander_pass()
+        assert fake.cancels == [("101",)]
+        lander_pass()
+        assert fake.cancels == [("101",)]
+        assert next(one for one in reversed(queue().events)
+                    if one.get("event") == queue_file.CANCEL
+                    and one.get("batch") == batch.id)["state"] == "done"
+
+
 def test_an_absent_run_is_pushed_again_under_the_next_number_then_pauses(
         repo, ready, fake, lander_pass, tmp_path):
     ready()
@@ -1533,6 +1663,247 @@ def test_a_failed_read_is_tried_again_and_pauses_the_queue_after_too_many(
 
 
 BAD_GATEWAY = ("exited 1: HTTP 502: Server Error (https://ci.example/runs/101/jobs)")
+
+
+@pytest.fixture
+def gh_host(tmp_path, monkeypatch, fake):
+    """Run the real queue CI reader against a stand-in for GitHub CLI."""
+    from moxi import proc
+
+    host = SimpleNamespace(locked=False, answer=None, calls=[], probes=[])
+    for name in ("GH_HOST", "GH_REPO", "GH_TOKEN", "GITHUB_TOKEN",
+                 "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "gh"))
+
+    def probe(*, timeout_s):
+        host.probes.append(timeout_s)
+        return host.locked
+
+    original = proc.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "gh":
+            return original(argv, **kwargs)
+        host.calls.append(tuple(argv))
+        if host.answer is not None:
+            return host.answer(argv, **kwargs)
+        if host.locked is True and not (kwargs["env"].get("GH_TOKEN")
+                                        or kwargs["env"].get("GITHUB_TOKEN")):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout_s"])
+        if argv[1:3] == ["workflow", "list"]:
+            data = [{"id": 1, "path": "ci.yml"}]
+        else:
+            tip = argv[argv.index("--commit") + 1]
+            ref = next((ref for commit, ref in reversed(fake.pushes) if commit == tip), "main")
+            data = [{"headSha": tip, "workflowDatabaseId": 1, "databaseId": 101,
+                     "headBranch": ref, "event": "push",
+                     "status": "completed", "conclusion": "success",
+                     "createdAt": "2026-01-01T12:00:00Z"}]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode(), stderr=b"")
+
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", probe)
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(queue_ci.QueueCi, "push", lambda _ci, *args: fake.push(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "remove",
+                        lambda _ci, *args, **kwargs: fake.remove(*args, **kwargs))
+    return host
+
+
+def test_a_locked_keyring_waits_past_the_read_limit_and_then_lands(
+        repo, ready, configure, gh_host, capsys):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\ndirector = "director"')
+    ready()
+    said = []
+
+    def step():
+        outcome = batching.step("proj-a", comms=None, say=said.append, lock_wait_s=0)
+        assert outcome.failed is None
+
+    step()
+    batch = queue().running()
+    gh_host.calls.clear()
+    gh_host.probes.clear()
+    gh_host.locked = True
+    passes = batching.READ_FAILS_MAX + 2
+    for _ in range(passes):
+        step()
+        assert queue().paused is None
+        assert queue().running().id == batch.id
+    assert not gh_host.calls
+    assert gh_host.probes == [2.0] * passes
+    assert len([one for one in said if "unlock" in one.lower()]) == 1
+    assert len([one for one in queue().told if "unlock" in one["text"].lower()]) == 1
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    assert "desktop keyring" in capsys.readouterr().out
+    assert main(["queue", "--repo", "proj-a", "--json"]) == 0
+    assert "desktop keyring" in json.loads(capsys.readouterr().out)["repos"][0]["keyring_wait"]
+
+    gh_host.locked = False
+    step()
+    assert gh_host.calls
+    assert repo.rev("main") == batch.candidate
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert any("resuming GitHub CI" in one for one in said)
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    assert "desktop keyring" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("token", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_an_env_token_reads_ci_with_a_locked_keyring(
+        repo, ready, gh_host, monkeypatch, token):
+    gh_host.locked = True
+    monkeypatch.setenv(token, "test-token")
+    ready()
+    for _ in range(2):
+        assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert gh_host.calls and not gh_host.probes
+
+
+@pytest.mark.parametrize("action", ["cancel", "rerun"])
+def test_a_github_action_waits_for_the_keyring_and_runs_once(
+        repo, ready, gh_host, fake, monkeypatch, action):
+    # Let the CI reads run while the action still needs gh to use the keyring.
+    monkeypatch.setattr(queue_ci.QueueCi, "read_batch", lambda _ci, *args: fake.read_batch(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_full",
+                        lambda _ci, *args: fake.read_full(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "latest_jobs",
+                        lambda _ci, *args: fake.latest_jobs(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "red_jobs",
+                        lambda _ci, *args, **kwargs: fake.red_jobs(*args, **kwargs))
+    ready()
+    assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    batch = queue().running()
+    fake.word = ci.RED
+    fake.going = (lambda: True) if action == "cancel" else None
+
+    def respond(argv, **_kwargs):
+        assert argv[1:3] == ["run", action]
+        fake.word = ci.GREEN
+        fake.going = None
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    gh_host.answer = respond
+    gh_host.locked = True
+    for _ in range(2):
+        outcome = batching.step("proj-a", comms=None, lock_wait_s=0)
+        assert outcome.failed is None and queue().running().id == batch.id
+    assert not gh_host.calls and queue().keyring_wait is not None
+
+    gh_host.locked = False
+    for _ in range(4):
+        assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    assert [one[2] for one in gh_host.calls] == [action]
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_an_ended_batch_waits_to_cancel_once_and_then_waits_for_github(
+        repo, ready, gh_host, fake, monkeypatch):
+    monkeypatch.setattr(queue_ci.QueueCi, "read_batch", lambda _ci, *args: fake.read_batch(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_full",
+                        lambda _ci, *args: fake.read_full(*args))
+    fake.word = ci.PENDING
+    fake.going = lambda: True
+    gh_host.answer = lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=0, stdout="", stderr="")
+    ready()
+
+    def step(now_s):
+        return batching.step("proj-a", comms=None, clock=lambda: now_s, lock_wait_s=0)
+
+    assert step(1.0).failed is None
+    batch = queue().running()
+    joining.leave(ROUND, "B1", by="coder")
+    gh_host.locked = True
+    assert step(2.0).failed is None
+    assert queue().batch(batch.id).ended and not gh_host.calls
+    assert queue().keyring_wait is not None
+
+    gh_host.locked = False
+    assert step(3.0).failed is None
+    assert step(4.0).failed is None
+    assert [one[2] for one in gh_host.calls] == ["cancel"]
+    fake.going = None
+    assert step(5.0).failed is None
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
+
+
+@pytest.mark.parametrize("locked", [True, None], ids=["locked", "unresponsive"])
+def test_the_shared_teller_keeps_notices_owed_and_ci_reads_when_it_can(
+        repo, ready, gh_host, configure, monkeypatch, locked):
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    api = telling.comms_api()
+    assert api is not None
+    secrets = pytest.importorskip("moxi_comms.secrets")
+    teller = pytest.importorskip("moxi_comms.teller")
+
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\ndirector = "director"')
+    gh_host.locked = locked
+    now = [60.0]
+    attempts, delivered = [], []
+    result = "locked" if locked else "timeout"
+
+    class LockedError(Exception):
+        name = "org.freedesktop.Secret.Error.IsLocked"
+
+    def read_keyring(_service, _entry):
+        attempts.append(result)
+        if result == "timeout":
+            raise TimeoutError("the test keyring did not answer")
+        if result == "locked":
+            raise LockedError("the test keyring is locked")
+        return "test-token"
+
+    resolver = secrets.KeychainResolver(
+        backend=SimpleNamespace(priority=1, get_password=read_keyring))
+
+    def send(_module, _name, to, text, **_kwargs):
+        try:
+            assert resolver.get("notices")["value"] == "test-token"
+        except secrets.KeyringUnavailable as exc:
+            return api.SendResult("failed", refusal=api.Refusal(exc.code, str(exc)))
+        delivered.append((tuple(to), text))
+        return api.SendResult("sent", message_id=f"message-{len(delivered)}",
+                              recipients=tuple(api.Recipient(name, "live") for name in to))
+
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(secrets, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(teller, "_clock", lambda: now[0])
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "")
+    monkeypatch.setattr(teller, "_send_as", send)
+
+    notice = telling.Teller("proj-a", comms=api)
+    texts = [f"Owed notice {index}" for index in range(4)]
+    for index, text in enumerate(texts):
+        notice.tell("director", "owed", f"owed:{index}", text)
+    assert len(attempts) == 1 and not delivered
+    ready()
+    gh_host.calls.clear()
+    for _ in range(2):
+        now[0] += 60.0
+        outcome = batching.step("proj-a", comms=api, lock_wait_s=0)
+        assert outcome.failed is None and queue().paused is None
+    assert bool(gh_host.calls) is (locked is None)
+    assert not delivered
+    owed = {one.text: one.state for one in api.told_records("rounds")
+            if one.text in texts}
+    assert owed == dict.fromkeys(texts, "trying")
+
+    gh_host.locked = False
+    result = "ok"
+    for _ in range(3):
+        now[0] += 60.0
+        assert batching.step("proj-a", comms=api, lock_wait_s=0).failed is None
+    assert gh_host.calls
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert Counter(text for to, text in delivered if to == ("director",)
+                   and text in texts) == Counter(texts)
+    assert sum("unlock the desktop keyring" in text.lower() for _, text in delivered) == (
+        1 if locked else 0)
 
 
 def server_error(place, commit):
@@ -1673,7 +2044,7 @@ class Runs:
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"}
                      for name in ("linux", "web")]
 
-    def read_runs(self, found, *, values, cwd, is_candidate=False):
+    def read_runs(self, found, *, values, cwd, is_candidate=False, pushed_ref=None):
         run = {"databaseId": self.id, "workflowDatabaseId": 11, "headSha": values["tip"],
                "status": self.status, "conclusion": self.conclusion,
                "createdAt": "2026-11-01T10:00:00Z"}
@@ -2281,7 +2652,7 @@ def test_an_under_full_wait_is_recorded_once_counted_owed_and_not_moved(
     assert "queued-job waits owed after the switch: 1" in lines
 
 
-def test_the_targets_waiting_job_uses_the_same_move_sequence(
+def test_the_targets_waiting_job_is_spared_by_the_queued_job_move(
         repo, configure, fake):
     configure(MOVE_CI)
     head = repo.rev("main")
@@ -2297,11 +2668,8 @@ def test_the_targets_waiting_job_uses_the_same_move_sequence(
     assert lander.head_state(head) == (None, True)
     assert lander.head_state(head) == (None, True)
 
-    assert fake.cancels == [("303",)]
-    assert fake.routes == ["route", "unroute"]
-    assert [one["kind"] for one in queue().head_runs
-            if one.get("kind", "").startswith("move")] == [
-        batching.MOVE_ROUTE, batching.MOVE_RERUN, batching.MOVE_UNROUTE, batching.MOVE]
+    assert fake.cancels == []
+    assert fake.routes == []
 
 
 def test_a_route_left_on_is_unrouted_before_any_other_pass_work(
@@ -2520,7 +2888,7 @@ def test_a_green_stacked_batch_is_read_while_the_batch_below_cancels_ungated_wor
                for one in stacked.runs)
 
 
-def test_the_targets_red_run_uses_the_same_cancel_wait_and_later_rerun(
+def test_the_targets_red_run_finishes_before_the_lander_reruns_it(
         repo, fake):
     head = repo.rev("main")
     fake.full_word = ci.RED
@@ -2530,11 +2898,13 @@ def test_the_targets_red_run_uses_the_same_cancel_wait_and_later_rerun(
         say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
 
     assert lander.head_state(head) == (None, True)
-    assert fake.cancels == [("303",)] and fake.reruns == []
+    assert fake.cancels == [] and fake.reruns == []
     assert lander.head_state(head) == (None, True)
     assert fake.reruns == []
+    fake.going = lambda: False
     assert lander.head_state(head) == (None, True)
     assert fake.reruns == [(("303",), True)]
+    assert fake.cancels == []
 
 
 def test_the_own_cancel_guard_is_per_run_and_covers_every_recorded_cancel(

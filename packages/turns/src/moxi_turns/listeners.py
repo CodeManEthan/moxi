@@ -16,8 +16,10 @@ function, `"package.module:function"`, called with one `SessionEvent`, and a tab
 named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
-  asked only for a module on the start list (below), and returns text, a
-  `results.KeptText` the start keeps whole, a list of both, or None.
+  asked for every installed module, on the start list (below) or not, unless the row
+  carries the option `listed_only`, and returns text, a `results.KeptText` the start
+  keeps whole, a `results.Line` for the module's line in the block of package lines
+  (below), a `results.PartedText` (below), a list of them, or None.
   A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
   the fork carries its parent's conversation, start context included. Its `ready` rows
   are still told.
@@ -53,7 +55,8 @@ named options. The events:
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
 
-The options, each but `tools` naming a function `"package.module:function"`:
+The options, each but `tools` and `listed_only` naming a function
+`"package.module:function"`:
 
 - `floor`: called with a `SessionEvent`, it returns a token count below which the main
   loop's events skip the row (an `after-tool` row's).
@@ -83,6 +86,10 @@ The options, each but `tools` naming a function `"package.module:function"`:
   holding `"`, `$`, a backquote, `%`, `!`, a backslash or a control character refuses the
   row: Claude Code's hook command can't carry it. On a row
   that does not name `after-tool`, `tools` is ignored and named in the doctor.
+- `listed_only`: on a `start` row, a bool. turns asks a row that sets it true only while
+  the row's module is on the start list; a row without it is asked at every start. A
+  value that is not a bool refuses the row. On a row that does not name `start`,
+  `listed_only` is ignored and named in the doctor.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -91,7 +98,9 @@ and says so in the doctor.
 The start list is turns' config key `start.order`: module names, file paths and run
 entries, in order. A module entry adds the answers of its `start` rows, joined in the order
 its `LISTENERS` declares them; a module that is not installed, or has no `start` row, is
-skipped. A file entry (one holding a path separator or starting with `~`) adds the file's
+skipped. A module with a `start` row that the list does not name is asked too: its rows
+without `listed_only` answer after the list's entries, the modules in name order. A file
+or a run entry is on only while the list names it. A file entry (one holding a path separator or starting with `~`) adds the file's
 text, read at each start; a missing or unreadable file adds nothing and is logged once
 per endpoint.
 
@@ -117,8 +126,23 @@ accounted first, each whole in list order with the separator before it, and the 
 the total is shared over the plain texts as above; in the output an entry's kept text
 goes ahead of its plain text, and the separator between them comes out of the plain
 text's share. Kept text is cut, in list order and as above, only when the kept texts
-together pass the total. `start_plan` reads the list and its shares as a session of a
-harness would get them, running nothing: no listener and no run entry; the kept lengths
+together pass the total. That sharing is the list's: what is on `start.order` has the first claim on the room,
+and what comes by itself takes what is left, in four steps (`_share_start`). First kept
+text, whole, from any package: an unlisted package's stands ahead of everything, after
+the listed entries' kept text has its room. Second the listed entries, each with all the
+plain text its rows give, shared by `share_pieces` as above with nothing of the third
+step counted, so a listed entry gets what it would get if no package came by itself and
+no line existed. Third what comes by itself, from what the second step left: the own
+entries of the unlisted packages, which share it among themselves the same way, in name
+order; then the lines, each whole in the block's order, left out from the last one back
+where they don't all fit; then the facts under the lines that are in, which share the
+rest the same way, and the facts of a line that is out are out with it. Fourth one line,
+last in the start, names every package of the third step that got no room at all or
+whose line is out: `[turns: no room for <names>; moxi help NAME shows each]`. It is
+there only when there is such a package; its room then comes off the third step's before
+that step shares, and where the second step left less than it needs it is left out too
+and the third step shares all that is left. `start_plan` reads the list and its shares
+as a session of a harness would get them when only the list's entries answer, running nothing: no listener and no run entry; the kept lengths
 it accounts, and the entries it leaves out as off for a launch, are its caller's.
 
 `share_pieces` works the sharing out and logs nothing; `share_out` joins its pieces and
@@ -128,10 +152,33 @@ same texts. At the end of each start that asks the list, turns records each answ
 entry's sizes, never its text, on a thread of its own (`start_sizes`); the count reads
 them for an entry with no preview.
 
-An entry whose text the session's launch switched off (`START_TEXT_OFF_ENV`, read at each
-start by `start_text_off`) is asked, run and waited for like the others, so what it does
-at a start still happens. Its answer, kept text included, is dropped before the total is
-shared.
+The block of package lines is one entry turns writes: the header `BLOCK_HEADER`, then
+`- <name>: <line>` for each package with a line, single line breaks. A package's line is
+the `Line` its `start` row answers, the first where it gives several, read as one line;
+or, for a package no row of which answers one, the constant its `moxi.modules`
+announcement names as `START_LINE`, which turns reads without the package's other code.
+An announced `row` (`ROW_LINE`) says the row gives the line, so no constant stands in
+when the row gives none. In the block a listed package keeps the list's order and the
+others follow by name. The block stands at the place of the first listed package with a
+line, ahead of that package's own text, and last, after the unlisted packages' entries,
+where the list names none. Plain text a listed package gives stays its own entry at its
+place, also beside a `Line`. Plain text an unlisted package gives beside a `Line` is its
+facts: each of its lines that holds something stands indented under the package's line.
+Plain text with no `Line` is an entry of the package's own, listed or not.
+
+A `PartedText` is plain text with a piece for each of other packages: its `text` is
+counted, shared and cut as plain text, so no other entry or line gets other room for it.
+After the room is shared (`_taken_out`), the piece of each package whose line is in the
+block is taken out of what the entry was given, where it still stands whole, and the
+value's `instead` stands once, on a line of its own, where the first one was; a
+taking-out that would make the text longer is not done. Pieces in facts under a line
+stay. The record of a start's sizes counts the whole `text`.
+
+An entry whose text is off is asked, run and waited for like the others, so what it does
+at a start still happens. Its answer, kept text, line and facts included, is dropped
+before the total is shared. `start_text_off` reads the names at each start: the ones the session's launch
+stamped (`START_TEXT_OFF_ENV`) and the ones turns' setting `start.left_out` names for
+every session on the computer, together.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -182,12 +229,13 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from moxi import names
 
 from . import start_sizes
 from .codex_hooks import UNSAFE_CHARS
-from .results import Fired, KeptText, SessionEvent
+from .results import Fired, KeptText, Line, PartedText, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -211,7 +259,7 @@ EVENTS = (
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text", "tools")
+OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text", "tools", "listed_only")
 #: The options that name a function.
 _FUNCTION_OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text")
 #: The events whose answers turns passes back.
@@ -262,6 +310,8 @@ class Listener:
     #: the session's environment, it returns true when the row wants `reply_text` on
     #: main-loop `after-tool` and `turn` events.
     reply_text: str | None = None
+    #: On a `start` row, whether turns asks it only while its module is on the start list.
+    listed_only: bool = False
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -310,7 +360,9 @@ class Registry:
     """What the group held when it was loaded, and the start list it is asked with.
 
     `order` None is the start list's default, `start.order`'s in the schema; `limit` 0
-    is the harness's ceiling.
+    is the harness's ceiling. `lines` maps a package to the constant line it announces
+    (`START_LINE`); None stands for the announcements of this environment, which
+    `constant_lines` reads at the first start that asks.
     """
 
     listeners: tuple[Listener, ...] = ()
@@ -318,8 +370,11 @@ class Registry:
     notices: tuple[Notice, ...] = ()
     order: tuple[str, ...] | None = None
     limit: int = 0
+    lines: Mapping[str, str] | None = MappingProxyType({})
     #: The file entries already logged as unreadable: each is logged once per endpoint.
     _logged: set = field(default_factory=set, repr=False, compare=False)
+    #: The announced lines once read, under the key `lines`.
+    _read: dict = field(default_factory=dict, repr=False, compare=False)
 
     def naming(self, event: str) -> list[Listener]:
         return [ls for ls in self.listeners if event in ls.events]
@@ -330,6 +385,44 @@ class Registry:
     def start_rows(self, module: str) -> list[Listener]:
         """`module`'s `start` rows, in the order its `LISTENERS` declares them."""
         return [ls for ls in self.listeners if ls.module == module and "start" in ls.events]
+
+    def constant_lines(self) -> Mapping[str, str]:
+        """Each package's constant line, by the package's name: `lines`, or what this
+        environment's packages announce, read once per registry."""
+        if self.lines is not None:
+            return self.lines
+        if "lines" not in self._read:
+            self._read["lines"] = announced_lines()
+        return self._read["lines"]
+
+
+#: What a package announces as its `START_LINE` when its `start` row gives its line.
+ROW_LINE = "row"
+
+
+def announced_lines() -> dict[str, str]:
+    """The constant line of each installed package that announces one (`START_LINE`
+    other than `ROW_LINE`), by the package's name, read from the announcements with no
+    other code of the package run. A package whose announcement does not read, or a core
+    with no such name, gives none. Never raises."""
+    out: dict[str, str] = {}
+    try:
+        from moxi import modules
+
+        for entry in modules.installed():
+            found = modules.announced(entry.name)
+            line = _one_line(getattr(found, "start_line", "")) if found.ok else ""
+            if line and line != ROW_LINE:
+                out[entry.name] = line
+    except Exception as exc:  # noqa: BLE001 - a start goes on without the lines
+        log.warning("the packages' start lines could not be read: %s: %s",
+                    type(exc).__name__, exc)
+    return out
+
+
+def _one_line(text: object) -> str:
+    """`text` as one line, its runs of white space each one space; "" for no text."""
+    return " ".join(text.split()) if isinstance(text, str) else ""
 
 
 def default_order() -> tuple[str, ...]:
@@ -344,11 +437,19 @@ def start_ceiling(harness: str) -> int:
 
 
 def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
-         limit: int | None = None, env=None, quiet: bool = False) -> Registry:
+         limit: int | None = None, env=None, quiet: bool = False,
+         lines: Mapping[str, str] | None = None) -> Registry:
     """Read the group from this environment (or from `entries`, each with `.name` and
     `.load()`: the group as a caller read it, or a test's), with the start list from turns' config unless `order` and
-    `limit` are given. `quiet` logs no broken registration (the start count logs
+    `limit` are given. `lines` gives each package's constant line; without it a registry
+    of this environment's group reads the announcements at its first start, and one of
+    `entries` has none. `quiet` logs no broken registration (the start count logs
     nothing). Never raises."""
+    if lines is not None:
+        lines = MappingProxyType({name: line for name, text in lines.items()
+                                  if (line := _one_line(text)) and line != ROW_LINE})
+    elif entries is not None:
+        lines = MappingProxyType({})
     if entries is None:
         from moxi import modules
 
@@ -379,14 +480,14 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
                                        f"{type(exc).__name__}: {exc}"))
             continue
         listeners.extend(Listener(name, events, target, floor, wait_ms, recent, tools,
-                                  reply_text)
-                         for events, target, floor, wait_ms, recent, reply_text, tools
-                         in rows)
+                                  reply_text, listed_only=listed_only)
+                         for events, target, floor, wait_ms, recent, reply_text, tools,
+                         listed_only in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in () if quiet else broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
     return Registry(tuple(listeners), tuple(broken), tuple(notices),
-                    None if order is None else tuple(order), int(limit or 0))
+                    None if order is None else tuple(order), int(limit or 0), lines)
 
 
 def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
@@ -403,12 +504,13 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
 
 
 def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
-                                      str | None, str | None, frozenset[str]]],
+                                      str | None, str | None, frozenset[str], bool]],
                           list[str]]:
     """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns,
-    reply_text, tools)`, and what the doctor should say of what was ignored: options this
-    turns doesn't know, `tools` on a row not naming `after-tool`, `reply_text` on a row
-    naming neither `after-tool` nor `turn`, and rows longer than three items."""
+    reply_text, tools, listed_only)`, and what the doctor should say of what was ignored:
+    options this turns doesn't know, `tools` on a row not naming `after-tool`,
+    `reply_text` on a row naming neither `after-tool` nor `turn`, `listed_only` on a row
+    not naming `start`, and rows longer than three items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -421,8 +523,8 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, recent, reply_text, tools, unknown_options = _options(
-            row, row[2] if len(row) > 2 else None)
+        floor, wait_ms, recent, reply_text, tools, listed_only, unknown_options = \
+            _options(row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
         if isinstance(events, str):
@@ -447,7 +549,12 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
             said.append(f"option 'reply_text' is for a row naming {AFTER_TOOL} or turn "
                         f"(row {target!r}); it is ignored")
             reply_text = None
-        out.append((events, target, floor, wait_ms, recent, reply_text, tools))
+        if listed_only and "start" not in events:
+            said.append("option 'listed_only' is for a row naming start (row "
+                        f"{target!r}); it is ignored")
+            listed_only = False
+        out.append((events, target, floor, wait_ms, recent, reply_text, tools,
+                    listed_only))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -456,14 +563,15 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
 
 
 def _options(row, options) -> tuple[str | None, str | None, str | None, str | None,
-                                    frozenset[str], list[str]]:
-    """A row's floor, prompt-wait, recent-turns and reply-text functions and its tools
-    from its options table, and the option names this turns doesn't know. A table that
-    isn't one, a function option that isn't a target, or `tools` that isn't tool names
-    refuses the row, as does a tool name holding a character the host's PostToolUse
-    command can't carry (one of `codex_hooks.UNSAFE_CHARS` or a control character)."""
+                                    frozenset[str], bool, list[str]]:
+    """A row's floor, prompt-wait, recent-turns and reply-text functions, its tools and
+    its `listed_only` from its options table, and the option names this turns doesn't
+    know. A table that isn't one, a function option that isn't a target, `tools` that
+    isn't tool names or a `listed_only` that isn't a bool refuses the row, as does a tool
+    name holding a character the host's PostToolUse command can't carry (one of
+    `codex_hooks.UNSAFE_CHARS` or a control character)."""
     if options is None:
-        return None, None, None, None, frozenset(), []
+        return None, None, None, None, frozenset(), False, []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
@@ -492,7 +600,11 @@ def _options(row, options) -> tuple[str | None, str | None, str | None, str | No
                              "which Claude Code's hook command can't carry; a tool name "
                              f"holds none of {''.join(sorted(UNSAFE_CHARS))} and no "
                              "control character")
-    return (floor, wait_ms, recent, reply_text, frozenset(tools),
+    listed_only = options.get("listed_only", False)
+    if not isinstance(listed_only, bool):
+        raise ValueError(f"the row {row!r} has listed_only {listed_only!r}; use true or "
+                         "false")
+    return (floor, wait_ms, recent, reply_text, frozenset(tools), listed_only,
             sorted(str(k) for k in options if k not in OPTIONS))
 
 
@@ -583,14 +695,25 @@ RUN = "run:"
 START_TEXT_OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
 #: Why a start plan skips an entry its caller names as off (`start_plan`'s `off`).
 OFF_FOR_LAUNCH = "off for this launch"
+#: turns' setting with the names whose start text no session on this computer gets.
+LEFT_OUT_KEY = "start.left_out"
 #: The stamps already logged as unreadable, so each is logged once per process.
 _unreadable_stamps: set[str] = set()
+#: The config faults already logged by `_left_out`, so each is logged once per process.
+_unreadable_configs: set[str] = set()
 
 
 def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
-    """The names whose start text the session of `env` goes without, as its launch stamped
-    them (`START_TEXT_OFF_ENV`). Empty with no stamp, and with one that is not a JSON list
-    of strings, which is logged once: such a session gets every text."""
+    """The names whose start text the session of `env` goes without: the ones its launch
+    stamped (`START_TEXT_OFF_ENV`) and the ones turns' setting `start.left_out` names for
+    every session on the computer, together. The stamp adds nothing when it is absent or
+    is not a JSON list of strings, which is logged once; the setting adds nothing when
+    turns' config does not read, logged once."""
+    return _stamped_off(env) | _left_out(env)
+
+
+def _stamped_off(env: Mapping[str, str]) -> frozenset[str]:
+    """The names the launch of `env`'s session stamped (`START_TEXT_OFF_ENV`)."""
     stamp = (env.get(START_TEXT_OFF_ENV) or "").strip()
     if not stamp:
         return frozenset()
@@ -605,6 +728,23 @@ def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
         log.warning("%s is not a JSON list of names, so every start text stays",
                     START_TEXT_OFF_ENV)
     return frozenset()
+
+
+def _left_out(env: Mapping[str, str]) -> frozenset[str]:
+    """The names turns' setting `start.left_out` holds in the config `env` places."""
+    from moxi.config import ConfigError
+
+    from . import config
+
+    try:
+        return frozenset(config.load(env)[LEFT_OUT_KEY])
+    except ConfigError as exc:
+        said = str(exc)
+        if said not in _unreadable_configs:
+            _unreadable_configs.add(said)
+            log.warning("turns' config does not read (%s), so %s names nothing", exc,
+                        LEFT_OUT_KEY)
+        return frozenset()
 
 
 def is_run_entry(entry: str) -> bool:
@@ -640,13 +780,17 @@ class Plan:
     skipped: tuple[tuple[str, str], ...]
     #: Modules with a `start` row that are not on the list.
     off_list: tuple[str, ...]
+    #: The modules of `off_list` a start asks all the same, in name order: each with its
+    #: `start` rows that carry no `listed_only`. One whose rows all carry it is not here.
+    unlisted: tuple[Entry, ...] = ()
 
 
 def plan(registry: Registry, *, present: Callable[[str], bool] | None = None) -> Plan:
     """The effective start list. A module entry is skipped when it has no `start` row
     (`present`, when given, tells "not installed" from "installed, with no start row");
     a file entry when it is not an absolute path to a readable file; a run entry when it is
-    not an absolute path to an executable file."""
+    not an absolute path to an executable file. `unlisted` holds what a start asks
+    besides the list's entries."""
     entries: list[Entry] = []
     skipped: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -683,7 +827,9 @@ def plan(registry: Registry, *, present: Callable[[str], bool] | None = None) ->
             skipped.append((entry, "registers no start row"))
     listed = set(registry.start_order())
     off = sorted({ls.module for ls in registry.listeners if "start" in ls.events} - listed)
-    return Plan(tuple(entries), tuple(skipped), tuple(off))
+    unlisted = [Entry(module, rows=tuple(rows)) for module in off
+                if (rows := [ls for ls in registry.start_rows(module) if not ls.listed_only])]
+    return Plan(tuple(entries), tuple(skipped), tuple(off), tuple(unlisted))
 
 
 def start_total(registry: Registry, harness: str) -> int:
@@ -1043,10 +1189,12 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     for entry, why in the_plan.skipped:
         if is_file_entry(entry) or is_run_entry(entry):
             _log_once(registry, entry, why)
-    if not the_plan.entries:
+    # The list's entries in its order, then the modules it does not name, by name.
+    asked = the_plan.entries + the_plan.unlisted
+    if not asked and not registry.constant_lines():
         return None
     start = replace(event, event="start")
-    rows = [ls for e in the_plan.entries for ls in e.rows]
+    rows = [ls for e in asked for ls in e.rows]
     raised = [False] * len(rows)
     answers, done, threads = (_launch(rows, start, after, raised=raised) if rows
                               else ([], [], []))
@@ -1062,19 +1210,21 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             except (OSError, UnicodeError) as exc:
                 files[e.entry] = None
                 _log_once(registry, e.entry, f"it cannot be read: {exc}")
+    constants = registry.constant_lines()
     _join(threads, wait_s)
     said = {id(ls): _start_answer(ls, start, answers[i], done=done[i], wait_s=wait_s)
             for i, ls in enumerate(rows)}
     at_row = {id(ls): i for i, ls in enumerate(rows)}
-    per_entry: list[tuple[str, str | None]] = []
-    kept: dict[str, str] = {}
-    # Each entry that answered, as (its characters before any cut, its kept ones), for
-    # the record of this start's sizes; one that failed or was late is left out.
+    # Each entry of the list that answered, as (its characters before any cut, its kept
+    # ones), for the record of this start's sizes; one that failed or was late is left out.
     sizes: dict[str, tuple[int, int]] = {}
     # An entry that is off was asked and waited for like the rest; only its text is dropped.
     text_off = start_text_off(event.env)
-    for e in the_plan.entries:
-        kept_joined = ""
+    on_list = len(the_plan.entries)
+    parts: list[StartSaid] = []
+    for at_entry, e in enumerate(asked):
+        kept_joined = line = ""
+        parted: tuple[tuple[int, PartedText], ...] = ()
         if e.path is not None:
             text = files.get(e.entry)
             answered = text is not None
@@ -1083,41 +1233,330 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             answered = e.entry in ran
         else:
             kept_joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][0])
-            text = JOIN.join(t for ls in e.rows for t in said[id(ls)][1]) or None
+            text, parted = _joined_plain([said[id(ls)] for ls in e.rows])
+            line = next((t for ls in e.rows for t in said[id(ls)][2]), "")
             answered = all(done[at_row[id(ls)]] and not raised[at_row[id(ls)]]
                            for ls in e.rows)
-        if answered:
+        if answered and at_entry < on_list:
             sizes[e.entry] = (len(kept_joined) + len(text or ""), len(kept_joined))
         if e.entry in text_off:
             continue
-        if kept_joined:
-            kept[e.entry] = kept_joined
-        per_entry.append((e.entry, text))
-    context = share_out(per_entry, total, kept=kept)
+        parts.append(StartSaid(e.entry, listed=at_entry < on_list, kept=kept_joined,
+                               plain=text or "", line=line or constants.get(e.entry, ""),
+                               parted=parted))
+    parts = _with_constants(parts, constants, registry.start_order(), text_off)
+    context = _share_start(parts, total)
     listed = [e.entry for e in the_plan.entries] + [entry for entry, _ in the_plan.skipped]
     start_sizes.record_later(event.harness, event.cwd, sizes, listed)
     return context
 
 
+#: The first line of the block of package lines.
+BLOCK_HEADER = "Moxi packages here (moxi help NAME lists a package's commands):"
+#: One package's line in the block.
+_BLOCK_LINE = "- {name}: {line}"
+#: What each line of a package's facts starts with under its line.
+_FACT_INDENT = "  "
+
+
+@dataclass(frozen=True)
+class StartSaid:
+    """What one entry gives a start, once the names that are off are dropped: a listed
+    entry (a package, a file or a program) or a package the list does not name. `kept` is
+    its kept text, `plain` its plain text and `line` its line in the block, the one its
+    row answered (`Line`) or else the constant it announces; "" for none of a kind.
+    `parted` holds each `PartedText` its rows answered, with where its text begins in
+    `plain`."""
+
+    name: str
+    listed: bool
+    kept: str = field(default="", repr=False)
+    plain: str = field(default="", repr=False)
+    line: str = field(default="", repr=False)
+    parted: tuple[tuple[int, PartedText], ...] = field(default=(), repr=False)
+
+
+def _joined_plain(said: list[tuple[list[str], list[str], list[str], list]]
+                  ) -> tuple[str | None, tuple[tuple[int, PartedText], ...]]:
+    """An entry's plain text, its rows' plain texts joined with `JOIN` in row order, or
+    None for none; and each `PartedText` among them with where its text begins."""
+    texts: list[str] = []
+    parted: list[tuple[int, PartedText]] = []
+    at = 0
+    for _, plain, _, values in said:
+        for text, value in zip(plain, values):
+            if texts:
+                at += len(JOIN)
+            if value is not None:
+                parted.append((at, value))
+            texts.append(text)
+            at += len(text)
+    return JOIN.join(texts) or None, tuple(parted)
+
+
+def _spans(at: int, value: PartedText, placed: frozenset[str]) -> list[tuple[int, int]]:
+    """Where, in an entry's plain text whose `value` begins at `at`, stands each piece of
+    a package in `placed`: the first place `value.text` holds the piece. A piece that is
+    not a non-empty string, is not found, or overlaps another piece of `value` has none."""
+    parts = value.parts if isinstance(value.parts, Mapping) else {}
+    found = []
+    for name, piece in parts.items():
+        if not isinstance(piece, str) or not piece:
+            continue
+        where = value.text.find(piece)
+        if where >= 0:
+            found.append((name, at + where, at + where + len(piece)))
+    return sorted((start, end) for i, (name, start, end) in enumerate(found)
+                  if name in placed and not any(
+                      j != i and other < end and start < other_end
+                      for j, (_, other, other_end) in enumerate(found)))
+
+
+def _taken_out(given: str, parted: Iterable[tuple[int, PartedText]],
+               placed: frozenset[str]) -> str:
+    """`given`, what an entry's plain text was given at a start (after any cut), with the
+    piece of each package in `placed` taken out of each `PartedText` where the piece still
+    stands whole there, and the value's `instead` once, on a line of its own, where its
+    first piece taken out stood. A value whose taking-out would make the text longer than
+    it was given is left as it is: the start only gets shorter."""
+    for at, value in reversed(list(parted)):
+        spans = [(start, end) for start, end in _spans(at, value, placed)
+                 if given[start:end] == value.text[start - at:end - at]]
+        if not spans:
+            continue
+        instead = value.instead if isinstance(value.instead, str) else ""
+        first = spans[0][0]
+        after = "".join(given[end:start] for (_, end), (start, _) in zip(spans, spans[1:]))
+        after += given[spans[-1][1]:]
+        if instead and first and given[first - 1] != "\n":
+            instead = "\n" + instead
+        if instead and after and not instead.endswith("\n"):
+            instead += "\n"
+        taken = given[:first] + instead + after
+        if len(taken) <= len(given):
+            given = taken
+    return given
+
+
+def _with_constants(parts: list[StartSaid], constants: Mapping[str, str],
+                    order: tuple[str, ...], text_off: frozenset[str]) -> list[StartSaid]:
+    """`parts` with one more for each package that announces a constant line and has no
+    `start` row that was asked: a listed one at its place among the list's entries, the
+    others among the unlisted ones, by name. A name in `text_off` gives none."""
+    have = {part.name for part in parts}
+    more = [name for name in constants if name not in have and name not in text_off]
+    if not more:
+        return parts
+    place = {name: i for i, name in reversed(list(enumerate(order)))}
+    listed = [part for part in parts if part.listed]
+    listed += [StartSaid(name, listed=True, line=constants[name])
+               for name in more if name in place]
+    # Stable, so entries the list names twice or skips keep their order.
+    listed.sort(key=lambda part: place.get(part.name, len(order)))
+    unlisted = [part for part in parts if not part.listed]
+    unlisted += [StartSaid(name, listed=False, line=constants[name])
+                 for name in more if name not in place]
+    return listed + sorted(unlisted, key=lambda part: part.name)
+
+
+def _facts(text: str) -> str:
+    """A package's plain text as the facts under its line: each line that holds
+    something, indented, with single line breaks."""
+    return "\n".join(_FACT_INDENT + line.rstrip() for line in text.splitlines()
+                     if line.strip())
+
+
+def _block(lines: list[tuple[str, str]], facts: Mapping[str, str]) -> str:
+    """The block of package lines: the header, then each package's line in the order
+    given, its facts (as `_facts` wrote them) under it. "" with no line."""
+    if not lines:
+        return ""
+    out = [BLOCK_HEADER]
+    for name, line in lines:
+        out.append(_BLOCK_LINE.format(name=name, line=line))
+        if facts.get(name):
+            out.append(facts[name])
+    return "\n".join(out)
+
+
+#: The line that names the packages a start had no room for.
+_NO_ROOM_LINE = "[turns: no room for {names}; moxi help NAME shows each]"
+
+
+@dataclass(frozen=True)
+class _ByItself:
+    """What comes by itself as it fits in a room: the unlisted packages' own entries as
+    shared, the lines that are in, their facts as shared, and the packages that got no
+    room at all or whose line is out."""
+
+    own: tuple[SharePiece, ...] = ()
+    lines: tuple[tuple[str, str], ...] = ()
+    facts: tuple[SharePiece, ...] = ()
+    lost: tuple[str, ...] = ()
+
+
+def _by_itself(own: list[tuple[str, str]], lines: list[tuple[str, str]],
+               facts: Mapping[str, str], room: int, *,
+               has_text_before: bool) -> _ByItself:
+    """Share `room` characters over what comes by itself. First the own entries, which
+    share it among themselves as `share_pieces` shares a start. Then the lines with the
+    block's header, each whole in the order given: where they don't all fit, lines are
+    left out from the last one back, and with no line in there is no block. Then the
+    facts of the lines that are in, which share the rest as `share_pieces` does. The
+    separator before the first part comes out of the room when `has_text_before`."""
+    pieces = share_pieces(own, room - (len(JOIN) if has_text_before else 0)) if own else []
+    texts = [piece.plain for piece in pieces if piece.plain]
+    lost = [piece.entry for piece in pieces if not piece.plain]
+    left = room - len(JOIN.join(texts)) - (len(JOIN) if has_text_before and texts else 0)
+    if has_text_before or texts:
+        left -= len(JOIN)
+    held = len(BLOCK_HEADER)
+    into: list[tuple[str, str]] = []
+    for name, line in lines:
+        more = 1 + len(_BLOCK_LINE.format(name=name, line=line))
+        if held + more > left:
+            break
+        held += more
+        into.append((name, line))
+    lost += [name for name, _ in lines[len(into):]]
+    under = [(name, facts[name]) for name, _ in into if facts.get(name)]
+    # A fact's line break before it is one character; `share_pieces` counts a separator
+    # of two between entries, so the facts never take more than is left.
+    shared = share_pieces(under, left - held - 1) if under else []
+    return _ByItself(tuple(pieces), tuple(into), tuple(shared), tuple(lost))
+
+
+def _no_room_line(names: Iterable[str]) -> str:
+    return _NO_ROOM_LINE.format(names=", ".join(sorted(names)))
+
+
+def _share_start(parts: list[StartSaid], total: int) -> str | None:
+    """The start context of `parts`, in list order and then by name, within `total`
+    characters. A package's line goes into the block of lines. A listed package's plain
+    text stays its own entry at its place; plain text an unlisted package gives beside a
+    line stands under the line as its facts, and without a line is an entry of its own.
+    The block stands at the place of the first listed package with a line, and last where
+    the list names none.
+
+    The room goes in four steps. Kept text first and whole: an unlisted package's stands
+    ahead of everything, and takes its room off the total after the listed entries' kept
+    text has its own. Then the listed entries, shared by `share_pieces` over what the
+    unlisted kept text left, with nothing that comes by itself counted: with no unlisted
+    kept text that is the whole total, as on a start with no unlisted package and no
+    line. Then what comes by itself, from what the listed entries left (`_by_itself`).
+    Last the line that names each package of the third step with no room at all or with
+    its line out: it is there only when there is such a package, and its room comes off
+    the third step's before that step shares. Where the listed entries left less than
+    the line needs, it is left out, and the third step shares all that is left."""
+    listed = [part for part in parts if part.listed]
+    unlisted = [part for part in parts if not part.listed]
+    answers: list[tuple[str, str | None]] = [(part.name, part.plain or None)
+                                             for part in listed]
+    kept = {part.name: part.kept for part in listed if part.kept}
+    lines = [(part.name, part.line) for part in parts if part.line]
+    facts = {part.name: _facts(part.plain) for part in unlisted if part.line and part.plain}
+    own = [(part.name, part.plain) for part in unlisted if part.plain and not part.line]
+    said: list[tuple | None] = []
+    # Step 1, for the unlisted packages: their kept text, whole while it fits beside the
+    # listed entries' kept text.
+    ahead: list[str] = []
+    unlisted_kept = {part.name: part.kept for part in unlisted if part.kept}
+    if unlisted_kept:
+        holds = [piece.kept for piece in share_pieces(answers, total, kept=kept)
+                 if piece.kept]
+        room = total - len(JOIN.join(holds)) - (len(JOIN) if holds else 0)
+        for piece in share_pieces([(name, None) for name in unlisted_kept], room,
+                                  kept=unlisted_kept):
+            said.append(piece.kept_said)
+            if piece.kept:
+                ahead.append(piece.kept)
+    taken = len(JOIN.join(ahead)) + len(JOIN) if ahead else 0
+    # Steps 1 and 2 for the list's entries.
+    pieces = share_pieces(answers, total - taken, kept=kept)
+    said += [piece.kept_said for piece in pieces] + [piece.plain_said for piece in pieces]
+    out = ahead + [text for piece in pieces for text in (piece.kept, piece.plain) if text]
+    left = total - len(JOIN.join(out))
+    # Steps 3 and 4.
+    rest = _by_itself(own, lines, facts, left, has_text_before=bool(out))
+    no_room = ""
+    names = set(rest.lost)
+    while names:
+        line = _no_room_line(names)
+        if len(line) + (len(JOIN) if out else 0) > left:
+            break
+        tried = _by_itself(own, lines, facts, left - len(line) - len(JOIN),
+                           has_text_before=bool(out))
+        if set(tried.lost) <= names:
+            rest = tried
+            no_room = _no_room_line(tried.lost) if tried.lost else ""
+            break
+        names |= set(tried.lost)
+    if rest.lost:
+        said.append(("start context has no room for %s%s", ", ".join(sorted(rest.lost)),
+                     "" if no_room else ", nor for the line that names them"))
+    said += [piece.plain_said for piece in rest.own + rest.facts]
+    for line in said:
+        if line is not None:
+            log.warning(*line)
+    block = _block(list(rest.lines),
+                   {piece.entry: piece.plain for piece in rest.facts if piece.plain})
+    first = next((part.name for part in listed if part.line), None)
+    by_entry = {piece.entry: piece for piece in pieces}
+    # After the room is shared: the pieces of the packages whose line is in the block.
+    placed = frozenset(name for name, _ in rest.lines)
+    parted = {part.name: part.parted for part in parts if part.parted}
+    out = list(ahead)
+    for part in listed:
+        if block and part.name == first:
+            out.append(block)
+        piece = by_entry.get(part.name)
+        if piece is not None:
+            plain = _taken_out(piece.plain, part.parted, placed)
+            out += [text for text in (piece.kept, plain) if text]
+    out += [plain for piece in rest.own
+            if (plain := _taken_out(piece.plain, parted.get(piece.entry, ()), placed))]
+    if block and first is None:
+        out.append(block)
+    if no_room:
+        out.append(no_room)
+    return JOIN.join(out) if out else None
+
+
 def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, done: bool,
-                  wait_s: float) -> tuple[list[str], list[str]]:
-    """A `start` row's answer as its kept texts and its plain texts: text, a `KeptText`,
-    or a list of them. Anything else in it counts as no answer, as `_text` says."""
+                  wait_s: float
+                  ) -> tuple[list[str], list[str], list[str], list[PartedText | None]]:
+    """A `start` row's answer as its kept texts, its plain texts, its lines, and beside
+    each plain text the `PartedText` it came as, or None: text, a `KeptText`, a `Line`, a
+    `PartedText`, or a list of them. Anything else in it counts as no answer, as `_text`
+    says. A `Line` is read as one line, and one with no text gives none. A `PartedText`'s
+    text is plain text; one whose text is not a non-empty string gives none."""
     if not done or not isinstance(answer, (list, tuple)):
         items: list[object] = [answer]
     else:
         items = list(answer)
     kept: list[str] = []
     plain: list[str] = []
+    lines: list[str] = []
+    parted: list[PartedText | None] = []
     for item in items:
+        if done and isinstance(item, PartedText):
+            if isinstance(item.text, str) and item.text:
+                plain.append(item.text)
+                parted.append(item)
+            continue
         if done and isinstance(item, KeptText):
             if isinstance(item.text, str) and item.text:
                 kept.append(item.text)
             continue
+        if done and isinstance(item, Line):
+            if _one_line(item.text):
+                lines.append(_one_line(item.text))
+            continue
         text = _text(listener, event, item, done=done, wait_s=wait_s)
         if text:
             plain.append(text)
-    return kept, plain
+            parted.append(None)
+    return kept, plain, lines, parted
 
 
 def is_claude_fork(event: SessionEvent) -> bool:

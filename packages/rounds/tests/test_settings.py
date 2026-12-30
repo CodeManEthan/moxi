@@ -45,7 +45,7 @@ DEFAULTS = {
     "flows": {},
     "levels": SHIPPED_LEVELS,
     "kinds": SHIPPED_KINDS,
-    "tiers": ["fix", "small", "full"],
+    "tiers": ["track", "fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
     "defaults.flow": "full",
@@ -75,12 +75,15 @@ DEFAULTS = {
     "defaults.small_fixes_files": 15,
     "defaults.small_fixes_least": 3,
     "defaults.small_fixes_most": 10,
+    "defaults.later_again_days": 7,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
     "defaults.start_kind": "work",
     "defaults.drive": False,
     "defaults.drive_fix_passes": 2,
+    "defaults.drive_load_line": "",
+    "defaults.drive_rounds": [],
     "defaults.hurry_words": ["urgent", "urgently", "asap", "right away", "immediately",
                              "hurry", "rush", "top priority"],
     "defaults.land_command": [],
@@ -94,9 +97,10 @@ DEFAULTS = {
     "defaults.let_finish_minutes": 10,
     "defaults.brief": [],
     "defaults.role_brief": {},
-    "sweep.armed": False,
-    "sweep.at_start": False,
+    "sweep.armed": True,
+    "sweep.at_start": True,
     "sweep.grace_hours": 2,
+    "sweep.refs_armed": False,
     "start_lines.max": 8,
     "start_lines.rounds": 5,
     "notices.timer": False,
@@ -147,12 +151,15 @@ TYPES = {
     "defaults.small_fixes_files": "int",
     "defaults.small_fixes_least": "int",
     "defaults.small_fixes_most": "int",
+    "defaults.later_again_days": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
     "defaults.start_kind": "string",
     "defaults.drive": "bool",
     "defaults.drive_fix_passes": "int",
+    "defaults.drive_load_line": "string",
+    "defaults.drive_rounds": "list",
     "defaults.hurry_words": "list",
     "defaults.land_command": "list",
     "defaults.widening_words": "list",
@@ -163,6 +170,7 @@ TYPES = {
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
     "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.refs_armed": "bool",
     "start_lines.max": "int", "start_lines.rounds": "int", "notices.timer": "bool",
     "notices.tell_stalls": "bool",
     "drive.per_tick": "int", "drive.sweep_minutes": "int",
@@ -253,7 +261,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
     text = _run(["config", "rounds"])
     assert text.splitlines()[0] == (f"# {config_file}  (no file: every key at its "
                                     "default)")
-    for line in ('tiers = ["fix", "small", "full"]    [default]',
+    for line in ('tiers = ["track", "fix", "small", "full"]    [default]',
                  "worktree_dir = (none)    [default]",
                  'defaults.flow = "full"    [default]',
                  'defaults.dir = "rounds"    [default]',
@@ -269,6 +277,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.stall_notice_minutes = 60    [default]",
                  "defaults.ready_notice_days = 7    [default]",
                  "defaults.sitting_at = 10    [default]",
+                 "defaults.later_again_days = 7    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
         assert line in text.splitlines(), line
@@ -298,6 +307,7 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
         "defaults.ready_notice_days": "days",
+        "defaults.later_again_days": "days",
         "defaults.sitting_at": "open questions",
         "defaults.small_fixes_days": "days",
         "defaults.small_fixes_files": "files",
@@ -500,7 +510,8 @@ SHIPPED_RENDER = {
     "enabled": True,
     "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
     "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None}
+    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None,
+    "memory_mib": None, "workers": None}
 
 
 def test_an_empty_config_gives_a_project_the_shipped_render_settings_and_no_command():
@@ -581,6 +592,18 @@ def test_the_render_settings_are_a_copy(write_config):
      "not a boolean"),
     ("[projects.proj-a.render]\nbrief = [1]\n", "projects.proj-a.render.brief",
      "not a list of strings"),
+    ("[projects.proj-a.render]\nmemory_mib = 63\n", "projects.proj-a.render.memory_mib",
+     "is 63, not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = \"2G\"\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = true\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nworkers = 0\n", "projects.proj-a.render.workers",
+     "is 0, not a whole number of at least 1"),
+    ("[projects.proj-a.render]\nworkers = 1.5\n", "projects.proj-a.render.workers",
+     "not a whole number of at least 1"),
+    ("[defaults.render]\nmemory_mib = 512\n", "defaults.render.memory_mib",
+     "is not a setting of this module"),
 ])
 def test_the_check_refuses_a_render_value_it_cannot_read(text, key, words):
     with pytest.raises(config.ConfigError) as caught:
@@ -598,6 +621,15 @@ def test_a_projects_render_command_is_read_as_its_argv(write_config):
         "./shoot", "--out", "{shots}"]
     assert settings.has_render_command(read, "proj-a") is True
     assert settings.has_render_command(read, "proj-b") is False
+
+
+def test_a_projects_render_table_declares_its_memory_and_workers(write_config):
+    text = "[projects.proj-a.render]\nmemory_mib = 64\nworkers = 1\n"
+    settings.check_text(text)
+    write_config(text)
+
+    found = settings.render_settings(settings.load(), "proj-a")
+    assert (settings.memory_mib(found), settings.workers(found)) == (64, 1)
 
 
 #: What the config check says of a project whose UI builds no agent looks at.

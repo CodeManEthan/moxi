@@ -201,9 +201,11 @@ def find(session_id: str, *, conn: sqlite3.Connection | None = None,
 
 
 def caller(*, pid: int | None = None, conn: sqlite3.Connection | None = None,
-           turns: Any | None = None, slots_api: Any | None = None) -> Target:
+           turns: Any | None = None, slots_api: Any | None = None,
+           slot: bool = True) -> Target:
     """The target of a self act: the session this process runs inside, found by turns
     walking up from `pid` (this process by default), then checked as `find` checks it.
+    With `slot` false, slots is not asked, as for `find`.
 
     A process inside no session turns serves, and a session nested inside a launched one
     (its id is in no launch's row and its `claude` is no launch's), are refused
@@ -222,7 +224,8 @@ def caller(*, pid: int | None = None, conn: sqlite3.Connection | None = None,
         session.close()
         raise NotLaunched("the session above this process has no session id yet")
     try:
-        return _with_store(conn, lambda c: _find(c, sid, session, turns, slots_api))
+        return _with_store(conn, lambda c: _find(c, sid, session, turns, slots_api,
+                                                 slot=slot))
     except BaseException:
         session.close()
         raise

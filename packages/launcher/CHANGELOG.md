@@ -2,6 +2,184 @@
 
 ## Unreleased
 
+- A launch in a project goes without the start text of each package the project leaves
+  out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
+  launch's own list only adds to the project's. A resume, a relaunch, a queued run and a
+  child read the project's list as it is then. `moxi launcher preview` names what comes
+  from the project, the page's start count shows such a text with no switch, and
+  `launcher` in a project's list is passed over with one line in the preview.
+- `moxi launcher previous [--json]` reads the session this one replaced from the launch
+  log. It gives the id just before a recorded `/clear` or `/resume`, or the last recorded
+  id of the launch that a relaunch replaced. If the order is unknown, it returns no id
+  with reason `order-unknown`. A launch already running at install answers
+  `order-unknown` until its id has changed twice. A missed ready during an endpoint
+  overlap can leave the next event's predecessor one step out of date.
+- `moxi launcher show` and the page's session state line show when handoff before
+  expiry is on and when its prompt went. The `session.clock` doctor row counts live
+  launches with the setting on whose sessions the cache watcher doesn't cover.
+- A self relaunch the person hurried by typing `/relaunch` in Claude Code no longer waits
+  for them to be away from the terminal: while turns gives the session the person's ask,
+  neither a client's use of the pane nor their recent turn holds it, at the wait or at
+  the exit dialog. An open turn, subagents at work, a draft in the prompt box and copy
+  mode still hold it. `relaunch --status` says when a run is asked for by the person, and
+  `relaunch --self --dry-run` with no `--handoff` says whether the session can relaunch
+  itself and whether a run is open. The handoff skill tells the agent what to do when the
+  person typed `/relaunch`.
+- A queued run's usage record carries its build: the round and stage from the job's
+  round step or the line rounds writes at the top of a brief, and the run's part in it.
+  `queue add --counts-for ROUND:STAGE` names the build of a job nothing else ties.
+  A job removed while running ends its run's usage record, so its tokens are counted.
+  The launcher's read of a stage's jobs gives each job's agent run ids and the round and
+  stage of a job tied by its brief's line alone (interface 19). With an older usage the
+  runs are recorded as before, with no build.
+- When you add a project on Home, the launch box shows it at once, with its lead filled
+  in as the agent's name: press the button to start the lead. A seat or a project preset
+  applied before comes off, and a name you typed there gives way to the lead; with no
+  lead it stays. What you typed in the box stays.
+- With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
+  write its handoff before the cache expires. New work makes the session eligible
+  again. The setting ships off.
+- Long folder names wrap in Home's launch prompt so they fit on a phone.
+- All agents on Home starts, edits or runs again what each row names. A name several
+  presets start has a line for each preset with its own Start and Edit, a name only a
+  project preset starts goes through that preset under its own name, and a name only
+  the launch log knows has Run again on its newest launch that can run again
+  (`/api/agents` gains `again`). Edit opens the side sheet itself. Helpers get Copy,
+  Edit and New helper, and All agents gets New project preset. `All agents` always
+  stands and opens with no agent and when the agents couldn't be read. The acts are
+  links to Home's box addresses, so they need the moxi-ui released with this.
+- Add the off-by-default `tracker_access` launch setting and carry the launch marks
+  into Codex tool shells, including under readable include-only policies.
+
+- A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
+  where it waited 10. The same 3 minutes holds it after a client's use of the session,
+  at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
+  is as before, and so is the hour such a session waits for quiet.
+- Grok's shell commands use their own folder trust when they start another Grok.
+  If Moxi can't safely merge your shell exclusions for the launch, it says why.
+- A project on Home's launch line whose filled comms name is a seat's starts that agent
+  from its seat: picked, opened on as the project used last, or reached by `Start a
+  session` on its page. The seat shows on `Seat preset`, `No seat preset` takes it off,
+  and a seat you picked yourself stays. The lead settings offer no longer tells you to
+  start the lead by its name under Agents.
+- Local launches with `writing_skill` ask agents to read the applicable rules before
+  saving new drafts, committing, or writing to code sites with `gh` or `glab`.
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
+- With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
+  fleet lead text with the seat's own instructions. The launcher warns if it has
+  no way to deliver the text.
+- Forks made by hand take the context warning and self-relaunch settings from
+  `[defaults]`. Home's Run again carries forward the options you left out and
+  reconsiders defaults the earlier launch couldn't use.
+- A `recycle_at_limit = relaunch` in `[defaults]` is left out of a launch whose session
+  can't relaunch itself, with one line, and the launch goes on. A queue run and a child
+  session leave it out and say nothing, in a slot too. A relaunch typed or set by a
+  preset is refused or warned as before. `presets check` gives no error for a preset
+  that leaves the row alone. Where slots don't run, `moxi config set` takes the value
+  with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
+  queue run or a child session says nothing about that either.
+- A relaunched session gets its waiting handoff pointer again after a clear or resume.
+- A watch pass reads each keep-warm session at the time of that read, so a request made
+  while the pass runs is not a future stamp. An unread cache is recorded on the first
+  pass and told to the launch's directors and the operator on the next pass that still
+  can't read it, once per spell.
+- Recognize systemd-oomd records stamped up to five seconds after a launch ends.
+- Recognize a launch's own memory kill when the journal records it just after the launch ends.
+- `moxi doctor launcher` suggests a session memory limit and explains how it affects
+  the queue when the memory gate is on.
+- Show which launches and queue jobs ended at a memory limit, and list up to three
+  recent processes killed at a launch's own limit.
+- The `moxi-handoff` skill tells agents to register background programs with Moxi
+  services if they should keep running after a relaunch.
+- Start text and the start count show only the seat's own waiting handoff.
+- Approved agents can load a writing skill at startup with `writing_skill` in a preset
+  or `--writing-skill` on a local launch. Launches and previews report delivery limits
+  and drafts folders without a matching page.
+- Grok windows started without a comms name run outside Grok's shared leader so
+  turns' guard hook can run.
+- Grok launches in a terminal, slot or headless trust a new folder for one run.
+  Moxi leaves saved untrusted folders and unreadable trust records to Grok.
+- The launcher can warn a comms receiver when memory runs short or a session keeps growing.
+  The timer ships off. `moxi launcher memory` shows its last saved reading and shortage update.
+- Home's right side shows Ended today and live updates for launches, queued jobs
+  and ended sessions.
+
+- Installing the launcher with slots records the three startup screen choices at their
+  current values. Change them in Settings or with `moxi config set`.
+- In Home's Pinned list, session names have their own line and wrap as needed.
+  The harness, time, state and Resume sit below, and facts keep their words whole.
+
+- Home's project preset and place menus fit the launch box beside Options. On phones,
+  Launches gives the name the space reserved for the pin on wider screens.
+
+- Recent sessions ranks launches across history before filling its ten unpinned rows.
+  Older pins refresh as sessions end, and both lists follow running activity and Comms
+  asks, show harness-typed names, and use the tool boxes' going-cold state.
+
+- Home's left side lists your recent launched sessions under Pinned: the launcher's new
+  `recent-sessions` component shows ten, by newest activity, each with its name, last
+  activity time, harness, folder and state, and `Resume` once ended. `Show all launches`
+  adds every other launch's session. The new `session-pin` component is the `session`
+  pin kind: a pinned session shows in Pinned and stays there, greyed, once it ends. Home's
+  Launches rows and the Recent rows carry the pin control.
+- `GET /api/sessions` and `moxi launcher sessions --json` give each entry's `name` and
+  `title`, and the route gives `last_at`, read from the transcript for the entries it
+  returns alone. The route takes `actor` and `with_session` to keep one actor's launches
+  and those known by a session id.
+- The launcher sends queue and allow-list notices after releasing the queue lock,
+  with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
+- Home's launch box keeps focus on the control you're using when the box appears.
+- Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
+- Home's preset addresses and Run again wait for another press if the launch changes.
+  Run again shows its model on the card.
+- Home's box opens on more addresses: `/m/ui/box/seat/<seat preset>` and
+  `/m/ui/box/preset/<project preset>` (or `<project preset>:<name>`, which fills the comms
+  name) put that preset and its place on; `/m/ui/box/again/<request id>` shows what an
+  earlier launch would run now and runs that request again at the press;
+  `/m/ui/box/edit-seat/<preset>`, `/m/ui/box/edit-preset/<preset>`,
+  `/m/ui/box/edit-helper/<helper>`, `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
+  and `/m/ui/box/new/helper/<helper>` open a side sheet. An address sends nothing before
+  the press, and one that can't be followed says why in the box and applies nothing.
+  `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
+  on that project. Nothing links to the new addresses yet. They need the moxi-ui released
+  with this launcher, whose shell shows them as Home.
+- New agent shows each package's estimated start cost, switches for start texts and a
+  total that updates when you use them. Your own instruction files have a separate
+  estimate. Saving the agent keeps your switch choices even while the count runs. A
+  saved agent's side sheet shows the same part under its Preset group, in place of the
+  Start texts left out row, and follows the tool set there. Options and a child
+  preset's sheet keep that row.
+- The doctor's scratch scan starts alongside the harness help checks. When it
+  misses its deadline, the other rows still come and the scratch row asks you to retry.
+
+- `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
+  too: the harnesses' `--help` commands run side by side, and the scratch row, like
+  `moxi launcher scratch list`, reads the mount table once. The rows say the same.
+- The page's start count reads older launch logs without migrating them and keeps an id
+  only after the figures are ready. Both start routes log unexpected failures by type.
+- The launcher's page server adds `GET /api/start-texts`, the start texts a launch's
+  switches can take away and what `[defaults]` leaves out, asking no package, and
+  `POST /api/start-count`, turns' start count of a launch not saved yet, a folder of its
+  own that isn't there yet among them, kept under an id that counts it again with other
+  names off without asking the packages. `POST /api/new-agent` takes `start_text_off`
+  for the seat preset. A preset may hold `start_text_off = []`, which says that nothing
+  is off over `[defaults]`' list. The preset sheet no longer fails to save, rename or
+  remove a preset that holds an empty list (it sent `""` for it, refused with 400), and
+  emptying `start_text_off` where `[defaults]` gives a list writes it empty.
+- Launches that can't use comms accept and ignore `comms_tools` from presets,
+  `[defaults]`, `--comms-tools` and `--no-comms-tools`.
+- A launch row `comms_tools` (`--comms-tools` or `--no-comms-tools` for one launch, a
+  seat, a project preset or `[defaults]`; off by default) gives the agent comms' message
+  tools even where its shell can send: the launcher passes comms' wrapper `--comms-tools`
+  after the steering flags where the wrapper takes it (`COMMS_TOOLS_WRAPPERS`). Off, comms
+  decides as before. A resume, a relaunch and a fork keep it; one of a launch recorded
+  before the row was there takes what its preset or `[defaults]` says now. Beside a comms without that
+  name it passes nothing; a tool in its own terminal takes no comms tools, with a warning
+  where the launch, its seat or its project preset set the row.
+- Launcher records the unit that started a session during its run. The desk's
+  `/api/run-sessions` read gives those launches for the last seven days.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name
@@ -11,6 +189,37 @@
 - The launcher's new `launch-names` component gives Home the name of each running launch by
   its session: its comms identity, else its launch name without its date and time. Home
   ranks saved session titles first, names typed in the harness second, and launch names third.
+- Home's Agents row puts the pinned agents first, in the order they were pinned, then the
+  rest as before; the pins are ui's (kind `agent`, the name as key and label), heard on
+  `ui.pins` with no request of their own. All agents has `<moxi-ui-pin>` beside each
+  agent's name, and New agent's `Pin it to Home`, ticked as it opens, pins the agent it
+  saves. A pinned name past the names one read gives is read once more with a wider
+  `limit`, no wider than the route takes, one such read at a time.
+- Launcher passes the lead to comms in one argument so names starting with a hyphen
+  reach the wrapper. The queue's `LaunchRequest.notify` field is keyword-only, preserving
+  the existing positional arguments.
+- A launch row `steered_by` (`anyone`, `director` or `nobody`; `--steered-by` for one
+  launch, a seat, a project preset or `[defaults]`) says whose messages may go into the
+  agent's running turn, and each launch with a comms name finds its lead (the agent in
+  whose session it was asked, as comms proves it, or a queued run's notified name; none
+  from Home or another machine), records it under `lead` in its values, and passes comms'
+  wrapper `--steered-by` and `--lead` (`--lead=` for none) where the wrapper takes them
+  (`STEERED_BY_WRAPPERS`). A resume or a relaunch keeps both; a fork keeps neither. Beside
+  an older comms, `anyone` and `nobody` are refused and `director` warns.
+- The start estimate counts a placed handoff skill even if the launch log is broken
+  when no start-list text reaches the launch. If the estimate needs the log, a
+  versioned log missing a required table makes the launcher's share unknown.
+- `moxi launcher preview` prints what a launch's agent would read at its start: turns'
+  count (interface 18) of every installed package's start preview, one row each, the
+  total at 3 characters a token on Claude Code and 4 on other tools, the start text's
+  room, what is off for this launch or every agent, and the person's own instruction files
+  apart from the total. `--json` adds `start_cost` and `start_cost_problem`. The launcher
+  answers for its own share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
+  Codex or ACP session's start lines, the handoff lines read from the launch log opened
+  read-only, its helpers' instructions and lines, and its `moxi-handoff` skill.
+  `api.start_count` asks for the count; `api.preview`, `run`, the page and a relaunch
+  never count. The start context block that showed turns' plan for `parent_instructions`
+  is gone, and so is `Composition.start_kept`; the warnings and `start_plan` stay.
 - A queued job whose rounds line or round step names the role `judge` is counted among
   those that never commit: it ends `done` with no commit and no notice, and a commit it
   made is told "where none is expected".

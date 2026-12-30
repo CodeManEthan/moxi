@@ -210,6 +210,33 @@ def test_on_windows_a_state_root_it_cannot_write_or_read_is_a_row(no_device, rig
 
 # --------------------------------------------------------------------------- send-only tokens
 
+def test_locked_keyring_is_one_doctor_warning_across_reserved_and_scoped(profile,
+                                                                       monkeypatch):
+    from types import SimpleNamespace
+
+    from test_secrets import LockedKeychain
+
+    from moxi_comms import reserved, secrets
+
+    declared = {"comms": ["ticker", "notices", "operator"]}
+    words = {"comms": {"digest": "a digest"}}
+    store = secrets.build(["store"], env={}, store=profile / "tokens")
+    reserved.register("program", chain=store)
+    reserved.reconcile(declared=declared, words=words, chain=store)
+    locked = secrets.build(["keychain", "store"], env={}, store=profile / "tokens",
+                           keychain=LockedKeychain())
+    monkeypatch.setattr(secrets, "sys", SimpleNamespace(platform="linux"))
+    rows = reserved.doctor_rows(declared=declared, words=words, chain=locked)
+    row, = [each for each in rows if each.name == "keyring"]
+    assert row.state == "warn"
+    assert row.detail == "The keyring is locked."
+    assert "unlock the desktop keyring" in row.fix and "renew" not in row.fix
+    conflict, = [each for each in rows if each.name != "keyring"]
+    assert "operator isn't reserved" in conflict.detail
+    assert conflict.problem == "A module asked to reserve a name that Comms keeps"
+    assert conflict.fix_command == "moxi doctor"
+
+
 def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_sends(
         profile):
     from moxi_comms import reserved, secrets
@@ -221,7 +248,12 @@ def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_
     (row,) = reserved.token_rows(chain=secrets.build(["env"], env={}))
     assert row.state == "warn"
     assert "a program registered it, and sends under it from its own" in row.detail
-    assert row.fix.startswith("moxi comms send-only renew ticker, run where ticker sends")
+    assert row.problem == "This process cannot find the token for a program's send-only name"
+    assert row.fix_words == (
+        "If the program cannot read its token either, run moxi comms send-only renew ticker "
+        "from the program's environment"
+    )
+    assert row.fix_command is None
 
 
 def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(profile):
@@ -241,7 +273,31 @@ def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(pro
     assert row.detail.startswith("the keychain (service moxi-comms, user "
                                  "send-only:comms/send-only/ticker) holds a stale token "
                                  "for ticker")
-    assert row.fix == "remove that stale copy; renew ticker only where it sends from"
+    assert row.problem == "This process reads a stale token for a program's send-only name first"
+    assert row.fix_words == (
+        "Remove the stale copy from the location shown, and renew ticker only where it sends from"
+    )
+    assert row.fix_command is None
+
+
+def test_the_daemon_records_why_it_could_not_open_the_store(monkeypatch):
+    from test_send_as import doctor_records
+
+    from moxi_comms import daemon, record, store
+
+    def refuse(*args, **kwargs):
+        raise store.StoreRefused(store.path(), "the files cannot be moved")
+
+    monkeypatch.setattr(record, "open_record", refuse)
+    with pytest.raises(SystemExit, match="the files cannot be moved"):
+        daemon.main([])
+    entry = doctor_records()[daemon.STORE_RECORD]
+    assert entry["text"].startswith("the daemon didn't start: ")
+    assert entry["problem"] == "The Comms delivery daemon did not start because it could not open its store"
+    assert entry["fix_command"] == ["moxi", "comms", "migrate", "--dry-run"]
+    assert entry["fix"] == (
+        "Check what the store upgrade would do. Run: moxi comms migrate --dry-run"
+    )
 
 
 def test_the_policy_directors_and_a_warning_for_each_not_provisioned(tmp_path):
@@ -279,10 +335,33 @@ def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
     write_config(None, '[policy]\nqueue_owner = "bad name"\n')
     invalid = checks.queue_owner_rows()[0]
     assert invalid.state == "fail" and "setting is invalid" in invalid.detail
+    assert invalid.problem == "Comms' queue owner setting is invalid"
+    assert invalid.fix == ("write one name or name@scope (letters, digits, "
+                           "dots, dashes and underscores), or leave it empty")
+    assert invalid.fix_words == f"For policy.queue_owner, {invalid.fix}"
+    assert invalid.fix_command is None
 
     write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
     missing = checks.queue_owner_rows()[0]
     assert missing.state == "warn" and "not a standing identity" in missing.detail
+    assert missing.problem == ("The queue owner is not a standing identity, so "
+                               "anyone could take the name")
+    assert missing.fix_words == "Make queue-lead a standing identity"
+    assert missing.fix_command == "moxi-comms-provision --standing queue-lead"
+
+
+def test_queue_owner_row_reports_a_config_fault_in_another_setting():
+    from conftest import write_config
+
+    write_config(None, '[mcp]\nport = "abc"\n')
+    (row,) = checks.queue_owner_rows()
+    assert row.name == "queue owner" and row.state == "fail"
+    assert "mcp.port" in row.detail
+    assert row.problem == "Comms could not load its configuration"
+    assert row.fix == "set it to an int"
+    assert row.fix_words == "For mcp.port, set it to an int"
+    assert row.fix_command is None
+    assert checks.ring_account_rows() == []
 
 
 def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
@@ -296,10 +375,33 @@ def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
     write_config(None, '[connector]\naccount = "gone"\n')
     (row,) = checks.ring_account_rows()
     assert row.state == "fail" and "names no listed Claude account" in row.detail
+    assert row.problem == ("The Claude account named for rings is not one the core "
+                           "lists, so no ring runs")
+    assert row.fix_words == ("Use moxi config set comms connector.account with a "
+                             "Claude account's id from moxi config moxi, or set it "
+                             "empty for the default")
+    assert row.fix_command is None
     write_config(None, '[connector]\naccount = "main"\n')
     (row,) = checks.ring_account_rows()
     assert (row.state, row.detail) == ("ok", "main, a listed Claude account")
     assert [found.name for found in checks.doctor_rows()].count("ring account") == 1
+
+
+def test_the_ring_account_row_reports_an_unreadable_accounts_list(monkeypatch):
+    from conftest import write_config
+    from moxi import accounts
+
+    def unreadable(harness, env):
+        raise OSError("cannot read accounts")
+
+    monkeypatch.setattr(accounts, "listed", unreadable)
+    write_config(None, '[connector]\naccount = "main"\n')
+    (row,) = checks.ring_account_rows()
+    assert row.name == "ring account" and row.state == "fail"
+    assert "the core's accounts list can't be read" in row.detail
+    assert row.problem == "Comms could not read Moxi's Claude accounts, so no ring runs"
+    assert row.fix_words == "Use the error in the details to fix Moxi's accounts settings"
+    assert row.fix_command is None
 
 
 def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
@@ -314,6 +416,25 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["queue owner"] == "queue-lead, a standing identity"
+
+
+def test_the_announcement_gives_the_short_line_and_the_daemons_words():
+    from moxi import modules, units
+
+    from moxi_comms import module as announcement
+
+    assert announcement.SHORT_SUMMARY == "messages between agent sessions"
+    assert announcement.ANNOUNCES == 6
+    daemon = announcement.DAEMONS["daemon"]
+    assert daemon["title"] == "Comms delivery daemon"
+    assert daemon["purpose"] == ("Delivers messages between agent sessions and "
+                                 "serves Comms' tools to live sessions.")
+    assert daemon["needed_by"] == ("Messages between sessions wait and sessions "
+                                   "lose Comms' tools until it runs again.")
+    assert modules.words_schema_problem("DAEMONS['daemon']", "daemon", daemon, 6) is None
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in daemon.items() if k not in ("title", "purpose", "needed_by")}
+    assert units.digest(daemon) == units.digest(bare)
 
 
 def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):

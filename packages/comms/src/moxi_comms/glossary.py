@@ -11,10 +11,7 @@ tier table, the attribution rules, the frame line), compressed for an agent read
 mid-turn. When the protocol changes, the entry changes with it -- the table is the drift
 surface, and it is ONE table.
 
-The table is DATA, and this module owns it. The `render_agents()` precedent: the roster
-has exactly one rendering because the verb and the injected snapshot call the same
-function, so "verbatim" holds by construction rather than by discipline. Any other
-surface that ever quotes a glossary entry imports it from here for the same reason.
+This module owns the table. Callers that quote a glossary entry import it from here.
 
 Transport-free is a property of this surface, not a style preference: an agent
 must never learn transport vocabulary through comms. No entry says Discord, webhook,
@@ -172,12 +169,15 @@ TERMS: tuple[Entry, ...] = (
         aliases=("no clock",),
     ),
     Entry(
-        "interrupt",
-        "`[interrupt]` on a frame line means the sender asked for the message to reach "
+        "steer",
+        "`[steered]` on a frame line means the sender asked for the message to reach "
         "you while you work, between the steps of a running turn, instead of after the "
-        "turn ends. Send one with `moxi comms send --interrupt`. It skips no hold: mail to "
-        "a session that is not running, or whose cache is cold, waits like any other. "
-        "Where the harness cannot take mail mid-turn, it arrives when the turn ends.",
+        "turn ends. Ask for it with `moxi comms send --steer`; the recipient's setup and "
+        "harness decide whether it comes then. It skips no hold: mail to a session that "
+        "is not running, or whose cache is cold, waits like any other. Where the harness "
+        "cannot take mail mid-turn, it arrives when the turn ends. A session that an "
+        "older comms runs shows the same mark as `[interrupt]`.",
+        aliases=("steered", "interrupt"),
     ),
     Entry(
         "expiry",

@@ -1,7 +1,9 @@
 """The functions behind notes' turns listeners: the start line and the snapshot trigger.
 
 turns imports this module in a listener thread of the session's endpoint, at a function's
-first ask. It imports nothing of repo: a pass runs in a process of its own.
+first ask. It imports nothing of repo: a pass runs in a process of its own. Of notes it
+imports the resolver and the settings alone before a call, never `moxi_notes.api`, whose
+import costs several times the start line's own work.
 
 `start(event)` answers a `start` with "Notes directory: <path>", or None when the session
 has no notes directory. The session's folder is `event.cwd` when the event carries one
@@ -17,8 +19,8 @@ one `text` part through the start list. A folder that isn't there yet gets the n
 directory it will have: the resolver works on the path, and its look for the repository's
 top goes up past the folders that aren't there. It starts nothing and writes nothing.
 
-`fire(event)` runs at every `turn` and `gone`. It does nothing while `snapshot.session_end` is
-off or the notes root holds no `.git`. A `turn` is skipped when another `turn` started a
+`fire(event)` runs at every `turn` and `gone`. It requires `snapshot.session_end` and an
+agreed notes root. A `turn` is skipped when another `turn` started a
 pass less than a minute ago (the runtime file `fired` keeps the time); a `gone` is never
 skipped, since it is the last chance to see the session's edits. Then it starts
 `moxi-notes-snapshot --settle` detached and returns: no turn and no session end waits on a
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import os
 
-from .api import NOTES_DIR_ENV
+from .resolve import NOTES_DIR_ENV
 
 #: The start line's words before the path.
 LINE = "Notes directory: "
@@ -106,11 +108,16 @@ def fire(event) -> None:
     import time
 
     from . import settings
+    from .spec import AgreementUnreadable, agreed
 
     places = settings.read()
     if not places.settings["snapshot.session_end"]:
         return None
-    if not os.path.lexists(places.root / ".git"):
+    try:
+        looks_after_root = agreed(places.root)
+    except AgreementUnreadable:
+        return None
+    if not looks_after_root:
         return None
     if getattr(event, "event", None) == "turn":
         from moxi import files, paths

@@ -1098,7 +1098,8 @@ def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None
                  trash: Path | None = None) -> None:
     """Remove `path` and everything under it. A call that refuses with `PermissionError`
     (Windows' read-only flag, or a directory without write on Linux) gets owner read and
-    write added to the path and to its parents up to `path`, and is then tried once more.
+    write added to the path and to its parents up to `path` (to `path` alone when `path`
+    itself refuses), and is then tried once more.
     With `trash` given, a path whose second try still refuses with `PermissionError` (on
     Windows, a link to an image a process has loaded) is renamed into `trash`, a directory
     made when first needed on the same volume, under a fresh name, and counts as removed.
@@ -1132,7 +1133,8 @@ def _remove_tree(path: Path, *, stayed: list[tuple[Path, OSError]] | None = None
             return
 
         current = Path(name)
-        for parent in current.parents:
+        parents = current.parents if start in current.parents else ()
+        for parent in parents:
             try:
                 mode = os.stat(parent).st_mode
                 os.chmod(parent, mode | stat.S_IRUSR | stat.S_IWUSR)

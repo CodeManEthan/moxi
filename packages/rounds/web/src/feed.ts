@@ -147,13 +147,46 @@ export interface Job {
   at: string | null;
 }
 
+/** A switch that waits on the operator: a setting off by default, or a step owed after
+ * landing, with what it is, how it is done and the command that records it. */
+export interface Switch {
+  round: string;
+  id: string;
+  key: string | null;
+  what: string | null;
+  how: string | null;
+  needs: string | null;
+  stage: string | null;
+  at: string | null;
+  asks: string | null;
+  once_done: string | null;
+}
+
 export interface Waiting {
   questions: Entry[];
   /** The parked questions: not put to the operator, listed apart. */
   parked_questions?: Entry[];
   decisions: Entry[];
   waits: Job[];
+  /** The operator's switches; left out by an older board. */
+  switches: Switch[];
   parked: number;
+}
+
+/** Where a started build or an unfinished design stands, as the server works it out:
+ * `place` is `running`, `parked`, `ask` or `stuck`; `step` the stretch it is in now and
+ * `since_at` its start; `last_at` when something last happened to it; `failed` what
+ * last sent it back (`check` or `merge`) while it is to be fixed; `held_by` the ids of
+ * its round's questions that stop its step. `stage` is null for a design. */
+export interface Doing {
+  round: string;
+  stage: string | null;
+  place: string;
+  step: string;
+  since_at: string | null;
+  last_at: string | null;
+  failed: string | null;
+  held_by: string[];
 }
 
 /** One build of the strip. */
@@ -195,6 +228,29 @@ export interface Line {
   /** Its stage's open build: when its builder started and when it was handed over, each
    * null where no record shows it; null with no open build. Left out by an older board. */
   building?: Building | null;
+  /** Its stage's newest build's stretches of time, oldest first; empty with no build.
+   * Left out by an older board. */
+  times?: Stretch[];
+}
+
+/** One stretch of a build's time: its part, a step (`to-build`, `building`, `to-check`,
+ * `checking`, `to-fix`, `fixing`, `merging`) or the server's words for what is known of
+ * a stretch whose step the log doesn't name in full, and its two ends, `to_at` null for
+ * the one going on. */
+export interface Stretch {
+  part: string;
+  from_at: string;
+  to_at: string | null;
+}
+
+/** A span of a round's own time: its design's (`part` `design`, `id` null), or an ask's
+ * (`question` or `decision`) with the stages it holds up, `["all"]` for every one. */
+export interface Span {
+  part: string;
+  id: string | null;
+  from_at: string | null;
+  to_at: string | null;
+  blocks: string[];
 }
 
 /** When an open build's builder started and when it was handed over. */
@@ -243,6 +299,10 @@ export interface Round {
   folds: Folds;
   /** Where the newest build of the round was started. */
   started_in: StartedIn | null;
+  /** When it opened. Left out by an older board. */
+  opened_at?: string | null;
+  /** The design's span, then each ask's. Left out by an older board. */
+  spans?: Span[];
 }
 
 /** A parked stage, one that waits on purpose: what parks it (`whose`), `stage` or
@@ -293,6 +353,26 @@ export interface Closed {
   flow: string | null;
   ended_at: string | null;
   how: string | null;
+  /** Its bar's ends: when it opened, and its last landing or its end where nothing
+   * landed. Left out by an older board. */
+  from_at?: string | null;
+  to_at?: string | null;
+}
+
+/** How long a build usually takes, from the newest landed builds: how many it is made
+ * from and how many a value needs, the middle of their times and of each part's, with
+ * how many builds went through that part. A value is null below `needed`. */
+export interface UsualParts {
+  builds: number;
+  needed: number;
+  took_s: number | null;
+  parts: { part: string; s: number | null; builds: number }[];
+}
+
+/** The usual parts of every project together and of each. */
+export interface UsualPartsBoard {
+  all: UsualParts;
+  by_project: Record<string, UsualParts>;
 }
 
 export interface Unreadable {
@@ -318,6 +398,12 @@ export interface Board {
   notices: UnresolvedNotice[];
   /** Each repo's usual building time, by its key as the projects list writes it. */
   usual: Record<string, Usual>;
+  /** Where each started build and unfinished design stands, oldest commission first;
+   * null until the server has worked it out (before the first whole board). */
+  doing: Doing[] | null;
+  /** How long a build and each of its parts usually take; left out until the server
+   * has a whole board, and by an older one. */
+  usual_parts?: UsualPartsBoard | null;
 }
 
 /** One event of a record. */
@@ -481,7 +567,7 @@ export function parseReading(data: unknown): Reading | null {
 export function soFarData(data: unknown): Record<string, unknown> | null {
   if (!object(data)) return null;
   return { ...data, home: null, read_at: "", state: "up", detail: null, recent: [], unreadable: [],
-           work: [], usual: {} };
+           work: [], usual: {}, doing: null };
 }
 
 /** A mark's `<start>`, the word of one start of the server; null when there is none. */
@@ -509,6 +595,7 @@ export function parseBoard(data: unknown): Board | null {
   const list = <T>(value: unknown, keep: (one: any) => boolean): T[] =>
     Array.isArray(value) ? value.filter((one) => object(one) && keep(one)) as T[] : [];
   const kept = (one: any) => typeof one.id === "string";
+  const parts = usualParts(data.usual_parts);
   return {
     today,
     home: typeof data.home === "string" && data.home !== "" ? data.home : null,
@@ -521,6 +608,7 @@ export function parseBoard(data: unknown): Board | null {
       parked_questions: list<Entry>(waiting.parked_questions, kept),
       decisions: list<Entry>(waiting.decisions, kept),
       waits: list<Job>(waiting.waits, kept),
+      switches: list<Switch>(waiting.switches, (one) => kept(one) && typeof one.round === "string"),
       parked: typeof waiting.parked === "number" ? waiting.parked : 0,
     },
     recent: list<Recent>(recent, (one) => typeof one.round === "string" && Array.isArray(one.cells)),
@@ -533,7 +621,36 @@ export function parseBoard(data: unknown): Board | null {
     usual: object(data.usual) ? Object.fromEntries(Object.entries(data.usual).filter(
       ([, one]) => object(one) && typeof one.builds === "number" && typeof one.needed === "number")) as Record<string, Usual>
       : {},
+    doing: Array.isArray(data.doing)
+      ? list<Doing>(data.doing, (one) => typeof one.round === "string" && typeof one.place === "string"
+                                         && typeof one.step === "string")
+        .map((one) => ({ ...one, held_by: Array.isArray(one.held_by) ? one.held_by : [] }))
+      : null,
+    ...(parts ? { usual_parts: parts } : {}),
   };
+}
+
+/** The board's usual parts, each entry kept only where it reads; null when it has none
+ * that reads. */
+function usualParts(data: unknown): UsualPartsBoard | null {
+  const entry = (one: unknown): UsualParts | null => {
+    if (!object(one) || typeof one.builds !== "number" || typeof one.needed !== "number") return null;
+    const parts = Array.isArray(one.parts) ? one.parts.filter((part) => object(part)
+      && typeof part.part === "string" && typeof part.builds === "number")
+      .map((part) => ({ part: part.part, s: typeof part.s === "number" ? part.s : null, builds: part.builds })) : [];
+    return { builds: one.builds, needed: one.needed, took_s: typeof one.took_s === "number" ? one.took_s : null, parts };
+  };
+  if (!object(data)) return null;
+  const all = entry(data.all);
+  if (all === null) return null;
+  const by_project: Record<string, UsualParts> = {};
+  if (object(data.by_project)) {
+    for (const [project, one] of Object.entries(data.by_project)) {
+      const found = entry(one);
+      if (found) by_project[project] = found;
+    }
+  }
+  return { all, by_project };
 }
 
 /** The line a failure shows. */

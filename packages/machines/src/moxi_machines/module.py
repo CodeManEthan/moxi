@@ -4,9 +4,10 @@ machines keeps the user's record of their machines: each one's name, how Moxi re
 from here (over ssh, or not at all), how Moxi runs there, its system, its shell and path
 form, and its roles. Its verb is `moxi machines` and its library is
 `moxi_machines.api`. With turns installed, every session's start reads one line naming
-the machines. Its watch timer, behind `watch.enabled`, asks the machines holding a watched
+the machines. With remote installed, the start text gives its command for running checks.
+The watch timer, behind `watch.enabled`, asks the machines holding a watched
 role whether they answer and, with comms installed, tells the queue owner of a drop and a
-return. turns and comms are its optional links. Its doctor rows (`DOCTOR`) read the
+return. Its doctor rows (`DOCTOR`) read the
 record and turns' start plan, and reach no machine.
 """
 
@@ -20,8 +21,10 @@ OPTIONAL = {
     "comms": "The watch tells the queue owner when a watched machine stops answering, and "
              "when it answers again, under machines' reserved name; without comms the "
              "watch keeps its record and prints what it would tell.",
-    "turns": "A line at every session's start naming your machines, how to reach each and "
-             "which run checks for their systems, counted by turns' start count before a "
+    "remote": "Instructions for running a check with moxi remote run in the start text "
+              "for test machines.",
+    "turns": "Text at every session's start naming your machines and how to run checks "
+             "on them, counted by turns' start count before a "
              "launch, and the doctor's row saying whether machines is on turns' start "
              "list.",
 }
@@ -37,10 +40,10 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then each machine's table.
 CONFIG_CHECK = "moxi_machines.settings:check_text"
 #: Run at every install, upgrade and `--setup-only`: the first install in a home puts
-#: machines on a turns start list the user set.
+#: machines on a turns start list the user set, which sets the start line's place.
 SETUP = "moxi_machines.setup:setup"
-#: `moxi doctor machines`' rows: the record, the ssh client here, and whether machines is
-#: on turns' start list. None of them reaches a machine.
+#: `moxi doctor machines`' rows: the record, the ssh client here, and whether turns'
+#: start plan skips machines. None of them reaches a machine.
 DOCTOR = "moxi_machines.doctor:rows"
 #: The marker that the first install's start-list step has run in this home: nothing
 #: else holds what it says, so it is kept and can't be rebuilt. The watch's record of

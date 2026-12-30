@@ -1,5 +1,5 @@
-"""The shell's settings, read through `moxi.config`: `port`, `idle_s`, `theme.mode` and
-`theme.palette`."""
+"""The shell's settings, read through `moxi.config`: `port`, `idle_s`, `theme.mode`,
+`theme.palette` and `panels.keys`."""
 
 from __future__ import annotations
 
@@ -66,3 +66,13 @@ def theme_palette(settings: Settings | None = None) -> str:
     except Exception:  # A broken config file must not stop the document from loading.
         return THEME_PALETTES[0]
     return value if value in THEME_PALETTES else THEME_PALETTES[0]
+
+
+def panel_keys(settings: Settings | None = None) -> bool:
+    """Whether the side panels' keys act, on when the file can't be read or holds no
+    bool."""
+    try:
+        value = (settings or current())["panels.keys"]
+    except Exception:  # A broken config file must not stop the document from loading.
+        return True
+    return value if isinstance(value, bool) else True

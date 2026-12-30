@@ -556,7 +556,17 @@ class Terminal(Target):
             if why is not None:
                 return fail(launch.conn, rid, SPAWN_FAILED,
                             f"{launch.argv[0]} was not started: {why}")
-        _on_started(launch.conn, rid, pid)
+        if made is None:
+            _on_started(launch.conn, rid, pid)
+        else:
+            from . import jobcap
+
+            cgroup = jobcap.planned_cgroup(made, launch.deliverer_env)
+            with store.writing(launch.conn):
+                store.add_values(launch.conn, rid, **{jobcap.CAP: {
+                    **jobcap.described(made), "cgroup": cgroup, "pid": pid,
+                    "started_at": store.now()}})
+                _on_started(launch.conn, rid, pid)
         if launch.first_owed or _wrapped(launch.composition):
             failed = _start_deliverer(launch, pid)
             if failed is not None:
@@ -601,6 +611,14 @@ class Terminal(Target):
             # The harness ran, but its first turn had no deliverer: the row says failed,
             # and so does the launch, with the code a retry of it would give.
             return replace(failed, pid=child.pid)
+        if made is not None:
+            from . import jobcap, waiter
+
+            row = store.get(launch.conn, rid)
+            if jobcap.job_limit_ended(row, code):
+                store.add_event(launch.conn, waiter.ENDED,
+                                {"at": store.now(), "cause": jobcap.MEMORY, "status": code},
+                                request_id=rid)
         return Started("started", code, pid=child.pid)
 
 class Headless(Target):

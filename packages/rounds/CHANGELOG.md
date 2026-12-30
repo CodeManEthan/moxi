@@ -2,6 +2,195 @@
 
 ## Unreleased
 
+- The sweep of leftover folders gets a timer of its own, `sweep`, every hour, which runs
+  the new command `moxi-rounds-sweep`, so the sweep also runs where turns is not
+  installed. It does nothing while `sweep.armed` or `sweep.at_start` is false, or within
+  ten minutes of another removing run, and never touches CI's refs on a remote. It has no
+  switch: a full `moxi install rounds` installs it, on, and `moxi install rounds
+  --units-only` asks first and, with nobody at the keyboard, leaves it out. To keep the
+  sweep off, run `moxi config set rounds sweep.armed false` before you update.
+  `sweep.at_start` now covers both the timer and a session's start.
+- The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
+  now default to true, so an update turns the sweep on wherever the config file sets
+  neither key: with turns installed, each session's start removes the worktrees and
+  scratch folders ended builds left, once each may go. The first runs take everything
+  already due, which may be months of folders. To keep it off, run
+  `moxi config set rounds sweep.armed false` before you update;
+  `moxi rounds drop --leftovers` still lists what it would take. A config file that
+  sets either key keeps its value. If you set `sweep.armed = true` to run the sweep by
+  hand only, set `sweep.at_start = false` to keep it by hand.
+- `moxi rounds drop --leftovers --refs --remove` deletes CI's own stale refs on a
+  remote only once the new `sweep.refs_armed` is true; it ships false. While it or
+  `sweep.armed` is false the command removes nothing, no folder either, prints both
+  lists and is refused, naming the key. If you armed the sweep and use
+  `--refs --remove`, run `moxi config set rounds sweep.refs_armed true` once. A finish
+  and a drop still remove the refs of the build they end.
+- A reply to a message that put a question marks it answered or replied to only when
+  comms marks the reply as sent by the person at their own terminal or page, or when it
+  carries the operator's words from a name that may carry them. Any other reply marks
+  nothing and messages nobody: its sender gets one line with the open questions' ids,
+  newest first, at most five and how many more, why the reply didn't count and what to
+  do, worded for the door it came through. When comms can't be asked, nothing is marked
+  and the send gives the `rule` command for each question, at most five.
+- The lander uses shorter notice filenames to leave room for the temporary file suffix
+  within Windows path limits.
+- The lander cancels only CI started by a batch's own push. Target runs finish before
+  the lander reruns them. Red notices link to the full text, and failed short retries
+  appear in the queue and doctor.
+- A new round setting, `drive_load_line`, is the load line of the machine the driver's
+  queue jobs run on: each fix and check brief the driver writes carries it in a section
+  of its own, which holds over any other line on tests and workers. Empty as shipped,
+  which carries none.
+- A new round setting, `drive_rounds`, keeps the driver's `drive` switch to the rounds it
+  names, by slug or as `<project>/<slug>`, so it can be tried on one round; the
+  project's other rounds are driven as with `drive` off. Empty as shipped, which is
+  every round.
+- `drive --dry-run` reads row 1 as the self-start's pass reads it: a parked stage says
+  it is parked, with its hold, and is passed over, where the dry run said the self-start
+  would commission it.
+- `verdict` refuses a report named `round-note.md` or `retro.md` in the round's folder,
+  and names another name to give it: rounds writes those files itself, and a
+  retrospective kept as `retro.md` was written over by the round's numbers at its
+  close.
+- A merge of the target into a build's branch owes the render step only for the render
+  paths where the merged tree differs from the target's side as well, so a clean merge
+  of main no longer owes a whole picture set.
+- The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
+  `first-red/<batch>.json` in the repo's queue folder names each failed job with its
+  link, the tests its log names as failed and their error lines, and the batch's `rerun`
+  record names the file as `first_red`.
+- A project's check table takes `memory_high_mib` and `memory_max_mib`, the memory
+  figures of the scope its tests run in, and fills `{memory_high_mib}` and
+  `{memory_max_mib}` in its command lines with them, as `{workers}` is filled. Written as
+  keys, a change of them leaves every recorded check counting.
+- The refusal for a comms message that isn't held says an older message may have been
+  trimmed only where `local.retain_days` was set to a positive number.
+- `check --if-due --early` runs owed early parts locally for builds checked by CI or
+  in the cloud.
+- Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
+  batch runs or a build waits.
+- A new built-in flow, `track`, keeps a record of work nobody checks: `build`, then
+  `finish`. A round opened with `--flow track` closes by itself once its build is
+  finished. No page judge looks at the build and its decisions are not put to the
+  operator; the project's check still runs where it has one. `track` is the first of
+  `tiers`, so a round on it can be moved up to `fix`, `small` or `full`.
+- A flow's `build` entry takes `without = ["render", "ratify"]`, either name or both, to
+  leave out a step that otherwise comes with `build`. `moxi config rounds check` refuses
+  another name, and a step the same flow lists.
+- `moxi rounds next` for a round at no step prints each thing its close waits for on a
+  line of its own, with the command that ends it under it; `--json` has the commands as
+  `ends` in `close`.
+- `moxi rounds commission` in a repo with no commit says so and gives the command that
+  makes the first one, in place of the advice to set `into`.
+- An open round on the Rounds page shows how long it has taken as one bar under its
+  path, with the longest single thing marked and named. `Show each build's time` opens
+  a bar for the design and each started build, each with its longest stretch named.
+  `How long does a build usually take?` opens a box above the rows with the usual time
+  of a build and of each of its five parts, for the projects the picker shows. The
+  addresses `usual`, `usual/<project>` and `times/<project>/<slug>` open them.
+- Installing rounds lists the watched-paths guard as off by default. Turn it on with
+  `moxi config set rounds watched_paths_guard.enabled true`.
+- A round can be pinned from its row on the Rounds page. Each row's header line ends in
+  `Pin`, shown while the line is hovered or holds the focus, and `Pinned` once the round
+  is pinned; pressing it pins or unpins the round and does not open or close the row.
+- Rounds doctor explains warnings and failures in plain language and gives
+  commands to copy where they can run on their own. Rounds has a short module
+  description, and its notice timer has a display name and purpose.
+- Open a round to see its builds in dependency columns, connected to the builds
+  they wait for. On the phone, the columns are a list. A build's caret opens its
+  record, and the round card links to the round's own step records.
+- The CI doctor warnings say why Moxi cannot read CI and how to restore access.
+  The GitHub CLI sign-in command can be copied on its own.
+
+- Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin
+  `round` keyed by `<project>/<slug>`, offers the shell's finder the open rounds, then
+  the closed ones, and draws a pinned round's row: its step and that step's state as the
+  Rounds page says them, the amber mark and `N questions` while questions wait on the
+  operator, counted as Home's Questions row counts them, and `closed`, greyed, once the
+  round closes. A round no longer on the board is sent as gone. Every pin and the finder
+  share one read of `/api/rounds` and one subscription to the topic `rounds`.
+- Remind the owner and project lead when due put-off work goes unanswered. Show it
+  in `list --waiting` after another interval, or when nobody can receive it.
+  `fold` and `verdict` point out prose that may need a put-off item or small fix.
+- The merge queue waits for the desktop keyring before running GitHub CLI commands
+  that need it and resumes automatically after the unlock. The queue and doctor
+  show how to clear the wait.
+- The Rounds page draws each round that still has a build as a row of boxes. A row
+  opens in place and stays open through a later board. Expand all and Collapse all
+  open or close those rows. Rounds with nothing left share two lines. A `round/`
+  address opens the row. `card/` opens the card, and `switch/` still does. A row
+  opened from its button is not written into the address. The walk follows the asks
+  list and leaves switches out. A recent build's card says `Show its round`. The
+  filter chips and the group headings are gone. The strip of recent builds stays.
+  At 720 px and under the same rows are read-only, the desk line grid is not drawn
+  in the row, and the card opens as a sheet.
+
+- Finish reports a landing reminder write error and carries on. A retry completes
+  a partially written reminder under the same item ID.
+
+- A landed build that leaves something puts one item, due at once, on its project's
+  put-off list: what its hand-in says is still owed and the findings its checker left
+  for later. Its lead gets one message, which says that small faults go on the
+  small-fix list. A build that leaves nothing gets no item. A done-when wait whose
+  `until` is a build, a round, an install, a switch, a question or a date is told to
+  its round's lead when it comes; one in other words gets the forms that can be read.
+  `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
+  decision's follow-up.
+- A slow GitHub CLI login check gives its own doctor warning and lets the other
+  rounds checks report their results.
+
+- The doctor's leftovers scan starts after it reads the logs and checks candidates'
+  Git state concurrently. A slow scan gives its own warning at the lanes' deadline.
+
+- Build timing keeps readable landings and stretches when a passing check's time
+  cannot be read. The build clock starts at the first builder claim, or at commission
+  if there is no claim. Landing times with ISO offsets count by their UTC instant.
+  A question's spans split whenever the stages it blocks change.
+
+- `GET /api/rounds` carries each build's time. Each line has `times`: its stage's newest
+  build's stretches, each with its step or a name for what the log can tell, and its two
+  ends. The stretch going on now is the same one `doing` names. Each round has `spans`:
+  its design's, and each question's and decision's from when it was put to when it
+  closed, with the stages it holds up. Each ended round has `from_at` and `to_at`, its
+  opening and its last landing, and the board has `usual_parts`: the middle time of a
+  build and of each of its parts over the newest 40 landed builds, by project and for all
+  together. The new module `build_times` keeps a build's stretches in the index, so an
+  ended round's log isn't read again. Waiting to be merged starts at the newest passing
+  check of the landed commit, the same rule `moxi rounds throughput` uses, so its figures
+  stay the same. The page looks the same.
+
+- Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
+  leftovers row reads only the logs that name a folder still on this machine, and the
+  queue file is parsed once. The index row holds every log against the bytes the index
+  was made from, works out the 50 logs written last again, and says so. A lane's
+  preflight that a check got through there in the last 12 hours is not run again: the
+  row says when it passed.
+- Put-off builds still start on the writing machine after another machine sends the
+  notice. The start limit applies across repeated looks in one queue tick, and adding
+  a second open item for the same stage identifies the existing item across projects.
+- `moxi rounds later add ROUND B7` puts off a build: once its waits came and the stage
+  is all planned, its brief given ahead, the queue's next tick starts it with the
+  self-start's own steps, also with `start_when_ready` off. Only the tick starts it, up to
+  `drive.per_tick`; a parked stage starts nothing until its release, and what is missing
+  is told once. `later wait PROJECT D4 --here` moves such an item to this machine. A
+  question parked until a stage that left its plan, or until a round that was dropped,
+  now reads as open.
+- `moxi rounds render` can run beside a check. `projects.<key>.render` takes `memory_mib`,
+  the most memory one run of the render command holds, and `workers`, how many test workers
+  it uses, checked as the same keys of `check` are. A run that declares `memory_mib` takes a
+  place of the machine's check lock by the rules a check is held to, and is capped at that
+  figure where `memory_cap.checks` is on. Both are read when a run starts, so builds
+  commissioned earlier take them too, and they fill `{memory_mib}` and `{workers}` in the
+  command. A run that declares no `memory_mib` still runs only alone.
+- The Rounds page opens on Right now: what waits on the operator (questions, decisions,
+  jobs and switches, each with its button), what is stuck and what is running, read from
+  the board's `doing`, in place of the waiting line; then how many builds wait their turn
+  and how many are parked. The running list is never folded. A round's card lists its
+  switches, and `switch/<project>/<slug>/<id>` opens the card at one. Running builds
+  show the worker's session and activity when known, and say why a check or the merge
+  queue sent work back. Last acted on follows the waiting-turn sentence. The phone
+  shows the lists, jobs and switches read only.
+
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as
@@ -18,6 +207,16 @@
 - Put-off work can wait for a switch to be turned on or for a question to be ruled,
   including after a move. `show` lists the round's due and waiting items, `next`
   counts its waiting items, and its close names the items that stay open.
+- Rounds' doctor passes test fence refusals from lane and leftovers threads to the
+  reader of the affected row.
+- Rounds' doctor starts the leftovers scan after the check lock row and gives local
+  checks and lane answers while the scan runs. After the lane wait ends, an answer
+  already present still gives its lane's result.
+- `moxi doctor` asks the lanes of whole checks side by side, from the start of rounds'
+  rows on. Lanes that answer within 6 seconds of being asked stand after the check lock
+  row. Slower lanes stand after rounds' other rows. If a lane has yet to answer 8.5
+  seconds into rounds' checks, it gets its own warning. The doctor ends any probe still
+  open when it exits, even if the grace wait is interrupted.
 - Put-off work can be delivered after a machine takes over a pending send. Batches fit
   in a Comms message and carry excess items to the next look. The all-project list
   includes items written on other machines, unreadable-log alerts retry until delivery,

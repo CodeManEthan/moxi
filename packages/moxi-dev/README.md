@@ -9,8 +9,11 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
-  packages whose tests read it, and one no table lists touches every package; no
-  dependent is added. `--with-dependents` picks as CI does: the touched packages, every
+  packages whose tests read it, and one no table lists touches every package. A
+  package's `module.py` touches services as well, whose page and its tests draw what
+  every installed module declares; under `--with-dependents` too. The
+  default scoped check also runs test files in dependents that read the touched
+  packages. `--with-dependents` picks as CI does: the touched packages, every
   package that depends on one (through a dependency group, only the package that
   declares it), and every package when the lock or another root file
   changes. Outside `--full`, the lock and the static steps run first, and a failed static
@@ -21,7 +24,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below); `--package NAME` checks exactly the
+  and added files and runs nothing (see below); `--package NAME` checks exactly the
   named packages and `--leave-out NAME` every package but them; with
   `--with-dependents`, `--package NAME` runs one package from that wider pick (see
   below). It runs no `timed` test, in any
@@ -29,7 +32,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
   share of them and the change against the newest record on `main` (one record per
-  commit, kept under git's own directory). On Linux it runs in a memory-capped scope of
+  commit, kept under git's own directory; each write keeps the newest 50 records by
+  their last write and removes the older ones, which only stand in for a newer one the
+  comparison and the pre-check's shard plan would read first). On Linux it runs in a memory-capped scope of
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
@@ -59,6 +64,14 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
   git's index, as the next commit lands, and in a git hook the index the hook was given.
+  `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
+  the package, without the package's name in front. Use `row` when the package's `start`
+  row in turns supplies the line.
+  It also holds each failing or warning doctor row in `src/` to its words (`problem=`,
+  and a fix the package writes itself given in parts), but in the files a package lists
+  in `tests/rows-pending.txt`, one path per line, which only shrinks; and it holds a
+  module's line in the core's catalogue to `requires` what the package's dependencies
+  name.
 - `moxi-dev new <module>` starts a new package under `packages/`.
 - `moxi-dev stamp` checks that each web page's committed build matches its sources.
 - `moxi-dev timed` runs the timed tests on their own, each counted only when little other
@@ -210,8 +223,7 @@ refuses a mark with no reason and a mark on a line it would not refuse.
 The machine-text step refuses text that holds on one machine only. It reads every file
 git lists (tracked, or untracked and not ignored) that is UTF-8 text, every line of it,
 comments included, but `.github/`, the core's vendored code, each package's built page
-folder, `uv.lock` and `package-lock.json`, the file `RENAME_TABLE` names (no step or tool
-reads it), the allow and path lists
+folder, `uv.lock` and `package-lock.json`, the allow and path lists
 (`.residue-allow`, `.refs-allow`, `.secrets-allow`, `.public-paths`) and LICENSE files.
 A file under a package is a test when a directory below the package is named `tests` or
 `test`, or its name is `conftest.py`, starts with `test_` or holds `.test.`. It refuses:
@@ -309,11 +321,59 @@ nothing that needs the network, so it suits a gate run before a push. On a large
 repository it takes minutes, more on a slow or busy machine; its summary line gives the
 total.
 
+In the default scoped check, a dependent's test file is added when it imports a
+touched package, names its distribution, or has a `touches` glob that matches a
+changed path. The check follows imported names into test helpers, along with the code
+that runs when each helper loads. It ignores reads in `conftest.py`. After the touched
+suites, the check prints why each file was added and runs the files in one session per
+package. The summary shows those sessions under `readers:`. These sessions earn
+no whole-package pass or commit duration record.
+
+Two kinds of change reach another package's browser tests with no dependency between
+the packages, and the scoped check adds those browser test files too, whatever the
+packages depend on (`moxi_dev.page_readers`), and runs them with their browser tests:
+
+- A module's declared words. A change to a package's `module.py`, or to a file it takes
+  a value from (a module it imports, a file it names beside it), is read against the
+  fork commit as the declarations it changes, each a name and the key whose value
+  changed (`DAEMONS` `title`). Only text with a space in it counts as words: a name, a
+  path, a command or a number is none. A package draws a declaration when one of its
+  shipped source files reads the core's declarations (`moxi.modules` or `moxi.units`)
+  and names the declaration and its key. Its browser test files that hold a text the
+  change took out or put in are added; for words the check can't read, those that
+  name the changed package.
+- A changed page, component or form. A changed file of a package's page sources
+  (`web/src`) is read as the `moxi-<package>-` tags and events it defines, before and
+  after the change; a file that defines none (a model, a view) as those of the page
+  files that import it. A change to its page server (`page.py`, `pagehandlers.py`) is
+  read as the routes under `/m/<package>` its changed lines name, or the whole route
+  when they name none. Every other package's browser test file that names one, itself
+  or through a test helper it imports, is added. Built files are not read: a bundle
+  holds every name of the page.
+
+A browser test file that reads the change can have come to `main` after the branch
+left it. After the suites the check names each one `main`'s tip (the tip of `--base`,
+or `--target`) holds while the tree lacks it, or holds as the fork commit had it while
+`main` holds it changed, read from that commit, and fails: `moxi-dev check: main holds
+<package>/<file>, which reads ..., and this tree lacks it; merge main, then check
+again`, with `behind:` on the summary line. No test runs out of another tree. Where
+the tip can't be read here (a cloud checkout without it), a line says so and nothing
+fails for it.
+
+The merge queue's wider check covers the core's dependents, tests of the core and
+moxi-dev, the rest of other packages' browser tests, and reads the test source does
+not show. A change to moxi-dev itself adds no reader files.
+
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
-workspace and the changed paths as the check does, picks the packages the same way the
-check with the same flags does (the touched packages, or with `--with-dependents` those
-and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
-workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
+workspace and the changed paths as the check does. It prints one JSON line and runs
+no check steps. `packages` lists the picked folders under `packages/` in workspace order.
+`readers` lists added files with their `package` and package-relative `file`. Each
+`reads` entry names the touched `package` and how the file reads it under `via`
+(`import`, `distribution`, `touches`, `words <NAME> <key>` or `page <name>`). Each added
+file is said on stderr as well, a line each: `moxi-dev check: pick: <package>/<file>
+reads <package> via <via>, ...`, and so is each browser test file `main` holds that the
+tree lacks, as the check says it, with no change to the exit code. With
+`--with-dependents`, `packages` includes the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
@@ -325,8 +385,7 @@ usage error with any other mode. Each changed path equal to a PATH, as git names
 the root (no glob, no folder prefix), is dropped before the touch and dependents rules
 run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
 package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
-no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
-is unchanged.
+no PATH was among them).
 
 `moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
 NAME` every package the check would otherwise take but them; each is given once for
@@ -572,14 +631,18 @@ writes their `index.json` (the rounds README, "The render index"). It reads the 
 commits from `--since` to HEAD change and finds the pages:
 
 - a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
-  `pagehandlers.py`, names the package; its tests marked `render` are run, and each
+  `pagehandlers.py`, or a changed Python file under its `tests/` that holds a `render`
+  mark, names the package; its tests marked `render` are run, and each
   shoots its page through ui's `ui_render`. A changed module none of whose render tests
   shot a page is shot on an empty shell, marked `data = "empty"`;
 - a changed path under `packages/ui/web/` or `packages/ui/src/moxi_ui/web/` adds a sample
   of the other modules' render tests, in the band's order, up to `--max-pages` pages; the
   rest are listed under `left_out`;
 - each page of `--pages` is shot by its package's render tests; one no module or test
-  shoots is listed under `missing`.
+  shoots is listed under `missing`. With `--at base`, a page the tip's set shot is shot
+  by the test the tip's index names for it (its record's `test`), where the base holds
+  that test; the tip's index is the `index.json` in the folder above `--out`, where
+  `moxi rounds render` keeps the tip's set.
 
 Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
 check's environment, so its conftest and the test kit's fence hold. Only pages of modules

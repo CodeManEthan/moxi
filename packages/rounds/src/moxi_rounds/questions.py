@@ -203,8 +203,9 @@ def stages_said(state: states.State) -> str:
 # -- the state as it reads now -----------------------------------------------------------
 
 def is_closed(name: str, settings=None) -> bool:
-    """Whether the round `name` is closed: its log holds its closing. A round that can't
-    be found or read is not. Inside `needs.reading()` the log is the block's fold while
+    """Whether the round `name` has ended: its log holds its closing or its drop, so a
+    question parked until it closes waits for nothing more. A round that can't be found
+    or read has not. Inside `needs.reading()` the log is the block's fold while
     it is unchanged (`needs.round_state`)."""
     # The needs module reads this one's stages: it is loaded when a round is asked after.
     from . import needs
@@ -216,13 +217,13 @@ def is_closed(name: str, settings=None) -> bool:
                   else log.read_round(path))
     except RoundsError:
         return False
-    return any(event["type"] == "round.closed" for event in events)
+    return any(event["type"] in ("round.closed", "round.dropped") for event in events)
 
 
 def reached(question: states.Question, state: states.State, *,
             on_closed: Callable[[str], bool] | None = None) -> bool:
-    """Whether what a parked question waits for has come: the stage is finished, or the
-    round is closed. `state` is the state of the log that holds the question, and
+    """Whether what a parked question waits for has come: the stage is finished or left
+    the plan, or the round has ended (closed or dropped), so nothing more can come. `state` is the state of the log that holds the question, and
     `on_closed` answers whether a round, by name, is closed (`is_closed` when left out).
     False for a question that waits for nothing."""
     until = question.until
@@ -230,7 +231,7 @@ def reached(question: states.Question, state: states.State, *,
         return False
     if until.startswith(UNTIL_ROUND):
         return bool((on_closed or is_closed)(until[len(UNTIL_ROUND):]))
-    return until in finished_stages(state)
+    return until in finished_stages(state) or until in left_stages(state)
 
 
 def current(question: states.Question, state: states.State, *,
@@ -340,8 +341,8 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
     orders a ruling of the same second.
 
     A parked question's state is the recorded one. When it waits for a stage of its own
-    round and that stage is finished, the body says `reached`; whether another round it
-    waits for is closed is not in this log, so whoever lists the row reads that
+    round and that stage is finished or left the plan, the body says `reached`; whether
+    another round it waits for has ended is not in this log, so whoever lists the row reads that
     (`listed`)."""
     asked = {}
     for place, event in enumerate(state.history):
@@ -394,8 +395,8 @@ def mark_data(mark: states.Mark) -> dict:
 def listed(body: Mapping, *, on_closed: Callable[[str], bool] | None = None) -> str | None:
     """The state a question reads as now, from the body the index keeps for it: what
     `current` gives from the question and its log. A parked question reads `OPEN` once
-    the stage it waits for is finished, which the body says, or the round it waits for
-    is closed, which `on_closed` answers by the round's name (`is_closed` when left out)."""
+    the stage it waits for is finished or left the plan, which the body says, or the
+    round it waits for has ended, which `on_closed` answers by the round's name (`is_closed` when left out)."""
     until = body.get("until")
     if body.get("state") != PARKED or not until:
         return body.get("state")

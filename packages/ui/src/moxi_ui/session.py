@@ -337,6 +337,14 @@ class Tickets:
         finally:
             self.sweep()
 
+    def is_live(self, ticket: object) -> bool:
+        """Whether `ticket` was minted here and is neither spent nor expired. Spends
+        nothing and removes no file."""
+        if not isinstance(ticket, str) or not _TOKEN_SHAPE.match(ticket):
+            return False
+        record = _ticket_record(self._path(ticket))
+        return record is not None and self.clock() < record[0]
+
     def sweep(self) -> None:
         """Remove every expired or unreadable ticket file."""
         try:
@@ -537,13 +545,24 @@ class SessionStore:
             record = self._sessions.get(id_hash)
             return record.person if record is not None else False
 
-    def end_owners(self, which: Callable[[str | None], bool]) -> int:
-        """End every session whose owner `which` picks; returns how many there were."""
+    def end_owners(self, which: Callable[[str | None], bool], *,
+                   on_dropped: Callable[[list[tuple[str, str | None]]], None] | None = None
+                   ) -> int:
+        """End every session whose owner `which` picks; returns how many there were. A
+        session already past its age or idle limit ends first and is not among them.
+
+        `on_dropped(dropped)` gets the `(id hash, owner)` pair of each session ended, when
+        there is one. It is called while the store's lock is held, before any of those
+        sessions' watches, so it must not call the store.
+        """
         with self._lock:
-            gone = [h for h, r in self._sessions.items() if which(r.owner)]
-            for id_hash in gone:
+            pruned = self._prune()
+            gone = [(h, r.owner) for h, r in self._sessions.items() if which(r.owner)]
+            for id_hash, _owner in gone:
                 self._drop(id_hash)
-            if gone:
+            if gone and on_dropped is not None:
+                on_dropped(gone)
+            if gone or pruned:
                 self._save()
         self._on_ended()
         return len(gone)

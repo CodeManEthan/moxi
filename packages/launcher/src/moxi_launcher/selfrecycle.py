@@ -28,8 +28,8 @@ A launch armed with no mark keeps the self relaunch and is never told: nothing t
 when, and its agent may still run the verb. The composer stamps the relaunch crossing
 only where the told test holds (`common.option_stamps`), the crossing handler answers only
 where it holds (`recycle.crossing_line`), and the self arm accepts where the armed test
-holds (`relaunch.may_recycle`). `presets.resolve` warns of a relaunch set for a launch
-that isn't armed.
+holds (`relaunch.may_recycle`). `presets.resolve` leaves a `[defaults]` relaunch out of a
+launch that isn't armed, and warns of one typed, set on the page or by the preset.
 
 An armed launch is also asked to restart once Moxi is updated under it: the composer
 stamps `OLD_CODE_LINE` under turns' `OLD_CODE_LINE_ENV` where the armed test holds and

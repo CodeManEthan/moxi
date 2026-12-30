@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import toml_string
 from conftest import write_config
 
-from moxi_sessions import doctor
+from moxi_sessions import archived, doctor
 from moxi_sessions.testing import CodexRollout, OpenCodeDb, write_imports
+
+CONFIG_WORDS = "Show sessions' settings to see what is wrong with their file, then correct it"
+UPDATE_FOR_CODEX = ("Update Moxi to its newest release, which may know what this Codex "
+                    "version writes")
+
+
+def said(row):
+    """A row's sentence, its remedy in words and the command it holds."""
+    return row.problem, row.fix_words, row.fix_command
 
 THREAD = "0190c000-0000-7000-8000-0000000c0de1"
 
@@ -30,14 +41,8 @@ def home(tmp_path, monkeypatch):
 
 
 def by_name() -> dict[str, doctor.Row]:
-    """The root rows by name, without the `cowork` row, the `archives` row (see
-    `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails,
-    the `uploads` row (see `test_upload_formats.py`), the `guard` row (see
-    `test_guard.py`), the `cut list` row and the `cloud` row (see
-    `test_cloud_doctor.py`)."""
-    return {row.name: row for row in doctor.rows()
-            if row.name not in ("cowork", "archives", "retention", "shell tails", "uploads",
-                                "guard", "cut list", "cloud")}
+    """The harness root rows by name."""
+    return {row.name: row for row in doctor.rows() if row.name in doctor.HARNESSES}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -55,12 +60,112 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "grok", "off"), ("sessions", "antigravity", "off"),
         ("sessions", "pi", "off"), ("sessions", "copilot", "off"),
         ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
+        ("sessions", "older sessions index", "off"),
+        ("sessions", "older sessions walk", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
         ("sessions", "uploads", "off"),
         ("sessions", "guard", "off"), ("sessions", "cut list", "off"),
         ("sessions", "cloud", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
+
+
+@pytest.fixture
+def archive_key(home, own_config):
+    root = home / "backup"
+    write_config(own_config, f"[claude]\narchives = [{toml_string(str(root))}]\n")
+    return archived.ArchiveKey("claude", str(root))
+
+
+def test_older_sessions_doctor_does_not_start_a_walk(archive_key):
+    index, walk = doctor._older_sessions_rows()
+    assert index.state == walk.state == "off"
+    assert f"{archive_key.root} is waiting for its first walk" in walk.detail
+    assert not archived.path().exists()
+
+
+def test_older_sessions_doctor_reads_index_and_progress(archive_key, monkeypatch):
+    assert archived.sync_archives((archive_key,))
+    now = 1793613600.0
+    monkeypatch.setattr(doctor, "time", SimpleNamespace(time=lambda: now))
+    with closing(archived.connect()) as conn:
+        assert archived.reserve_walk(conn, archive_key, "first", now)
+        assert archived.write_batch(conn, archive_key, "first", (), 3, now)
+        index, walk = doctor._older_sessions_rows()
+        assert index.state == walk.state == "ok"
+        assert "is reading (3 files seen)" in walk.detail
+
+        now += archived.HUNG_S
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "stopped making progress" in walk.detail
+        assert said(walk) == (
+            "The walk of an archive folder failed or stopped, so its older sessions may "
+            "be missing or out of date",
+            "Make the folder the detail names answer, for example by connecting its "
+            "drive. The next walk then reads it again", None)
+
+        archived.finish_walk(conn, archive_key, "first", unreadable_count=1)
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "is ready (3 files seen)" in walk.detail
+        assert "Last completed walk" in walk.detail
+        assert "Unreadable files or folders: 1" in walk.detail
+        assert said(walk) == (
+            "Some files or folders in an archive folder could not be read, so their "
+            "older sessions are missing",
+            "Check that your account may read every file and folder under the archive "
+            "folder the detail names", None)
+
+        assert archived.reserve_walk(conn, archive_key, "retry", now)
+        archived.finish_walk(conn, archive_key, "retry", reason="the folder did not answer")
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "the folder did not answer" in walk.detail
+        assert "Last completed walk" in walk.detail
+        assert said(walk)[0] == (
+            "The walk of an archive folder failed or stopped, so its older sessions may "
+            "be missing or out of date")
+
+
+@pytest.mark.parametrize("contents", [b"", b"not a database"])
+def test_older_sessions_doctor_leaves_an_unreadable_index_in_place(archive_key, contents):
+    assert archived.configured_archives() == (archive_key,)
+    archived.path().parent.mkdir(parents=True, exist_ok=True)
+    archived.path().write_bytes(contents)
+    index, walk = doctor._older_sessions_rows()
+    assert index.state == walk.state == "warn"
+    assert str(archived.path()) in index.detail
+    assert said(index) == ((
+        "Moxi cannot read its index of older sessions, so older sessions are not listed",
+        "Check that your account may read the file the detail names. The index holds "
+        "nothing a walk of the archive folders cannot build again", None) if contents else (
+        "The index of older sessions is not one this Moxi can use as it is, so older "
+        "sessions are not listed",
+        "Wait for the next walk of the archive folders, which builds the index again",
+        None))
+    assert said(walk) == (
+        "How the walks of the archive folders went is not known, because their index "
+        "cannot be read",
+        "Put the index right first, as the row for the index says", None)
+    assert archived.path().read_bytes() == contents
+
+
+def test_older_sessions_doctor_reports_an_index_from_a_newer_moxi(archive_key):
+    db_path = archived.path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(f"PRAGMA user_version = {archived.SCHEMA + 1}")
+    contents = db_path.read_bytes()
+
+    index, walk = doctor._older_sessions_rows()
+
+    assert index.state == walk.state == "warn"
+    assert str(db_path) in index.detail
+    assert said(index) == (
+        "A newer Moxi wrote the index of older sessions, so this Moxi cannot list them",
+        "Update Moxi to a version that can read the index", None)
+    assert db_path.read_bytes() == contents
 
 
 def test_readable_roots_are_ok(home):
@@ -89,6 +194,11 @@ def test_a_codex_imports_file_that_parses_is_ok_and_one_that_does_not_warns(home
     write_imports(root, text="{not json")
     row = doctor.check("codex")
     assert row.state == "warn" and row.detail.startswith("imports file unreadable")
+    assert said(row) == (
+        "Moxi cannot read Codex's list of imported threads, so it cannot tell which "
+        "sessions were imported",
+        "Look at the file the detail names: Codex writes it, and Moxi only reads it",
+        None)
 
 
 # --- what a later Codex writes -------------------------------------------------------------
@@ -130,7 +240,10 @@ def test_a_later_codex_with_an_unknown_line_kind_warns(home):
     assert "line-1 keys" not in row.detail
     assert "cache reads such sessions as unknown" in row.detail
     assert "keep-warm and recycle on expiry" in row.detail
-    assert row.fix.startswith("update Moxi")
+    assert said(row) == (
+        "A newer Codex writes records this Moxi does not know, so the cache module "
+        "leaves such sessions alone", UPDATE_FOR_CODEX, None)
+    assert row.fix == UPDATE_FOR_CODEX
 
 
 def test_a_later_codex_with_an_unknown_line_one_key_warns(home):
@@ -272,6 +385,11 @@ def test_the_imports_warning_still_shows_first(home):
     row = codex_row()
     assert row.state == "warn" and row.detail.startswith("imports file unreadable")
     assert "brand_new_kind" in row.detail
+    assert said(row) == (
+        "Codex's list of imported threads cannot be read, and a newer Codex writes "
+        "records Moxi does not know",
+        "Look at the file the detail names: Codex writes it, and Moxi only reads it. "
+        f"{UPDATE_FOR_CODEX}", None)
 
 
 def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
@@ -291,13 +409,40 @@ def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
     assert "opencode.database names" in rows["opencode"].detail
     assert "grok.sessions names" in rows["grok"].detail
     assert "pi.root names" in rows["pi"].detail
+    assert said(rows["claude"]) == (
+        "Sessions' settings name a folder for Claude Code that does not exist, so no "
+        "Claude Code session is shown",
+        "If that folder is on a drive that is not connected, connect the drive. If it "
+        "has moved, set claude.projects in sessions' settings to the folder that holds "
+        "them, or remove the setting so that Moxi looks where Claude Code keeps its "
+        "sessions by default",
+        None)
+    assert said(rows["opencode"]) == (
+        "Sessions' settings name a database for OpenCode that does not exist, so no "
+        "OpenCode session is shown",
+        "If that database is on a drive that is not connected, connect the drive. If it "
+        "has moved, set opencode.database in sessions' settings to the database that holds "
+        "them, or remove the setting so that Moxi looks where OpenCode keeps its "
+        "sessions by default",
+        None)
+    assert "set pi.root in sessions' settings" in rows["pi"].fix_words
+    assert {rows[name].fix_command for name in ("claude", "codex", "opencode", "grok",
+                                                "pi", "copilot")} == {None}
+    assert rows["claude"].fix == rows["claude"].fix_words
 
 
 def test_a_root_that_is_not_a_dir_warns(home):
-    (home / ".claude").mkdir()
-    (home / ".claude" / "projects").write_text("")
+    path = home / ".claude" / "projects"
+    path.parent.mkdir()
+    path.write_text("")
     row = doctor.check("claude")
-    assert row.state == "warn" and "not a directory" in row.detail
+    assert row.state == "warn"
+    assert f"{path} is not a directory" in row.detail
+    assert said(row) == (
+        "The place Claude Code should keep its sessions in is not a folder, so none is "
+        "shown",
+        f"Look at what is at {path}. Claude Code keeps its sessions in a folder there",
+        None)
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
@@ -312,6 +457,9 @@ def test_a_root_that_cannot_be_listed_warns(home):
     finally:
         os.chmod(root, 0o755)
     assert row.state == "warn" and "cannot be listed" in row.detail
+    assert said(row) == (
+        "Moxi cannot list the folder Claude Code keeps its sessions in, so they are not "
+        "shown", "Check that your account may read the path the detail names", None)
 
 
 def test_an_opencode_database_without_the_columns_warns(home):
@@ -323,13 +471,22 @@ def test_an_opencode_database_without_the_columns_warns(home):
     conn.close()
     row = doctor.check("opencode")
     assert row.state == "warn" and "column" in row.detail
+    assert said(row) == (
+        "OpenCode's database is laid out in a way this Moxi does not know, so its "
+        "sessions are not shown",
+        "Update Moxi to its newest release, which may know what this OpenCode version "
+        "writes", None)
 
 
 def test_a_file_that_is_not_a_database_warns(home):
     path = home / ".local" / "share" / "opencode" / "opencode.db"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"this is not a database at all" * 100)
-    assert doctor.check("opencode").state == "warn"
+    row = doctor.check("opencode")
+    assert row.state == "warn"
+    assert said(row) == (
+        "Moxi cannot read OpenCode's database, so OpenCode sessions are not shown",
+        "Check that your account may read the path the detail names", None)
 
 
 def test_shell_tails_reports_both_generations(home, monkeypatch, tmp_path):
@@ -349,7 +506,18 @@ def test_a_config_file_that_cannot_be_read_warns_on_every_row(home, own_config):
     rows = list(doctor.rows())[:3]
     assert [r.state for r in rows] == ["warn"] * 3
     assert all("config file cannot be read" in r.detail for r in rows)
-    assert all(r.fix == "moxi config sessions" for r in rows)
+    assert [said(r) for r in rows] == [
+        (f"Sessions' settings cannot be read, so Moxi cannot tell where {who} keeps its "
+         "sessions", CONFIG_WORDS, "moxi config sessions")
+        for who in ("Claude Code", "Codex", "OpenCode")]
+    assert all(r.fix == f"{CONFIG_WORDS}. Run: moxi config sessions" for r in rows)
+    index, walk = doctor._older_sessions_rows()
+    assert said(index) == (
+        "Sessions' settings cannot be read, so the index of older sessions cannot be "
+        "checked", CONFIG_WORDS, "moxi config sessions")
+    assert said(walk) == (
+        "Sessions' settings cannot be read, so Moxi cannot tell which archive folders "
+        "to walk", CONFIG_WORDS, "moxi config sessions")
 
 
 def test_the_cut_list_row_counts_the_entries_that_no_longer_check_out(
@@ -378,6 +546,10 @@ def test_the_cut_list_row_counts_the_entries_that_no_longer_check_out(
     row = doctor.cut_list_row()
     assert row.state == "warn"
     assert "2 of the 3 files" in row.detail and "1 changed, 1 gone" in row.detail
+    assert said(row) == (
+        "Files on the cut list changed or went away after the cut, so reads of them are "
+        "refused",
+        "Make a new cut list if those sessions should be read as they are now", None)
     assert [r for r in doctor.rows() if r.name == "cut list"] == [row]
 
 
@@ -385,7 +557,18 @@ def test_the_cut_list_row_warns_on_a_file_that_is_not_a_cut_list(home, own_confi
                                                                   tmp_path):
     named = tmp_path / "not-a-cut-list.jsonl"
     write_config(own_config, f"cut_list = {toml_string(str(named))}\n")
-    assert doctor.cut_list_row().state == "warn"
+    row = doctor.cut_list_row()
+    assert row.state == "warn"
+    assert said(row) == (
+        "The cut list set in sessions' settings cannot be read, so past sessions cannot "
+        "be read",
+        "Make that file readable, or set cut_list in sessions' settings to another cut "
+        "list", None)
     named.write_text("{}\n", encoding="utf-8")
     row = doctor.cut_list_row()
     assert row.state == "warn" and "is not a cut list" in row.detail
+    assert said(row) == (
+        "The file set as the cut list in sessions' settings is not one, so past "
+        "sessions cannot be read",
+        "Set cut_list in sessions' settings to a file that "
+        "moxi_sessions.api.make_cut_list wrote", None)

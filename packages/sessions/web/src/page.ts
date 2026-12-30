@@ -20,6 +20,8 @@ import { css, html, LitElement, nothing } from "lit";
 import { gateway, installed } from "/m/ui/client.js";
 
 import { AsksFeed } from "./asks-feed.ts";
+import { ASKS_UNREAD } from "./asks.ts";
+import type { RunningEntry } from "./running.ts";
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
 import "./acp.ts";
@@ -30,6 +32,7 @@ const TAG = "moxi-sessions-page";
 
 const STYLES = [BASE, css`
   :host([data-view="session"]) { font-size: 14px; line-height: 20px; }
+  [data-line="waiting"][data-unread] { font-weight: 600; }
 `];
 
 export class SessionsPage extends LitElement {
@@ -41,19 +44,25 @@ export class SessionsPage extends LitElement {
 
   route = "";
   #asks: AsksFeed | null = null;
-  #refreshAsks = (): void => { void this.#asks?.refresh(); };
+  #launches: readonly RunningEntry[] = [];
+  #refreshTurns = (): void => this.#asks?.refresh();
+  #reportLaunches = (launches: readonly RunningEntry[]): void => {
+    this.#launches = launches;
+    this.requestUpdate();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
     if (!installed("turns")) return;
-    this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), trackRows: !gateway() });
-    this.#refreshAsks();
+    this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), desk: !gateway() });
+    if (gateway()) this.#refreshTurns();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#asks?.close();
     this.#asks = null;
+    this.#launches = [];
   }
 
   protected willUpdate(): void {
@@ -64,23 +73,31 @@ export class SessionsPage extends LitElement {
   render() {
     const route = parseRoute(this.route);
     const waiting = installed("turns")
-      ? html`<moxi-sessions-waiting .interactions=${this.#asks?.interactions ?? null}></moxi-sessions-waiting>`
+      ? html`<moxi-sessions-waiting .cards=${this.#asks?.cards ?? []} .launches=${this.#launches}></moxi-sessions-waiting>`
       : nothing;
     if (gateway()) {
       // On a phone only turns' waiting list and live chat are drawn; every sessions
-      // read behind the list and the stored transcript is desk-only.
+      // read behind the list and the stored transcript is desk-only. Where the page
+      // names no session and the list has no card, a line says that no agent waits, or
+      // that turns' read of the requests failed; before turns answers there is none.
       const chat = route.view === "session" && installed("turns")
         ? html`<moxi-sessions-chat .session=${route.target.session} .harness=${route.target.harness}></moxi-sessions-chat>`
         : nothing;
-      return html`${waiting}${chat}`;
+      const line = route.view === "session" ? null : this.#asks?.emptyLine ?? null;
+      const waitingLine = line === null ? nothing
+        : html`<p data-line="waiting" ?data-unread=${line === ASKS_UNREAD}>${line}</p>`;
+      return html`${waiting}${waitingLine}${chat}`;
     }
     const asks = this.#asks?.rows ?? null;
+    const sessions = this.#asks?.deskSessions ?? null;
     if (route.view !== "session") {
       return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}
-        .askRows=${asks} .refreshAsks=${this.#refreshAsks}></moxi-sessions-list>`;
+        .askRows=${asks} .turnsRead=${sessions?.read ?? null}
+        .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-list>`;
     }
     return html`${waiting}<moxi-sessions-thread .route=${this.route}
-      .askRows=${asks} .refreshAsks=${this.#refreshAsks}></moxi-sessions-thread>`;
+      .askRows=${asks} .turnsSessions=${sessions}
+      .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-thread>`;
   }
 }
 

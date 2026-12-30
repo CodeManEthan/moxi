@@ -113,18 +113,18 @@ HELD_NOTE_SESSION_ONLY = ("NOTE: {name} reads this after its own next turn in th
 HELD_IGNORED_OPERATOR = ("NOTE: --held was ignored for operator: the operator has no "
                          "session to hold it for, so it went as an ordinary message.")
 
-#: `--interrupt` with the operator among the recipients: the operator has no session to
+#: `--steer` with the operator among the recipients: the operator has no session to
 #: steer.
-INTERRUPT_IGNORED_OPERATOR = ("NOTE: --interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR = ("NOTE: --steer was ignored for operator: the operator "
                               "has no session to steer, so it went as an ordinary message.")
 
-INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: steer was ignored for operator: the operator "
                                    "has no session to steer, so it went as an ordinary "
                                    "message.")
 
-#: `--interrupt` beside `--held`: one says go into a running turn, the other wait for
-#: the next release point.
-INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running turn, and "
+#: `--steer` beside `--held`: one says go into a running turn, the other wait for the
+#: next release point.
+INTERRUPT_WITH_HELD = ("--steer asks for the message to go into a running turn, and "
                        "--held asks for it to wait for the recipient's next turn. They "
                        "can't both hold; nothing was sent. Drop one of them.")
 
@@ -256,7 +256,11 @@ class SendResult:
     one `Recipient` per resolved name on a send that posted or would post. `notes` are
     the NOTE lines, in the order the verb says them. `replies_until` is the Unix time
     until which the posted message takes replies, None when it takes none, a mark that
-    was asked for and couldn't be kept included. `lines()` is the verb's text."""
+    was asked for and couldn't be kept included. `reply_notes` are the lines about a
+    posted reply that the module that keeps questions answered, worded for a sender who
+    can run no command: its lines, and on a failure `not marked` with the reason and
+    `STILL_OPEN`, never its commands; empty on every other send. `lines()` is the
+    verb's text."""
 
     outcome: str
     message_id: str | None = None
@@ -267,6 +271,7 @@ class SendResult:
     #: The verb's `moxi.exit` code; None reads the outcome's (`EXIT_CODES`).
     code: int | None = None
     replies_until: float | None = None
+    reply_notes: tuple = ()
 
     @property
     def exit_code(self) -> int:
@@ -297,6 +302,9 @@ class _Capture:
     code: int | None = None
     #: Until when the posted message takes replies, as the daemon said it kept the mark.
     replies_until: float | None = None
+    #: What the asks provider answered about the posted reply, with no command
+    #: (`SendResult.reply_notes`).
+    reply_notes: tuple = ()
     #: The identity a delete went out as while the operator's stamp in its environment
     #: was ignored (`claimhold.sender_verdict`); None when no stamp was.
     stamp_ignored: str | None = None
@@ -813,13 +821,17 @@ def _send_reserved(args, ctx: Context, *, module: str | None, name: str, tags) -
     sid, owner = reserved.credential(name, module, holder)
     whose = f" for {module}" if module else ""
     try:
-        chain = secrets.from_config(env=ctx.env)
-        token = chain.get(sid, owner=owner)["value"]
+        with secrets.keyring_pass() if getattr(args, "check", False) else contextlib.nullcontext():
+            chain = secrets.from_config(env=ctx.env)
+            token = chain.get(sid, owner=owner)["value"]
     except secrets.SecretNotFound:
         _refuse(ctx, "credential",
                 f"comms holds no token for {name}{whose} in this process's "
                 "credential chain — nothing was sent. Run `moxi doctor`.")
         return _REFUSED
+    except secrets.KeyringUnavailable as exc:
+        _refuse(ctx, exc.code, f"{exc} Nothing was sent.")
+        return _FAILED
     except secrets.SecretError as exc:
         _refuse(ctx, "credential", f"{exc} Nothing was sent. Run `moxi doctor`.")
         return _FAILED
@@ -1502,8 +1514,8 @@ class SendPlan:
     #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
     #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
-    #: Line zero carries `[interrupt]` (`--interrupt`, or the connector's `steer`, to a
-    #: non-operator).
+    #: Line zero carries `[interrupt]`, the stored mark of a message sent to steer
+    #: (`--steer`, or the connector's `steer`, to a non-operator).
     interrupt: bool = False
     #: The recipients delivered with no clock to read their cache by, each with its read
     #: (`DELIVERY_UNCHECKED`).
@@ -1529,7 +1541,8 @@ class SendPlan:
     #: `prepare` handed back; None when nothing is recorded.
     asks_provider: object = None
     asks_plan: object = None
-    #: The person's reply is handed to this provider after the post (`replied`).
+    #: A reply from a person, or one that carries a words line, is handed to this
+    #: provider after the post (`replied`).
     replied_to: object = None
     #: The NOTE a send that carries the operator's words gets when they won't count as
     #: theirs (`WORDS_NOTE`), set once the body is composed; None when there is none.
@@ -1548,7 +1561,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
 
       1. the flag checks, before the daemon: the `--reply-to` digits, the audience, the
          posture requirement, `--new` with `--reply-to`, `--cap` with `--no-cap`, the
-         `--cap` shape, `--interrupt` with `--held`, the `--expires` shape, the config
+         `--cap` shape, `--steer` with `--held`, the `--expires` shape, the config
          file's `block`;
       2. the daemon block: the connection (refused when the daemon's wire version
          doesn't match or the daemon is offline), resolution (with the send-only
@@ -1623,12 +1636,17 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "cap-shape", CAP_SHAPE)
             return _USAGE, None
         cap = int(text)
+    # Two attributes of `args` ask to steer. `interrupt` is the typed wish: `--steer` or
+    # its older spelling `--interrupt`, a tool's `steer` or `interrupt`, the API's
+    # `steer=` or `interrupt=`; it is noted for the operator and refused beside `--held`.
+    # `steer` is the connector's own wish, which only its `send` sets, for a message
+    # with the operator's words; it is noted nowhere.
     interrupt_typed = bool(getattr(args, "interrupt", False))
     if interrupt_typed and getattr(args, "held", False):
         _refuse(ctx, "interrupt-with-held", INTERRUPT_WITH_HELD)
         return _USAGE, None
-    # The wish to steer: `--interrupt`, or the connector's `steer`. It is worked out
-    # here, before the daemon is asked, so the `session` read can carry the question.
+    # The wish to steer is worked out here, before the daemon is asked, so the `session`
+    # read can carry the question.
     steer = bool(getattr(args, "steer", False))
     wish = interrupt_typed or steer
     expires = getattr(args, "expires", None)
@@ -1834,9 +1852,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     flagged = held_typed and any(q != OPERATOR for q in resolved)
     if held_typed and OPERATOR in resolved:
         notes.append(HELD_IGNORED_OPERATOR)
-    # `[interrupt]` likewise: the operator has no session to steer. The connector's
-    # `steer` asks for it too, and its sender typed no interrupt, so only the typed flag
-    # is noted.
+    # `[interrupt]`, the stored mark of a message sent to steer, likewise: the operator
+    # has no session to steer. The connector's `steer` asks for it too, and its sender
+    # typed no `--steer`, so only the typed wish is noted.
     interrupt = wish and any(q != OPERATOR for q in resolved)
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
@@ -1980,6 +1998,8 @@ SEE_UNREAD = ("{see}: the module that records questions doesn't take references 
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
+#: What follows `NOT_MARKED` in the chat and on the Comms page.
+STILL_OPEN = "What was not marked is still open."
 
 
 def _listed(args, field_name) -> list:
@@ -2035,6 +2055,13 @@ def _sender_is_person(ctx, sender, *, exempt: bool) -> bool:
     return bool(r.get("person"))
 
 
+def _carries_words(args) -> bool:
+    """Does the send carry a words line: the operator's quotes (`args.words`), from a
+    message tool's `words`, a message file's or the page's send box? `_bodies` refuses
+    any it can't compose, so nothing is posted with words that aren't on its line."""
+    return bool(getattr(args, "words", None))
+
+
 def _work_dir_of(args) -> str | None:
     """The sender's own working folder: what the caller handed in (comms' tools: the
     folder the session registered from), else this process's."""
@@ -2066,7 +2093,10 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         sentence goes as a `Question:` line, then one `See:` line of the references,
         and the send carries the no-target note. A prepare failure refuses the send,
         whether it names questions or the gate asked for the check, and nothing is posted.
-    A person's reply is marked for the provider's `replied` after the post.
+    A reply is marked for the provider's `replied` after the post when its sender is a
+    person or it carries a words line (`_carries_words`), whoever sent it: whether the
+    words count is the provider's to say. `person` stays the sender's own, so an agent
+    whose reply carries words is still an agent at the gate.
     """
     tool = _tool(ctx)
     ask, refs, see = _listed(args, "ask"), _refs(args), _listed(args, "see")
@@ -2093,7 +2123,7 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     person = None
     if reply_to is not None:
         person = _sender_is_person(ctx, sender, exempt=exempt)
-        if person:
+        if person or _carries_words(args):
             plan.replied_to = provider
     chat = _chat_names(ctx)
     asked = [q for q in dict.fromkeys(plan.resolved)
@@ -2146,10 +2176,13 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
     """What runs once the message is posted: its questions recorded, the message marked as
-    kept by the provider once it recorded any of them (`kept_asks`), and a person's reply
-    handed to the provider. A failure is said, never raised; one that leaves a question
-    unrecorded makes the send exit 1. A mark that can't be written is logged and changes
-    nothing else: comms then counts the ask as well."""
+    kept by the provider once it recorded any of them (`kept_asks`), and a reply from a
+    person or that carries a words line handed to the provider with the send's `cures`.
+    A failure is said, never raised; one that leaves a question unrecorded makes the send
+    exit 1. A mark that can't be written is logged and changes nothing else: comms then
+    counts the ask as well. What the provider answers about a reply is said as notes
+    (`_reply_lines`), so every caller that shows a send's notes shows it, and kept as
+    the result's `reply_notes`."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
@@ -2171,17 +2204,28 @@ def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_
         try:
             answer = plan.replied_to.replied({"reply_id": str(message_id),
                                               "referent_id": str(reply_to),
-                                              "by": sender.qualified})
+                                              "by": sender.qualified,
+                                              "cures": getattr(ctx, "cures", CURES_CLI)})
         except Exception as exc:  # noqa: BLE001
             log.exception("the asks provider's replied failed")
             answer = {"failed": f"{type(exc).__name__}: {exc}"}
         lines, failed, commands = asks_mod.outcome(answer)
-        for line in lines:
-            ctx.say(line)
-        if failed is not None:
-            ctx.say(NOT_MARKED.format(why=failed))
-            for command in commands:
-                ctx.say(command)
+        for line in _reply_lines(lines, failed, commands, runs_commands=not _connector(ctx)):
+            ctx.note(line)
+        _keep(ctx, reply_notes=tuple(_reply_lines(lines, failed, commands,
+                                                  runs_commands=False)))
+
+
+def _reply_lines(lines, failed, commands, *, runs_commands: bool) -> list:
+    """What a send says of the provider's answer about a reply: each of its lines, and on
+    a failure `NOT_MARKED` with the reason, then each command where the sender can run
+    one, or `STILL_OPEN` where they can't (`runs_commands` false: the chat, and the
+    result's `reply_notes`, which the comms page shows)."""
+    said = list(lines)
+    if failed is not None:
+        said.append(NOT_MARKED.format(why=failed))
+        said += list(commands) if runs_commands else [STILL_OPEN]
+    return said
 
 
 #: A `moxi comms send` to an identity comms has never seen bound, without `--new-name`.
@@ -2798,12 +2842,14 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     carried.
     `--audience` is left out: a reply takes the ask's.
 
-    `tool`: the same, as the tools' parameters (`, interrupt: true`). A tool passes no
-    `--held` or `--standing`, so only `interrupt`, `expires` and `posture` can be named."""
+    `--steer` names the typed wish to steer, whichever spelling was typed.
+
+    `tool`: the same, as the tools' parameters (`, steer: true`). A tool passes no
+    `--held` or `--standing`, so only `steer`, `expires` and `posture` can be named."""
     if args is None:
         return ""
     if tool:
-        params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
+        params = ["steer: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
             params.append(
                 f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
@@ -2814,7 +2860,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
         return "".join(f", {param}" for param in params)
     flags = ["--held"] if getattr(args, "held", False) else []
     if getattr(args, "interrupt", False):
-        flags.append("--interrupt")
+        flags.append("--steer")
     if getattr(args, "expires", None) is not None:
         flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
@@ -3182,14 +3228,15 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     in the result's `lines()`.
 
     `args` carries the verb's fields by their flag names: `text`, `posture`, `cap`,
-    `no_cap`, `audience`, `new`, `held`, `interrupt`, `expires`, `standing`,
+    `no_cap`, `audience`, `new`, `held`, `interrupt` (`--steer`, or its older spelling
+    `--interrupt`), `expires`, `standing`,
     `new_name`, `check`, and either
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
     from the message it answers). `person`, read only on the operator's lane, is
     `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
     `sender`, a `Sender.bound` (comms' tools, inside the daemon). `steer`, which only the
-    connector's `send` passes, asks for `[interrupt]` as `interrupt` does, apart from it:
-    no note and no cure names it."""
+    connector's `send` passes, asks for `[interrupt]`, the stored mark of a message sent to
+    steer, as `interrupt` does, apart from it: no note and no cure names it."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
     ctx.capture = capture
@@ -3236,7 +3283,8 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
                       notes=notes, said=said, code=capture.code,
-                      replies_until=capture.replies_until)
+                      replies_until=capture.replies_until,
+                      reply_notes=tuple(capture.reply_notes))
 
 
 def unchecked_line(state) -> str:

@@ -380,6 +380,7 @@ export interface Form {
   rows: FormRow[];
   refused: Refusal | null;
   modes: FormMode[];
+  form_version?: string;
   /** The harness's accounts, when it has more than one; else empty. */
   accounts: FormAccount[];
 }
@@ -411,7 +412,8 @@ export function parseForm(data: unknown): Form | null {
                      items: Array.isArray(row.items) ? texts(row.items) : null,
                      source: text(row.source) ?? "shipped", withheld: row.withheld === true }));
   return { state: "up", detail: null, harness, rows: kept, refused: isRefusal(refused) ? refusal(refused) : null,
-           modes: formModes(modes), accounts: formAccounts(accounts) };
+           modes: formModes(modes), accounts: formAccounts(accounts),
+           ...(typeof read.fields.form_version === "string" ? { form_version: read.fields.form_version } : {}) };
 }
 
 /** The `/api/form` path for a choice, for `harness` when one is asked, and with the comms
@@ -664,6 +666,8 @@ export interface LaunchBody {
   off_posture?: boolean;
   /** The rows the page filled from the last launch and the user left as they were. */
   filled?: string[];
+  form_version?: string;
+  resolution?: string;
 }
 
 export function launchBody(choice: Choice, request: FormRequest, offPosture: boolean): LaunchBody {
@@ -778,6 +782,7 @@ export interface Preview {
   request_id: string | null;
   ticket: string | null;
   expires_at: string | null;
+  resolution?: string;
 }
 
 /** One child a previewed launch records: its name, the preset that saved it and where that
@@ -822,6 +827,7 @@ export function parsePreview(data: unknown): Preview | null {
     removes: texts(data.removes), children: previewChildren(data.children),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
+    ...(typeof data.resolution === "string" ? { resolution: data.resolution } : {}),
   };
 }
 
@@ -829,6 +835,7 @@ export function parsePreview(data: unknown): Preview | null {
  * preset's name sequence filled `identity`, the ticket signed `identity` in `values` and
  * `"identity"` in `filled` (never in `leave_out`). */
 export function launchBodyForPreview(body: LaunchBody, preview: Preview): LaunchBody {
+  if (preview.resolution !== undefined) body = { ...body, resolution: preview.resolution };
   if (!preview.identity_filled || preview.identity === null) return body;
   const filled = [...(body.filled ?? [])];
   if (!filled.includes("identity")) filled.push("identity");
@@ -1073,6 +1080,8 @@ export interface Past {
   /** Who made the launch. */
   actor: string;
   identity: string | null;
+  /** The launch's recorded Comms scope. */
+  scope?: string | null;
   state: string;
   session_id: string | null;
   live: boolean | null;
@@ -1083,6 +1092,14 @@ export interface Past {
   held_by: string | null;
   resume_of: string | null;
   relaunch_of: string | null;
+  /** What the launch is called wherever it is listed; absent from an older page server. */
+  name?: string;
+  /** The title the user gave its session; null for none. */
+  title?: string | null;
+  /** The name typed in the harness, when the last turn records one. */
+  typed_name?: string | null;
+  /** When its session's transcript last had a message; null when that can't be read. */
+  last_at?: string | null;
 }
 
 export interface Pasts {

@@ -4,17 +4,21 @@
 // Home sets `facts`, by session claim, and the row takes a session's `name` from it.
 //
 // It reads `/api/sessions` and `/api/interactions` when it is connected, then follows
-// turns' topics `sessions` and `interactions` and reads both again every 30 seconds. A
-// request shows once it has been open a second, so it reports again then. While the
-// document is hidden its timers and topics stop; it reads once when the document shows
-// again. A read that fails reports null; the next good read puts the line back. It reports
-// only when its line changed, and always once after its first read since it was connected.
+// turns' topics `sessions` and `interactions` and reads both again every 30 seconds. While
+// some session's `asks` lists an id it reads `/api/asks` too: when a list names an id it
+// holds no record of, and every 30 seconds (`AskRecords` in `ask-words.ts`). A request
+// shows once it has counted a second, so it reports again then. While the document is
+// hidden its timers and topics stop; it reads once when the document shows again. A
+// sessions read that fails reports null; the next good read puts the line back. A failed
+// `/api/asks` read takes the requests' words away and leaves the sessions waiting. It
+// reports only when its line changed, and always once after its first read since it was
+// connected.
 //
 // On the phone it reads nothing and reports nothing: a request's words are the desk's.
 
 import { api, gateway, installed, subscribe, times } from "/m/ui/client.js";
 
-import { nextShowAt, Records } from "./ask-words.ts";
+import { AskRecords, nextShowAt, Records } from "./ask-words.ts";
 import { asksRow } from "./asks-model.ts";
 import type { Named } from "./asks-model.ts";
 import { goodValue, READ_MS } from "./facts-model.ts";
@@ -27,6 +31,7 @@ const ROW_EVENT = "moxi-home-row";
 export class TurnsAsks extends HTMLElement {
   #feed: Feed<SessionList> | null = null;
   #records: Records | null = null;
+  #asks: AskRecords | null = null;
   #timer: ReturnType<typeof setInterval> | null = null;
   #due: ReturnType<typeof setTimeout> | undefined;
   #stop: (() => void) | null = null;
@@ -59,8 +64,14 @@ export class TurnsAsks extends HTMLElement {
     }
     this.#last = undefined;
     if (gateway()) return;
-    this.#feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList, () => this.#report());
+    const feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList, () => {
+      const list = goodValue(feed);
+      if (list !== null) this.#asks?.sessions(list.sessions, feed.now());
+      this.#report();
+    });
+    this.#feed = feed;
     this.#records = new Records(() => api("turns", "api/interactions"), () => this.#report());
+    this.#asks = new AskRecords(() => api("turns", "api/asks"), () => this.#report());
     document.addEventListener("visibilitychange", this.#shown);
     if (document.visibilityState === "visible") this.#follow();
   }
@@ -72,6 +83,8 @@ export class TurnsAsks extends HTMLElement {
     this.#feed = null;
     this.#records?.close();
     this.#records = null;
+    this.#asks?.close();
+    this.#asks = null;
   }
 
   /** Reads once, then follows the topics and the timer. */
@@ -84,6 +97,7 @@ export class TurnsAsks extends HTMLElement {
         this.#stop = subscribe("turns", "sessions", (data) => feed.topic(data));
       }
     });
+    void this.#asks?.refresh();
     void records.refresh().then(() => {
       if (this.#records === records && this.#stopRecords === null && document.visibilityState === "visible") {
         this.#stopRecords = subscribe("turns", "interactions", (data) => records.topic(data));
@@ -93,6 +107,7 @@ export class TurnsAsks extends HTMLElement {
       this.#timer = setInterval(() => {
         void this.#feed?.refresh();
         void this.#records?.refresh();
+        void this.#asks?.refresh();
       }, READ_MS);
     }
   }
@@ -110,11 +125,13 @@ export class TurnsAsks extends HTMLElement {
   #report(): void {
     const feed = this.#feed;
     if (feed === null || feed.loading || this.#records?.answered !== true) return;
-    const records = this.#records?.records ?? null;
+    const reads = { interactions: this.#records?.records ?? null, asks: this.#asks?.records ?? null,
+                    countFrom: this.#asks?.countFrom };
     const now = feed.now() ?? Date.now() / 1000;
-    const detail = asksRow(goodValue(feed), records, this.#facts, now, times, { hasSessions: installed("sessions") });
+    const list = goodValue(feed);
+    const detail = asksRow(list, reads, this.#facts, now, times, { hasSessions: installed("sessions") });
     clearTimeout(this.#due);
-    const next = records === null ? null : nextShowAt(records, now);
+    const next = list === null ? null : nextShowAt(list.sessions, reads, now);
     if (next !== null) this.#due = setTimeout(() => this.#report(), (next - now) * 1000 + 50);
     const text = JSON.stringify(detail);
     if (text === this.#last) return;

@@ -6,6 +6,12 @@ error with every problem, `preset-changed` with the rows that differ, `preset-ex
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
 import pytest
 from moxi import files
 from test_page import get, post
@@ -252,3 +258,89 @@ def test_remove_refuses_a_missing_preset_and_one_changed_on_disk():
                                                "was": was, "was_rows": rows})
     assert said["refused"]["code"] == "preset-changed" and said["rows"] == ["search"]
     assert "[project.moxi]" in text()
+
+
+# -- the side sheet's own bodies ------------------------------------------------------------
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+REPO = Path(__file__).resolve().parents[3]
+
+#: Reads the page's answers and one change on stdin and prints the body the side sheet
+#: sends for it, through the sheet's own `openSheet`, `adoptForms`, `editField`,
+#: `editName`, `presetSave` and `presetRemove`, as the piece reads a sheet.
+SHEET_BODY = """
+import { pathToFileURL } from "node:url";
+const panel = await import(pathToFileURL(process.argv[1]).href);
+const model = await import(pathToFileURL(process.argv[2]).href);
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+const { catalog, presets, form, base, kind, name, edit, rename, remove } = JSON.parse(raw);
+const held = panel.parsePresets(presets).presets.find((one) => one.kind === kind && one.name === name);
+const shown = panel.parseForm(form);
+const fields = model.presentFields(panel.fieldsFor(panel.parseCatalog(catalog), shown.harness), shown,
+  { kind, name });
+let sheet = model.adoptForms(model.openSheet(held), fields, shown, panel.parseForm(base), false);
+if (edit) sheet = model.editField(sheet, sheet.fields.find((one) => one.name === edit.name), edit);
+if (rename) sheet = model.editName(sheet, rename);
+process.stdout.write(JSON.stringify(remove ? model.presetRemove(sheet) : model.presetSave(sheet)));
+"""
+
+
+def sheet_body(name: str, *, edit: dict | None = None, rename: str | None = None,
+               remove: bool = False) -> dict:
+    """The body the side sheet sends for the seat `name`, read as the page reads it."""
+    answers = {key: get(path, query)[1] for key, path, query in (
+        ("catalog", "/api/catalog", ""), ("presets", "/api/presets", ""),
+        ("form", "/api/form", f"seat={name}"), ("base", "/api/form", "harness=claude"))}
+    done = subprocess.run(
+        [shutil.which("node"), "--input-type=module", "-e", SHEET_BODY, "--",
+         str(WEB / "src" / "panel.ts"), str(WEB / "src" / "sheet-model.ts")],
+        input=json.dumps({**answers, "kind": "seat", "name": name, "edit": edit,
+                          "rename": rename, "remove": remove}),
+        capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def seats() -> dict:
+    return tomllib.loads(presets.path().read_text()).get("seat", {})
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (REPO / "node_modules").is_dir(),
+                    reason="needs node and the root npm ci")
+def test_a_seat_saved_with_an_empty_start_text_off_is_changed_renamed_and_removed():
+    write('[defaults]\nstart_text_off = ["memory"]\n\n'
+          '[seat.scout]\nharness = "claude"\nmodel = "opus"\nstart_text_off = []\n')
+    body = sheet_body("scout", edit={"name": "model", "value": "sonnet"})
+    assert body["was"]["start_text_off"] == []
+    status, said = post("/api/preset", body)
+    assert status == 200 and said["refused"] is None, said
+    assert seats()["scout"] == {"harness": "claude", "model": "sonnet", "start_text_off": []}
+    status, said = post("/api/preset", sheet_body("scout", rename="lookout"))
+    assert status == 200 and said["refused"] is None, said
+    assert seats() == {"lookout": {"harness": "claude", "model": "sonnet",
+                                   "start_text_off": []}}
+    status, said = post("/api/preset-remove", sheet_body("lookout", remove=True))
+    assert status == 200 and said["refused"] is None, said
+    assert seats() == {}
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (REPO / "node_modules").is_dir(),
+                    reason="needs node and the root npm ci")
+@pytest.mark.parametrize("defaults, saved", [('start_text_off = ["memory"]\n', []),
+                                             ("", None)])
+def test_emptying_start_text_off_saves_it_empty_over_the_defaults_and_clears_it_without(
+        defaults, saved):
+    write(f'[defaults]\n{defaults}\n[seat.scout]\nharness = "claude"\n'
+          f'start_text_off = ["notes"]\nadd_dir = [{toml_string(ADD_DIR[0])}]\n')
+    body = sheet_body("scout", edit={"name": "start_text_off", "remove": "notes"})
+    status, said = post("/api/preset", body)
+    assert status == 200 and said["refused"] is None, said
+    expected = {"harness": "claude", "add_dir": [ADD_DIR[0]]}
+    if saved is not None:
+        expected["start_text_off"] = saved
+    assert seats()["scout"] == expected
+    status, said = post("/api/preset", sheet_body("scout", edit={"name": "add_dir",
+                                                                 "remove": ADD_DIR[0]}))
+    assert status == 200 and said["refused"] is None, said
+    assert "add_dir" not in seats()["scout"]

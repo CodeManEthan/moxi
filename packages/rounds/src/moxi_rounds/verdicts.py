@@ -7,7 +7,9 @@ design the pass read, the model and the author the report names, the report's fi
 and the SHA-256 of its bytes, every finding of its block, and what the verdict takes
 out of the record. Recorded inside a launch, it also carries the launch's request id
 (`launch`, read as a claim reads it with `acts.launch_id`). The report's file is read
-and never written.
+and never written. A report that is one of the files rounds writes in the round's
+folder itself, `round-note.md` or `retro.md`, is refused, with another name to give
+it: the next write to the round writes over that file.
 
 A report of a design, of a build, of a step of the user's own, of a round's major
 decisions or a retrospective is recorded here.
@@ -294,6 +296,23 @@ def path(report: Path, round_dir: Path) -> str:
         return whole.relative_to(Path(os.path.abspath(round_dir))).as_posix()
     except ValueError:
         return places.contract_home(whole)
+
+
+def _generated_unmet(report: Path, round_dir: Path) -> Unmet | None:
+    """Why a report at `report` can't be recorded when it is a file rounds itself
+    writes in the round's folder `round_dir` (its note, or its numbers once it has
+    ended), which the next write to the round would write over; else None."""
+    from . import rendering
+
+    shown = path(report, round_dir)
+    if shown.casefold() not in (rendering.NOTE_FILE, rendering.RETRO_FILE):
+        return None
+    stem = Path(shown).stem
+    return Unmet(f"{shown} in the round's folder is a file rounds writes itself, and "
+                 "writes again whole after a write to the round (the numbers when it "
+                 "ends), so a report there would be lost",
+                 f"give the report another name, such as {stem}-report.md, and record "
+                 "that")
 
 
 def _again(state: states.State, block: report_block.ReportBlock,
@@ -843,7 +862,8 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
     `NoRound` for a round that can't be found, `BadBlock` when the report's block
     can't be read or names a version of the design that was never frozen, and
     `Refused` when the round has ended, the round's flow has no step that verifies
-    its design (a design report) or no retro step (a retro report), a report with
+    its design (a design report) or no retro step (a retro report), the report is
+    the round's `round-note.md` or `retro.md`, which rounds writes over, a report with
     these bytes was recorded already, or a report of a build breaks a rule above. A
     refusal
     leaves the log as it was.
@@ -874,6 +894,9 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
     def _recorded(view, result):
         if view.facts.error is not None:
             raise view.facts.error
+        generated = _generated_unmet(report, round_dir)
+        if generated is not None:
+            raise Refused([generated])
         block = view.facts.block
         state = view.state
         if block.kind in (report_block.BUILD, report_block.STEP):

@@ -12,6 +12,7 @@ from pathlib import Path
 import moxi.modules
 import moxi.paths
 import pytest
+from moxi.terminal import pasted_line
 from moxi_repo.api import Prepared, saved_spec
 
 from moxi_notes import settle, snapshot, spec
@@ -42,8 +43,14 @@ def prepare(monkeypatch):
 
 
 @pytest.fixture
-def notes() -> Path:
+def raw_notes() -> Path:
     return repo(home() / "notes", commit=True)
+
+
+@pytest.fixture
+def notes(raw_notes) -> Path:
+    spec.ensure_saved(spec.build())
+    return raw_notes
 
 
 def device() -> str:
@@ -96,11 +103,11 @@ def test_the_spec_names_the_timer_notes_declares():
     assert spec.TIMER == f"notes/{next(iter(module.TIMERS))}"
 
 
-def test_a_timer_switched_on_saves_the_spec_again(notes):
+def test_a_timer_switched_on_saves_the_spec_again(raw_notes):
     assert spec.ensure_saved(spec.build()) is True
     configure(snapshot__timer=True)
     assert spec.ensure_saved(spec.build()) is True
-    assert saved_spec(notes, "notes/snapshot").timer == "notes/snapshot"
+    assert saved_spec(raw_notes, "notes/snapshot").timer == "notes/snapshot"
 
 
 def test_repo_reads_the_spec_words_from_live_config(notes):
@@ -121,12 +128,12 @@ def test_repo_reads_the_spec_words_from_live_config(notes):
     assert words(str(notes), "notes/other") is None
 
 
-def test_the_spec_is_saved_only_when_it_differs(notes):
+def test_the_spec_is_saved_only_when_it_differs(raw_notes):
     assert spec.ensure_saved(spec.build()) is True
     assert spec.ensure_saved(spec.build()) is False
     configure(snapshot__interval_minutes=5)
     assert spec.ensure_saved(spec.build()) is True
-    assert saved_spec(notes, "notes/snapshot").min_interval_s == 300
+    assert saved_spec(raw_notes, "notes/snapshot").min_interval_s == 300
 
 
 @pytest.mark.usefixtures("needs_symlinks")
@@ -182,15 +189,105 @@ def test_two_passes_at_once_give_one_committed_and_one_busy(notes, prepare):
     assert sorted(r.status for r in results) == ["busy", "committed"]
 
 
-def test_a_failure_before_the_pass_is_the_snapshot_record_until_a_pass_runs():
-    root = home() / "notes"
-    root.mkdir()
+def test_a_failure_reading_config_is_the_snapshot_record_until_a_pass_runs(notes):
+    config = moxi.paths.Layout("notes").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("max_mib = 'many'\n", encoding="utf-8")
     result, built, ran = snapshot.one_pass()
     assert (result.status, ran) == ("error", False)
-    assert "could not start" in records()["snapshot"]["text"]
-    repo(root, commit=True)
+    record = records()["snapshot"]
+    assert "could not start" in record["text"]
+    assert record["problem"] == ("A snapshot of the notes could not start, because "
+                                 "notes' settings cannot be read")
+    assert record["fix_words"] == ("Show notes' settings to find what is wrong, then "
+                                   "correct it")
+    assert record["fix_command"] == ["moxi", "config", "notes"]
+    assert record["fix"] == (f"{record['fix_words']}. Run: "
+                             + pasted_line(["moxi", "config", "notes"]))
+    config.unlink()
     assert snapshot.one_pass()[0].status in ("committed", "clean")
     assert "snapshot" not in records()
+
+
+def test_a_spec_that_cannot_be_saved_is_the_snapshot_record(notes, monkeypatch):
+    from moxi_repo.api import SpecError
+
+    def refuse(built):
+        raise SpecError("the repo's config is locked")
+
+    monkeypatch.setattr(spec, "ensure_saved", refuse)
+    result, built, ran = snapshot.one_pass()
+    assert (result.status, ran) == ("error", False) and built is not None
+    record = records()["snapshot"]
+    assert record["text"] == (f"a snapshot of {built.root} could not start: the repo's "
+                              "config is locked")
+    assert record["problem"] == ("A snapshot of the notes could not start, because its "
+                                 "settings could not be saved in the notes repo")
+    assert record["fix_words"] == "Run notes' setup, which saves them and says what stops it"
+    assert record["fix_command"] == ["moxi", "notes", "setup"]
+
+
+@pytest.mark.parametrize("text, problem, words", [
+    (settle.RECORD_TEXT,
+     "The notes repo stayed locked for 5 minutes, so the last "
+     "edits of ended sessions are not committed",
+     "Run a snapshot by hand, which commits what waits"),
+    (settle.PUSH_RECORD_TEXT,
+     "The notes repo stayed locked for 5 minutes, so a snapshot's push has not gone out "
+     "yet",
+     "Run a snapshot by hand, which pushes what waits"),
+])
+def test_giving_up_leaves_the_settle_record_with_what_waits(text, problem, words):
+    ops = snapshot.Real()
+    ops.give_up(text)
+    record = records()["settle"]
+    assert (record["text"], record["problem"], record["fix_words"]) == (text, problem, words)
+    assert record["fix_command"] == ["moxi", "notes", "snapshot"]
+    assert record["fix"] == f"{words}. Run: {pasted_line(['moxi', 'notes', 'snapshot'])}"
+    ops.clear_record()
+    assert "settle" not in records()
+
+
+@pytest.mark.parametrize("with_git", [False, True])
+def test_an_unagreed_root_is_left_byte_for_byte_by_every_snapshot(with_git, capsys):
+    root = home() / "notes"
+    if with_git:
+        repo(root, commit=True)
+        (root / ".git" / "hooks" / "pre-commit").write_text("echo local\n", encoding="utf-8")
+        # Neither another module's entry nor a similarly named piece is agreement.
+        git("config", "--local", "moxi-repo.spec.other/snapshot.author", "Sample", cwd=root)
+        git("config", "--local", "moxi-repo.piece.notes/push-gate-extra.enabled", "true",
+            cwd=root)
+    else:
+        root.mkdir()
+    (root / "draft.md").write_text("draft\n", encoding="utf-8")
+
+    def tree():
+        return {p.relative_to(root): p.read_bytes() if p.is_file() else None
+                for p in root.rglob("*")}
+
+    before = tree()
+    assert snapshot.main([]) == 0
+    assert snapshot.main(["--settle"]) == 0
+    assert capsys.readouterr() == ("", "")
+    code, out, err = moxi_cmd("notes", "snapshot")
+    assert (code, out) == (3, "")
+    assert f"notes leaves {root} alone" in err and "moxi notes setup" in err
+    assert tree() == before
+    assert records() == {}
+    assert not snapshot.Real().dir.exists()
+
+
+@pytest.mark.parametrize("piece", spec.PIECES)
+def test_each_gate_agrees_even_off_and_consent_does_not_follow_the_setting(raw_notes, piece):
+    git("config", "--local", f"moxi-repo.piece.{piece}.enabled", "false", cwd=raw_notes)
+    assert spec.agreed(raw_notes)
+    nested = raw_notes / "nested"
+    nested.mkdir()
+    configure(root=str(nested))
+    assert not spec.agreed(nested)
+    assert snapshot.one_pass()[0].status == "refused"
+    assert spec.agreed(raw_notes)
 
 
 def test_the_snapshot_verb_runs_one_pass_and_prints_repos_line(notes):

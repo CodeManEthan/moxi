@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import loadout_kit as kit
 import pytest
 from moxi.git import FAILED, OK, Answer
 
@@ -156,7 +157,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
                   notes=("codex agent rev: dropped model",)),
             _want("user", "agent", "rev", "codex", source=source, generated=(
                 "/g/rev.toml", b"name = 'rev'\n", None), notes=(
-                "codex agent rev: dropped model", "codex agent rev: dropped tools",
+                "codex agent rev: dropped model", "codex agent rev: dropped color",
                 "codex agent other: dropped model")),
         ]),
         outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
@@ -164,10 +165,31 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(itemfacts, "codex_agents_off", lambda: False)
     forms = {form["harness"]: form for form in itemfacts._forms(done, "user", "agent", "rev", source)}
     assert forms["claude"]["losses"] == []
-    assert forms["codex"]["losses"] == ["dropped model", "dropped tools"]
+    assert forms["codex"]["losses"] == ["dropped model", "dropped color"]
     assert forms["codex"]["text"] == "name = 'rev'\n"
     assert forms["claude"]["text"].endswith("Review.\n")
     assert (forms["opencode"]["state"], forms["opencode"]["text"]) == ("not-given", None)
+
+
+@pytest.mark.parametrize(("present", "recipient", "state"), [
+    (False, "grok", "missing"),
+    (True, "claude", "not-given"),
+])
+def test_a_grok_lane_shows_a_named_placement_or_a_present_home(loadout_dir, present,
+                                                              recipient, state):
+    kit.configure(loadout_dir)
+    kit.skill(loadout_dir / "skills", "review")
+    kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n'
+                              f'[skill.review]\nharnesses = ["{recipient}"]\n')
+    if present:
+        kit.use_grok()
+
+    done = install.status_plan()
+    assert ("grok" not in done.plan.absent) == present
+    detail = itemfacts.detail(done, "user", "skill", "review", Git(b"", b""))
+    assert detail is not None
+    [lane] = [form for form in detail["forms"] if form["harness"] == "grok"]
+    assert lane["state"] == state
 
 
 def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_path):

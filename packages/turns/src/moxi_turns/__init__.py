@@ -105,10 +105,17 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # or OpenCode reads at each start, an OwnFile(path, scope,
                               # chars, tokens, reason, needs_approval) each; outside the
                               # total, the same whatever `off` and `reached` say
-    turns.rounded_tokens(chars)   # characters as tokens, rounded as the count shows them
+    turns.rounded_tokens(chars, harness)   # characters as tokens for the launch's harness
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it
+    turns.Line(text)          # a start row's answer for its package's one line in the
+                              # block of package lines; plain text an unlisted package
+                              # gives beside it stands under the line as its facts
+    turns.PartedText(text, parts, instead)   # a start row's plain text with a piece for
+                              # each of other packages: shared as `text`, then the piece
+                              # of each package whose line is in the block is taken out,
+                              # `instead` once in their place
     turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host
@@ -127,6 +134,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # 0.172.0
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
+    turns.codex_hook_trust(file, event, group, handler=0, env=None)
+                                         # whether Codex runs one hook of the user's, from
+                                         # its files: trusted, untrusted, modified,
+                                         # disabled, hooks-off or missing
     turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
                                          # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
@@ -242,8 +253,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # nothing under a folder of untouched is opened or stated
     turns.START_TEXT_OFF_ENV  # the variable a launcher stamps with the start-list entries
                               # whose text the session goes without, a JSON list
-    turns.start_text_off(env)    # those names as a frozenset; empty with no stamp or an
-                              # unreadable one
+    turns.start_text_off(env)    # the names whose start text the session goes without,
+                              # as a frozenset: the stamp's (none with no stamp or an
+                              # unreadable one) and those of turns' setting
+                              # start.left_out, together
     turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
                               # the session's main agent once its process holds old code
 
@@ -280,9 +293,11 @@ _RESULT_EXPORTS = (
     "InteractionOpened",
     "KeptText",
     "LeftShell",
+    "Line",
     "Lost",
     "OUTCOMES",
     "OpenTurn",
+    "PartedText",
     "READY_SOURCES",
     "Ran",
     "Ready",
@@ -313,6 +328,7 @@ _WHERE = {
     **dict.fromkeys(("codex_extra_installed", "codex_host_available",
                      "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
+    "codex_hook_trust": "codex_user",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("cloud_guards", "CloudGuards", "CloudGuardsError", "CarriedFile",
                      "CarriedSetting", "cloud_hook", "CloudHook"), "claude_cloud"),
@@ -342,7 +358,7 @@ _WHERE = {
     "pi_leg_available": "pi_endpoint",
     **dict.fromkeys(_RESULT_EXPORTS, "results"),
     **dict.fromkeys(("Guard", "ToolCall", "Prompt", "Allow", "Deny", "TouchedFile",
-                     "touched_files"), "guards"),
+                     "connected_tool", "read_only_command", "touched_files"), "guards"),
     **dict.fromkeys(("DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES", "read_shell",
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
@@ -378,6 +394,7 @@ __all__ = [
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "codex_hook_trust",
     "grok_points",
     "OLD_CODE_LINE_ENV",
     "opencode",
@@ -408,6 +425,8 @@ __all__ = [
     "REPORT_ENV",
     "Duty", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
+    "connected_tool",
+    "read_only_command",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark",
     "shell_paths", "glob_links", "ShellPath", "ShellPaths", "tool_map", "Column",

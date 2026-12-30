@@ -9,7 +9,7 @@
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
 // links to the gateway's sign-in page. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
-// At the desk, while some module's install choice is unanswered, one line before the page
+// At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
 // (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
 // when the modules change, when the browser signs in again, and on the Settings page's
@@ -45,7 +45,15 @@
 // Pinned section first (`pinned.ts`): the pins in order, a finder to pin more, and an item
 // on the left strip for `Pinned` and for each pin. With no kind, nothing of it is drawn
 // and nothing is asked for.
+//
+// The panel keys (`panelKey`): `[` opens or closes the left side, `]` the right, `\` closes
+// both or brings back what was open, and `P` presses the focused row's `<moxi-ui-pin>`, or
+// unpins a focused row of Pinned. They act outside text fields and modal dialogs only,
+// once for a key held down, and only while the root's `data-panel-keys` is not `off`
+// (`panels.keys`); then the toggles' tooltips name them. While the launch box's options panel is open, `]` does nothing and `\` takes the
+// left side alone.
 
+import { readBoxRoute } from "./box-address.ts";
 import { arrangeChildren } from "./child-order.ts";
 import type { ComponentInfo } from "./client.ts";
 import { FeedView, diamond } from "./feed.ts";
@@ -58,9 +66,9 @@ import type { PinAnswer } from "./pin.ts";
 import type { Count } from "./home-count-model.ts";
 import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
-  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, canOpen, clampWidth, intent, isFilter, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
-  writeKept,
+  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
+  RIGHT_MIN, bothKey, canOpen, clampWidth, intent, isFilter, keysOn, layout, nudge, panelKey, readKept,
+  readSections, stripCount, stripIndex, toggleTip, windowKind, writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
 import { bindOpen, setShowsState } from "./panels.ts";
@@ -71,6 +79,7 @@ import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
+import { isTextField } from "./text-field.ts";
 import type { PanelBlock, PinKind } from "./views.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
@@ -111,7 +120,7 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
-  /** The unanswered install choices (`GET /m/ui/api/settings/review`); null when the read
+  /** The install choices due for review (`GET /m/ui/api/settings/review`); null when the read
    * gave nothing the shell can use. */
   review(): Promise<Review | null>;
 }
@@ -129,7 +138,7 @@ export const BAND_STORAGE = "moxi-ui-band";
 
 /** The widths at which the band starts hidden on every page, opened by the page-name
  * button, and keeps no choice; shell.css lays it out one name per line there. */
-export const NARROW_BAND = "(max-width: 720px)";
+export const NARROW_BAND = `(max-width: ${PHONE_PX}px)`;
 
 /** Whether the band is shown for a choice `stored` in `BAND_STORAGE`, at a phone's width
  * or wider (`narrow`), in the window form or not: wider than a phone and outside the
@@ -157,15 +166,9 @@ export function setWindowItem(item: string | null): void {
   windowDrawn?.();
 }
 
-/**
- * Whether `route` is Home, including an address that opens Home's box in one state
- * (`box/resume/<id>`, `box/name/<id>`, `box/project/<id>`). The launcher owns that
- * address and what the box does with it. The shell only has to treat the path as Home,
- * and does not import the launcher. One segment after the state, as the address is cut.
- */
+/** Whether `route` is Home or names a state of Home's box. */
 export function isHomeRoute(route: string): boolean {
-  const bare = route.replace(/\/+$/, "");
-  return bare === "" || /^box\/(resume|name|project)\/[^/]+$/.test(bare);
+  return /^\/*$/.test(route) || readBoxRoute(route) !== null;
 }
 
 /** Whether `route`, ui's own after `/m/ui/`, is the Modules page's: `modules` or a route
@@ -219,7 +222,7 @@ export function isCurrent(entry: { module: string; route: string }, at: { module
   if (at === null || at.module !== entry.module) return false;
   if (entry.module !== "ui") return true;
   const route = at.route.replace(/\/+$/, "");
-  if (entry.route === "" && isHomeRoute(route)) return true;
+  if (entry.route === "") return isHomeRoute(at.route);
   if (entry.route === "modules" && isModulesRoute(route)) return true;
   return route === entry.route;
 }
@@ -233,7 +236,7 @@ export function pageName(at: { module: string; route: string } | null, modules: 
   if (at === null) return null;
   if (at.module === "ui") {
     const route = at.route.replace(/\/+$/, "");
-    if (isHomeRoute(route)) return "Home";
+    if (isHomeRoute(at.route)) return "Home";
     if (isModulesRoute(route)) return "Modules";
     return route === "settings" || route.startsWith("settings/") ? "Settings" : null;
   }
@@ -339,7 +342,7 @@ interface Seated {
 interface StripItem {
   id: string;
   label: string;
-  /** A glyph's name, `diamond` for the Waiting item's, or "" for none. */
+  /** A glyph's name, `diamond` for the Waiting item's, or "" for no named glyph. */
   icon: string;
   count: number;
   /** Whether the count is amber. */
@@ -358,8 +361,64 @@ interface StripItem {
   opens?: () => void;
 }
 
-/** The shell's side panels: the toggles, the strips, the open sides and the page area.
- * With no section on Home, it leaves the document as it found it. */
+/** The rows `P` looks in for a pin: list items, table rows and the kit's rows. */
+const PIN_ROWS = "li, tr, [role=row], [role=listitem], moxi-ui-row";
+
+/** A `<moxi-ui-pin>`, as `P` presses it. */
+type PinControl = Element & { toggle?: () => Promise<void> };
+
+/** Whether a key event's composed `path` passes through an open modal dialog, which keeps
+ * the page behind it still. */
+function inModal(path: readonly EventTarget[]): boolean {
+  return path.some((node) => node instanceof HTMLDialogElement && node.matches(":modal"));
+}
+
+/** Whether focus is retargeted to a closed shadow host that cannot itself take focus. */
+function hasHiddenFocus(node: Element | null): boolean {
+  if (!(node instanceof HTMLElement) || node.shadowRoot !== null || node.hasAttribute("tabindex")
+      || node.tabIndex !== -1 || node === document.body || node === document.documentElement) return false;
+  const root = node.getRootNode();
+  if (!(root instanceof Document || root instanceof ShadowRoot) || root.activeElement !== node) return false;
+  // Browsers can focus a scroll area even though its tabIndex is -1.
+  const { overflowX, overflowY } = getComputedStyle(node);
+  const scrollsX = (overflowX === "auto" || overflowX === "scroll") && node.scrollWidth > node.clientWidth;
+  const scrollsY = (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+  return !scrollsX && !scrollsY;
+}
+
+/** Whether `node` starts a row. The kit row's internal table lines are part of the host row. */
+function isPinRow(node: Element): boolean {
+  if (!node.matches(PIN_ROWS)) return false;
+  const parent = node.parentNode;
+  return !(node.localName === "div" && node.getAttribute("role") === "row"
+    && parent instanceof ShadowRoot && parent.host.localName === "moxi-ui-row");
+}
+
+/** The first pin among `parent`'s displayed descendants, stopping at any other row. */
+function pinIn(parent: Element | ShadowRoot): PinControl | null {
+  const parts = parent instanceof HTMLSlotElement && parent.assignedNodes().length > 0
+    ? parent.assignedElements() : parent.children;
+  for (const part of parts) {
+    if (isPinRow(part)) continue;
+    if (part.localName === "moxi-ui-pin") return part;
+    const found = pinIn(part.shadowRoot ?? part);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** The focused pin control, or the pin in the nearest row on the key event's path. */
+function rowPin(path: readonly EventTarget[]): PinControl | null {
+  for (const node of path) {
+    if (!(node instanceof Element)) continue;
+    if (node.localName === "moxi-ui-pin") return node;
+    if (isPinRow(node)) return pinIn(node.shadowRoot ?? node);
+  }
+  return null;
+}
+
+/** The shell's side panels: the toggles, the strips and the open sides. The page stays
+ * in its frame whether the sides are drawn or not. */
 function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement,
                      deps: Pick<ShellDeps, "blocks" | "place" | "gateway" | "pinKinds" | "pinsValue" | "pin" | "unpin"
                                  | "move" | "toast" | "clock">): { draw: () => void; seat: () => void } {
@@ -388,14 +447,18 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   /** How much of the page area Home wants clear of the options panel before it moves. */
   let optionsClear = CLEAR_PX;
   let current: PageFrame | null = null;
-  let body: HTMLElement | null = null;
-  let area: HTMLElement | null = null;
+  const body = root.querySelector(".moxi-body") as HTMLElement;
+  const area = root.querySelector(".moxi-page-area") as HTMLElement;
+  const readScrollTop = (): number => root.hasAttribute("data-panels") ? panel.scrollTop : window.scrollY;
+  let lastScrollTop = readScrollTop();
+  let lastWidth = window.innerWidth;
+  const rememberScroll = (): void => { lastScrollTop = readScrollTop(); };
+  panel.addEventListener("scroll", rememberScroll, { passive: true });
+  window.addEventListener("scroll", rememberScroll, { passive: true });
   let leftAside: HTMLElement | null = null;
   let rightAside: HTMLElement | null = null;
   let backdrop: HTMLElement | null = null;
   let label: HTMLElement | null = null;
-  let parked: ParentNode | null = null;
-  let parkedNext: ChildNode | null = null;
   const leftButton = toggleButton("left");
   const rightButton = toggleButton("right");
   const feed = new FeedView({
@@ -416,6 +479,19 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   rightCount.className = "moxi-panel-count";
   rightCount.hidden = true;
   rightButton.append(rightCount);
+  /** The sides `\` closed last, which it brings back. */
+  let brought: Side[] = [];
+
+  /** The toggles' tooltips, which name their keys while the root has them on. */
+  function titleToggles(): void {
+    const on = keysOn(document.documentElement.dataset.panelKeys);
+    leftButton.title = toggleTip("left", on);
+    rightButton.title = toggleTip("right", on);
+  }
+  titleToggles();
+  // The settings view sets the root's `data-panel-keys` after a save.
+  new MutationObserver(titleToggles).observe(document.documentElement,
+                                             { attributes: true, attributeFilter: ["data-panel-keys"] });
 
   function save(): void {
     try {
@@ -442,15 +518,39 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
 
   function onToggle(side: Side, forceOpen: boolean): void {
     if (side === "right" && optionsWidth > 0) return;
-    const windowPx = window.innerWidth;
-    const now = intent(windowPx, kept, session)[side];
-    const next = forceOpen ? true : !now;
+    const now = intent(window.innerWidth, kept, session)[side];
+    setOpen(side, forceOpen ? true : !now);
+    draw();
+  }
+
+  /** Opens or closes `side` for this visit, and keeps it in a docking window. */
+  function setOpen(side: Side, next: boolean): void {
     session[side] = next;
-    if (windowPx >= DOCK_FROM) {
+    if (window.innerWidth >= DOCK_FROM) {
       kept[side].open = next;
       save();
     }
+  }
+
+  /** `[`, `]` or `\`: true when a side there took it. The right side takes none while the
+   * options panel is over it. */
+  function onSideKey(key: Side | "both"): boolean {
+    const now = current;
+    if (now === null) return false;
+    const there = (["left", "right"] as const).filter((side) => now[side].pose !== "none"
+                                                             && !(side === "right" && optionsWidth > 0));
+    if (key !== "both") {
+      if (!there.includes(key)) return false;
+      onToggle(key, false);
+      return true;
+    }
+    if (there.length === 0) return false;
+    const open = there.filter((side) => now[side].pose === "docked" || now[side].pose === "over");
+    const next = bothKey(there, open, brought);
+    brought = next.kept;
+    for (const side of there) setOpen(side, next.open.includes(side));
     draw();
+    return true;
   }
 
   function glyph(name: string): HTMLElement {
@@ -544,16 +644,19 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       waits: seated.get(section.id)?.needs ?? false, filter: null,
     });
     if (side === "left") {
-      frameHeight = body?.clientHeight ?? 0;
+      frameHeight = body.clientHeight;
       return [...pinned.strip(frameHeight, mine.length), ...mine.map(plain)];
     }
     const waiting: StripItem = { id: "ui:needs", label: "Waiting on you", icon: "diamond", count: needs, waits: true,
                                  filter: "needs" };
     return [waiting, ...mine.map((section) => {
       const tile = seated.get(section.id)?.feed?.tile ?? null;
-      if (tile === null) return plain(section);
-      const opens = isFilter(tile.opens) ? tile.opens : null;
-      return { id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0, waits: false, filter: opens };
+      const item: StripItem = tile === null ? plain(section) : {
+        id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0,
+        waits: false, filter: isFilter(tile.opens) ? tile.opens : null,
+      };
+      if (item.icon === "") item.text = Array.from(item.label.trim())[0] ?? "?";
+      return item;
     })];
   }
 
@@ -635,20 +738,10 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     return aside;
   }
 
-  /** Runs `move`, which takes the page out of the document and back, and gives the focus
-   * it dropped to the element that held it. */
-  function keepFocus(move: () => void): void {
-    let held = document.activeElement;
-    while (held?.shadowRoot?.activeElement) held = held.shadowRoot.activeElement;
-    const inPage = panel.contains(document.activeElement);
-    move();
-    if (inPage && held instanceof HTMLElement && held.isConnected) held.focus({ preventScroll: true });
-  }
-
   let labelButton: HTMLElement | null = null;
   /** Shows a strip item's words beside the strip, or hides them with null. */
   function showLabel(side: Side, button: HTMLElement | null): void {
-    if (label === null || body === null) return;
+    if (label === null) return;
     labelButton = button;
     label.hidden = button === null;
     if (button === null) return;
@@ -669,24 +762,18 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   /** A side that lies over the page starts where the frame does. The frame gives way to a
    * line the shell shows above it at any time, so its size is watched. */
   const placeTop = (): void => {
-    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
+    root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
   };
   const watch = new ResizeObserver(() => {
     placeTop();
     // The strip fits its pins to the frame's height.
-    if (body !== null && hasKinds() && body.clientHeight !== frameHeight) draw();
+    if (hasKinds() && body.clientHeight !== frameHeight) draw();
   });
 
-  function ensureBody(): void {
-    if (body !== null) return;
-    parked = panel.parentNode;
-    parkedNext = panel.nextSibling;
-    body = el("div");
-    body.className = "moxi-body";
+  function ensureSides(): void {
+    if (leftAside !== null) return;
     leftAside = sideEl("left");
     rightAside = sideEl("right");
-    area = el("div");
-    area.className = "moxi-page-area";
     backdrop = el("div");
     backdrop.className = "moxi-panel-backdrop";
     backdrop.hidden = true;
@@ -695,35 +782,29 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     label.setAttribute("role", "tooltip");
     label.setAttribute("aria-hidden", "true");
     label.hidden = true;
-    body.append(leftAside, area, rightAside, backdrop, label);
-    const frame = body;
-    const inner = area;
-    watch.observe(frame);
-    keepFocus(() => {
-      parked?.insertBefore(frame, panel);
-      inner.append(panel);
-    });
+    area.before(leftAside);
+    body.append(rightAside, backdrop, label);
+    watch.observe(body);
     leftButton.setAttribute("aria-controls", leftAside.id);
     rightButton.setAttribute("aria-controls", rightAside.id);
   }
 
-  function releaseBody(): void {
-    if (body === null || parked === null) return;
-    for (const item of seated.values()) held.append(item.host);
-    if (pinned.started) held.append(pinned.element);
-    watch.disconnect();
-    root.style.removeProperty("--moxi-side-top");
-    const home = parked;
-    keepFocus(() => { home.insertBefore(panel, parkedNext); });
-    body.remove();
-    body = null;
-    area = null;
+  function releaseSides(): void {
+    if (leftAside === null) return;
+    // A block can report again as it moves to the holding area, drawing the sides again.
+    const parts = [leftAside, rightAside, backdrop, label];
     leftAside = null;
     rightAside = null;
     backdrop = null;
     label = null;
     labelButton = null;
-    panel.style.paddingRight = "";
+    watch.disconnect();
+    root.style.removeProperty("--moxi-side-top");
+    for (const item of seated.values()) {
+      if (item.host.parentNode !== held) held.append(item.host);
+    }
+    if (pinned.started && pinned.element.parentNode !== held) held.append(pinned.element);
+    for (const part of parts) part?.remove();
   }
 
   function placeToggle(button: HTMLButtonElement, side: Side, show: boolean): void {
@@ -806,7 +887,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       if (open.firstChild !== feed.element) open.replaceChildren(feed.element);
     } else if (aside.dataset.sections !== `${hasKinds()}${blocks}`) {
       aside.dataset.sections = `${hasKinds()}${blocks}`;
-      keepFocus(() => open.replaceChildren(...(hasKinds() ? [pinned.element] : []), ...mine.map(sectionBlock)));
+      open.replaceChildren(...(hasKinds() ? [pinned.element] : []), ...mine.map(sectionBlock));
       if (!hasKinds()) pinned.element.remove();
     }
     aside.hidden = pose === "none";
@@ -877,30 +958,36 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     const laid = layout(windowPx, kept, intent(windowPx, kept, session), fill);
     current = laid;
     const drawn = laid.left.pose !== "none" || laid.right.pose !== "none";
-    root.toggleAttribute("data-panels", drawn);
+    const withSides = root.hasAttribute("data-panels");
+    // At a breakpoint, the browser can lay out the new width before the resize event.
+    const scrollTop = withSides === drawn ? null : windowPx !== lastWidth ? lastScrollTop : readScrollTop();
+    lastWidth = windowPx;
+    if (withSides !== drawn) root.toggleAttribute("data-panels", drawn);
     if (!drawn) {
       pinned.setOpen(false);
-      releaseBody();
+      releaseSides();
       placeToggle(leftButton, "left", false);
       placeToggle(rightButton, "right", false);
-      applyReserve(laid, false);
-      publish(laid, home, fill.right);
-      window.dispatchEvent(new CustomEvent(FRAME_EVENT));
-      return;
+    } else {
+      ensureSides();
+      if (laid.left.pose !== "none" && hasKinds()) pinned.start();
+      pinned.setOpen(laid.left.pose === "docked" || laid.left.pose === "over");
+      paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
+      paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
+      if (backdrop !== null) backdrop.hidden = !laid.backdrop;
+      placeTop();
+      placeToggle(leftButton, "left", laid.left.pose !== "none");
+      placeToggle(rightButton, "right", laid.right.pose !== "none");
+      leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
+      rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
+      showNeeds(needs);
     }
-    ensureBody();
-    if (laid.left.pose !== "none" && hasKinds()) pinned.start();
-    pinned.setOpen(laid.left.pose === "docked" || laid.left.pose === "over");
-    paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
-    paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
-    if (backdrop !== null) backdrop.hidden = !laid.backdrop;
-    placeTop();
-    placeToggle(leftButton, "left", laid.left.pose !== "none");
-    placeToggle(rightButton, "right", laid.right.pose !== "none");
-    leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
-    rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
-    showNeeds(needs);
-    applyReserve(laid, true);
+    applyReserve(laid, drawn);
+    if (scrollTop !== null) {
+      if (drawn) panel.scrollTop = scrollTop;
+      else window.scrollTo(window.scrollX, scrollTop);
+      rememberScroll();
+    }
     publish(laid, home, fill.right);
     window.dispatchEvent(new CustomEvent(FRAME_EVENT));
   }
@@ -934,7 +1021,6 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       left: false, right: false,
     }), home, sections.some((item) => item.side === "right"));
   });
-  addEventListener("resize", () => draw());
   addEventListener(SECTIONS_EVENT, (event) => {
     const read = readSections((event as CustomEvent).detail);
     if (read === null) return;
@@ -969,6 +1055,24 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     // The Pinned finder takes Escape in its window handler.
     if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0 || pinned.finderOpen) return;
     if (!closeOver()) return;
+    event.preventDefault();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    const path = event.composedPath();
+    const focus = path[0] instanceof Element ? path[0] : null;
+    const key = panelKey(event, { on: keysOn(document.documentElement.dataset.panelKeys),
+                                  typing: isTextField(focus) });
+    if (key === null || inModal(path) || hasHiddenFocus(focus)) return;
+    if (key === "pin") {
+      if (!pinned.pinKey(path)) {
+        const control = rowPin(path);
+        if (typeof control?.toggle !== "function") return;
+        void control.toggle();
+      }
+    } else if (!onSideKey(key)) {
+      return;
+    }
     event.preventDefault();
   });
   document.addEventListener("click", (event) => {
@@ -1184,7 +1288,20 @@ export function boot(deps: ShellDeps): void {
   const isOpenNarrow = (): boolean => isOpen() && narrow.matches;
   /** The band as the width and the person's choice leave it. */
   const settle = (): void => setOpen(bandStartsShown(chosen, narrow.matches, inWindowForm()));
-  narrow.addEventListener("change", settle);
+  let wasNarrow = narrow.matches;
+  const settleWidth = (): boolean => {
+    if (wasNarrow === narrow.matches) return false;
+    wasNarrow = narrow.matches;
+    settle();
+    return true;
+  };
+  narrow.addEventListener("change", settleWidth);
+  addEventListener("resize", () => {
+    if (settleWidth()) return;
+    // Resize can reach the new width before the query does. Let its change settle
+    // the band before drawing the sides and handing off the scroll.
+    if (wasNarrow === (window.innerWidth <= PHONE_PX)) sides.draw();
+  });
 
   const go = (): void => {
     sides.seat();

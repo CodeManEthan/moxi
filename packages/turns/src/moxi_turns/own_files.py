@@ -262,6 +262,7 @@ class _Search:
 
     def __init__(self, request: PreviewRequest, deadline: float,
                  reads: _SettingsReads) -> None:
+        self.harness = request.harness
         self.env: Mapping[str, str] = {str(k): str(v) for k, v in dict(request.env).items()
                                        if isinstance(v, str)}
         self.settings: Mapping[str, object] = dict(request.settings)
@@ -288,7 +289,7 @@ class _Search:
     def answer(self) -> OwnFiles:
         total = sum(one.chars for one in self.files if one.chars is not None)
         return OwnFiles(is_known=True, reason=self.note, files=tuple(self.files),
-                        total_chars=total, total_tokens=rounded_tokens(total),
+                        total_chars=total, total_tokens=rounded_tokens(total, self.harness),
                         at_least=bool(self.gaps) or any(one.chars is None
                                                         for one in self.files),
                         gaps=tuple(self.gaps))
@@ -478,8 +479,8 @@ class _Search:
         self.mark(real)
         if chars == 0:
             return
-        self.files.append(OwnFile(path=path, scope=scope, chars=chars,
-                                  tokens=None if chars is None else rounded_tokens(chars),
+        tokens = None if chars is None else rounded_tokens(chars, self.harness)
+        self.files.append(OwnFile(path=path, scope=scope, chars=chars, tokens=tokens,
                                   reason=reason, needs_approval=needs_approval))
 
     def plain(self, path: str, scope: str) -> _Read:

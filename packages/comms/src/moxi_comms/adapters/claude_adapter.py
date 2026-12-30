@@ -18,7 +18,7 @@ events and hands each digest to it, named by the digest's id as its `ref`.
                        queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
                        senders>), settled from its turn's end
-    interrupt mail     Session.steer(text, ref=<digest>, by="comms", senders=<its
+    mail sent to steer Session.steer(text, ref=<digest>, by="comms", senders=<its
                        senders>) into the running turn
 
 **Whose endpoint.** comms knows the session's harness only from turns' record of it, the
@@ -61,12 +61,12 @@ hand-in, by `deliver` or `steer`, carries `by="comms"` and the names of the dige
 senders (`claude_shim.digest_senders`), which the session's `prompt` listeners read as
 the prompt's `delivery_by` and `delivery_senders`.
 
-**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
-on a session that offers `steer`, goes at once: the shim opens a digest of the interrupt
-mail alone, marks its frames `[interrupt]`, and the adapter steers it into the turn. A
+**Mail sent to steer.** A queued message sent to steer, while a turn runs on a session
+that offers `steer`, goes at once: the shim opens a digest of the mail sent to steer
+alone, marks its frames `[steered]`, and the adapter steers it into the turn. A
 steer refused `idle` (the turn ended between the check and the call) or `loading` falls
 back to `deliver` with the same text, ref and senders, once; turns runs the text once
-whichever way the race went. A session without `steer` takes interrupt mail at the
+whichever way the race went. A session without `steer` takes mail sent to steer at the
 boundary like any other. Where the launch says who may steer the session
 (`ClaudeShim.steered_by`), any other sender's message is ordinary mail from then on and
 waits for the boundary, unmarked.
@@ -83,8 +83,8 @@ carries no `turn_id` is reported as it comes. The wait alone settles a digest wh
     turn ended answer                  handled: the daemon deletes its rows; a limit
                                        hold and its episode end
     turn ended otherwise               unhandled: the daemon hands it again later
-    turn ended synthetic (no request)  unhandled, and a limit hold stands: no plain or
-                                       interrupt mail is handed in until a turn ends
+    turn ended synthetic (no request)  unhandled, and a limit hold stands: no mail,
+                                       plain or sent to steer, is handed in until a turn ends
                                        answer or the hold's deadline passes (the stated
                                        reset, else a backoff from 60 s to 30 min); the
                                        session's directors, else the queue owner, are
@@ -1110,7 +1110,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     def tick(self) -> bool:
         """One check. True when it handed a digest over.
 
-        Interrupt mail while a turn runs, on a session that can steer, goes into that
+        Mail sent to steer while a turn runs, on a session that can steer, goes into that
         turn at once (`ClaudeShim.flush_interrupt`).
 
         An idle session with mail queued is standing at a boundary: once the queue has
@@ -1125,7 +1125,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         with self._lock:
             shim = self.shim
             if self._hold_deadline is not None:
-                # A limit hold hands nothing in, plain or interrupt mail alike,
+                # A limit hold hands nothing in, plain mail or mail sent to steer alike,
                 # until its deadline passes with no turn open.
                 if not self.turn_open and self._clock() >= self._hold_deadline:
                     return self._hold_expired()

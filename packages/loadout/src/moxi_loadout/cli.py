@@ -21,9 +21,9 @@ a removal takes away) is kept under the core's `displaced/` folder first, until 
 it, and the run names each copy with the command that puts it back (`BACK`). A skill or
 agent in the way whose contents differ from what would be placed is asked about at a
 terminal, refused without one, and replaced without a question with `--accept-diff`.
-`status` prints one line per item that is not `ok`, then, under `not loadout's:`, each
-entry of a harness folder loadout places into that no placement holds (a stray), then
-notes, then a count. `take` copies a stray into the loadout folder as a source, lists it
+`status` prints one line per item that is not `ok` or is `ok` with a reason (Grok's own
+line hides it, say), then, under `not loadout's:`, each entry of a harness folder loadout
+places into that no placement holds (a stray), then notes, then a count. `take` copies a stray into the loadout folder as a source, lists it
 (in its own section unless one is named) and installs it, its bytes kept under
 `displaced/` first; `move-aside` moves a stray under `displaced/` and prints the command
 that puts it back. `add` and
@@ -140,8 +140,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         scopes(p, many=False)
         if name == "add":
             p.add_argument("--harness", action="append", default=[], metavar="H",
-                           help="list it for harness H only, a row of the core's harness "
-                                "table; may repeat (default: every harness)")
+                           help="list it for harness H only, a harness loadout places for; "
+                                "may repeat (default: every harness)")
     for name, verb_help in (("enable", "switch an item back on, then install it"),
                        ("disable", "switch an item off for a harness, then install")):
         p = verb(name, verb_help)
@@ -229,12 +229,12 @@ def _scope(args, item=None):
     return Scope(user=bool(args.user), projects=tuple(named), item=item)
 
 
-def _emit(outcome, args, said: Sequence[str] = ()) -> int:
+def _emit(outcome, args, said: Sequence[str] = (), *, ok_reasons: bool = False) -> int:
     if args.json:
         print(json.dumps(outcome.as_json(), indent=1))
     else:
         shown = list(said)
-        for line in outcome.text():
+        for line in outcome.text(ok_reasons=ok_reasons):
             if line in shown:
                 shown.remove(line)   # printed on stderr already, as it happened
                 continue
@@ -285,7 +285,7 @@ def _terminal_ask(args):
 def _status(args) -> int:
     from moxi_loadout import install
 
-    return _emit(install.status(_scope(args)), args)
+    return _emit(install.status(_scope(args)), args, ok_reasons=True)
 
 
 def _write_then_install(args, written: list[str], item) -> int:
@@ -314,12 +314,12 @@ def _listed_for(kind: str, name: str, project: str | None) -> str:
     on for, as a line says it: `every harness`, the names, or `no harness`."""
     from moxi import place
 
-    from moxi_loadout import manifest
+    from moxi_loadout import manifest, takes
 
     found = manifest.load()
     section = found.section(project)
     own = found.harnesses(kind, name)
-    rows = list(place.harnesses()[0]) if own is None else list(own)
+    rows = takes.names(place.harnesses()[0]) if own is None else list(own)
     on = [h for h in rows if section is None or not section.is_disabled(kind, name, h)]
     if own is None and on == rows:
         return "every harness"

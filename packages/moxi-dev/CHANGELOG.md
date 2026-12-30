@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- `moxi-dev shots --at base` shoots a named page with the test the tip's index names
+  for it, where the base holds that test, so a page several packages' render tests
+  shoot is taken at the base as at the tip. It was shot by its own package's tests.
+- The scoped check adds other packages' browser test files that draw a change, with no
+  dependency between the packages, and runs them with their browser tests: those that
+  show a module's changed declared words (the text with a space in it of a `module.py`,
+  or of a file it takes a value from, where a package's page draws that declaration),
+  and those that name a changed page source's `moxi-<package>-` tags or events, or a
+  changed page server's routes. `--pick` says each added file and why on stderr.
+- The check fails, by name, on a browser test file that reads the change and that
+  `main`'s tip holds while the tree lacks it or holds an older form of it, with the way
+  on: merge `main`, then check again. A tip that can't be read is said and fails
+  nothing.
+- `moxi-dev shots` names a package whose changed test file holds a `render` mark, as
+  a changed page path does, so a new or changed render test is shot.
+- The check's durations records are bounded: each write keeps the newest 50 by their
+  last write and removes the rest. They grew by one per checked commit before.
+- A change to a package's `module.py` picks services as well, in the check's touched
+  pick and with the dependents: services' page and its browser tests draw every
+  installed module's timers and daemons.
+- A temp tree whose own root refuses its removal gets owner read and write on that root
+  alone, no longer on every folder above it.
+- The dev group names every workspace package. A change to any package's setup is
+  checked with that package installed, and settling an install from this environment
+  reaches each package's setup.
+- The identifier table's file is gone. Nothing read it.
+- The module contract check holds a constant `START_LINE` to one line and at most
+  300 characters. The value `row` requires a registered `start` row in turns.
+- The reading of the kernel's memory kill records, and the sorting of one into the
+  run's own cap, a group's or the machine, moved into the core
+  (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap
+  that ended a run from it, in the same words and from the same reads as before.
+- `moxi-dev check` also runs dependent test files that read a touched package. It
+  follows the names each test imports from its helpers and the code that runs when
+  those helpers load. The check prints why each file ran, and `--pick` lists them
+  under `readers`. The merge queue's wider check covers the core's dependents,
+  tests of the core and moxi-dev, other packages' browser tests, and reads that the
+  test source does not show.
+- `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
+  which runs named test files at one commit on GitHub's Windows or macOS and which
+  moxi-dev's tests hold.
+- `moxi-dev check` and `moxi-dev contract` know the core's new public module
+  `moxi.choices`, so a module may import it.
+- The contract check gains check 10, which refuses a failing or warning doctor row in
+  `src/` without `problem=` or with its words in a form they don't take, but in the
+  files a package's `tests/rows-pending.txt` lists, and check 11, which refuses a
+  catalogue row whose `requires` differs from the package's dependencies. Check 7
+  holds a `SHORT_SUMMARY` to 48 characters with no full stop. `moxi-dev new` and the
+  release step name `requires` in the catalogue line they ask for.
 - `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
   build's new CHANGELOG lines go back under `## Unreleased` where the target has released
   since the build left it, and the released sections stay as the target has them. A merge

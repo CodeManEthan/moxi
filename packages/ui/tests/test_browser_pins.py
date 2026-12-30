@@ -1030,9 +1030,11 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     settled(desk, wait_ms=_FIRST_PAGE_MS)
     _expect_order(desk, ["n1", "r2"])
     press(_row(desk, "n1").get_by_role("button", name="Unpin Note 1"))
+    # Removing Note 1 moves the last button. Wait before clicking its new position.
+    expect(_row(desk, "n1")).to_have_count(0)
     press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
-    expect(_pin_button(desk)).to_be_focused()
     expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
+    expect(_pin_button(desk)).to_be_focused()
 
 
 def test_key_move_past_the_first_twelve_keeps_the_same_control_focused(shell, desk):
@@ -1303,7 +1305,9 @@ def test_a_kind_no_module_announces_is_not_drawn_nor_counted_and_stays_in_the_fi
 
 
 def test_an_unreadable_file_says_so_and_a_pin_sets_it_aside(shell, desk):
-    _pins_file(shell).write_bytes(b"not the pins")
+    path = _pins_file(shell)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not the pins")
     status, value = shell.session().get("/m/ui/api/pins")
     assert status == 200 and value["state"] == "unreadable"
     _home(desk)
@@ -1362,6 +1366,153 @@ def test_a_move_answered_late_does_not_put_back_an_older_list(shell, desk):
     desk.wait_for_timeout(500)
     _expect_order(desk, ["r2", "r1", "r3"])
     desk.unroute("**/m/ui/api/pin")
+
+
+def _hold_pin_requests(page) -> list:
+    """Pause each pin request until the test continues it."""
+    held: list = []
+    page.route("**/m/ui/api/pin", lambda route: held.append(route))
+    return held
+
+
+def _await_held(page, held: list, count: int) -> None:
+    deadline = time.monotonic() + WAIT_MS / 1000
+    while len(held) < count and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert len(held) == count, len(held)
+
+
+def _release_pins(page, held: list, count: int) -> None:
+    """Continue `count` held pin requests, in order, as each one is sent."""
+    for index in range(count):
+        _await_held(page, held, index + 1)
+        held[index].continue_()
+    page.unroute("**/m/ui/api/pin")
+
+
+def test_a_second_unpin_pressed_while_the_first_is_out_removes_both(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    press(_row(desk, "r1").get_by_role("button", name="Unpin Round 1"))
+    _await_held(desk, held, 1)
+    press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
+    desk.wait_for_timeout(300)
+    assert len(held) == 1, "the second unpin waits for the first answer"
+    _release_pins(desk, held, 2)
+    _expect_order(desk, [])
+    expect(_pin_button(desk)).to_be_focused()
+    assert _kept(shell) == []
+
+
+def test_a_second_unpin_with_p_pressed_while_the_first_is_out_removes_both(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    press(_row(desk, "r1").get_by_role("button", name="Unpin Round 1"))
+    _await_held(desk, held, 1)
+    _row(desk, "r2").focus()
+    desk.keyboard.press("p")
+    desk.wait_for_timeout(300)
+    assert len(held) == 1, "the second unpin waits for the first answer"
+    _release_pins(desk, held, 2)
+    _expect_order(desk, [])
+    expect(_pin_button(desk)).to_be_focused()
+    assert _kept(shell) == []
+
+
+def test_remove_pressed_twice_while_the_first_is_out_sends_one_act(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    remove = _row(desk, "r1").get_by_role("button", name="Unpin Round 1")
+    press(remove)
+    _await_held(desk, held, 1)
+    press(remove)
+    desk.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].continue_()
+    desk.wait_for_timeout(300)
+    assert len(held) == 1, "the second press sends nothing"
+    desk.unroute("**/m/ui/api/pin")
+    _expect_order(desk, ["r2"])
+    expect(_toasts(desk)).to_have_count(0)
+    assert _kept(shell) == ["round:r2"]
+
+
+def test_alt_down_three_times_while_the_first_is_out_moves_three_places(shell, desk):
+    _add(shell, *_rounds(1, 2, 3, 4, 5))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    _row(desk, "r1").focus()
+    for _ in range(3):
+        desk.keyboard.press("Alt+ArrowDown")
+    _await_held(desk, held, 1)
+    desk.wait_for_timeout(300)
+    assert len(held) == 1, "the later moves wait"
+    _expect_order(desk, ["r1", "r2", "r3", "r4", "r5"])
+    _release_pins(desk, held, 3)
+    _expect_order(desk, ["r2", "r3", "r4", "r1", "r5"])
+    expect(desk.locator(".moxi-pinned-live")).to_have_text("Round 1, 4 of 5")
+    assert _kept(shell) == ["round:r2", "round:r3", "round:r4", "round:r1", "round:r5"]
+
+
+def test_a_drop_pressed_while_the_first_move_is_out_lands_in_front_of_that_pin(shell, desk):
+    _add(shell, *_rounds(1, 2, 3, 4))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    _row(desk, "r1").focus()
+    desk.keyboard.press("Alt+ArrowDown")
+    _await_held(desk, held, 1)
+    box = _row(desk, "r1").bounding_box()
+    target = _row(desk, "r4").bounding_box()
+    assert box is not None and target is not None
+    x, y = box["x"] + box["width"] / 3, box["y"] + box["height"] / 2
+    desk.mouse.move(x, y)
+    desk.mouse.down()
+    desk.mouse.move(x, target["y"] + 2, steps=8)
+    expect(desk.locator(".moxi-pinned-line")).to_be_visible()
+    desk.mouse.up()
+    desk.wait_for_timeout(300)
+    assert len(held) == 1, "the drop waits for the key move"
+    _release_pins(desk, held, 2)
+    _expect_order(desk, ["r2", "r3", "r1", "r4"])
+    assert _kept(shell) == ["round:r2", "round:r3", "round:r1", "round:r4"]
+
+
+def test_a_refused_move_while_the_next_is_waiting_shows_its_message_and_the_next_goes(shell, desk):
+    _add(shell, *_rounds(1, 2, 3))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    refused = "The pins file can't be read or written. Nothing was changed."
+    _row(desk, "r1").focus()
+    desk.keyboard.press("Alt+ArrowDown")
+    _await_held(desk, held, 1)
+    desk.keyboard.press("Alt+ArrowDown")
+    desk.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].fulfill(status=422, content_type="application/json", body='{"refused": "%s"}' % refused)
+    _await_held(desk, held, 2)
+    held[1].continue_()
+    desk.unroute("**/m/ui/api/pin")
+    expect(_toasts(desk).filter(has_text=refused)).to_have_count(1)
+    _expect_order(desk, ["r2", "r1", "r3"])
+    expect(desk.locator(".moxi-pinned-live")).to_have_text("Round 1, 2 of 3")
+    assert _kept(shell) == ["round:r2", "round:r1", "round:r3"]
+
+
+def test_an_unpin_answer_does_not_pull_the_focus_back_from_where_it_moved(shell, desk):
+    _add(shell, *_rounds(1, 2))
+    _home(desk)
+    held = _hold_pin_requests(desk)
+    press(_row(desk, "r1").get_by_role("button", name="Unpin Round 1"))
+    _await_held(desk, held, 1)
+    heading = _section(desk).get_by_role("heading", name=re.compile("^Pinned"))
+    heading.focus()
+    expect(heading).to_be_focused()
+    _release_pins(desk, held, 1)
+    _expect_order(desk, ["r2"])
+    expect(heading).to_be_focused()
 
 
 def test_on_the_phone_home_has_no_sides_at_390_and_the_gateway_only_reads_pins(shell, desk, phone_gw,

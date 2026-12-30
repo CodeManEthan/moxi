@@ -1,0 +1,82 @@
+[project]
+name = "moxi-tracker"
+version = "0.1.0"
+description = "A private store on your computer for phone reports about your place, driving and sleep"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "CodeManEthan", email = "codemanethan@gmail.com" }]
+keywords = ["moxi", "tracker", "location"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+]
+dependencies = ["moxi>=0.1.16,<0.2"]
+
+[project.optional-dependencies]
+# An agent's ask to be told once of a change is sent through comms' teller.
+comms = ["moxi-comms>=0.3.4,<0.4"]
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
+# The door's address away from home comes from tunnel. Without it the door is reachable
+# on this computer only.
+tunnel = ["moxi-tunnel>=0.2.2,<0.3"]
+# The start line a launch switched on for the tracker reads. The tracker reaches turns only
+# through the moxi.turns.listeners and moxi.turns.start_previews groups and, at its preview
+# and its install step, through moxi.modules.
+turns = ["moxi-turns>=0.2.13,<0.3"]
+
+[project.urls]
+Homepage = "https://github.com/CodeManEthan/moxi"
+Repository = "https://github.com/CodeManEthan/moxi"
+Issues = "https://github.com/CodeManEthan/moxi/issues"
+
+# The daemon: the door, run by the core's writer behind the `door.enabled` switch. The
+# timer: one pass over the asks, behind `notify.enabled`.
+[project.scripts]
+moxi-tracker-door = "moxi_tracker.door:main"
+moxi-tracker-notify = "moxi_tracker.notify:main"
+
+# The module's one announcement, read by moxi.modules.
+[project.entry-points."moxi.modules"]
+tracker = "moxi_tracker.module"
+
+# The start line's row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+tracker = "moxi_tracker.listeners"
+
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+tracker = "moxi_tracker.start:preview"
+
+# The door's two reaches: tunnel gives the one a person adds its address.
+[project.entry-points."moxi.tunnel"]
+"tracker.door" = "moxi_tracker.tunnel:DOOR"
+"tracker.door-public" = "moxi_tracker.tunnel:DOOR_PUBLIC"
+
+[dependency-groups]
+dev = ["pytest", "moxi-dev", "moxi-turns"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moxi_tracker"]
+
+[tool.hatch.build.targets.sdist]
+# A source distribution holds these paths and nothing else.
+only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "src/moxi_tracker",
+                "tests"]
+
+# A plain `pytest` runs the units and contract seams: the tiers are deselected here.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not browser and not slow and not build and not live'"

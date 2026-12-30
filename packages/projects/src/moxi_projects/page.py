@@ -8,17 +8,26 @@
                              `key`, or null; the opened project asks it apart from the
                              list, so no read waits on git
     GET  /api/folder         what is at `path` as typed (`~` taken as this server's
-                             home): whether it is a directory and a git repository, the
-                             project it is in and how, and the key its last segment
-                             would make, and whether that key is taken
+                             home): whether it is a directory, a git repository and
+                             empty, the project it is in and how, and the key its last
+                             segment would make, and whether that key is taken
+    GET  /api/new-folder     what a new project's folder starts from: the projects folder
+                             (the setting `projects_dir`, or none), this server's home
+                             folder and the separator this system's paths use
     GET  /api/browse         the folders in `path`, or in Browse's first root, under the
                              roots Browse may list (the home folder and `browse.roots`),
                              folders alone and hidden ones left out, at most 200 by name
     GET  /api/kinds          the kinds a project may have, and every contribution or kind
                              that can't be used, with why
+    GET  /api/questions      contribution questions for a project at `path`, with optional
+                             `kind`, `create`, `key` and `lead`; `changed` (comma-separated
+                             field names) asks for a set instead of an add
     GET  /api/where          the store file this server reads and writes, the git it
                              would run for a create (or none), and the line a write
                              would be refused with now (or none)
+    GET  /api/packages       the packages that have a text at an agent's start, each
+                             with its words and whether the agents of project `key`
+                             are told about it, and whether this page may change that
     GET  /api/remove-check   what a remove of `key` would be refused with now, each
                              holder with its sentence, without removing
     GET  /api/remove-status  what the remove request `job` came to: removed, or refused
@@ -27,8 +36,12 @@
                              [--lead NAME] [--notes-root DIR]`
     POST /api/set            `moxi projects set KEY [--root DIR] [--kind KIND]
                              [--lead NAME | --no-lead] [--notes-root DIR | --no-notes-root]`
+    POST /api/projects-dir   `moxi config set projects projects_dir PATH`, with `~`
+                             taken as this server's home
     POST /api/agents-add     `moxi projects agents add KEY NAME`
     POST /api/agents-remove  `moxi projects agents remove KEY NAME`
+    POST /api/packages-set   the packages the agents of project `key` aren't told
+                             about, from a page opened from the operator's own terminal
     POST /api/remove         `moxi projects remove KEY`, keyed by the `job` the page
                              mints per press, answered at once with the outcome
 
@@ -37,9 +50,14 @@ before it makes anything.** Each handler calls the act the verb calls
 (`moxi_projects.acts`), and each read the read API's function. Every act first asks ui's
 check whether this server would write where the user's terminal does
 (`moxi_projects.pagecheck`), and refuses while it would not or can't tell. The other
-difference is the mint's bound: a create from the page gives `git init` 20 seconds, not the verb's 30, so
-the answer, the failure message included, comes inside the shell's 30 second deadline for
+difference is the mint's bound: a create from the page gives `git init` and the first
+commit 20 seconds together, not the verb's 30, so the answer, the failure message included, comes inside the shell's 30 second deadline for
 it.
+
+`POST /api/packages-set` is the one act no verb makes: it writes projects' setting
+`packages.left_out_by_project`, which only the operator changes, so it also asks for the mark ui
+gives a request from a page opened from the operator's own terminal, and refuses without
+it (`moxi_projects.pagehandlers`).
 
 Every root is marked `path`, and every refusal sentence, note and broken reason, which can
 name a path, `redact`. Only the gateway acts on a mark, and no route here is the
@@ -126,14 +144,22 @@ KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BRO
 #: other field, for a relative path, `~user`, or a `~` path while nothing places the
 #: home. `exists`: whether it is a directory now; `has_git`: whether `<path>/.git` exists,
 #: null when `exists` is false; each null when its `stat` did not answer within the
-#: bound. `project`: the key of the project the path is in, or null; `how` the path
+#: bound. `is_empty`: whether the directory holds nothing; null when the path is no
+#: directory, or it couldn't be listed or didn't answer within the same bound.
+#: `project`: the key of the project the path is in, or null; `how` the path
 #: stands to it: `root` (its root), `inside` (under its root) or `worktree` (matched
 #: through a linked git worktree's main tree). `key`: the path's last segment when it is a
 #: valid key, else null; `taken`: whether a project already has that key, ignoring case.
 #: `project`, `how` and `taken` are null when the store can't be read; `project` and
 #: `how` are null too when the path's own `stat` did not answer.
 AT_PATH = {"path": _MAYBE_PATH, "exists": _MAYBE_BOOL, "has_git": _MAYBE_BOOL,
-          "project": _MAYBE, "how": _MAYBE, "key": _MAYBE, "taken": _MAYBE_BOOL}
+          "is_empty": _MAYBE_BOOL, "project": _MAYBE, "how": _MAYBE, "key": _MAYBE,
+          "taken": _MAYBE_BOOL}
+#: What a form that makes a new project's folder starts from. `parent`: the projects folder
+#: the setting `projects_dir` names, null when it isn't set or projects' config can't be
+#: read; `home`: this server's home folder, null when nothing places one; `separator`:
+#: the one this system's paths use, since the page may be open on another system.
+NEW_DIR = {"parent": _MAYBE_PATH, "home": _MAYBE_PATH, "separator": _TEXT}
 #: One folder Browse lists or passes through: its name, and its path as the system
 #: writes it.
 _DIR_ROW = lb.Out("table", items={"name": _SAYS, "path": _PATH})
@@ -156,6 +182,20 @@ BROWSE = {"roots": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "s
 #: whose `sentence` is the reason. Empty when nothing would refuse it.
 REMOVE_CHECK = {"key": _TEXT, "refusals": lb.Out("list", items=lb.Out("table", items={
     "module": _TEXT, "sentence": _SAYS, "fix": _MAYBE_SAYS}))}
+#: One package that has a text at an agent's start: its name, the two lines of its
+#: announcement (`short_summary` is empty where it sets none, and a page then shows
+#: `summary`), and `ticked`, whether the project's agents are told about it.
+PACKAGE = lb.Out("table", items={"name": _TEXT, "short_summary": _TEXT, "summary": _TEXT,
+                                 "ticked": lb.Out("bool")})
+#: The packages list (`moxi_projects.pagehandlers.packages`). `packages`: by name, every
+#: one ticked when no `key` was sent; empty without turns. `changeable`: whether this
+#: request carries the mark of a page opened from the operator's own terminal, so that
+#: its `POST /api/packages-set` would be taken; `note` the words for why not, else null.
+PACKAGES = {"packages": lb.Out("list", items=PACKAGE), "changeable": lb.Out("bool"),
+            "note": _MAYBE_SAYS}
+#: The list as written: the project's key as stored, and the names its agents aren't
+#: told about now.
+LEFT_OUT = {"key": _TEXT, "left_out": _NAMES}
 #: `store` is the store file; `git` the git a create would run, null when there is none
 #: on this server's PATH; `note` the line an add, a set or a remove would be refused with
 #: now, since this server would write elsewhere than the user's terminal or can't tell,
@@ -164,20 +204,20 @@ WHERE = {"store": _PATH, "git": _MAYBE_PATH, "note": _MAYBE_SAYS}
 #: An add or a set: the project as it now stands, and notes that refuse nothing (a root
 #: that doesn't exist yet, what a create made).
 WRITTEN = {"project": PROJECT, "notes": lb.Out("list", items=_SAYS)}
-#: An add: a write, `warnings`, what the add went ahead without (a contribution skipped
-#: since it won't load, an answer that failed, each with the fix), and `asked`, a line per
-#: question the add didn't put (no answer was sent for it), naming the command that sets
+#: An add or set: a write, `warnings`, what the write went ahead without (a contribution
+#: skipped on add, a question or answer that failed, each with the fix), and `asked`, a line per
+#: unanswered question, naming the command that sets
 #: it later; each empty when there is none.
 ADDED = {**WRITTEN, "warnings": lb.Out("list", items=_SAYS),
          "asked": lb.Out("list", items=_SAYS)}
-#: One question an add puts, as `moxi_projects.api.Question` gives it: `choices` empty for
-#: any text; `preset` an answer a module's setting settled, which the add acts on unasked;
+#: One question, as `moxi_projects.api.Question` gives it: `choices` empty for
+#: any text; `preset` an answer a module's setting settled, which projects acts on unasked;
 #: `after` `[key, value]` when it is put only once that question of the module is answered
 #: that value; `later` the command that sets it later.
 QUESTION = lb.Out("table", items={
     "module": _TEXT, "key": _TEXT, "text": _SAYS, "choices": _NAMES, "suggested": _MAYBE,
     "preset": _MAYBE, "after": lb.Out("list", items=_TEXT, nullable=True), "later": _SAYS})
-#: The questions an add of a project at `path` would put, in order; empty for a path this
+#: The questions an add or set of a project at `path` would put, in order; empty for a path this
 #: server can't take (relative, `~user`, `~` with no home).
 QUESTIONS = {"questions": lb.Out("list", items=QUESTION)}
 #: A remove's outcome, as `/api/remove` and `/api/remove-status` answer it: `job` the
@@ -185,7 +225,9 @@ QUESTIONS = {"questions": lb.Out("list", items=QUESTION)}
 #: stored (as asked when there was none); `project` the key the request was kept under.
 #: A refused one has its `reason`, `fix`, `sentences` (each contribution's, named by its
 #: module, or the reason alone) and the `exit_code` the verb exits with; a removed one has
-#: them null and empty.
+#: them null and empty. `warnings` holds what a remove that was made could not clear of
+#: what is kept under the project's key, each with the command that clears it; only the
+#: answer of the `/api/remove` that made the remove carries them, and every other is empty.
 STATUS = {
     "job": _TEXT,
     "project": _TEXT,
@@ -196,6 +238,7 @@ STATUS = {
     "fix": _MAYBE_SAYS,
     "sentences": lb.Out("list", items=_SAYS),
     "exit_code": lb.Out("int", nullable=True),
+    "warnings": lb.Out("list", items=_SAYS),
 }
 
 _KEY = lb.Field("string", max=NAME_MAX)
@@ -204,18 +247,34 @@ _MAYBE_NAME = lb.Field("string", required=False, max=NAME_MAX)
 _MAYBE_DIR = lb.Field("string", required=False, max=PATH_MAX)
 _FLAG = lb.Field("bool", required=False)
 
-#: The most answers an add takes.
+#: The most answers an add or set takes.
 ANSWERS_MAX = 64
+_ANSWERS = lb.Field("list", required=False, max=ANSWERS_MAX,
+                    items=lb.Field("string", max=PATH_MAX))
 
-#: An add: the verb's fields, `create` its `--create`, and `answers`, one
-#: `module.key=value` string per question answered (`/api/questions` lists them).
+#: The verb's fields. `answers` holds one `module.key=value` string per answer.
 ADD_BODY = {"key": _KEY, "root": _MAYBE_DIR, "kind": _MAYBE_NAME, "lead": _MAYBE_NAME,
-            "notes_root": _MAYBE_DIR, "create": _FLAG,
-            "answers": lb.Field("list", required=False, max=ANSWERS_MAX,
-                                items=lb.Field("string", max=PATH_MAX))}
-SET_BODY = {"key": _KEY, "root": _MAYBE_DIR, "kind": _MAYBE_NAME, "lead": _MAYBE_NAME,
-            "no_lead": _FLAG, "notes_root": _MAYBE_DIR, "no_notes_root": _FLAG}
+            "notes_root": _MAYBE_DIR, "create": _FLAG, "answers": _ANSWERS}
+SET_BODY = {
+    "answers": _ANSWERS,
+    "key": _KEY,
+    "kind": _MAYBE_NAME,
+    "lead": _MAYBE_NAME,
+    "no_lead": _FLAG,
+    "no_notes_root": _FLAG,
+    "notes_root": _MAYBE_DIR,
+    "root": _MAYBE_DIR,
+}
 AGENT_BODY = {"key": _KEY, "name": _NAME}
+#: The save of the projects folder: the folder, as typed.
+PROJECTS_DIR_BODY = {"path": lb.Field("string", max=PATH_MAX)}
+#: The most package names a project's list takes.
+LEFT_OUT_MAX = 64
+#: A project's key and `left_out`, every package its agents aren't told about from now
+#: on: the whole list, which replaces the one kept, and empty for all told about.
+LEFT_OUT_BODY = {"key": _KEY,
+                 "left_out": lb.Field("list", max=LEFT_OUT_MAX,
+                                      items=lb.Field("string", max=NAME_MAX))}
 #: A remove: the project's key, and `job`, which the page mints for each press of its
 #: remove button (32 hexadecimal characters; the handler refuses any other).
 REMOVE_BODY = {"key": _KEY, "job": lb.Field("string", max=JOB_MAX)}
@@ -248,27 +307,42 @@ PAGE = lb.Page(
                  query={"path": lb.Field("string", required=False, max=PATH_MAX)},
                  returns=BROWSE),
         lb.Route("/api/kinds", "read", _target("kinds"), returns=KINDS),
+        lb.Route("/api/new-folder", "read", _target("new_dir"), returns=NEW_DIR),
         lb.Route("/api/questions", "read", _target("questions"),
-                 query={"path": lb.Field("string", max=PATH_MAX), "kind": _MAYBE_NAME,
-                        "create": _FLAG},
+                 query={
+                     "changed": _MAYBE_NAME,
+                     "create": _FLAG,
+                     "key": _MAYBE_NAME,
+                     "kind": _MAYBE_NAME,
+                     "lead": _MAYBE_NAME,
+                     "path": lb.Field("string", max=PATH_MAX),
+                 },
                  returns=QUESTIONS),
         lb.Route("/api/where", "read", _target("where"), returns=WHERE),
+        lb.Route("/api/packages", "read", _target("packages"),
+                 query={"key": _MAYBE_NAME}, returns=PACKAGES),
         lb.Route("/api/remove-check", "read", _target("remove_check"), query={"key": _KEY},
                  returns=REMOVE_CHECK),
         lb.Route(STATUS_ROUTE, "read", _target("remove_status"),
                  query={"job": lb.Field("string", max=JOB_MAX)}, returns=STATUS),
         lb.Route("/api/add", "act", _target("add"), body=ADD_BODY, returns=ADDED),
-        lb.Route("/api/set", "act", _target("set_fields"), body=SET_BODY, returns=WRITTEN),
+        lb.Route("/api/set", "act", _target("set_fields"), body=SET_BODY, returns=ADDED),
+        lb.Route("/api/projects-dir", "act", _target("save_projects_dir"),
+                 body=PROJECTS_DIR_BODY, returns=NEW_DIR),
         lb.Route("/api/agents-add", "act", _target("agents_add"), body=AGENT_BODY,
                  returns=ONE),
         lb.Route("/api/agents-remove", "act", _target("agents_remove"), body=AGENT_BODY,
                  returns=ONE),
+        lb.Route("/api/packages-set", "act", _target("set_left_out"), body=LEFT_OUT_BODY,
+                 returns=LEFT_OUT),
         lb.Route("/api/remove", "act", _target("remove"), body=REMOVE_BODY,
                  returns=STATUS),
     ),
 )
 
 __all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BROWSE", "BUDGET",
-           "GITHUB", "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
+           "GITHUB", "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED",
+           "NEW_DIR", "ONE", "PACKAGE", "PACKAGES", "PAGE", "PROJECT", "PROJECTS",
+           "PROJECTS_DIR_BODY", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",
            "SET_BODY", "STATUS", "STATUS_ROUTE", "WHERE", "WRITTEN"]

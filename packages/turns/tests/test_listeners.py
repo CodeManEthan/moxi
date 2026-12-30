@@ -138,7 +138,7 @@ def _module(name, rows):
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
     assert listeners.default_order() == ("launcher", "comms", "notes", "directories",
-                                         "memory", "machines", "fleet")
+                                         "memory", "machines", "fleet", "tracker")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
@@ -146,19 +146,22 @@ def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped()
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
                                   "directories": "not installed",
                                   "memory": "not installed", "machines": "not installed",
-                                  "fleet": "not installed"}
+                                  "fleet": "not installed", "tracker": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
-def test_an_off_list_start_row_adds_nothing_and_ready_rows_are_still_told():
+def test_an_off_list_start_row_is_asked_after_the_list_and_ready_rows_are_still_told():
     reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
                    Entry("other", [("start", "listener_targets:cache")]),
                    Entry("watcher", [("ready", "listener_targets:comms")]), order=("comms",))
-    assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
+    assert listeners.ask(reg, event("ready", source="startup"), 2.0) == (
+        "comms at start\n\ncache context")
     time.sleep(0.1)
     assert ("comms", "ready", "s-1", "startup") in listener_targets.CALLS
-    assert not any(c[0] == "cache" for c in listener_targets.CALLS)
-    assert listeners.plan(reg).off_list == ("other",)
+    assert any(c[0] == "cache" for c in listener_targets.CALLS)
+    the_plan = listeners.plan(reg)
+    assert the_plan.off_list == ("other",)
+    assert [e.entry for e in the_plan.unlisted] == ["other"]
 
 
 def test_a_claude_fork_start_tells_ready_rows_and_asks_no_start_entry(tmp_path):

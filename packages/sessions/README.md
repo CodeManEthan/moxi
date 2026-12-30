@@ -8,7 +8,8 @@ its own: one bounded state file holding an ended Claude Code shell's output tail
 because Claude Code can clean that temporary output file before its transcript; the
 upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
 one short line for each session another module describes (see
-[A session's description](#a-sessions-description)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+[A session's description](#a-sessions-description)); an index of older sessions (see
+[Archive folders](#archive-folders)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
 [Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
@@ -41,7 +42,9 @@ It starts from one root per harness:
 
 For every harness it reads an ordered list of roots (`roots()`), each with its kind
 (`held_in`). The reading process's root comes first, then the roots of every configured
-account of that harness in the core `accounts` list (`moxi config moxi`). Claude
+account of that harness in the core `accounts` list (`moxi config moxi`), then, for
+Claude Code and Codex, the harness's default folder, when it exists, while its variable
+names another. Claude
 Desktop's local Cowork folders follow when `cowork.enabled` is on (see
 [Cowork](#cowork)), then, for Claude Code, Codex and OpenCode, the upload store once an
 upload made it (see [Uploads](#uploads)), then archive folders, older transcripts kept
@@ -386,12 +389,18 @@ way), and it adds four commands, besides `moxi sessions cloud` (see
   the times `read --around` takes, and `--folder` an absolute path. Nothing a person or a model said is printed unless
   `--text` is given; then the newest thing said in each session follows its line, cut at
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
-- `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
-  [--json]` prints part of one session, the way the page below shows a transcript: the last five turns, or
+- `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
+  [--before-position POSITION] [--results] [--json]` prints part of one session, the way the page below shows a transcript: the last five turns, or
   `--turns` of them (at most 50); with `--around TIME` (a time as `list` and `read` print
   one, such as `2026-11-06 2:03:22 PM` or `2026-11-06 14:03:22`; ISO 8601 such as
   `2026-11-06T14:03:22Z`, a time with no zone read in the time settings' zone; or epoch
-  seconds) the turns around that time; with `--all` the whole session. Each line starts
+  seconds) the turns around that time; with `--all` the whole session. To page back, a
+  read of the last turns that leaves earlier ones out prints a line `position: POSITION`
+  right after its `showing:` line, and `--before-position POSITION` reads the `--turns`
+  turns before it and prints the next position, until a read prints none: that one
+  reached the session's start. Pass a position as it was printed; it is a byte offset in
+  a session file and a message id in OpenCode's database, and one that is neither is
+  refused, exit 2. `--before-position` goes with neither `--around` nor `--all`. Each line starts
   with its time in the time settings' zone and clock, a form `--around` takes back. A message shows as its text, cut at 64 KiB with
   the cut said; a tool call as one line naming the tool and what it was called on, cut at
   160 characters; a tool result as its size and whether it failed. No flag prints more of
@@ -413,7 +422,9 @@ way), and it adds four commands, besides `moxi sessions cloud` (see
 
 With `--json`, each command prints one JSON object that starts with the shape version.
 `read --json` holds the same rows the page is sent, under `records`, with the header and
-whether earlier or later turns were left out. With `--results`, each tool result row also
+whether earlier or later turns were left out; `position` is where its turns start, the
+value `--before-position` takes for the turns before them (null when none are earlier),
+and `before_position` the one the read was asked for (null for the last turns). With `--results`, each tool result row also
 carries `output` (its first and last 4,000 characters put end to end, or null when
 withheld), `output_cut_chars` (how many were cut from between them) and `withheld_why`
 (null, or why the output is withheld). `list --json` holds the counts (`all`,
@@ -665,8 +676,9 @@ harness's own cleanup. `retention()`
 
 Claude Code and Codex can have several accounts in the core `accounts` list, and
 sessions reads each one's transcripts, so each config folder gets its own answer: your
-environment's first, then each configured account's, each naming its folder, and a folder
-listed twice once. An account folder that doesn't exist or can't be read says so, which
+environment's first, then each configured account's, then the harness's default folder
+when it exists and `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another, each naming its folder, and a
+folder listed twice once. An account folder that doesn't exist or can't be read says so, which
 is not the same as a folder with no settings file (the default days). With one account
 the answer reads as it always has.
 
@@ -689,7 +701,15 @@ Root settings such as `claude.projects`, `codex.sessions`, `opencode.database` a
 `grok.sessions` name the first root when it is not the usual one. Further roots come from
 the harness's rows in the core `accounts` list (`moxi config moxi path`). The reading
 process's own root always comes first, so it wins when two accounts hold the same session.
-With no configured account rows, sessions keeps the one-root default.
+
+For Claude Code and Codex the harness's default folder (`~/.claude`, `~/.codex`), when
+its root exists, stays a live root while `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another
+folder, after the accounts' roots, so its sessions are live whether or not the shell that
+starts the reading process sets the variable; a root setting (`claude.projects`,
+`codex.sessions`) that names the root leaves it out. A folder only the variable names is live only in a
+shell that sets it: to have its sessions read from every shell, list it as an account in
+the core `accounts` list. With no configured account rows and the variable unset, sessions
+keeps the one-root default.
 
 `pi.root` names Pi's sessions root (see Pi under "The records").
 
@@ -697,7 +717,8 @@ With no configured account rows, sessions keeps the one-root default.
 
 ## Cowork
 
-When `cowork.enabled` is true (default `false`; `moxi install sessions` asks), sessions
+When `cowork.enabled` is true (default `false`; `moxi install sessions` leaves it off
+and lists it, and `moxi config set sessions cowork.enabled true` turns it on), sessions
 also reads Claude Desktop's local Cowork sessions under each existing Desktop data
 folder's `local-agent-mode-sessions` directory:
 
@@ -899,9 +920,23 @@ not known. Every Codex folder is read with the live root's imports file.
 
 Setup prints each archive folder and whether it answers now; `moxi doctor sessions` has an
 `archives` row, `off` with none configured, `ok` when each answers, and `warn` naming each
-that doesn't, with the fix "make it answer, or take it off
-`claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
+that doesn't, with the fix in words: make each folder answer, or take it off
+`claude.archives` or `codex.archives`. `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
+
+The index for older sessions keeps transcript details in sessions' local state directory.
+It stores session names, paths and times without storing message text. `moxi uninstall
+sessions --purge` removes the index along with sessions' other state.
+
+Each archive folder has a separate walk. A later walk reuses completed reads for files
+with the same path, size and modification time. On Windows and macOS, the walk lists
+files that the operating system marks as not downloaded using file metadata alone.
+On Linux it reads the head and tail of each new transcript. An archive folder that stops
+answering keeps its last known entries.
+
+The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
+the local index. They show whether the index is readable and report each folder's saved
+walk status, files seen and last completed walk.
 
 ## Cloud sessions
 
@@ -909,8 +944,8 @@ A cloud Claude Code session (one started at claude.ai/code, by `claude --cloud`,
 Moxi's cloud module) keeps its transcript in the cloud, not on this machine. With
 `cloud.enabled` on, sessions pulls each such transcript it knows of into a store of its
 own, lists and reads it like a local Claude Code transcript marked `cloud`, and memory
-indexes it with the rest. Off by default; `moxi install sessions` asks, and this turns it
-on:
+indexes it with the rest. Off by default: `moxi install sessions` leaves it off without
+asking and lists it, and this turns it on:
 
     moxi config set sessions cloud.enabled true
 
@@ -978,6 +1013,10 @@ and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made by `moxi modules`
 your own terminal), with every `MOXI_*` name and a Claude Code session's own `CLAUDE*` names
 removed, so a pull from the timer finds what your terminal finds. Where the core's
 `accounts` setting has a row for Claude Code, the default account's folder is used instead.
+Where it has several, a session the default account doesn't hold is asked for under each
+of the others in turn, each try a pull like any other, and "no such session" is the pull's
+answer only when every account gave it: one of the three, however many accounts there are.
+The account that held a session is kept with it, and later pulls ask that one alone.
 
 **Never in a checkout of yours.** Claude Code copies a session that has a repository only
 into a checkout of it, and would fetch and check out its branch there. A pull runs in a
@@ -1259,7 +1298,7 @@ source files are only read.
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
 `sessions.transcript-read`, that keeps agents out of harness transcripts. It is off until
-you turn it on, with `guard.transcript_read` (the install asks) or by adding
+you turn it on, with `guard.transcript_read` (an install leaves it off and lists it) or by adding
 `sessions.transcript-read` to turns' `guards.run`:
 
     moxi config set sessions guard.transcript_read true
@@ -1500,12 +1539,12 @@ the running group draws) and a dim note, over a box that holds one table. The fi
 after the running one notes that its rows are `ended, or started outside Moxi`, since the
 list can't tell which.
 
-At the desk, an open ACP request leads its row's State cell with `waiting on you` and
+At the desk, an open request leads its row's State cell with `waiting on you` and
 an amber diamond. The row gives the first line of the request's title, up to 80 characters,
 or `has several requests`, followed by the time the oldest request opened. The Running
 and Active recently groups put these rows first, oldest request first. A request appears
-on a row after it has been open for one second. If turns gives only the count, the state
-reads `waiting on you` alone.
+on a row after it has been open for one second. While the request text is unavailable,
+the state reads `waiting on you` alone.
 
 Each table has six columns: Session, Project (Folder where projects is not installed),
 State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
@@ -1525,8 +1564,11 @@ same table.
 
 In the toolbar, the find field takes a session id or the start of one, or part of a
 folder's name or of the name the session was given in Claude Code (the one its row
-shows), in any case, from two characters on, and its matches replace the groups, as one table with no
-heading. It does not look through what was said in a session. Beside it are three
+shows), in any case, from two characters on. Those matches have no heading. When
+memory can search your typed prompts, matches found only there appear under
+`In your prompts`. Each matching row shows a `You typed:` excerpt with the matching
+words in bold. The search covers the sessions in the list. Sessions kept only in an
+archive are outside that list. Beside the find field are three
 filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
 narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
 or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
@@ -1552,7 +1594,7 @@ need), else `launched` before it has a message, else `running`; Last message is 
 of its newest message, or of its launch. A running
 session is drawn in this group only, not again under `Active recently` or its day, though
 `N more` still counts it. With a filter set the group keeps the launches whose session
-the narrowed list holds; under the find field there is no group. With nothing running
+the narrowed list holds. A find keeps those launches when it can search prompts. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
@@ -1564,6 +1606,20 @@ model out while the table is narrower than 1200 px, as the page's 1200 px column
 it, so that State and Cache stay on one line in a wider fallback font. The opened row
 names the model on its `Session` line.
 Without launcher none of this is drawn and the list starts with `Active recently`.
+
+**Pin.** With launcher installed, at the desk, a row the launcher launched carries ui's
+pin control in its Session cell. The kind is `session` and the key is
+`<harness>/<session id>`, the form launcher's session pin uses. The label is the name
+the row shows. The control is drawn when the row is hovered or focused. It takes no
+column and adds no height. A running launch has it from `/api/running`. A row that is
+not running has it when a launch holds its session. One read of
+`/api/sessions?limit=200&with_session=true` says so, and a further page (`before`, the
+page's oldest `created_at`) is asked only while a shown row is still unmatched and the
+last page came back full. The read runs when the list first arrives, when a later page
+of rows is shown and the log is not finished, and a second after launcher's topics
+`launches` and `sessions` change. The refresh every 30 seconds does not read it again.
+A session started by hand has no control. Without launcher, and on the phone, the list
+places none and does not read the past sessions. `P` on a focused row is the shell's.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
 each read of the list and follows comms' topic `roster`. A row whose session comms' live
@@ -1671,9 +1727,14 @@ there too. A session the list holds opens its own page, one thread of what happe
 around it.
 
 **Live chat and requests.** With turns installed, `Waiting on you` stands above the list
-and each session page. It shows every open permission request and question from turns.
-Where turns can match the request's session id to a live row, the id links to that
-session; a child interaction with no row keeps its id as plain text. Permission requests
+and each session page. At the desk it shows open permission requests and questions,
+including ones Claude Code asks in its own window. Those show the whole request and
+`Answer it in its window`, with the place launcher gives when it knows where it runs.
+The request's id in turns' live session list selects its full record from `/api/asks`.
+With an older turns, the page reads the count and `/api/interactions`. The phone
+continues to use `/api/interactions` for requests it can show.
+Where the request matches a live row, the id links to that session. A child interaction
+with no row keeps its id as plain text. Permission requests that Moxi can answer
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
@@ -1699,7 +1760,12 @@ no waiting list or live chat. On the phone, the Sessions page shows only `Waitin
 you` and, at a session's address, that session's live chat; the session list and the
 stored transcript are not shown there, and no sessions read reaches the phone (its one
 gateway read, `/api/phone`, returns only the shape version). turns' gateway supplies
-the chat and open requests. Where the gateway has confirmed acts mounted, answers go
+the chat and open requests. With no request open, the page that names no session says
+`No agent is waiting on you.` once turns' read has answered so, and `Can't read what is
+waiting on you right now.` when that read fails; before an answer, and at a session's
+address, it says neither, and the desk shows no such line. The page's announcement says it
+is a page for the phone with `phone_needs`, the other modules its phone screen is made of:
+`["turns"]`, whose reads and acts are all that screen holds. Where the gateway has confirmed acts mounted, answers go
 through its confirmed answer route and the page then reads the answer's status back.
 Otherwise the page says that requests can be shown but answered only at the desk, and
 it shows no answer controls. The gateway has already taken out what holds a tool's input or
@@ -1724,7 +1790,7 @@ launcher's own `state` component. The session shown is marked; one no launch run
 picked under its own name. A session started by hand has no row there; the list holds it.
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
-At the desk, the column and picker put sessions with an open ACP request first, in the
+At the desk, the column and picker put sessions with an open request first, in the
 same order as Running on the list. Each waiting session's row shows the diamond, request
 text and time in the column and the open picker.
 
@@ -1806,8 +1872,9 @@ Around them, by time:
   through the phone gateway, or where turns' read fails, none is drawn and nothing says
   so.
 - Agent mail and For you (comms): each message by or to the name, inside the span it was
-  bound to this session; one from the name to you is For you. Your own messages to it show
-  at every level, with how each was delivered.
+  bound to this session. A message from the name to you is For you. Any separate quotes
+  and question appear with the message text, as in Comms. Your own messages to the name
+  show at every level, with how each was delivered.
 - Rounds (rounds): one card for each event of a round the name leads or builds in, the
   newest per round open with rounds' own `round` block; and each open question asked in the
   span, rounds' `answers` block, at every level.
@@ -1968,9 +2035,12 @@ which does not search every session's first lines as a `find` does. On a page se
 first open the name comes a fraction of a second after the turns, while the server lists
 the sessions it can show.
 They take the list's filters as query keys and read the setting `list.recent_s` at each
-request. With launcher installed the page also reads three of launcher's routes and its
-push topic: `/api/running` (the launches running now) with each read of the list; the topic
-`running` at the desk, which brings each new value as launcher has it; and
+request. With launcher installed the page also reads launcher's routes and its push
+topics: `/api/running` (the launches running now) with each read of the list; the topic
+`running` at the desk, which brings each new value as launcher has it;
+`/api/sessions?limit=200&with_session=true` when the list first arrives, to learn which
+shown sessions a launch holds, with an older page only while one is still unmatched;
+the topics `launches` and `sessions`, which read that list again a second after a change;
 `/api/state?session=<id>` once when a Claude Code session's page opens; and
 `/api/sessions?session=<id>` for an opened row and when a session's page opens or is
 refreshed, to learn whether launcher can resume it. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
@@ -1989,7 +2059,9 @@ when the search didn't answer within half a second and no earlier answer for the
 words was kept. memory answers it when it is installed, through its entry point
 `moxi.sessions.typed`; without memory, or while its index can't answer, nothing is found
 by a prompt and the rest of the list is unchanged. Without `typed=1` the three carry none
-of these keys and nothing is asked. The page doesn't draw the `typed` group yet.
+of these keys and nothing is asked. The page sends `typed=1` on these reads and retries
+without it if the server refuses that query key. After a late list or page of rows,
+the page draws the answer and reads the list once more after a second.
 
 **Facts for the session's page.** The routes carry more than today's page draws:
 

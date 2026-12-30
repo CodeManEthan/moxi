@@ -38,8 +38,17 @@
 #: `safety_limit_percent`, `session_safety` and `SessionSafety`.
 #: Interface 22 is 15 plus `fetch_unknown_prices` and its `PriceFetch`: the price table
 #: fetched, at most once a day per model, for models it lacks.
+#: Interface 23 is 19 plus the labels of runs and their groups: `group` and `part` on
+#: `begin_job`, `label_run`, `open_group`, `close_group`, `group_openings`,
+#: `group_usage_points` and their types.
+#: Interface 24 is 23 plus the guess and the result saved for each opening of a group:
+#: `save_guess`, `save_result`, `group_records`, `repo_records`, and a repo's usual
+#: ranges, `usual_ranges` and `guess_group`, whether a result held (`held`) and the
+#: figures in points of an account's week (`week_rates`, `week_figures`,
+#: `range_figures`), and a repo's record of guesses against results (`usage_record`),
+#: with their types.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 17 to 22 don't promise 16's names. One written against 1
+#: doesn't promise it, as 17 to 24 don't promise 16's names. One written against 1
 #: still loads.
 INTERFACES = frozenset({
     1,
@@ -64,6 +73,8 @@ INTERFACES = frozenset({
     20,
     21,
     22,
+    23,
+    24,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -71,7 +82,7 @@ SUMMARY = ("How much of each plan window is used, whether a harness has room und
            "limit rule, how full a session's context is, what the tokens cost and how "
            "often each skill is loaded, from each harness's own records.")
 OPTIONAL = {
-    "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
+    "turns": "Claude session limit reports, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
     "projects": "the token index records each session's project, so the projects report "
                 "and --project keep one project across worktrees and harnesses",
@@ -138,7 +149,8 @@ RESERVED_NAMES = ["usage"]
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
                      "switch": "notices.enabled",
                      "doc": "announce configured limit marks and resets"}}
-#: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
+#: The install's one choice: the worker ceiling's switch, which an install leaves off and
+#: lists, asking nothing.
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
                   "hand off, once its context grows past ceiling.warn_tokens and "

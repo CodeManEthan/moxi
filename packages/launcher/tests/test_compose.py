@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import modules
+from moxi import modules, terminal
 from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
@@ -45,6 +45,17 @@ def claude_values(**values):
 
 def codex_values(**values):
     return {"harness": "codex", "cwd": "/work", **values}
+
+
+LAUNCH_MARKS = {
+    "MOXI_STARTED_BY": terminal.marked({})["MOXI_STARTED_BY"],
+    "MOXI_LAUNCHER_REQUEST": "r1",
+}
+
+
+def mark_flags(flag):
+    return [word for name, value in LAUNCH_MARKS.items()
+            for word in (flag, f"shell_environment_policy.set.{name}='{value}'")]
 
 
 # -- Claude ---------------------------------------------------------------------------------
@@ -417,11 +428,11 @@ def test_each_codex_row_in_each_mode(mode, values, flags):
                         ctx(session_id=None, modules=links, host=HOST, brief="fix the build"))
     assert got.mode == mode
     if mode == "interactive":
-        assert list(got.argv) == ["codex", BRIEF, *CODEX_HEAD, *flags]
+        assert list(got.argv) == ["codex", BRIEF, *CODEX_HEAD, *flags, *mark_flags("-c")]
     elif mode == "exec":
-        assert list(got.argv) == ["codex", "exec", BRIEF, *CODEX_HEAD, *flags]
+        assert list(got.argv) == ["codex", "exec", BRIEF, *CODEX_HEAD, *flags, *mark_flags("-c")]
     else:
-        assert list(got.argv) == [HOST, *HOST_HEAD, *flags]
+        assert list(got.argv) == [HOST, *HOST_HEAD, *flags, *mark_flags("--option")]
         assert got.prompt is None and got.first == BRIEF
 
 
@@ -479,7 +490,7 @@ def test_every_codex_row_composed_at_once_in_each_mode():
         "codex", "Brief from launcher, launched by ann\n\nb", *CODEX_HEAD,
         "-m", "gpt-5", "-s", "read-only", "-a", "never", "-p", "fast", "--search",
         "--add-dir", "/a", "-c", "x=1", "-c", 'projects={"/work"={trust_level="trusted"}}',
-        "--image=/i.png"]
+        *mark_flags("-c"), "--image=/i.png"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the names hold a quote")
@@ -501,7 +512,8 @@ def test_under_the_host_trust_and_add_dir_read_back_as_one_nested_config(tmp_pat
         "check_for_update_on_startup": False,
         "projects": {cwd: {"trust_level": "trusted"}},
         "sandbox_workspace_write": {"writable_roots": ["/a", "/b.c"],
-                                    "network_access": True}}
+                                    "network_access": True},
+        "shell_environment_policy": {"set": LAUNCH_MARKS}}
 
 
 #: The three Codex modes, as (links, host, values) for `codex.compose`.
@@ -560,7 +572,8 @@ def test_a_codex_launch_under_the_host_passes_extra_flags_unchanged():
     got = codex.compose(codex_values(extra_flags=["--option", "y=2", "--option", "x=1"]),
                         ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
     assert list(got.argv) == [HOST, *HOST_HEAD, "--sandbox", "workspace-write",
-                              *UPDATE_OPTION, "--option", "y=2", "--option", "x=1"]
+                              *UPDATE_OPTION, *mark_flags("--option"),
+                              "--option", "y=2", "--option", "x=1"]
 
 
 # -- live web search --------------------------------------------------------------------------
@@ -747,7 +760,7 @@ def test_the_codex_host_with_comms_takes_the_hosts_flags_without_its_dir():
     assert list(got.argv) == [
         "moxi", "comms", "codex", "--name", "coder", "--scope", "moxi",
         "--director", "lead", "--model", "gpt-5", *UPDATE_OPTION,
-        "--option", 'sandbox_workspace_write.writable_roots=["/a"]']
+        "--option", 'sandbox_workspace_write.writable_roots=["/a"]', *mark_flags("--option")]
     assert got.mode == "host" and got.first is not None
 
 
@@ -786,7 +799,7 @@ def test_a_headless_codex_launch_with_an_identity_runs_the_wrapper_with_its_head
     got = codex.compose(values, ctx(**HEADLESS_CODEX, brief="fix the build"))
     assert list(got.argv) == [
         "moxi", "comms", "codex", "--name", "coder", "--scope", "moxi",
-        "--director", "lead", "--model", "gpt-5", *UPDATE_OPTION,
+        "--director", "lead", "--model", "gpt-5", *UPDATE_OPTION, *mark_flags("--option"),
         "--headless", "--exit", "idle=90m", "--exit", "cold", "--brief", BRIEF]
     # The brief rides the argv, so no first turn is owed, and the sender sends nothing.
     assert got.mode == "host" and got.first is None and got.prompt == BRIEF
@@ -1153,7 +1166,7 @@ def test_a_codex_resume_with_an_identity_passes_the_thread_after_the_wrappers_fl
                             comms_codex=True, comms_codex_resume=True))
     assert list(got.argv) == [
         "moxi", "comms", "codex", "--name", "coder", "--scope", "moxi", "--model", "gpt-5",
-        *UPDATE_OPTION, "--resume", THREAD]
+        *UPDATE_OPTION, *mark_flags("--option"), "--resume", THREAD]
     assert got.mode == "host"
 
 

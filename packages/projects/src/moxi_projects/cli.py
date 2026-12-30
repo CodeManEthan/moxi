@@ -31,6 +31,12 @@ moved) go to stderr. So does a warning: an `add` or `promote` goes ahead past a
 contribution that won't load, unless the kind may be its own, and says on one line which
 it skipped and the fix; with `--json` the project also carries it, as `warnings`.
 
+`remove` also takes the project's entry out of projects' setting `packages.left_out_by_project` and
+tells the modules that keep something under the project's key. Where one of them can't
+let go, the project is removed all the same, and a `warning:` line on stderr names what
+stays and the command that clears it; with `--json` the project carries those lines as
+`warnings`.
+
 Once the row is written, `add` puts the questions other modules offer about the new
 project (publishing, say, offers to keep a git repository's history publishable). Run
 with a terminal on both stdin and stdout and without `--json`, it asks each one, its
@@ -221,13 +227,18 @@ def _parse_dirs(pairs: Sequence[tuple[str, str]] | None,
 
 
 def _add(args, out) -> int:
-    asks = not args.json and _is_terminal(sys.stdin) and _is_terminal(out)
     dirs = _parse_dirs(args.dir)
     added = acts.add(args.key, root=_path(args.root), kind=args.kind, lead=args.lead,
                      notes_root=_path(args.notes_root), dirs=dirs, create=args.create,
-                     ask=_Asker(sys.stdin, out) if asks else None)
-    _print_added(added, as_json=args.json, out=out)
+                     ask=_terminal_asker(out, as_json=args.json))
+    _print_written(added, as_json=args.json, out=out)
     return codes.OK
+
+
+def _terminal_asker(out, *, as_json: bool) -> _Asker | None:
+    if not as_json and _is_terminal(sys.stdin) and _is_terminal(out):
+        return _Asker(sys.stdin, out)
+    return None
 
 
 def _is_terminal(stream) -> bool:
@@ -291,19 +302,19 @@ def _set(args, out) -> int:
     dirs = _parse_dirs(args.dir, args.no_dir)
     if dirs is not None:
         changes["dirs"] = dirs
-    project = acts.set_fields(args.key, **changes)
-    if "root" in changes:
-        note = acts.root_note(project.root)
-        if note:
-            print(f"note: {note}", file=sys.stderr)
-    _print(project, as_json=args.json, out=out)
+    written = acts.set_fields(args.key, ask=_terminal_asker(out, as_json=args.json), **changes)
+    _print_written(written, as_json=args.json, out=out)
     return codes.OK
 
 
 def _remove(args, out) -> int:
-    project = acts.remove(args.key)
+    warnings: list[str] = []
+    project = acts.remove(args.key, say=warnings.append)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.json:
-        print(json.dumps(project.as_dict(), indent=2), file=out)
+        extra = {"warnings": warnings} if warnings else {}
+        print(json.dumps({**project.as_dict(), **extra}, indent=2), file=out)
     else:
         print(f"removed project {project.key} (root {project.root})", file=out)
     return codes.OK
@@ -312,7 +323,7 @@ def _remove(args, out) -> int:
 def _promote(args, out) -> int:
     added = acts.promote(args.slug, args.key, kind=args.kind, root=_path(args.root),
                          create=args.create)
-    _print_added(added, as_json=args.json, out=out)
+    _print_written(added, as_json=args.json, out=out)
     return codes.OK
 
 
@@ -387,23 +398,23 @@ def _kinds_dict(found: Kinds) -> dict:
                        for module, reason in found.broken]}
 
 
-def _print_added(added: acts.Added, *, as_json: bool, out) -> None:
-    """An add's notes, warnings and questions not asked on stderr, then the project; with
+def _print_written(written: acts.Written, *, as_json: bool, out) -> None:
+    """The notes, warnings and questions not asked on stderr, then the project. With
     `as_json`, the project's JSON also carries `warnings`, `asked` and `answered`, each
     present only when there is one."""
-    for note in added.notes:
+    for note in written.notes:
         print(f"note: {note}", file=sys.stderr)
-    for warning in added.warnings:
+    for warning in written.warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    for line in added.asked:
+    for line in written.asked:
         print(f"not asked: {line}", file=sys.stderr)
     if as_json:
-        extra = {name: value for name, value in (("warnings", added.warnings),
-                                                 ("asked", added.asked),
-                                                 ("answered", added.answered)) if value}
-        print(json.dumps({**added.project.as_dict(), **extra}, indent=2), file=out)
+        extra = {name: value for name, value in (("warnings", written.warnings),
+                                                 ("asked", written.asked),
+                                                 ("answered", written.answered)) if value}
+        print(json.dumps({**written.project.as_dict(), **extra}, indent=2), file=out)
         return
-    _print(added.project, as_json=as_json, out=out)
+    _print(written.project, as_json=as_json, out=out)
 
 
 def _print(project: Project, *, as_json: bool, out,

@@ -23,13 +23,18 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `person`); interface 14 is 13 plus what a send that asks to steer is told
 #: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+#: The announcement schema comms speaks: 6 adds the delivery daemon's words for a
+#: person (`title`, `purpose` and `needed_by` in `DAEMONS`).
+ANNOUNCES = 6
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
 CLI = "moxi_comms.cli:main"
 
 SUMMARY = 'Messages between coding-agent sessions, delivered into their turns.'
+SHORT_SUMMARY = 'messages between agent sessions'
 OPTIONAL = {
     "codex": "Codex sessions as comms agents: moxi-comms-codex launches each one "
              "through turns' Codex host, which needs the websockets package.",
@@ -86,6 +91,8 @@ INTERNAL_ENV = {
     "MOXI_COMMS_MCP_URL": "wrapper stamp: the address of comms' tools for this session",
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "wrapper stamp: cwd when this session writes its "
+                                   "message files in its working folder",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
     "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
                               "install, or unavailable in the agent shell",
@@ -100,6 +107,8 @@ SESSION_ENV = {
     "MOXI_COMMS_LEAD": "the agent that leads this session, for steering alone",
     "MOXI_COMMS_MCP_TOKEN": "this session's token for comms' tools",
     "MOXI_COMMS_MCP_URL": "the address of comms' tools for this session",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "cwd when this session writes its message files in "
+                                   "its working folder",
     "MOXI_COMMS_OPERATOR": "the operator's stamp, which no session inherits",
     "MOXI_COMMS_SHELL_REACH": "off when this session's shell can't reach comms",
     "MOXI_COMMS_STEERED_BY": "who may steer this session in the middle of its turn",
@@ -121,9 +130,10 @@ RESERVED_NAMES = ["comms-notices"]
 #: --purge`. comms.db is the one SQLite store; chat-address.json is the default
 #: connector name's chat address, written when a chat first gives `startup` its session
 #: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
-#: every other listed name's address file and its lock; ring is the empty folder a ring
-#: runs `claude` in, which holds nothing private; the rest are folders a holder or an
-#: adapter makes on first use.
+#: every other listed name's address file and its lock; message-files holds the files
+#: sessions write for `--message-file`, each removed when it is sent, or a day later when
+#: comms names the next one; ring is the empty folder a ring runs `claude` in, which
+#: holds nothing private; the rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -144,6 +154,9 @@ STORES = {
     "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},
+    "message-files": {"root": "cache", "path": "message-files", "kind": "dir",
+                      "private": True, "retention": "1d", "rebuildable": False,
+                      "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
     "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,
@@ -160,6 +173,11 @@ STORES = {
 #: at login and after a crash (`start = "login"`): adapters, wrappers and the CLI reach it
 #: on its Unix socket, which nothing activates.
 DAEMONS = {"daemon": {"command": "moxi-comms-daemon", "doc": "the delivery daemon",
+                      "title": "Comms delivery daemon",
+                      "purpose": "Delivers messages between agent sessions and serves "
+                                 "Comms' tools to live sessions.",
+                      "needed_by": "Messages between sessions wait and sessions lose "
+                                   "Comms' tools until it runs again.",
                       "socket": {"setting": "mcp.port", "addresses": ["127.0.0.1"],
                                  "start": "login"}}}
 #: The daemon's health: whether it answers on its socket, and its tools' endpoint.
@@ -174,8 +192,8 @@ PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
 #: may place, its row on Home, which says how much mail waits for names no session
 #: holds and, on the desk, which asks to the operator it counts, its facts for Home, which
-#: say which names wait on the operator's reply, and its send box, which any page may
-#: place for one address (desk only).
+#: say which names wait on the operator's reply, its feed of asks on Home's right side,
+#: and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -185,6 +203,9 @@ COMPONENTS = {
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Comms", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200, "icon": "mail",
+                   "doc": "Asks to you, for the feed on Home's right side"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",
              "attributes": {

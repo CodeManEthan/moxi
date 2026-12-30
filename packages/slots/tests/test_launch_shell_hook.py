@@ -39,7 +39,7 @@ def shell_hooks(args) -> list[tuple[str, str]]:
     return found
 
 
-def recorded(monkeypatch, out="@9 %9"):
+def recorded(monkeypatch, out="@9 %9 178"):
     calls = []
 
     def call(*args, **kw):
@@ -58,8 +58,8 @@ def recorded(monkeypatch, out="@9 %9"):
 def test_new_window_installs_one_shell_hook_for_that_slot(monkeypatch):
     calls = recorded(monkeypatch)
     seen = [pane("slot-1", "@1", 0, home=True), pane("slot-2", "@8", 0, home=True)]
-    window, pane_id = launch._new_window(1, seen, "script", "path", "agent", "tok")
-    assert (window, pane_id) == ("@9", "%9")
+    window, pane_id, pid = launch._new_window(1, seen, "script", "path", "agent", "tok")
+    assert (window, pane_id, pid) == ("@9", "%9", 178)
     assert len(calls) == 1
     assert shell_hooks(calls[0]) == [("=slot-1:1", "select-window -t '@1'")]
     assert launch.SHELL_HOOK not in (launch.HOOK, runs.HOOK)
@@ -67,14 +67,14 @@ def test_new_window_installs_one_shell_hook_for_that_slot(monkeypatch):
 
 
 def test_respawn_installs_one_shell_hook_for_that_slot(monkeypatch):
-    calls = recorded(monkeypatch)
+    calls = recorded(monkeypatch, out="179\n")
     found = Slot(number=2, name=None, state=ENDED, hold=None, launchable=True,
                  idle=True, attached=0, label="agent", pane_id="%8", window_id="@8",
                  pane_pid=None, current_command=None, dead_status=0, last=None,
                  created=1.0)
     seen = [pane("slot-1", "@1", 0, home=True), pane("slot-2", "@7", 0, home=True),
             pane("slot-2", "@8", 1, run=True)]
-    launch._respawn(2, found, "script", "path", "agent", "tok", seen)
+    assert launch._respawn(2, found, "script", "path", "agent", "tok", seen) == 179
     assert len(calls) == 1 and calls[0][0] == "respawn-pane"
     assert shell_hooks(calls[0]) == [("@8", "select-window -t '@7'")]
 

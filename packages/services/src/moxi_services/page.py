@@ -4,9 +4,10 @@
                         result, and the modules whose run-time declarations failed
     GET  /api/row       one row, by `id`, with a timer's newest runs and today's count,
                         the units the supervisor knows it by, the log hint and its
-                        switch's label
+                        switch's label and an adopted timer's schedule
+    GET  /api/log       the last five or 200 lines of a row's log, by `id`; desk only
     GET  /api/unit      what the supervisor says of a unit not yet adopted, by `ref`
-                        and the `kind` it is read as; desk only
+                        and the `kind` it is read as, with a timer's schedule; desk only
     GET  /api/projects  every project, by key, for the add form's picker
     GET  /api/status    what the act `job` came to: running, done, failed, refused, or
                         unknown for a job this server holds no record of
@@ -43,8 +44,8 @@ answers 202 with `/api/status?job=<id>` at once (`moxi_services.pagehandlers`).
 
 **The phone reaches the reads, the stream, the status route, the read of what a stop of
 slots' server ends, and the nine confirmed acts on a row that exists** (start, stop,
-restart, run, enable, disable, approve, decline and put-back), and never add, remove, the unit read or the project
-list: from the phone a service is acted on, never added, edited or
+restart, run, enable, disable, approve, decline and put-back), and never add, remove, the unit read, the log
+read or the project list: from the phone a service is acted on, never added, edited or
 removed, since a command sent from there would run on the desktop at every login and the
 phone could not add back what it removed. The gateway acts on these only while the shell
 mounts its acts; elsewhere the phone's sheet points to the desk.
@@ -53,8 +54,9 @@ mounts its acts; elsewhere the phone's sheet points to the desk.
 marked: a command line and a health command `redact` (either may carry a token), a
 working directory `path`, and `redact` on every text that passes the supervisor's or the
 core's words through (a verdict's reason and fix, the supervisor's detail, a timer's last
-run, a health check's line, an act's lines and fix, the log hint) and on a row's doc and
-its switch's label. The
+run, a health check's line, an act's lines and fix, the log hint, lines and problem, the
+system's schedule text) and on a row's doc, title, purpose, what needs it and its switch's
+label. The
 gateway acts on the marks; the desk gets every value. The one exception is the block a
 press approves (`APPROVE`), which goes out unmarked, whole, so a paired phone shows the
 whole command line it approves; it is filled only in `/api/row`'s answer to a request
@@ -110,6 +112,11 @@ _MAYBE_SAYS = lb.Out("string", mark="redact", nullable=True)
 #: A command line, which may carry a token.
 _COMMAND = lb.Out("list", items=_SAYS, mark="redact", nullable=True)
 
+_LOG = {
+    "lines": lb.Out("list", items=lb.Out("table", items={"at": _MAYBE, "text": _SAYS})),
+    "problem": _MAYBE_SAYS,
+}
+
 #: A row's verdict: `state` is `ok`, `warn`, `fail` or `off`; `unknown` is True when it
 #: is `warn` because a value could not be read; `cause` the word of `verdict.CAUSES` for
 #: the case that gave it.
@@ -152,10 +159,18 @@ STREAK = lb.Out("table", nullable=True, items={
 
 #: A timer's schedule as declared: `every` (`5m`, `1h`), or `at` (`HH:MM` times) limited
 #: to `days` (`mon` ... `sun`); each null when not declared.
-TIMING = lb.Out("table", nullable=True, items={
+_TIMING_FIELDS = {
     "every": _MAYBE,
     "at": _MAYBE_WORDS,
     "days": _MAYBE_WORDS,
+}
+TIMING = lb.Out("table", nullable=True, items=_TIMING_FIELDS)
+
+#: An adopted timer's schedule, either in the declaration's form or in the supervisor's
+#: own words. Null when there is no schedule to show.
+ADOPTED_SCHEDULE = lb.Out("table", nullable=True, items={
+    **_TIMING_FIELDS,
+    "text": _MAYBE_SAYS,
 })
 
 #: A row's approval: `state` one of `approvals.STATES`, `reason` the reason for an end or
@@ -221,6 +236,10 @@ RESTARTED = lb.Out("table", nullable=True, items={
 #:   `nobackend`, `off`, `unknown`), `enabled` whether it starts at login or its schedule
 #:   is armed, `pid`, `since` (UTC, ISO 8601 with `Z`) and `detail` as the supervisor
 #:   gives them, null when it was not read.
+#: - `ended` when a daemon that is not running last stopped (UTC, ISO 8601 with `Z`), and
+#:   `exit` the code its last process exited with (128 + the signal for one a signal
+#:   ended); `next_run` when a timer that will fire fires next (UTC). Each is null where
+#:   the supervisor doesn't say it, and on a state read from a core that gives none.
 #: - `last_run` a timer's last run, `checked` a running daemon's last health result.
 #: - `streak` a timer's run of failed runs, on a timer whose verdict is its last run
 #:   failed; else null.
@@ -243,10 +262,12 @@ ROW = lb.Out("table", items={
     "id": _TEXT,
     "module": _TEXT,
     "name": _TEXT,
+    "needed_by": _MAYBE_SAYS,
     "form": _TEXT,
     "kind": _TEXT,
     "doc": _SAYS,
     "project": _MAYBE,
+    "purpose": _MAYBE_SAYS,
     "launches_session": _FLAG,
     "flag": _MAYBE_FLAG,
     "switch": _MAYBE,
@@ -256,11 +277,15 @@ ROW = lb.Out("table", items={
     "enabled": _MAYBE_FLAG,
     "pid": _MAYBE_INT,
     "since": _MAYBE,
+    "ended": _MAYBE,
+    "exit": _MAYBE_INT,
+    "next_run": _MAYBE,
     "detail": _MAYBE_SAYS,
     "last_run": LAST_RUN,
     "checked": CHECKED,
     "streak": STREAK,
     "timing": TIMING,
+    "title": _MAYBE_SAYS,
     "ends_slots": _FLAG,
     "has_settings": _FLAG,
     "argv": _COMMAND,
@@ -323,7 +348,8 @@ TODAY = lb.Out("table", nullable=True, items={
 #: setting carries as its page `label` (`moxi.config`), null for a row with no switch and
 #: for a setting with no label; marked `redact`, so the phone gets null and its `Switch`
 #: line shows the key alone.
-ONE = {"row": ROW, "switch_label": _MAYBE_SAYS, "runs": lb.Out("list", items=RUN),
+ONE = {"adopted_schedule": ADOPTED_SCHEDULE,
+       "row": ROW, "switch_label": _MAYBE_SAYS, "runs": lb.Out("list", items=RUN),
        "log": _MAYBE_SAYS,
        "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY,
        "approve": APPROVE, "put_back": PUT_BACK, "restarted": RESTARTED}
@@ -351,6 +377,7 @@ ENDS = {
 #: `wraps` True for a systemd timer, which adopting wraps behind a switch; `refused` why
 #: it can't be adopted, or null.
 UNIT = {
+    "adopted_schedule": ADOPTED_SCHEDULE,
     "found": _MAYBE_FLAG,
     "kind": _MAYBE,
     "asks_kind": _FLAG,
@@ -493,6 +520,8 @@ PAGE = lb.Page(
                  returns=UNIT),
         lb.Route("/api/ends", "read", _target("ends"), query={"id": _ID}, returns=ENDS,
                  gateway=True),
+        lb.Route("/api/log", "read", _target("log_tail"), returns=_LOG,
+                 query={"id": _ID, "lines": lb.Field("enum", values=("5", "200"))}),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECTS),
         lb.Route(STATUS_ROUTE, "read", _target("status"),
                  query={"job": lb.Field("string", max=JOB_MAX)}, returns=STATUS,

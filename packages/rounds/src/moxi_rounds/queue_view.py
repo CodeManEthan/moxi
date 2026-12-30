@@ -103,6 +103,8 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                         f"or rounds' projects.{queue.repo}.director")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
+    if queue.keyring_wait is not None:
+        said.append(f"waiting: {queue.keyring_wait['reason']}")
     said.extend(move_lines(queue))
     for running in queue.running_batches():
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
@@ -328,7 +330,8 @@ def data(queue: queue_file.Queue, now_s: float, *,
     the queue's order, each with its level as the member holds it, its kind as the
     lines read it and the level its running batch was built at (`batch_level`); and
     `out`, the builds out of the queue that the lines list, each with its level now as
-    its round says it."""
+    its round says it. When GitHub CI is waiting for the desktop keyring,
+    `keyring_wait` gives the reason and the unlock hint."""
     found = queue.critical_hold()
     hold = None
     if found is not None:
@@ -360,7 +363,10 @@ def data(queue: queue_file.Queue, now_s: float, *,
             "rank": 0 if facts is None or facts.get("old_urgent") else facts["rank"],
             "old_urgent": facts is None or bool(facts.get("old_urgent"))}
            for member, facts in [*urgent, *ahead]]
-    return {"hold": hold, "members": members, "out": out}
+    shown = {"hold": hold, "members": members, "out": out}
+    if queue.keyring_wait is not None:
+        shown["keyring_wait"] = queue.keyring_wait["reason"]
+    return shown
 
 
 def hold_lines(queue: queue_file.Queue, now_s: float) -> list[str]:
@@ -657,6 +663,8 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said.append(f"unresolved notices: {len(messages)}")
     for sends in list(messages.values())[-UNDELIVERED_SHOWN:]:
         said.append(f"  {sends[0].get('about')}: " + "; ".join(map(_send, sends)))
+        if path := sends[0].get("notice_file"):
+            said.append(f"    full notice: {path}")
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
             fix for fix in map(_fix, sends) if fix is not None)]
     return said

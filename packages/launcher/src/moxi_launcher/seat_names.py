@@ -40,12 +40,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from moxi import terminal
+from moxi import modules, terminal
 from moxi.config import ConfigError
 
 # keep-sorted start
 from . import presets
 from . import store
+from .agent_names import _load_projects
 from .agent_names import _qualified
 from .agent_names import launch_scope
 from .catalog import Refused
@@ -183,3 +184,24 @@ def refusal(request: Any, resolved: Any, caller: Mapping[str, str], *,
     if not is_agent(caller):
         return None
     return SeatNameTaken(qualified, seats[0])
+
+
+def typed_lead_hint(request: Any, resolved: Any, *,
+                    env: Mapping[str, str] | None = None) -> str | None:
+    """Point a person who typed a project's lead name to its seat."""
+    if (not getattr(request, "from_cli", False) or _launcher_made(request)
+            or not resolved.identity or (resolved.sources or {}).get("identity") != presets.TYPED
+            or not is_persons_launch(request, env=env)):
+        return None
+    qualified = _qualified(resolved.identity, resolved.scope)
+    try:
+        seats = seats_taking(presets.read(env=env), qualified)
+    except ConfigError:
+        return None
+    if len(seats) != 1 or getattr(request, "seat", None) in seats:
+        return None
+    projects, _ = _load_projects(modules.available)
+    if not any(str(project.lead or "").casefold() == resolved.identity.casefold()
+               for project in (projects or {}).values()):
+        return None
+    return f"{qualified} has settings of its own; --seat {seats[0]} starts it with them"

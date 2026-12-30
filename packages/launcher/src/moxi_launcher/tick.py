@@ -6,7 +6,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
    that finds it held does nothing. A tick that took it writes `queue-tick.json` beside
-   the launch log as it leaves (`{"at", "outcome", "enabled", "failed_passes"}`, and
+   the launch log when its locked pass ends, before sending notices
+   (`{"at", "outcome", "enabled", "failed_passes"}`, and
    for a failed pass `step`, `words`, `launched`, `launched_in_row` and `since`,
    atomically; `write_stamp`), which
    the launcher's watch reads to tell a tick that runs but never takes the lock, or
@@ -31,18 +32,11 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `queue.end_launch` (its tree a tick later, if its harness still lives) and each
    continuing, waiting or held one `done` at once, so it is never launched again
    (`moxi_launcher.step_result`);
-3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
-   teller try again the queue's sends it still holds, and tells the notices not yet
-   told; this runs at every tick, the switch on or off, so a send held over the
-   switch-off is tried on;
+3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders;
    then pulls round work (`moxi_launcher.round_pull`): with rounds there, a job for each
    step it gives to the queue and not yet queued, each unlaunched one whose step left
-   that list removed, and a refused pull written and told once per step and code; its
-   notices are told in this tick. Right before the notices are told, the switch on or
-   off, it reads the answer to each request the allow list holds asked (`allow`): a
-   launch's while `allow.enabled` is on, a change's always; the declarer of each answer
-   is told once through the teller, and a comms failure ends that read for the tick;
-4. stops here while the switch is off;
+   that list removed, and a refused pull written once per step and code;
+4. skips picking through wrap-up while the switch is off;
 5. picks. First the displacement pass: each job below, walked as if no base job held a
    lane or a place, that would take an entry a launching or running base job fills, or
    a place it holds, ends that base (`forkbase`): its build `displaced`, its job
@@ -126,8 +120,16 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 9. asks each running job except a fork-base build to wrap up, once per run, when its
    entry's rule answers `wrap` (a wrap mark over): one steer through turns
    (`wrapup.ask`), which a run turns can't reach doesn't get. An ask that reads
-   `unconfirmed` or `unreachable` tells the job's notify name once, and `listing`'s
-   running row says the run may go on to its wall clock (`wrapup.warning`).
+   `unconfirmed` or `unreachable` writes a notice for the job's notify name once, and
+   `listing`'s running row says the run may go on to its wall clock (`wrapup.warning`);
+10. reads the allow list's answers, even with the queue off, and keeps their notices
+    and reply-mark removals. Counts the locked pass's faults, writes the room file
+    if enabled, stamps the pass and releases the lock;
+11. sends the allow list's notices, retries the queue's sends held by the teller, then
+    tells the queue's untold notices, even with the queue off. Each send uses its kept
+    key. A short transaction with the stamp guarded counts faults of the notice act
+    if this tick still owns the stamp. Its notices go out after the transaction.
+    The entire delivery pass has one `NOTICE_TIMEOUT_S` deadline.
 
 Every read or act on one job goes through one guard (`_Tick._guarded`), and the work on a
 job is split into acts (`ACTS`, `_Tick._act`), each a part that can fail for a reason of
@@ -156,7 +158,8 @@ comes out with an entry, a wrap-up only when it asks, a notice only when it is t
 run was lost, a `place` only for one with a place. One that waited, was held, passed
 over or refused there goes through nothing, and its `faults` key stays. A fault raised in no act (a wait kept, a failed launch row failed,
 a generation latched: parts only some jobs do) is the pass's.
-At the pass's end (`_Tick._keep_faults`) each fault is counted on its job's `faults`
+After the locked work or notice delivery (`_Tick._keep_faults`), each fault is counted
+on its job's `faults`
 settings key (`queue_store.FAULTS`): the act, the passes in a row it faulted there, since
 when, the words, and whether another job finished that act in a pass of the streak; a
 pass that takes the job through the act removes the key. At the `FAULT_PASSES`th fault in
@@ -191,6 +194,7 @@ watch then tells it, and 1 while it is off. A tick that raises out of its pass s
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
+The waiter sends its job's notices after releasing the lock, with the same deadline.
 While the run lives it watches the switch (`wrapup.watch`): at the switch-off it asks the
 run to wrap up, or lets it finish, as `queue.on_switch_off` says. A fork-base build is
 never asked and finishes its short run. A slot run's waiter exits the session once its
@@ -421,9 +425,9 @@ from moxi.config import ConfigError
 from moxi.paths import UnfencedTest
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, notice_needs, own_key,
-               presets, queue, queue_store, queued_check, quota, requeue, room, rotation,
-               round_drive, round_pull, round_step, run_limit, scratch, share, step_result,
-               store, targets, usage_client, waiter)
+               pass_deadline, presets, queue, queue_store, queued_check, quota, requeue,
+               room, rotation, round_drive, round_pull, round_step, run_limit, scratch,
+               share, step_result, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -438,6 +442,8 @@ WRAP_UNREACHABLE = "wrap-unreachable"
 ROOM_NAME = "queue-room.json"
 #: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
 SETTLE_WAIT_S = 60.0
+NOTICE_TIMEOUT_S = 35.0
+STAMP_WAIT_S = 1.0
 #: How often a slot run's waiter reads whether its session still runs, in seconds.
 SLOT_POLL_S = 5.0
 #: How long a launch row may stay `spawning` with no pid before the reap reads its run
@@ -844,28 +850,34 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     when left out."""
     round_dirs = _ROUND_DIRS.set({})
     try:
-        with files.lock(lock_path(env), timeout_s=0):
-            done, error = None, None
+        lock = lock_path(env)
+        conn = None
+        try:
             try:
-                conn = store.connect(env=env)
-                try:
-                    ticking = _Tick(conn, env=env, room_api=room_api,
-                                    teller=teller, launch=launch, at=at,
-                                    rounds_api=rounds_api, check_api=check_api,
-                                    result_api=result_api, drive_api=drive_api)
-                    with _rounds_reading(ticking.rounds_api, ticking.check_api):
-                        done = ticking.run()
-                finally:
-                    conn.close()
-            except BaseException as exc:
-                error = exc
-                raise
-            finally:
-                write_stamp(done, env=env, error=error)
+                with files.lock(lock, timeout_s=0):
+                    try:
+                        conn = store.connect(env=env)
+                        ticking = _Tick(conn, env=env, room_api=room_api,
+                                        teller=teller, launch=launch, at=at,
+                                        rounds_api=rounds_api, check_api=check_api,
+                                        result_api=result_api, drive_api=drive_api)
+                        with _rounds_reading(ticking.rounds_api, ticking.check_api):
+                            done = ticking.run()
+                    except BaseException as exc:
+                        _publish_stamp(None, env, error=exc)
+                        raise
+                    before, stamped = _publish_stamp(done, env)
+            except files.LockTimeout:
+                return Ticked(("another tick holds the queue's lock: nothing done",),
+                              {"outcome": "busy"})
+            if ticking.store_down is None:
+                with pass_deadline.exit_after(NOTICE_TIMEOUT_S, "queue notices",
+                                              exit_code=done.exit_code):
+                    return ticking.deliver(before, stamped)
             return done
-    except files.LockTimeout:
-        return Ticked(("another tick holds the queue's lock: nothing done",),
-                      {"outcome": "busy"})
+        finally:
+            if conn is not None:
+                conn.close()
     finally:
         _ROUND_DIRS.reset(round_dirs)
 
@@ -882,8 +894,25 @@ def _rounds_reading(rounds_api: Any, check_api: Any) -> AbstractContextManager[A
     return reading() if callable(reading) else nullcontext()
 
 
+def _stamp_lock(env: Mapping[str, str] | None) -> AbstractContextManager[None]:
+    """Serialize stamp writes and the notice fault fold, independent of the queue lock."""
+    return files.lock(stamp_path(env).with_suffix(".lock"), timeout_s=STAMP_WAIT_S)
+
+
+def _publish_stamp(done: Ticked | None, env: Mapping[str, str] | None, *,
+                   error: BaseException | None = None
+                   ) -> tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]:
+    try:
+        with _stamp_lock(env):
+            before = read_stamp(env)
+            return before, write_stamp(done, env=env, error=error, before=before)
+    except (OSError, files.LockTimeout):
+        return None, None
+
+
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
-                error: BaseException | None = None) -> None:
+                error: BaseException | None = None, before: Any = ...,
+                stamped_at: str | None = None) -> dict[str, Any] | None:
     """Write the stamp of a tick that took the lock: when it left, its outcome (`raised`
     for a failed pass, and for a tick that raised `error` with `done` None, else
     `ticked`), whether the switch was on, and `failed_passes`, the passes in a row that
@@ -891,14 +920,15 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
     `step` and `words` (`tick` and the error's words for a tick that raised),
     `launched`, how many jobs it launched, `launched_in_row`, how many the failed passes
     in a row launched, and `since`, when the first of them left. A stamp that can't be
-    written changes nothing of the tick."""
+    written changes nothing of the tick. Returns the stamp if written. The notice
+    fold uses the locked pass's time and its predecessor to replace that stamp."""
     data = dict(done.data) if done is not None else {}
     outcome = data.get("outcome") or "raised"
-    body: dict[str, Any] = {"at": store.stamp(datetime.now(timezone.utc)),
+    body: dict[str, Any] = {"at": stamped_at or store.stamp(datetime.now(timezone.utc)),
                             "outcome": outcome, "enabled": data.get("enabled"),
                             "failed_passes": 0}
     if outcome == "raised":
-        before = read_stamp(env) or {}
+        before = (read_stamp(env) if before is ... else before) or {}
         count = before.get("failed_passes")
         count = count if isinstance(count, int) and not isinstance(count, bool) \
             and before.get("outcome") == "raised" else 0
@@ -917,7 +947,8 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
     try:
         files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
     except OSError:
-        pass
+        return None
+    return body
 
 
 class _Tick:
@@ -937,7 +968,7 @@ class _Tick:
         self.drive_api = drive_api
         self.room_api = room_api
         self.usage_api = usage_client.api() if room_api is ... else room_api
-        self.teller = _teller(teller)
+        self.teller = teller
         self.launch_call = launch
         self.at = at or datetime.now(timezone.utc)
         self.settings = _settings()
@@ -1192,20 +1223,20 @@ class _Tick:
 
         return self._guarded("notice", seq, tell)
 
-    def _keep_faults(self) -> None:
+    def _keep_faults(self, earlier: frozenset[int] = frozenset()) -> list[int]:
         """Keep this pass's faults on their jobs' `queue_store.FAULTS` keys, remove the
         key of a job this pass took through its act, and put aside or tell each job at
         its `FAULT_PASSES`th fault in a row at an act another job finished in the
-        streak, when it is the only job at that act (`_keep_fault`); then tell what that
-        wrote. Every fault of the pass is known before the first is judged."""
-        seqs = set(self.faults).union(*self.through.values())
-        claims = self._claims() if self.faults else {}
-        told: list[int] = []
+        streak, when it is the only job at that act (`_keep_fault`). Returns the jobs
+        it wrote notices for. Skips faults already kept in the locked pass."""
+        seqs = set(self.faults).union(*self.through.values()) - earlier
+        claims = self._claims() if seqs & self.faults.keys() else {}
+        noticed: list[int] = []
         for seq in sorted(seqs):
             fault = self.faults.get(seq)
             if fault is not None:
                 if self._keep_fault(fault, claims):
-                    told.append(seq)
+                    noticed.append(seq)
                 continue
             job = queue_store.get(self.conn, seq)
             kept = job.settings.get(queue_store.FAULTS) if job is not None else None
@@ -1213,9 +1244,7 @@ class _Tick:
                                                                      ()):
                 queue_store.update(self.conn, seq, settings=lambda now: {
                     k: v for k, v in now.items() if k != queue_store.FAULTS})
-        for seq in told:
-            self.data["told"] += tell_notices(self.conn, self.teller, retry=False, seq=seq,
-                                              guard=self._tell_guarded)
+        return noticed
 
     def _claims(self) -> dict[str, set[int]]:
         """The jobs put aside already for a fault, by the act it was at: each `held` job
@@ -1341,7 +1370,6 @@ class _Tick:
             self._step("pick", self._pick)
             self._step("wrap-up", self._wrap_ups)
         self._step("allow", self._allow_answers)
-        self._step("notice", self._tell)
         self._step("faults", self._keep_faults)
         if not enabled:
             self.lines.append("the queue is off (queue.enabled): nothing launched")
@@ -1362,6 +1390,47 @@ class _Tick:
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
             sweep_handoffs(self.conn, env=self.env)
 
+    def deliver(self, before: Mapping[str, Any] | None,
+                stamped: Mapping[str, Any] | None) -> Ticked:
+        """Send with the queue unlocked. Fold notice faults only while this pass
+        still has the latest stamp, so a slow sender can't overwrite a newer pass."""
+        from . import allow
+
+        earlier = frozenset(self.faults)
+        noted_before = len(self.noted)
+        self.through.clear()
+        self.teller = _teller(self.teller)
+        self._step("allow", lambda: self.lines.extend(allow.tell_at_tick(
+            self.conn, self.teller)))
+        self._step("notice", self._tell)
+        if not self.through and len(self.noted) == noted_before:
+            return self._done()
+        noticed: list[int] = []
+        try:
+            with _stamp_lock(self.env):
+                current = read_stamp(self.env)
+                if current == stamped:
+                    if self.store_down is None:
+                        def keep() -> list[int]:
+                            with store.writing(self.conn):
+                                return self._keep_faults(earlier)
+
+                        kept = self._step("faults", keep)
+                        if kept is not _FAILED:
+                            noticed = kept
+                    done = self._done()
+                    if stamped is not None and any(
+                            stamped.get(key) != (done.data.get("fault") or {}).get(key)
+                            for key in ("step", "words")):
+                        write_stamp(done, env=self.env, before=before,
+                                    stamped_at=str(stamped["at"]))
+        except (OSError, files.LockTimeout):
+            pass
+        for seq in noticed:
+            self.data["told"] += tell_notices(self.conn, self.teller, retry=False,
+                                              seq=seq, guard=self._tell_guarded)
+        return self._done()
+
     def _tell(self) -> None:
         """Tell the notices not yet told, each through the guard at `notice`."""
         self.data["told"] = tell_notices(self.conn, self.teller,
@@ -1374,7 +1443,7 @@ class _Tick:
         from . import allow
 
         self.lines += allow.read_at_tick(self.conn, found=self.settings,
-                                         teller=self.teller, at=self.at)
+                                         at=self.at)
 
     def _done(self) -> Ticked:
         """What the pass did. A failed pass (`_failure`) is `raised`, with its first
@@ -1382,18 +1451,15 @@ class _Tick:
         since the watch then tells it, and 1 while it is off."""
         failed = self._failure()
         if failed is None:
-            if not self.lines:
-                self.lines.append("nothing to do")
-            self.data["outcome"] = "ticked"
-            return Ticked(tuple(self.lines), self.data)
+            return Ticked(tuple(self.lines) or ("nothing to do",),
+                          {**self.data, "outcome": "ticked"})
         step, words = failed
         launched = len(self.data["launched"])
-        self.lines.append(f"this tick failed at {step}: {words}"
-                          + (f"; it still launched {launched} job(s)" if launched else ""))
-        self.data["outcome"] = "raised"
-        self.data["fault"] = {"step": step, "words": words}
+        line = f"this tick failed at {step}: {words}" + (
+            f"; it still launched {launched} job(s)" if launched else "")
+        data = {**self.data, "outcome": "raised", "fault": {"step": step, "words": words}}
         told = _get(self.settings, "watch.queue_stop", default=True) is True
-        return Ticked(tuple(self.lines), self.data,
+        return Ticked((*self.lines, line), data,
                       exit_code=codes.OK if told else codes.ERROR)
 
     def _load_rotation(self) -> None:
@@ -1537,7 +1603,7 @@ class _Tick:
                 return
             if item is None:
                 self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no longer "
-                           "in presets.toml", expect=("launching",))
+                           "in presets.toml", expect=("launching",), never_started=True)
                 return
             if job.settings.get("base"):
                 # Not before the displacement pass, which may end it unstarted.
@@ -1608,12 +1674,17 @@ class _Tick:
                                      "reason": job.reason})
 
     def _fail(self, job: queue_store.Job, code: str, words: str, *,
-              expect: Sequence[str], request_id: str | None = None) -> None:
+              expect: Sequence[str], request_id: str | None = None,
+              never_started: bool = False) -> None:
+        """Fail `job` with `code` and `words`. With `never_started`, the job's last run
+        ended at its launch before its harness started, and is marked so
+        (`queue_store.NEVER_STARTED`): it began no agent session."""
         text = (f"queue: {job.chain}: {job.job_id} failed ({code}: {words}). "
                 f"{_held_behind_words(self.conn, job)}"
                 + (f" Run log: {_run_log(request_id, self.env)}." if request_id else ""))
         new = queue_store.update(
             self.conn, job.seq, expect=expect, state="failed", reason=code,
+            **({"runs": _never_started} if never_started else {}),
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
@@ -2750,7 +2821,8 @@ class _Tick:
                                                 api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
             if recorded_choice is None and not accounts.configured(item.harness, self.env):
-                self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+                self._fail(job, "usage-account", _words(exc), expect=(job.state,),
+                           never_started=again)
                 return None
             selected_seed = None
         if recorded_choice is not None and selected_seed is not None:
@@ -2793,7 +2865,7 @@ class _Tick:
             cwd = str(resolved.values.get("cwd") or job.cwd)
         except (catalog.Refused, ConfigError) as exc:
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                       expect=(job.state,))
+                       expect=(job.state,), never_started=again)
             return None
         if planned is not None:
             drawn = (resolved.identity
@@ -2890,7 +2962,7 @@ class _Tick:
                 and existing_handle.get("source_root") != selected.source_root):
             self._fail(job, "usage-account",
                        "the usage account's source root changed before launch",
-                       expect=("launching",))
+                       expect=("launching",), never_started=True)
             return None
         if selected is not None and existing_handle is None:
             started_at = (job.last_run or {}).get("usage_started_at")
@@ -2906,9 +2978,11 @@ class _Tick:
                 handle = usage_client.begin(
                     self.usage_api, request_id, item.name, selected, job.work,
                     str(resolved.values.get("model")) if resolved.values.get("model")
-                    else None, float(started_at), env=self.env)
+                    else None, float(started_at), label=round_step.run_label(job),
+                    env=self.env)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
-                self._fail(job, "usage-begin", _words(exc), expect=("launching",))
+                self._fail(job, "usage-begin", _words(exc), expect=("launching",),
+                           never_started=True)
                 return None
             fresh_runs = [dict(run) for run in job.runs]
             fresh_runs[-1]["usage_job"] = handle
@@ -2929,7 +3003,7 @@ class _Tick:
             self._finish_usage(job, "launch-failed")
             self._fail(job, "handoff-folder", f"its hand-off file "
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
-                       expect=("launching",))
+                       expect=("launching",), never_started=True)
             return None
         name = api.launch_name(resolved)
         declaration_id = None
@@ -2976,7 +3050,7 @@ class _Tick:
             if not (_past_size(exc) and "handoff" in request.typed):
                 self._finish_usage(job, "launch-failed")
                 self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                           expect=("launching",))
+                           expect=("launching",), never_started=True)
                 return None
             # Its hand-off given by its path, as one line; still past a limit, held.
             request = dataclasses.replace(request, handoff_by_path=True)
@@ -2992,7 +3066,8 @@ class _Tick:
                     self._hold_past_size(job, _words(exc), _words(by_path_exc))
                 else:
                     self._fail(job, getattr(by_path_exc, "code", "refused"),
-                               _words(by_path_exc), expect=("launching",))
+                               _words(by_path_exc), expect=("launching",),
+                               never_started=True)
                 return None
             job = queue_store.mark_last_run(self.conn, job.seq, expect=("launching",),
                                             handoff_by_path=True) or job
@@ -3001,7 +3076,9 @@ class _Tick:
                                session_id=getattr(result, "session_id", None))
             self._fail(job, result.reason or "failed",
                        _launch_failed_words(self.conn, request_id, result.reason, result),
-                       expect=("launching",), request_id=request_id)
+                       expect=("launching",), request_id=request_id,
+                       never_started=getattr(result, "pid", None) is None
+                       and not getattr(result, "duplicate", False))
             return None
         session_id = getattr(result, "session_id", None)
         if session_id:
@@ -3107,7 +3184,8 @@ class _Tick:
             try:
                 run["usage_job"] = usage_client.begin(
                     self.usage_api, request_id, item.name, observed, job.work,
-                    str(model) if model else None, float(started_at), env=self.env)
+                    str(model) if model else None, float(started_at),
+                    label=round_step.run_label(job), env=self.env)
                 run.pop("usage_error", None)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
                 run["usage_error"] = _words(exc) or type(exc).__name__
@@ -3181,7 +3259,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     `queue.BUILD_ROWS` row the entry's harness doesn't offer is left out. Every headless
     run, marked or not, carries its job id (`queue_job`), which stamps its session for the
     queue-foreground guard, and every run on any target is marked as the queue's
-    (`queued`). A
+    (`queued`) and carries the name its job notifies (`notify`), its lead where it
+    declares no director (`lead.find`). A
     round step job with no model of its own runs on its tier's model for the entry's
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
@@ -3251,6 +3330,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_job=job.job_id if typed["target"] == "headless" else None,
         scratch_job=scratch.JobOwner(job.seq, job.job_id, job.created_at),
         queued=True,
+        notify=job.notify or None,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
         rotation_account=item.usage_account, selected_account=selected,
@@ -3618,6 +3698,13 @@ def _reuse_marks(planned: Mapping[str, Any] | None, fresh_because: Sequence[str]
     elif clear:
         out["fresh_because"] = None
     return out
+
+
+def _never_started(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`runs`, as the row holds them, with the last marked `queue_store.NEVER_STARTED`."""
+    if runs:
+        runs[-1][queue_store.NEVER_STARTED] = True
+    return runs
 
 
 def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:
@@ -4615,6 +4702,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell = ("ended done: the run limit stopped it after it said it was done."
                 if limit_answer else "ended done: it said it was done, and turns can't "
                 "tell whether its run limit stopped it after.")
+    memory_words = jobcap.end_words(row, end)
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
@@ -4635,6 +4723,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["screen"] = str(held_end_event.detail.get("screen", ""))
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
+        if memory_words:
+            run["end"]["words"] = memory_words
         if unread is not None:
             run["end"][step_result.UNREAD] = unread
         if requeued.requeued:
@@ -4705,7 +4795,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                        "job runs.",
             f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER,
             extra={queue_store.KEEPS_CLASS: True})
-    if tell:
+    if tell or memory_words:
         if job.is_command and not requeued.requeued:
             shown = queue.command_line(job.command[:3])
             if state == "removed":
@@ -4721,9 +4811,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             text = (f"queue: {job.chain}: {job.job_id} command {shown} {result}. "
                     f"Run log: {_run_log(request_id, env)}.")
         else:
-            text = f"queue: {job.chain}: {job.job_id} {tell}"
+            text = f"queue: {job.chain}: {job.job_id} {tell or ''}".rstrip()
             if reason != GIT_UNREAD and (checked := _unchecked_words(run)):
                 text += f" {checked}"
+        if memory_words:
+            text += f" {memory_words}"
         if behind:
             text += f" {_held_behind_words(conn, job)}"
         if state == "failed" and not job.is_command:
@@ -5750,12 +5842,13 @@ def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None, *
     copies = [one for one in recipient_states if not owner or one["name"] != owner]
     resolved = (owner_reached if owner else
                 any(str(getattr(send, "state", "")) == "sent" for send in sends))
-    queue_store.set_told(conn, event.id, {
-        "key": list(key) or list(teller_key(event)), "state": state,
-        "resolved": resolved,
-        "owner": {"name": owner, "state": owner_state}, "copies": copies,
-    })
-    _refused_sends(conn, event, told)
+    with store.writing(conn):
+        queue_store.set_told(conn, event.id, {
+            "key": list(key) or list(teller_key(event)), "state": state,
+            "resolved": resolved,
+            "owner": {"name": owner, "state": owner_state}, "copies": copies,
+        })
+        _refused_sends(conn, event, told)
 
 
 def _refused_sends(conn, event: queue_store.QueueEvent, told: Any) -> None:
@@ -5779,10 +5872,13 @@ def _owner_name(teller: Any) -> str:
 
 def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: str,
              code: str | None, why: str | None) -> None:
-    job = queue_store.get(conn, event.job_seq) if event.job_seq else None
-    queue_store.add_event(conn, job, "notice-refused", {
-        "event": event.id, "to": list(names), "state": state, "code": code,
-        "words": why}, once_key=f"notice-refused:{event.id}:{','.join(names)}")
+    with store.writing(conn):
+        if queue_store.get_event(conn, event.id) is None:
+            return
+        job = queue_store.get(conn, event.job_seq) if event.job_seq else None
+        queue_store.add_event(conn, job, "notice-refused", {
+            "event": event.id, "to": list(names), "state": state, "code": code,
+            "words": why}, once_key=f"notice-refused:{event.id}:{','.join(names)}")
 
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
@@ -5838,10 +5934,12 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
             new = settle(conn, job, store.get(conn, request_id), detail,
                          room_api=room_api, limit=_entry_limit(job),
                          result_api=result_api)
-            tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
-            return new
     except files.LockTimeout:
         return None
+    with pass_deadline.exit_after(NOTICE_TIMEOUT_S, "queue waiter notices",
+                                  exit_code=codes.OK):
+        tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
+    return new
 
 
 def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,

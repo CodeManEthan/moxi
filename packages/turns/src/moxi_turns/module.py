@@ -30,7 +30,17 @@ read-only.
 #: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
 #: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
 #: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
-#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total; and
+#: `codex_hook_trust`, whether Codex runs one hook of the user's.
+#: Interface 18 takes the harness in `rounded_tokens` and uses it for the start estimate.
+#: Interface 19 adds `Guard.cloud_carried`: False keeps a guard out of a Claude Code
+#: cloud session altogether.
+#: Interface 20 adds `Line`, a `start` row's answer for its package's line in the block of
+#: package lines, the row option `listed_only`, the constant line a package announces as
+#: `START_LINE`, and the setting `start.left_out`, whose names `start_text_off` gives too.
+#: Interface 21 adds `PartedText`, a `start` row's plain text with a piece for each of
+#: other packages, which turns takes out once that package's line stands in the block.
+#: Interface 22 adds `Session.relaunch_ask`, the person's standing relaunch request.
 INTERFACES = frozenset({
     2,
     3,
@@ -48,11 +58,17 @@ INTERFACES = frozenset({
     15,
     16,
     17,
+    18,
+    19,
+    20,
+    21,
+    22,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
 SUMMARY = ("Drive a coding-agent session's turns: deliver, steer, compact and read a turn "
            "on any harness.")
+SHORT_SUMMARY = "drives a session's turns on any harness"
 OPTIONAL = {
     "codex": "launch Codex sessions through a supervised app-server host",
     "ui": "The live sessions panel in the browser UI shell: every session turns can reach, "
@@ -130,8 +146,7 @@ SESSION_ENV = {
                          "stamped per launch",
 }
 SETTINGS = "settings.toml"
-#: The install questions: one per shipped guard, keyed by its switch, each a noun phrase
-#: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
+#: The guard switches the installer settles and lists without asking.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
@@ -144,8 +159,7 @@ QUESTIONS = {
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
                             "where you typed something about a question)",
 }
-#: The install questions that suggest yes: the removal guard alone. The no-nested-agents
-#: guard and question mode are asked suggesting no.
+#: The guard a new install turns on when no choice is already set.
 QUESTIONS_YES = ("guards.removal",)
 #: Places Claude Code's plugins, turns' guards hook in the user's Codex config, and turns'
 #: guards plugin in the user's OpenCode plugin folder, each only where that harness is
@@ -154,6 +168,8 @@ SETUP = "moxi_turns.harness_setup:setup"
 #: Takes the Codex guards hook and the OpenCode guards plugin out, installed or not, then
 #: removes the Claude Code marketplace SETUP added from turns' placed copy, and the copy.
 TEARDOWN = "moxi_turns.harness_setup:teardown"
+#: The harnesses with turns' hooks in place.
+CHOICES = "moxi_turns.install_choices:lines"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_turns.page:PAGE"
@@ -204,6 +220,9 @@ STORES = {
     "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",
                      "private": True, "retention": "128M", "rebuildable": False,
                      "lazy": True},
+    "relaunch-asks": {"root": "state", "path": "relaunch-asks", "kind": "dir",
+                      "private": True, "retention": "1d", "rebuildable": False,
+                      "lazy": True},
     "run-limit": {"root": "state", "path": "run-limit", "kind": "dir",
                   "retention": "30d", "rebuildable": False, "lazy": True},
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",

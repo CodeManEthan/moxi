@@ -2,6 +2,123 @@
 
 ## Unreleased
 
+- A reply that carries the operator's words, such as one from a name in `[words] from`,
+  is now handed to the module that keeps questions whoever sent it, so the module can
+  mark the question it answers. Before, only a person's reply was handed over. An
+  agent's reply without words is handed over no more than before, and a reply with
+  words that wants an answer from a person is still asked to name its question.
+- The Python API exposes the message character cap, including the routing line.
+- When you reply to a message that put questions to you, the answer to your reply now
+  says what became of them wherever you sent it from. `moxi comms reply` prints the same
+  lines as before. Comms' `reply` and `send` tools also list them in `notes`. The chat's
+  `send` with `reply_to` and the Comms page's send box, which showed none of them, now
+  show which question was marked answered or give `not marked` and the reason.
+  In the chat and on the Comms page, "What was not marked is still open." follows the
+  reason. `SendResult` gains `reply_notes`, these lines without a command,
+  and `/api/send` answers them under that name. A module that plugs into
+  `moxi.comms.asks` is handed `cures` with each reply, the way it was sent (`cli`, `tool`
+  or `connector`); one that does not read it works as before.
+- Comms' entry in the right panel has an icon of its own, so its button in the collapsed
+  strip shows a glyph.
+- The doctor now explains every Comms problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Comms' short line, and the delivery daemon's entry names what it is for and
+  what waits while it is down.
+- The doctor explains what went wrong with the Comms store, reserved names and scoped
+  senders, and gives a command you can copy when it can be run on its own.
+- On Windows, Claude Code sessions send and receive mail at turn boundaries, including
+  after an adapter is replaced or the daemon restarts. Use a version of Moxi turns whose
+  README says it works in Claude Code sessions on Windows. Headless Claude Code, the
+  Codex wrapper and Pi are unavailable on Windows.
+- On Windows, if a reader is holding an adapter's claim file open when the session
+  ends, the adapter retries the removal.
+- Comms keeps every message by default. Set `[local] retain_days` to a positive number
+  of days to trim older messages. If you left the setting at its default, the daemon
+  stops trimming messages the next time it starts with this update.
+- After a daemon restart, a session retries for up to two minutes if its own previous
+  connection still holds its comms name.
+- The start text lists the other live names you can write to in one sorted line, with
+  a note where an agent needs to be relaunched. Join and leave notices use the same
+  names. Run `moxi comms agents` for the detailed roster.
+- The Comms page shows separate operator quotes and their question in plain text.
+  Quotes that repeat the message appear once.
+- Comms gives you up to 30 seconds to answer a locked keyring's password prompt from
+  your terminal on Linux Secret Service and macOS.
+- Comms reports a locked or unresponsive keyring promptly. The doctor gives one keyring
+  warning, and told notices stay queued until their credentials can be read.
+- With the new `director` default, a message sent to steer by another agent waits for
+  the turn to end unless that agent leads or directs the recipient. Set
+  `steered_by = "anyone"` to let every verified sender steer again. Resumes and
+  relaunches keep their recorded lead, including when the launch record has none.
+  Launch anew from the lead's session to record it, or name a `director` in the preset
+  for a fresh launch. An already running session without a steering stamp keeps its
+  behavior until the next launch.
+
+- `moxi comms help` accepts abbreviated help flags. When the send box confirms steering
+  for an unchecked delivery, the check for a working recipient and the receipt explain
+  steering alongside the cache warning.
+
+- A message that asks to go into a running turn is sent with `--steer` on `moxi comms
+  send` and `reply`, `steer` on the agent tools' `send` and `reply`, and `steer=` on
+  every comms API call that takes `interrupt=` (interface 15); the tools' answer carries
+  `steer` beside `interrupt`. `--interrupt`, a tool's `interrupt` and `interrupt=` work
+  as before. A recipient's frame line shows such a message as `[steered]`, `moxi comms
+  help steer` explains it, and `agents --seats` says `takes no message mid-turn`. Line
+  zero, the payload, the record and the wire keep `[interrupt]` and `interrupt`. The
+  page's send box adds a Steer button beside Send when the last check says the message
+  can go into the recipient's running turn, and the page's check and send routes take
+  `steer` and answer `steers` for each recipient.
+- A message-file refusal names a fresh path and leaves drafts alone. Comms preserves
+  replacement drafts during cleanup and skips automatic cleanup in the working folder.
+  Codex keeps the comms tools when its shell policy can redirect the scratch stamp.
+
+- A message file (`--message-file`) goes outside the project and is removed once it is
+  sent, so it no longer leaves a checkout unclean. The help and the refusals print the
+  full path of a new file: in the launch's scratch folder, where the launcher made one,
+  else in comms' own `CACHE/comms/message-files`. After a send that was posted comms
+  removes the file it read there, and no file anywhere else, so each file is sent once. A
+  relative path is still read from the working folder. The wrappers' test of whether an
+  agent's shell can send now asks about that folder: Claude Code in `acceptEdits` needs it
+  among the launch's own `--add-dir` folders, as `bypassPermissions` does where
+  `permissions.blockWritesOutsideWorkingDirectories` is on, and Codex in `workspace-write`
+  among its writable folders. OpenCode agents keep comms' tools unless an
+  `external_directory` rule allows the folder. A launch left without the tools that can't
+  write there unasked keeps its message files in the working folder
+  (`MOXI_COMMS_MESSAGE_FILE_DIR=cwd`). A session started before this update may be asked
+  once about the write, until it is launched again. comms' API offers the folder as
+  `message_file_dir`. turns' start count judges a launch of the launcher's with the
+  scratch folder it will have, and reads an empty `tools` row as unset.
+
+- Codex keeps message tools when a system or project config can restrict its shell or
+  when a launch can replace the shell's claim environment. Pi keeps them when custom
+  shell settings or an unconfirmed default shell may block a send. OpenCode's start
+  preview uses the launcher's options composer, including nested permission patterns.
+
+- comms' tools go only to a launch whose agent needs them. With the daemon serving them,
+  `moxi comms claude`, `codex`, `opencode`, `pi` and `acp` give them to a launch that
+  passes `--comms-tools`, whose agent's shell can't send under the settings it runs with,
+  or about which that can't be told; every other launch mints no token, adds no server
+  and no `mcp__comms__` rule, and its agent sends from its shell with the command line
+  form of the start text. The test (`moxi_comms.adapters.shell_send`) reads the launch's
+  own words and the harness's saved settings through the launcher (interface 18), and
+  where it can't tell the tools are on. The launch print's `tools` line says
+  ` (asked for)` or why, or that the agent sends from its shell and how to give it the
+  tools; `--dry-run` says what the launch would do. To keep the tools for one launch,
+  pass `--comms-tools`; a roster launch refuses it, and comms' API lists the wrappers
+  that take it as `COMMS_TOOLS_WRAPPERS`. A Claude Code launch in `acceptEdits` without
+  the tools gets allow rules for the comms verbs, `Bash(<command> send:*)` and the rest,
+  naming the command its start text names. Codex's network default goes by whether the
+  daemon serves the tools. A served Codex or OpenCode launch stamps
+  `MOXI_COMMS_COMMAND`, which usage's stop reads. A launch the daemon serves no tools to
+  gets none, whatever it asks. turns' start count gives the tools part by the same
+  test, from the rows of its request, and the session's own row carries its steering as
+  a bind tells it.
+- A reply under any configured operator name clears the answered ask from the next
+  Comms feed read.
+
+- Open asks to you appear in Home's right feed and link to their Comms threads.
+  The Waiting on you tile names the agents and asks it counts.
+
 - The start count uses the running daemon's tool descriptions and honors Codex's
   network overrides. It leaves short socket directories alone and reports a busy
   daemon as unknown after one connection attempt.
@@ -89,10 +206,6 @@
   a start is told at its next prompt if mail is still stopped. `moxi_comms.api` says so
   with `leaves_start_text_out(env)`. Needs the moxi-turns released with it; without the
   setting nothing changes.
-- The README and the reason for the missing Windows classifier no longer say that turns'
-  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
-  Code sessions there, but mail into them isn't proved yet, so the status table still says
-  not yet.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.

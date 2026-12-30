@@ -3,7 +3,7 @@
 // of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
-import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView } from "./items-model.ts";
+import { cellsOf, disabledDetail, harnessCounts, indexRows, isUnsupported, itemsView, shortOf } from "./items-model.ts";
 import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
@@ -85,23 +85,26 @@ function gets(item: ViewItem, view: View, cells: readonly CellView[]): string[] 
 
 /** The note on a row only where a shown harness doesn't get the item: `Claude Code only`
  * (listed for it alone), `Off for Codex` (turned off there), `not read by Codex` (listed
- * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there). */
+ * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there).
+ * The `only` half leaves out each harness another half names, and is left out with none. */
 function limitNote(item: ViewItem, given: string[], view: View): string | null {
   const missing = view.shown.filter((harness) => !given.includes(harness));
   if (missing.length === 0) return null;
   if (item.disabled.includes("*")) return "Off for every harness";
   const listed = item.harnesses === null ? view.harnesses : item.harnesses;
   const notRead = unread(item, view);
-  const parts: string[] = [];
-  if (missing.some((harness) => !listed.includes(harness))) {
-    parts.push(`${joinAnd(listed.map(harnessWord))} only`);
-  }
   const off = missing.filter((harness) => listed.includes(harness) && item.disabled.includes(harness));
-  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
   const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
-  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
   const noPlace = missing.filter((harness) => listed.includes(harness) && !off.includes(harness)
     && !notRead.includes(harness));
+  const only = listed.filter((harness) => !off.includes(harness) && !unreadShown.includes(harness)
+    && !noPlace.includes(harness));
+  const parts: string[] = [];
+  if (only.length > 0 && missing.some((harness) => !listed.includes(harness))) {
+    parts.push(`${joinAnd(only.map(harnessWord))} only`);
+  }
+  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
+  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
   if (noPlace.length > 0) parts.push(`not for ${joinAnd(noPlace.map(harnessWord))}`);
   if (parts.length === 0) return null;
   const note = parts.join(" · ");
@@ -121,14 +124,17 @@ function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
   const cells = listedCells(item, view, index);
   const given = gets(item, view, cells);
   const project = item.scope === "user" ? null : item.scope;
-  const notes = [limitNote(item, given, view), partlyNote(cells, view)].filter((note) => note !== null);
+  const details = cells.filter((cell) => view.shown.includes(cell.harness))
+    .flatMap((cell) => cell.rows.map(disabledDetail));
+  const notes = new Set([limitNote(item, given, view), ...details, partlyNote(cells, view)]
+    .filter((note) => note !== null));
   return {
     key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
     name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
     description: summary?.description ?? null,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
-    gets: given, note: notes.length === 0 ? null : notes.join(" · "),
+    gets: given, note: notes.size === 0 ? null : [...notes].join(" · "),
     dimmed: show !== null && !given.includes(show), project, stray: null, use: null,
   };
 }
@@ -306,8 +312,7 @@ export const GLOBAL = "Global instructions";
  * need the user (left out with none, or while no problem stands), and how many items are
  * for Claude Code alone (left out with none). `problems` counts what needs the user. */
 export function summaryOf(view: View, problems: number, claudeOnly: number): string {
-  const short = problems === 0 ? 0
-    : harnessCounts(itemsView(view)).reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const short = problems === 0 ? 0 : shortOf(harnessCounts(itemsView(view)));
   const parts = [counted(view.items.length, "item")];
   if (short > 0) parts.push(`${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`);
   if (claudeOnly > 0) parts.push(`${claudeOnly} for ${harnessWord("claude")} alone`);

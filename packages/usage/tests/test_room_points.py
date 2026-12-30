@@ -21,7 +21,7 @@ from test_points import (  # noqa: F401 -- priced and clock are fixtures
     unit,
 )
 from moxi import times
-from moxi_usage import cli, limits, points
+from moxi_usage import cli, limits, points, readings
 from moxi_usage.settings import Override
 
 
@@ -117,8 +117,58 @@ def test_a_stale_reading_with_a_known_rate_follows_when_usage_points_unknown():
     later = now + 3_600
     answer = ask(floor(10), now=later)
     assert answer.reason == "usage-points-unknown" and not answer.has_room
-    assert "The next reading of the account clears it" in answer.why
+    assert "A reading that names this window clears it" in answer.why
     assert ask(floor(10, when_usage_points_unknown="go"), now=later).has_room
+
+
+def test_a_claude_floor_counts_a_current_absence_until_a_session_names_the_window():
+    now = ready_account(harness="claude", windows=(("5h", 300), ("7d", 10080))) + 1000
+    add_run("profile", harness="claude", ended=now - 100, tokens=[stored()])
+    rule = floor(90)
+
+    def room(now):
+        return ask(rule, now=now, harness="claude")
+
+    assert room(now).reason == "usage-points-unknown"
+    conn = readings.open_store()
+    try:
+        assert readings.keep_claude_answer(conn, "work", [
+            readings.Reading("claude", "plan", 300, "five_hour", None, None,
+                             now - 10, readings.CLAUDE_USAGE),
+            readings.Reading("claude", "plan", 10080, "seven_day", 40, now + DAY,
+                             now - 10, readings.CLAUDE_USAGE),
+        ]) == 2
+    finally:
+        conn.close()
+
+    assert room(now).has_room
+    add_run("first", harness="claude", started=now)
+    seed_readings("work", [41], start=now + 10, minutes=10080, reset=now + DAY,
+                  source="session-usage")
+    second = room(now + 10)
+    assert second.has_room and second.reason == "under"
+    assert second.floor_window.usage_points_left.value == 100.0
+    assert second.floor_window.predicted.value == pytest.approx(4.0)
+    assert second.floor_window.after.value == pytest.approx(96.0)
+    assert "Claude reports no 5h window now, so it counts as 0% used." in second.why
+    assert second.floor_windows[1].state == "no-rate"
+    too_high = ask(floor(97), now=now + 10, harness="claude")
+    assert not too_high.has_room and too_high.reason == "usage-points"
+    missing = ask(rule, now=now + 10, harness="claude", work="no-profile")
+    assert not missing.has_room and "no profile" in missing.why
+    add_run("unpriced", work="no-price", harness="claude", ended=now, tokens=[stored(model=UNPRICED)])
+    unpriced = ask(rule, now=now + 10, harness="claude", work="no-price")
+    assert not unpriced.has_room and unpriced.floor_window.unpriced_models == (UNPRICED,)
+
+    stale = room(now + 891)
+    assert not stale.has_room and stale.reason == "usage-points-unknown"
+    assert "the reading is stale or missing" in stale.why
+
+    seed_readings("work", [20], start=now + 20, reset=now + 5 * 3600,
+                  source="session-usage")
+    resumed = room(now + 20)
+    assert not resumed.has_room and resumed.reason == "usage-points"
+    assert resumed.floor_window.usage_points_left.value == 80.0
 
 
 def test_a_window_with_no_rate_from_two_days_is_checked_at_its_last_known_rate():

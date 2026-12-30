@@ -63,6 +63,11 @@ tunnel gives the box and `port` the outside port the phone uses.
 - **No proxy headers.** The check reads no `X-Forwarded-*`, `Forwarded` or `Tailscale-*`
   header: any local process can send those straight to the listener.
 - The session callable and the fallback work as on the shell's profile.
+- **The marked refusal.** When the session callable turns a request down, `guard`'s 403
+  carries `Moxi-Refused: session`. No other refusal carries it, on this profile or
+  another, and the gateway's router takes the header out of every answer it sends, a
+  module's included. A page on the phone can so tell a session that ended from one read
+  that was refused.
 
 A host that is not a DNS name, or is `localhost`, a `.localhost` name or an address, and
 a port outside 1 to 65535 raise `ValueError` when the profile is built.
@@ -209,6 +214,66 @@ Route("/api/stop", "act", "moxi_usage.pagehandlers:stop",
   data. A plain act may also carry one key of the same shape. The base checks it and puts
   it in `call.key`, but keeps no replay result; the handler owns any replay rule. Without
   the header, a plain act gets `call.key = None` and works as before.
+
+### Jobs
+
+A handler has to start its answer within the 30 seconds the shell gives a page server.
+An act that may wait longer, on a lock, a supervisor or the network, runs as a job: the
+handler hands it to a thread of the page server's own and answers 202 at once, and the
+page reads the job through its status route. ui's interface 5 adds the runner,
+`moxi_ui.loopback.jobs`, which a page module reaches as
+`moxi.modules.load("ui", interface=5).api.loopback.jobs`:
+
+```python
+lb = moxi.modules.load("ui", interface=5).api.loopback
+JOBS = lb.jobs.Jobs(lb.busy, name="moxi.usage.page")
+
+def _stop(report, name):
+    report({"step": "stopping"})
+    ...
+    return lb.jobs.Ended("done", {"step": "stopped"})
+
+def stop(call):                                  # the confirmed act
+    name = call.body["name"]
+    try:
+        JOBS.submit(call.key, "stop", name, lambda report: _stop(report, name))
+    except lb.jobs.JobReused:
+        raise lb.Refused("this press was already used for another act") from None
+    return lb.Accepted(f"/api/status?job={call.key}")
+
+def status(call):                                # its status route
+    found = JOBS.get(call.query["job"])
+    return {"state": found.state if found else "unknown"}
+```
+
+- `Jobs(hold, *, name, keep=1024)`. `hold` is the base's `busy`, so each job holds the
+  idle exit from `submit` until it ends, a job waiting behind another too, and the server
+  never stops between a 202 and the act. `name` names the job thread and the logger.
+- One thread runs the jobs, one at a time, in the order they came. It starts with the
+  first job and stays for the process's life.
+- `submit(job, act, ident, work, *, single=False)` returns `(record, queued)`. `job` is
+  the job's id, for which a confirmed act has `call.key`; `act` and `ident` say what it
+  does and to what (`ident` may be None). An id the runner holds already, sent for the
+  same `act` and `ident`, gives that job's record and queues nothing, so a second press
+  runs nothing. Sent for another act or `ident`, it raises `JobReused`, and nothing is
+  queued. With `single=True`, while a job of the same `act` still waits or runs, that
+  job's record is returned and nothing is queued: one check at a time, whoever asks.
+- `work(report)` runs on the job thread and returns `Ended(state, value)`. `state` is
+  `done`, `failed` or `refused` (nothing was changed), and `value` a mapping of the act's
+  own, of values the status route can send. `report(value)` replaces the record's value
+  while the work runs, so the page can show each step as it is taken.
+- Work that raises, or returns anything but an `Ended`, ends `failed`. The record keeps
+  the value reported last and carries the exception's class name in `raised`. The
+  exception's text goes to the log only, since it may hold a path or a secret.
+- `get(job)` returns the record, a `Job`, or None: `job`, `act`, `ident`, `state`
+  (`running` from `submit`, then how it ended), `value` and `raised`; `as_dict()` gives
+  the six as a dict. Records live in memory for the server's life: every running job and
+  the 1,024 that ended last. An older id is a new job again.
+- A server that stops while a job runs abandons it, and no record is left. An act is
+  therefore a row of steps that each leave a true state, and the page reads that state
+  again when its status route answers `unknown`.
+- `close(wait_s)` ends the thread once the jobs queued before it have run. It is for
+  tests, so that no job runs on into the next test.
 
 ### Upload routes
 

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The Status line page keeps "Saved" after a Save. A preview asked just before the Save
+  and answered after it no longer puts "The saved config changed since the page read
+  it" in its place.
+
+- The doctor gives different fixes for a render that cannot start and one that times
+  out, and distinguishes unavailable modules from modules without a status line segment.
+
+- Doctor warnings and failures describe the status line problem in plain words
+  and give a fix. Commands that run as shown can be copied on their own.
+  The Modules page has a short description of statusline.
+
+- A first install sets Moxi's status line when Claude Code has none. It asks before
+  previewing or replacing a line of your own. The install list shows whose line
+  Claude Code uses and gives the command to change it. Switching keeps a place for
+  any detected usage limits so installing usage makes them visible.
+
 - The Status line page is drawn in ui's kit: a header with the title, a summary line of
   the items on the line and off and the page's sentence, Save and Discard at the header's
   right while the draft has changes, then Preview, The line, Options and Claude Code's

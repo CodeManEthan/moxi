@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import posixpath
+from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import need_symlinks
@@ -926,3 +927,198 @@ def test_another_harness_s_call_is_read_as_given():
 
     assert view("codex", "apply_patch", {"command": "x"}) == ("apply_patch", {"command": "x"})
     assert view("claude", "bash", {"command": "x"}) == ("bash", {"command": "x"})
+
+
+def test_a_words_file_is_written_only_where_asked_and_only_under_a_handoff_root(tmp_path):
+    p = build_tree(tmp_path)
+    words = os.path.join(p["NOTES"], "words.json")
+
+    def write(path, **kw):
+        return allowed("Write", {"file_path": path, "content": "x"}, p["CWD"],
+                       handoff_roots=[p["NOTES"]], work_roots=[p["WORK"]], home=p["HOME"],
+                       **kw)
+
+    assert write(words, words_files=True) == (True, "")
+    ok, reason = write(words)
+    assert not ok and "a hand-off file must end in .md" in reason
+    assert "words file" not in reason
+    ok, reason = write(os.path.join(p["WORK"], "words.json"), words_files=True)
+    assert not ok and reason
+    ok, reason = write(os.path.join(p["NOTES"], "words.yaml"), words_files=True)
+    assert not ok and "a words file for `moxi comms send --message-file`" in reason
+    edit = allowed("Edit", {"file_path": words, "old_string": "a", "new_string": "b"},
+                   p["CWD"], handoff_roots=[p["NOTES"]], home=p["HOME"], words_files=True)
+    assert edit[0] is False
+
+
+# --- a words file in the folder the caller names ----------------------------------------
+
+@pytest.fixture()
+def message_dir(tmp_path):
+    """The hand-off folder, the session's folder and the message-file folder, apart from
+    each other, with `write` and `add` judging a words file there."""
+    root = os.path.realpath(tmp_path)
+    made = {name: os.path.join(root, name) for name in ("notes", "work", "messages")}
+    for path in made.values():
+        os.mkdir(path)
+    asked = []
+
+    def words_dir():
+        asked.append(1)
+        return made["messages"]
+
+    def judge(tool, tool_input, **kw):
+        kw = {"words_files": True, "words_dir": words_dir, **kw}
+        return allowed(tool, tool_input, made["work"], handoff_roots=[made["notes"]],
+                       home=root, **kw)
+
+    def write(path, **kw):
+        return judge("Write", {"file_path": str(path), "content": "{}"}, **kw)
+
+    def add(*paths, **kw):
+        text = "".join(f"*** Add File: {path}\n+{{}}\n" for path in paths)
+        return judge("apply_patch",
+                     {"command": f"*** Begin Patch\n{text}*** End Patch\n"}, **kw)
+
+    return SimpleNamespace(**made, root=root, asked=asked, judge=judge, write=write, add=add)
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_a_new_words_file_goes_directly_in_the_message_file_place(message_dir, how):
+    m = message_dir
+    judge = getattr(m, how)
+    new = os.path.join(m.messages, "words.json")
+    assert judge(new) == (True, "")
+    assert judge(new.replace("\\", "/")) == (True, "")
+    assert judge(os.path.join("..", "messages", "words.json")) == (True, "")
+    ok, reason = judge(new, words_dir=None)
+    assert not ok and "outside the hand-off roots" in reason
+    assert "message-file folder" not in reason
+    ok, reason = judge(new, words_dir=lambda: None)
+    assert not ok and "message-file folder" not in reason
+    assert not judge(new, words_dir=lambda: "messages")[0], "a relative folder is none"
+    assert not judge(new, words_files=False)[0]
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_the_extra_message_file_place_excludes_the_working_dir(message_dir, how):
+    m = message_dir
+    judge = getattr(m, how)
+    new = os.path.join(m.work, "words.json")
+    ok, reason = judge(new, words_dir=lambda: m.work)
+    assert not ok and "outside the hand-off roots" in reason
+    child_dir = os.path.join(m.work, "messages")
+    os.mkdir(child_dir)
+    assert judge(os.path.join(child_dir, "words.json"),
+                 words_dir=lambda: child_dir) == (True, "")
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_the_message_file_place_need_not_be_there_yet(message_dir, how):
+    m = message_dir
+    os.rmdir(m.messages)
+    assert getattr(m, how)(os.path.join(m.messages, "words.json")) == (True, "")
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_only_a_new_json_file_directly_in_the_message_file_place(message_dir, how):
+    m = message_dir
+    judge = getattr(m, how)
+    os.mkdir(os.path.join(m.messages, "below"))
+    there = os.path.join(m.messages, "there.json")
+    with open(there, "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    os.mkdir(os.path.join(m.messages, "dir.json"))
+    for name, why in [("there.json", "already exists"), ("dir.json", "already exists"),
+                      (os.path.join("below", "words.json"), "not directly in"),
+                      (os.path.join("..", "words.json"), "not directly in"),
+                      ("words.md", "outside the hand-off roots"),
+                      ("words.txt", "a words file for `moxi comms send --message-file`")]:
+        ok, reason = judge(os.path.join(m.messages, name))
+        assert not ok and why in reason, name
+    ok, reason = judge(os.path.join(m.messages + "-2", "words.json"))
+    assert not ok and repr(m.messages) in reason and repr(m.notes) in reason
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_no_link_leads_into_or_out_of_the_message_file_place(message_dir, how):
+    need_symlinks()
+    m = message_dir
+    judge = getattr(m, how)
+    os.symlink(os.path.join(m.work, "target.json"), os.path.join(m.messages, "out.json"))
+    ok, reason = judge(os.path.join(m.messages, "out.json"))
+    assert not ok and "already exists" in reason, "a link to a file that isn't there"
+    os.symlink(m.work, os.path.join(m.messages, "sub"), target_is_directory=True)
+    assert not judge(os.path.join(m.messages, "sub", "words.json"))[0]
+    alias = os.path.join(m.root, "alias")
+    os.symlink(m.messages, alias, target_is_directory=True)
+    typed = os.path.join(alias, "words.json")
+    assert not judge(typed)[0], "the folder typed by a link to it"
+    assert not judge(typed, words_dir=lambda: alias)[0], "a link in place of the folder"
+    assert not judge(os.path.join(m.messages, "words.json"), words_dir=lambda: alias)[0]
+
+
+def test_a_link_further_up_is_followed(message_dir):
+    need_symlinks()
+    m = message_dir
+    up = os.path.join(m.root, "up")
+    os.symlink(m.root, up, target_is_directory=True)
+    typed = os.path.join(up, "messages", "words.json")
+    assert m.write(typed) == (True, "")
+    assert m.write(os.path.join(m.messages, "words.json"),
+                   words_dir=lambda: os.path.join(up, "messages")) == (True, "")
+
+
+def test_nothing_in_the_message_file_place_is_edited_read_or_updated(message_dir):
+    m = message_dir
+    path = os.path.join(m.messages, "words.json")
+    note = os.path.join(m.messages, "note.md")
+    for file in (path, note):
+        assert not m.judge("Edit", {"file_path": file, "old_string": "a",
+                                    "new_string": "b"})[0]
+        assert not m.judge("Read", {"file_path": file, "limit": 10})[0]
+        text = f"*** Begin Patch\n*** Update File: {file}\n@@\n-a\n+b\n*** End Patch\n"
+        assert not m.judge("apply_patch", {"command": text})[0]
+    assert not m.asked
+
+
+def test_the_place_is_asked_for_only_for_a_json_write_outside_the_handoff_roots(
+        message_dir):
+    m = message_dir
+    m.write(os.path.join(m.notes, "words.json"))
+    m.write(os.path.join(m.notes, "note.md"))
+    m.write(os.path.join(m.work, "a.txt"))
+    m.add(os.path.join(m.notes, "words.json"))
+    m.judge("Bash", {"command": "git status --short"})
+    m.judge("Grep", {"pattern": "words.json"})
+    assert not m.asked
+    m.write(os.path.join(m.messages, "words.json"))
+    assert len(m.asked) == 1
+
+
+def test_a_patch_adds_one_file_once_and_a_recorded_call_is_not_looked_for(message_dir):
+    m = message_dir
+    one, two = (os.path.join(m.messages, name) for name in ("one.json", "two.json"))
+    assert m.add(one, two, os.path.join(m.notes, "three.json")) == (True, "")
+    for kw in ({}, {"recorded": True}):
+        ok, reason = m.add(one, one, **kw)
+        assert not ok and "already exists in this patch" in reason
+    beside = os.path.join(m.notes, "words.json")
+    for path in (one, beside):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        assert not m.add(path)[0]
+        assert m.add(path, recorded=True) == (True, "")
+    assert not m.write(one)[0]
+    assert m.write(one, recorded=True) == (True, "")
+    assert m.write(beside) == (True, ""), "a hand-off root's words file may be rewritten"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a file stream is Windows' own")
+@pytest.mark.parametrize("how", ["write", "add"])
+def test_a_file_stream_in_the_message_file_place_is_refused(message_dir, how):
+    m = message_dir
+    for name in ("note.md:words.json", "words.json:more.json"):
+        ok, reason = getattr(m, how)(os.path.join(m.messages, name))
+        assert not ok and "file stream" in reason
+    assert getattr(m, how)(os.path.join(m.messages.upper(), "words.json")) == (True, "")

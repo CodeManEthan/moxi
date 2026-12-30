@@ -168,6 +168,9 @@ def _build(source: str, manifest: dict, env) -> Imported:
                 for (harness, session_id), (when, label) in newest.items():
                     table.write_read(sc, harness, session_id, newest=when, label=label,
                                      settled=True)
+            # The index it was asked of is replaced, and this one is as its export was.
+            was_removal_asked = state.read_removal(sc) is not None
+            state.clear_removal(sc)
         finally:
             sc.close()
     sessions = len(newest)
@@ -175,8 +178,22 @@ def _build(source: str, manifest: dict, env) -> Imported:
             f"{counts['rows']} rows and {counts['tails']} tails from {source}"
             + (f" (the export of {root_name})" if root_name else "")
             + f"; ingest stays off while config {FROM_KEY} is set")
+    lines = (line, *_still_old(env)) if was_removal_asked else (line,)
     return Imported(ok=True, source=source, root_name=root_name, sessions=sessions,
-                    rows=counts["rows"], tails=counts["tails"], lines=(line,))
+                    rows=counts["rows"], tails=counts["tails"], lines=lines)
+
+
+def _still_old(env) -> list[str]:
+    """What an import says of the old sessions in it where they were to be taken out."""
+    from . import clock, old_sessions
+
+    moment = old_sessions.read_moment(env)
+    n = 0 if moment is None else old_sessions.count_kept(moment, env)
+    if n == 0:
+        return []
+    return [f"memory import: {n} session{'' if n == 1 else 's'} in it "
+            f"{'has' if n == 1 else 'have'} lines from before {clock.show(moment)}, and "
+            "taking old sessions out is no longer asked for"]
 
 
 def _lines(path: Path):

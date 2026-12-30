@@ -1,13 +1,14 @@
 """Where loadout keeps its files, and the lock files it holds.
 
-The announcement's `STORES` declares the five stores; this module gives their paths, each
+The announcement's `STORES` declares the stores; their paths come
 from `moxi.paths.Layout("loadout")` under the one Moxi home:
 
 - `source`, the default loadout folder, `DATA/loadout/source/`, used when the setting
   `source` is empty. It is the user's own data and often a git work tree, so loadout
   never creates it private and never leaves a lock file in it.
 - `ledger`, `STATE/loadout/ledger.json`: what loadout placed and wrote.
-- `generated`, `STATE/loadout/generated/`: the Codex and OpenCode forms of agent files.
+- `generated`, `STATE/loadout/generated/`: the Codex, OpenCode and Grok forms of agent files.
+- `hooks`, `STATE/loadout/hooks.json`: manifest hooks the runner reads.
 - `backups`, `DATA/loadout/backups/`: each harness file before loadout rewrites it.
 - `push`, `STATE/loadout/push.json`: the last `moxi loadout push`'s result.
 
@@ -86,6 +87,11 @@ def manifest_path(source: str | os.PathLike | None = None) -> Path:
 def ledger_path() -> Path:
     """`STATE/loadout/ledger.json`, not created."""
     return state_dir() / LEDGER
+
+
+def hooks_path() -> Path:
+    """`STATE/loadout/hooks.json`, not created."""
+    return state_dir() / "hooks.json"
 
 
 def push_path() -> Path:

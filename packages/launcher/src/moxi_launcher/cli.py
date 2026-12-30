@@ -33,10 +33,12 @@ launched.
     moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
+    moxi launcher relaunch --self --dry-run [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
+    moxi launcher previous [--json]
     moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
@@ -64,6 +66,7 @@ launched.
                       [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
                       [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
+                      [--counts-for BUILD]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
                       [--urgent] [--level LEVEL [--rank N]] [--json]
@@ -79,7 +82,8 @@ launched.
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
+nothing, then turns' estimate of what its agent reads at its start, each package's share
+on a line (`start_count.lines`; `--json` adds `start_cost` and `start_cost_problem`). With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
@@ -125,6 +129,9 @@ relaunches another as one of its directors with a handoff for its new session, s
 run (`--status`), stops one
 (`--stop`), or launches again the session of a run that exited it and did not bring it
 back (`--from-record`).
+`previous` prints the session id this session replaced, as recorded in the launch log.
+It exits 0 when there is no previous session or the log cannot identify it
+(`moxi_launcher.previous`).
 `exit-session` exits a launched session, and `exits` lists every exit tried. `sessions`
 lists past launches and whether each can be resumed; `resume` launches one again, resumed,
 with `--brief` or `--brief-file` sent as its first turn (a `go` launch's resume needs
@@ -371,8 +378,12 @@ def _shown_identity(composition) -> str | None:
     return None if ident is None else identity.shown(ident, scope)
 
 
-def preview_json(composition) -> dict:
-    """What `preview --json` prints for one composition."""
+def preview_json(composition, asked=None) -> dict:
+    """What `preview --json` prints for one composition, its start count from `asked`
+    (`api.start_count`'s answer): `start_cost` and `start_cost_problem` are null without
+    one."""
+    from . import start_count
+
     ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
             "target": composition.target, "identity": ident, "scope": scope,
@@ -382,7 +393,8 @@ def preview_json(composition) -> dict:
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
             "skills_hash": composition.skills_hash,
-            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+            "start_plan": _start_json(getattr(composition, "start_plan", None)),
+            **start_count.json_fields(asked)}
 
 
 def _start_json(plan) -> dict | None:
@@ -395,35 +407,21 @@ def _start_json(plan) -> dict | None:
                         for e in plan.entries]}
 
 
-def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
-    """A preview's start plan as `preview` prints it: the total, then each start entry's
-    kept characters and the room its other text holds when every entry fills its own.
-    Kept text is whole only when the plan holds every character `asked` gives it."""
-    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
-    for e in plan.entries:
-        kept, want = e.kept_chars, asked.get(e.name, 0)
-        if want > kept:
-            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
-        elif kept:
-            held = f"{kept} kept whole, then {e.share} for the rest"
-        else:
-            held = f"{e.share}"
-        lines.append(f"  {e.name}: {held}")
-    return lines
-
-
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
     from . import key_helper
+    from . import start_count
     from . import start_text
 
     request = _request(args)
     composition = api.preview(request)
-    key_refusal = key_helper.refusal(composition, api.child_env(request, composition))
+    launch_env = api.child_env(request, composition)
+    key_refusal = key_helper.refusal(composition, launch_env)
     if key_refusal is not None:
         raise key_refusal
+    asked = api.start_count(request, composition)
     if args.json:
-        print(_dump(preview_json(composition)))
+        print(_dump(preview_json(composition, asked)))
         return codes.OK
     for line in composition.warnings:
         _warn(line)
@@ -453,13 +451,11 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
-    text_off = start_text.line(composition)
-    if text_off is not None:
-        print(text_off)
-    if getattr(composition, "start_plan", None) is not None:
-        for line in _start_lines(composition.start_plan,
-                                 getattr(composition, "start_kept", {})):
-            print(line)
+    for said in (start_text.line(composition), start_text.passed_line(composition)):
+        if said is not None:
+            print(said)
+    for line in start_count.lines(asked, env=launch_env):
+        print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1272,6 +1268,12 @@ def _relaunch(args: argparse.Namespace, prog: str) -> int:
                                         dry_run=args.dry_run), args)
 
 
+def _previous(args: argparse.Namespace, prog: str) -> int:
+    from . import previous
+
+    return _said(previous.of_caller(), args)
+
+
 def _exit_session(args: argparse.Namespace, prog: str) -> int:
     from . import exits
 
@@ -1476,6 +1478,23 @@ def _watch(args: argparse.Namespace, prog: str) -> int:
                  args)
 
 
+def _memory(args: argparse.Namespace, prog: str) -> int:
+    from . import memory_warning
+
+    try:
+        record = memory_warning.read_record(memory_warning.record_path())
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"{prog} memory: could not read the saved memory record ({exc})", file=sys.stderr)
+        return codes.ERROR
+    if record.lines:
+        print("\n".join(record.lines))
+    else:
+        print("No memory reading has been saved.")
+    if record.last:
+        print(f"\nLast shortage update:\n{record.last}")
+    return codes.OK
+
+
 def _scratch(args: argparse.Namespace, prog: str) -> int:
     from . import queue, scratch
 
@@ -1657,9 +1676,11 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoffs": _handoffs,
     "keep-warm": _keep_warm,
     "log": _log,
+    "memory": _memory,
     "park": _park,
     "presets": _presets,
     "preview": _preview,
+    "previous": _previous,
     "queue": _queue,
     "relaunch": _relaunch,
     "restore": _restore,
@@ -1748,7 +1769,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
                                description="Print the argv and environment a launch would "
-                                           "use; starts nothing.")
+                                           "use, and an estimate of what its agent reads "
+                                           "at its start; starts nothing.")
     _launch_flags(preview)
     preview.add_argument("--json", action="store_true", help="print one JSON object")
 
@@ -1984,7 +2006,9 @@ def _act_parsers(verbs) -> None:
                                "carries the seat's newest handoff written since its session "
                                "began")
     relaunch.add_argument("--dry-run", action="store_true",
-                          help="take the checks and write nothing")
+                          help="take the checks and write nothing; with --self and no "
+                               "--handoff, say only whether this session can relaunch "
+                               "itself and whether a run is open")
     relaunch.add_argument("--json", action="store_true", help="print one JSON object")
 
     exit_session = verbs.add_parser(
@@ -2041,6 +2065,13 @@ def _act_parsers(verbs) -> None:
                        help="print each session's verdict and what a run would do; writes "
                             "nothing")
     clear.add_argument("--json", action="store_true", help="print one JSON object")
+
+    previous = verbs.add_parser(
+        "previous", help="print the session this session replaced", allow_abbrev=False,
+        description="Print the session id this session replaced, as recorded in the "
+                    "launch log. Exit 0 if there is no previous session or the log cannot "
+                    "identify it. Run it from the session's own tool shell.")
+    previous.add_argument("--json", action="store_true", help="print one JSON object")
 
     park = verbs.add_parser(
         "park", help="exit the sessions in slots and reserve their slots",
@@ -2138,7 +2169,8 @@ def _act_parsers(verbs) -> None:
                     "launched session went cold with work out, while watch.enabled is "
                     "on. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache, its directors, else the operator, once per "
+                    "session's cache on two passes running, its directors, else the "
+                    "operator, once per "
                     "model, when its session runs on a model usage can't price, and "
                     "whoever leads it (a queued run's notify name, else its directors, "
                     "else the operator) once per rise, when its session is 10 points "
@@ -2146,6 +2178,11 @@ def _act_parsers(verbs) -> None:
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
+
+    verbs.add_parser(
+        "memory", help="show the last saved memory reading and shortage update",
+        allow_abbrev=False,
+        description="Show the memory timer's last saved reading and shortage update.")
 
     _queue_parsers(verbs)
     _scratch_parsers(verbs)
@@ -2299,6 +2336,11 @@ def setting_flags() -> tuple[SettingFlag, ...]:
                     "state, a CI run) and then ends, with any further work in a job "
                     "queued --after it; it counts against queue.watchers_max while that "
                     "is above 0, and holds no folder place without --one-per"}, bool),
+        SettingFlag("--counts-for", "counts_for", {
+            "metavar": "BUILD",
+            "help": "the build, as ROUND:STAGE, that usage counts its runs to, for a job "
+                    "no round step or rounds brief line ties; it sets their label and "
+                    "nothing else"}),
         SettingFlag("--base", "base_brief_file", {
             "metavar": "FILE",
             "help": "fork the base built from this base brief, shared with every job of "
@@ -2458,8 +2500,9 @@ def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     if sum(forms) != 1:
         parser.error("relaunch takes one of --self --handoff FILE, a SESSION_ID or "
                      "IDENTITY, --status RUN, --stop RUN or --from-record RUN")
-    if args.self and not args.handoff:
-        parser.error("relaunch --self needs --handoff FILE")
+    if args.self and not args.handoff and not args.dry_run:
+        parser.error("relaunch --self needs --handoff FILE, or --dry-run to ask only whether "
+                     "this session can relaunch itself")
     if args.handoff and not (args.self or args.target is not None):
         parser.error("--handoff goes with --self or a SESSION_ID or IDENTITY")
     if args.dry_run and (args.status is not None or args.stop is not None

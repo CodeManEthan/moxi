@@ -95,7 +95,7 @@ from moxi import exit as codes
 from moxi import proc
 from moxi import times
 
-from . import catalog, first, parks, presets, relaunch, slots, store, target
+from . import catalog, first, names, parks, presets, relaunch, slots, store, target
 
 LOOK = relaunch.LOOK
 Refused = relaunch.Refused
@@ -116,7 +116,10 @@ class Past:
     `held_by` names a later launch that holds the same session id (a resume of it), which
     is the one a resume of that id acts on. `project_key` is the project the launch ran
     in, None for a launch in a folder alone, and `actor` who made it. `parked` is the
-    slot an open park entry keeps for the session, None when none does."""
+    slot an open park entry keeps for the session, None when none does. `name` is what
+    the launch is called wherever it is listed (`names.shown`), and `title` the title
+    the user gave its session, None when none was given. `scope` is the recorded
+    scope of its Comms identity."""
 
     request_id: str
     created_at: str
@@ -138,6 +141,9 @@ class Past:
     resume_of: str | None = None
     relaunch_of: str | None = None
     parked: int | None = None
+    name: str = ""
+    title: str | None = None
+    scope: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -147,16 +153,19 @@ class Past:
 
 
 def sessions(*, limit: int | None = None, before: str | datetime | None = None,
-             turns: Any = LOOK, conn: sqlite3.Connection | None = None) -> Result:
+             turns: Any = LOOK, conn: sqlite3.Connection | None = None,
+             by: str | None = None, with_session: bool = False) -> Result:
     """The past-sessions list, newest first: one line per launch, and `--json`'s
-    entries (`data["sessions"]`). `turns` stands in for turns' API (None: no turns)."""
+    entries (`data["sessions"]`). `turns` stands in for turns' API (None: no turns).
+    `by` and `with_session` keep the launches `store.log` keeps for them."""
     api = _turns(turns)
     codex_resume = cache(_codex_resume)
     acp_resume = cache(_acp_resume)
     try:
         with relaunch._store(conn) as c:
             entries = [entry(c, row, api, codex_resume=codex_resume, acp_resume=acp_resume)
-                       for row in store.log(c, limit=limit, before=before)]
+                       for row in store.log(c, limit=limit, before=before, by=by,
+                                                   with_session=with_session)]
     except target.NotLaunched:
         entries = []
     lines = tuple(session_line(e) for e in entries) or ("no sessions",)
@@ -191,7 +200,8 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
         why=None if refused is None else refused.problem,
         hint=None if refused is None else refused.hint, unread=unread, held_by=held_by,
         resume_of=row.resume_of, relaunch_of=row.relaunch_of,
-        parked=parked[0].slot if parked else None)
+        parked=parked[0].slot if parked else None, name=names.shown(row), title=row.title,
+        scope=row.scope)
 
 
 def session_line(past: Past) -> str:

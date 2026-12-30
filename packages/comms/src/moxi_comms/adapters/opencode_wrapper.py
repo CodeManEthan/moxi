@@ -6,7 +6,8 @@ starts an OpenCode session with a comms identity, through turns' OpenCode host.
                         [--model M] [--agent A]
                         [--options-file F] [--instructions-file F]
                         [--instruction-file F]... [--auto-approve]
-                        [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
+                        [--resume SESSION | --fork SESSION] [--no-window]
+                        [--comms-tools] [--dry-run]
     moxi comms opencode --name NAME [...the same...] --headless [--exit WHEN]...
                         (--brief TEXT | --brief-file F) [--dry-run]
     moxi comms opencode IDENTITY [--config PATH] [--no-window] [--notice-hold-s S]
@@ -15,8 +16,10 @@ starts an OpenCode session with a comms identity, through turns' OpenCode host.
 The settings flags are turns' OpenCode host grammar (`moxi-turns-opencode-host`),
 checked whole by turns' own parser before anything starts (exit 2 on a refusal). The
 wrapper is the Codex wrapper (`codex_wrapper`) with OpenCode's host, and takes its six
-steps in the same order: it builds and checks the host's line, stamps comms' tools when
-the daemon serves them, makes the session's runtime directory, forks the adapter
+steps in the same order: it builds and checks the host's line, stamps comms' tools where
+the daemon serves them and the agent gets them (given: `--comms-tools`, or a shell
+`shell_send.answer` doesn't show to send under the launch's options and the saved
+settings), makes the session's runtime directory, forks the adapter
 (`opencode_hosted.OpenCodeHostedAdapter`) and waits for its bind (`READY_WAIT`; no
 answer is exit 75 and the host never starts), writes the instructions file, and execs
 `moxi-turns-opencode-host` (found by `moxi.paths.script`), keeping its pid. On Windows
@@ -76,7 +79,6 @@ from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
 from ..constants import OPENCODE_READY_WAIT_S
 from ..context import BARE_COMMS, comms_command, leaves_start_text_out, own_script
-from ..mcp.additions import TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
 from . import hosted_wrapper, opencode_models, opencode_roster, roster_rows
@@ -84,8 +86,8 @@ from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
 from .opencode_hosted import config_env
-from .session import (add_steering_flags, harness_steers, lead_for, stamp_tools,
-                      tools_endpoint, tools_off)
+from .session import (add_comms_tools_flag, add_steering_flags, harness_steers, lead_for,
+                      stamp_command, stamp_tools, tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-opencode"
@@ -162,11 +164,18 @@ class Launch(hosted_wrapper.HostedLaunch):
     def env(self, base=None) -> dict:
         """The host's environment: `base` (this process's) with comms' variables the
         launch didn't stamp scrubbed, the identity stamp and the claim socket over it,
-        and no lifeline. The tools' token and URL are stamped at the fork (`start`)."""
+        where comms' daemon serves the tools the comms command layer one names
+        (`MOXI_COMMS_COMMAND`, with its class), by which usage's stop knows it,
+        `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when the agent keeps its words files in its
+        working folder (`stamp_message_file_dir`), and no lifeline. The tools' token and
+        URL are stamped at the fork (`start`)."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
+        if self.tools_url is not None:
+            stamp_command(env, self.comms_path, self.comms_path_class)
+        self.stamp_message_file_dir(env)
         env.pop(moxi_proc.LIFELINE_ENV, None)
         return env
 
@@ -216,14 +225,15 @@ def _named_agent(args, cwd: str) -> opencode_roster.OpenCodeAgent:
         cfg = load()
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
-        lead = lead_for(args.steered_by, args.lead, directors, policy)
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
+        lead = lead_for(steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return opencode_roster.OpenCodeAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         session_file=opencode_roster.session_path(qualified), models=[],
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
+        takes_policy_directors=takes, steered_by=steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -277,7 +287,9 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--instructions-file", args.instructions_file),
             ("--instruction-file", args.instruction_file or None),
             ("--auto-approve", args.auto_approve or None),
-            ("--resume", args.resume), ("--fork", args.fork)) if value is not None]
+            ("--resume", args.resume), ("--fork", args.fork),
+            ("--comms-tools", getattr(args, "comms_tools", False) or None))
+            if value is not None]
         if given:
             raise Refused(f"{', '.join(given)}: a roster launch takes its identity and "
                           "settings from its row; pass --name for a launch with its own")
@@ -286,6 +298,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.steered_by = directors_mod.launch_steered_by(agent.steered_by)
         agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, not args.no_window, []
         cwd = str(agent.cwd)
@@ -316,7 +329,16 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     read = launch_args(asked)
     tools_url, tools_why = endpoint() if endpoint is not None else (None, "")
     choice = _opencode_comms(agent)
+    comms_tools = bool(getattr(args, "comms_tools", False))
+    answer = None
+    if tools_url is None or not comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("opencode", cwd=cwd, env=agent.env(),
+                                   options=read["options"],
+                                   command=None if choice is None else choice.command)
     return Launch(agent=agent, source=source, cwd=cwd, flags=flags,
+                  tools_asked=comms_tools, shell_answer=answer,
                   options=read["options"], window=window,
                   comms_path=None if choice is None else choice.command,
                   comms_path_class=None if choice is None else choice.path_class,
@@ -377,8 +399,8 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     plan_comms(launch.comms_path, say)
     if launch.start_text_off:
         say(hosted_wrapper.START_TEXT_OFF_LINE)
-    if launch.tools_url is not None:
-        say(f"  tools      {launch.tools_url} (token in {TOKEN_ENV}, minted at launch)")
+    for line in launch.tools_lines():
+        say(line)
     say(f"  claim      {launch.claim_socket}")
     say(f"  adapter    log {launch.log_path()}")
     if launch.caller_instructions is not None:
@@ -412,6 +434,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for THIS session")
     add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     host = ap.add_argument_group("settings", "turns' OpenCode host's own flags")
     host.add_argument("--model", help="the model, as provider/model")
     host.add_argument("--agent", help="the session's default agent")
@@ -569,7 +592,7 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     the host, as the Codex wrapper's `start` does; on Windows `spawn_and_wait` does it.
     `roster` stands in for the daemon's roster in layer one."""
     env = launch.env()
-    stamp_tools(env, launch.tools_url)
+    stamp_tools(env, launch.given_url)
     _write_files(launch)
     try:
         _prepare_host_line(host, launch)
@@ -604,7 +627,8 @@ def _write_instructions(launch: Launch, env: dict, roster=None) -> None:
     from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    text = wrapper_layer_one(info, launch.comms_path, directors=launch.agent.directors,
+    text = wrapper_layer_one(info, launch.comms_path, self_q=launch.agent.qualified,
+                             directors=launch.agent.directors,
                              policy_directors=launch.agent.policy_directors,
                              form=layer_one_form(env), path_class=launch.comms_path_class)
     launch.write_instructions(instructions_text(text, launch.caller_instructions))

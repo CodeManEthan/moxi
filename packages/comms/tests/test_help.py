@@ -72,6 +72,14 @@ def test_help_with_no_argument_lists_every_term():
     assert "moxi comms help <term>" in out
 
 
+@pytest.mark.parametrize("flag", ["-h", "--h", "--he", "--hel", "--help"])
+def test_help_flags_print_usage(flag, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run(["help", flag])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: moxi comms help ")
+
+
 def test_an_unknown_term_is_a_miss_not_a_fault():
     """A typo mid-turn must not read as "comms is broken" -- exit 2 (refused: the verb
     worked, the word did not exist), the miss said plainly, and the list right there."""

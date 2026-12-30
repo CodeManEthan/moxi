@@ -12,21 +12,23 @@ ui its page in the browser UI shell, and with the connector the questions sectio
 connector's startup tool.
 """
 
-ANNOUNCES = 3
+ANNOUNCES = 6
 INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
 SUMMARY = ("A piece of work tracked from design to landing: its questions, rulings, "
            "builds and gates.")
+SHORT_SUMMARY = "work tracked from design to landing"
 OPTIONAL = {
     "ui": "The rounds page in the browser UI shell: every open round as a line of its "
           "steps.",
     "notes": "Gives the default notes folder of a project that names none, for a "
              "relative rounds folder, and the notes root the chat's open_questions "
              "gives a question's file references from, so read_note opens them.",
-    "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
-             "and the watched-paths guard, when watched_paths_guard.enabled is on.",
+    "turns": "Runs the leftover sweep at a session's start too, beside the hourly "
+             "timer, unless sweep.at_start or sweep.armed is set to false, and the "
+             "watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
              "what became of their builds and of main, a finish that puts a build on "
              "its target sends the Landed line to the project's landed_to names, and a "
@@ -65,7 +67,7 @@ OPTIONAL = {
                 "queue was not read.",
 }
 GATED = {}
-#: The install's question: whether to turn on the watched-paths guard.
+#: The install lists the watched-paths guard, which defaults to off.
 QUESTIONS = {
     "watched_paths_guard.enabled": "the watched-paths guard (one line after an agent "
                                    "writes a file a project's watched_paths name, with "
@@ -102,7 +104,14 @@ CONFIG_FENCE = "moxi_rounds.small_fixes:rule_taken_off"
 #: One short pass retries pending lander notices and finds unchanged round obligations.
 TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
                        "switch": "notices.timer",
-                       "doc": "retry queue notices and tell the owner about stalled rounds"}}
+                       "doc": "retry queue notices and tell the owner about stalled rounds",
+                       "title": "Rounds notices",
+                       "purpose": "Advances rounds when their next step is due, retries queue "
+                                  "notices and reports stalls."}}
+#: The sweep's timer (`sweep`, every hour, `moxi-rounds-sweep`), declared at run time
+#: because it has no switch: an install sets a switched timer off, and this one reads
+#: `sweep.armed` and `sweep.at_start` itself at each run.
+UNITS_FROM = "moxi_rounds.sweep_timer:declared"
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"
@@ -153,7 +162,9 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
-#: page draws it; the answers block, open questions answered into the page's tray, each
+#: page draws it; the round pin, the kind of pin `round`, keyed by a round's name, which
+#: draws a pinned round's row on Home's left side and offers the rounds to the shell's
+#: finder; the answers block, open questions answered into the page's tray, each
 #: block placed by attributes; the Questions row on Home, the open questions and the
 #: decisions put to the operator, one item each; rounds' part of Home's right side, its
 #: Live tile and its feed items; and the session facts on Home, which build a session
@@ -172,6 +183,15 @@ COMPONENTS = {
                   "stage": {"type": "string",
                             "doc": "a stage whose line it shows, opened at its step"},
               }},
+    "round-pin": {"script": "round-pin.js", "title": "Rounds", "contract": 1,
+                  "place": "block", "pin_kind": "round", "icon": "round",
+                  "doc": "A pinned round: its step, the questions that wait on the operator, "
+                         "and closed once it closes; with find, the rounds that can be pinned",
+                  "attributes": {
+                      "key": {"type": "string", "doc": "the round, as <project>/<slug>"},
+                      "find": {"type": "string",
+                               "doc": "the text typed in the finder; the shell filters by it"},
+                  }},
     "answers": {"script": "answers.js", "title": "Answers", "contract": 1, "place": "block",
                 "doc": "The operator's open questions of one agent, or one question, each "
                        "with its options to pick or own words, kept in the Rounds page's "

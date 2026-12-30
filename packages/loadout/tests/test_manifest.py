@@ -84,9 +84,10 @@ def test_a_missing_manifest_is_empty_and_sets_no_mode(loadout_dir):
     assert m.sections() == (m.user,) and m.user.lists == {}
 
 
-def test_no_global_mode_key_reads_none_so_the_question_is_asked(loadout_dir):
-    assert read("[global]\nfile = 'text.md'\n", loadout_dir).mode is None
-    assert read("[global]\nfile = 'text.md'\n", loadout_dir).global_file == loadout_dir / "text.md"
+def test_no_global_mode_key_leaves_the_global_file_off(loadout_dir):
+    found = read("[global]\nfile = 'text.md'\n", loadout_dir)
+    assert found.mode is None and found.global_mode == "off"
+    assert found.global_file == loadout_dir / "text.md"
     assert read("[global]\nmode = 'managed'\n", loadout_dir).mode == "managed"
 
 
@@ -119,7 +120,7 @@ def test_an_unknown_key_names_the_closest_known_one(loadout_dir, text, line):
     ("[hook.h]\nevent = 'E'\ncommand = 'c'\ntimeout = 0\n", "hook.h.timeout"),
     ("[hook.h]\nevent = 'E'\ncommand = 'c'\ntimeout = true\n", "hook.h.timeout"),
     ("[mcp.m]\nargs = []\n", "mcp.m: needs command or url"),
-    ("[mcp.m]\ncommand = 'c'\nenv = { TOKEN = 3 }\n", "mcp.m.env.TOKEN: want a string"),
+    ("[mcp.m]\ncommand = 'c'\nenv = { TOKEN = [3] }\n", "mcp.m.env.TOKEN: want a string"),
     ("[permissions.p]\nallow = ['Bash(ls)']\n", "a rule in a harness's own form"),
     ("[permissions.p]\nallow = [{ shell = [] }]\n", "permissions.p.allow[1].shell"),
     ("[skill.x]\nharnesses = ['claude', 'Open Code']\n", "names the harness 'Open Code'"),

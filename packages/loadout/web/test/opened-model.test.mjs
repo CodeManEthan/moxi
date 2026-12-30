@@ -42,6 +42,7 @@ test("every row of the opened item's table", () => {
   assert.deepEqual(words({ form: "copy" }), ["placed", "a copy at ~/t", null]);
   assert.deepEqual(words({ form: "junction" }), ["placed", "a link at ~/t", null]);
   assert.deepEqual(words({ form: "entry" }), ["placed", "an entry in ~/t", null]);
+  assert.deepEqual(words({ reason: "Grok's own line hides it" }), ["placed", "a link at ~/t", "Grok's own line hides it"]);
   assert.deepEqual(words({ state: "missing" }), ["not placed", "~/t", "Install places it here."]);
   assert.deepEqual(words({ state: "modified", form: "entry" }), ["changed by hand", "an entry in ~/t",
     "Someone edited loadout's entry after loadout wrote it, so loadout leaves it alone."]);
@@ -57,26 +58,21 @@ test("every row of the opened item's table", () => {
   assert.deepEqual(words({ state: "bad-source", reason: "no SKILL.md" }), ["can't be read", null, "no SKILL.md"]);
 });
 
-test("off for one harness: Turn on; the prior and experimental notes", () => {
-  let view = withRow(fullView(), { name: "git-reads", harness: "claude" }, { prior: true });
-  view = { ...view, item_notes: [...view.item_notes, { kind: "permissions", name: "git-reads", harness: "opencode",
-                                                       code: "unconfirmed" }] };
+test("off for one harness: Turn on; the prior note", () => {
+  const view = withRow(fullView(), { name: "git-reads", harness: "claude" }, { prior: true });
   const changelog = openedItem(view, "user", "skill", "write-changelog");
   assert.deepEqual(brief(line(changelog, "codex")), ["Codex", "off", null, "you switched it off for Codex"]);
   assert.deepEqual([line(changelog, "codex").toggle.label, line(changelog, "codex").toggle.act.path],
                    ["Turn on", "api/enable"]);
   const perms = openedItem(view, "user", "permissions", "git-reads");
   assert.deepEqual(line(perms, "claude").notes, ["It was in your file before loadout, so it stays yours"]);
-  assert.deepEqual(line(perms, "opencode").notes,
-                   ["Experimental: no run has confirmed yet that OpenCode reads the file as loadout writes it."]);
+  assert.deepEqual(line(perms, "opencode").notes, []);
   assert.equal(line(perms, "codex").where, "an entry in ~/.codex/rules/loadout.rules");
 });
 
-test("the hook: From with its command in ~ form, the trust note, OpenCode takes no hooks", () => {
+test("the hook: From with its command in ~ form, OpenCode takes no hooks", () => {
   const opened = openedItem(fullView(), "user", "hook", "guard-rm");
   assert.equal(opened.from, "From loadout.toml · runs python3 ~/my-loadout/hooks/guard_rm.py before each Bash call");
-  assert.deepEqual(line(opened, "codex").notes,
-                   ["Codex runs a new hook only once you trust it in Codex, and loadout can't tell whether you have."]);
   assert.deepEqual(brief(line(opened, "opencode")), ["OpenCode", "off", null,
                                                               "OpenCode takes no hooks; it extends by plugins"]);
   assert.deepEqual(line(opened, "opencode").notes, []);

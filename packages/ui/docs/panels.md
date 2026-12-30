@@ -83,6 +83,45 @@ While the options panel is open it covers the right side, its strip, and the rig
 toggle. The right toggle then does nothing, and so does `panels.open`. Closing the
 options panel gives them back.
 
+## Keys
+
+`[` opens or closes the left side and `]` the right. `\` closes every side that is open
+and keeps which ones they were; pressed again, it opens those, or every side there when
+none was open. A side a key opens or closes is kept as a toggle's press keeps it. `P`,
+with or without Shift, pins or unpins the focused row: it presses the
+`<moxi-ui-pin>` of the row that holds the focus, or the control itself when it has the
+focus. A row is a list item, a table row, a `role="row"` or `role="listitem"`, or a
+`<moxi-ui-row>`. On a focused row of the Pinned section, `P` unpins it as its `Remove`
+does. `P` acts on any page the shell draws. It finds the row's own control through slots
+and leaves nested rows' controls alone.
+
+The keys match the character typed, so a layout that types `[` with AltGr or with
+Option works. A key held down acts once. Text inputs, text areas, list boxes, editable text
+and open modal dialogs keep their keystrokes. A key with Ctrl held is left to the browser
+unless AltGraph is on, since Windows reports AltGr as Ctrl and Alt. A key with Meta held
+is left to the browser.
+Alt and Shift are not read, since macOS reports Option as Alt. So Ctrl+[, Ctrl+P and
+Cmd+P keep their own meaning. A key with nothing to act on, such as `[` with no left side
+or `P` with no row, is left to the page.
+
+If your editor uses a closed shadow root whose host has a `tabindex` attribute or can take
+focus itself (for example, as a scroll area), the shell sees only that host. Stop propagation
+of `keydown` for `[`, `]`, `\` and `P` (with or without Shift) inside the editor so the browser
+can still insert each character. If the editor inserts the character itself, it can use
+`preventDefault()` to claim the event.
+
+While the options panel is open, `]` does nothing and `\` takes the left side alone.
+With more than one thing open over the page, Escape closes the topmost: the options panel
+before a side that lies under it.
+
+Each toggle's tooltip names its key: `Pinned panel  [` and `Needs you panel  ]`.
+
+The `ui` setting `panels.keys` (Panel keys, on by default) turns the four keys off. Off,
+none of them does anything, the tooltips read `Pinned panel` and `Needs you panel`, and
+every act keeps its button. The document carries it as `data-panel-keys` (`on` or `off`)
+on its root, written each time it is served, the phone's gateway document too. A save on
+the Settings page sets it in that tab at once; another tab follows when it next loads.
+
 ## Filling a side
 
 A module fills a side with a block component that declares `panel`, `left` or `right`,
@@ -135,8 +174,7 @@ Down and the arrow keys scroll it.
 ## Pins
 
 A person can pin a thing, such as a work session, from any page. The shell keeps the
-pins; a page that shows a kind of thing places the control that pins it. No shipped module
-announces a kind yet, and no shipped page places the control, so nothing shows one today.
+pins; a page that shows a kind of thing places the control that pins it.
 
 ### The file
 

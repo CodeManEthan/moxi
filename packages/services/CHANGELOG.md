@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- The Services page opened at a row's address no longer scrolls to that row once the
+  person has pressed, typed or scrolled, a press still under way included, so a late
+  rows read no longer moves the page under a press. With no act of theirs it scrolls to
+  the row as before; a new address starts over.
+- A daemon's stop reads the daemon again for up to 5 seconds while it still reads
+  running, so a stop on macOS, which launchd answers while the process is closing, no
+  longer exits 1 with `not stopped` though it worked.
+- The background-shell reminder's mark has a shorter name, so on Windows a deep state
+  folder no longer puts its path past 260 characters, where the mark could not be
+  written and the reminder came at every background shell.
+- The doctor's project sentence now matches how many rows name the missing project:
+  one row is one, and more are some.
+- The doctor now says what is wrong with each failing or warning Services row in one
+  plain sentence, and gives the remedy in words with a command to copy where one command
+  runs on its own. Services has its short line on the Modules page, and its alert timer
+  and approval watch have a name and a purpose a person reads.
+- `moxi services enable MODULE/TIMER` of a module's timer with no switch, while its unit
+  is not written as declared, writes that unit: at once for the operator at their own
+  terminal, and for any other run on the operator's approval of that one timer, asked
+  for and given as a turn-on's is. The approval is used by one write. A timer whose
+  unit is as declared is refused as before.
+- Services' page announces `phone_needs`, an empty list: it says the page is one a paired
+  phone reads, and that its phone screen is made of no module but services. A browser UI
+  shell that doesn't read the field shows the page as before.
+- The background-shell reminder now says it is not carried into a Claude Code cloud
+  session, so a cloud setup script no longer installs services for it alone. Under a
+  turns without that option the other three guards load and the reminder is absent.
+- A refused Claude Code background shell leaves the registration reminder for the next
+  background shell that runs.
+- When Claude Code starts a shell call in the background, Moxi reminds the agent to
+  register the program as a service if it should outlive the session. The reminder
+  appears once per session and can appear again after a clear or compaction.
+- At the desk, a service whose runs launch sessions names the last session started
+  and, when each of this week's launches has a known cost, what those sessions cost
+  this week. An opened run names the session it launched. Both show only with the
+  module that supplies them installed, and the phone shows neither. An opened row's
+  labels, including `On schedule`, stay on one line.
+- Services shows an adopted timer's schedule in the adopt panel and the opened row.
+  At the desk, module rows show their declared titles, purposes and what needs them
+  when those words are available.
+- Services shows five recent log lines in an opened row and follows the last 200 on a
+  full log page at the desk. Log text is redacted when secrets is installed.
+- An active timer with unknown enablement shows its known future run in the Services
+  list, alongside `can't tell`, while the timer is on and its last run did not fail.
+- The Services page says since when a down daemon is down and the code its last process
+  exited with (`down since 18:31`, `It exited with code 1 and is not running.`), and when
+  an armed timer runs next (`last ran 19:00 · next 20:00`); a timer whose last run failed
+  says when it runs again when opened. Each shows only where the supervisor says it, read
+  in the same status call as before, and the down rows rise oldest first. `/api/rows` and
+  `/api/row` give each row `ended`, `exit` and `next_run`, null when not known.
 - The warning before a Stop or Restart of slots' server names each session at the desk
   from launcher's running launches, with launcher installed: the one launch running in
   the session's slot gives its name, and with turns installed too, turns' sessions say

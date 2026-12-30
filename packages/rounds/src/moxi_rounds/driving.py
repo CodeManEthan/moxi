@@ -12,6 +12,9 @@ matches and whose conditions all hold acts; none matching does nothing.
 | 5 | `verify-build` ready with a build verdict | `brief --role check --report R` (the newest verdict's report), then `mark --step verify-build --queued` | `drive` |
 | 6 | `finish` ready | the repo's merge queue not paused: `mark --step finish --queued`, with no brief: the queue runs `land_command` | `land_command` |
 
+Where `drive_rounds` names rounds, rows 3 to 5 run only for those, by slug or by whole
+name, and every other round of the project is driven as with `drive` off.
+
 Rows 3 to 6 also need the stage in the plan and not parked, the queue read (a launcher
 that is not installed, too old, busy or in error leaves them all declined), and the
 step free: no open queue job carries it, its newest worker record is nobody's or the
@@ -34,6 +37,10 @@ step, by the driver's own `drive.did` that queued at it, by a `drive.ended` at i
 state `done`, `failed` or `removed`, or, for `verify-build`, by a build verdict at that
 tip. A spent key declines and tells nothing. The freeing mark is `moxi rounds mark
 ROUND B<n> --step STEP --worker none`, written by anyone but the driver.
+
+**Its briefs** carry `drive_load_line`, the load line of the machine its queue jobs run
+on (which tests a worker runs and with how many workers), in a section of their own
+after the repo's lines for the role; where it is empty they carry no such line.
 
 **What it writes.** Each act through its own verb, then one `drive.did` `{row, stage,
 step, act, brief, key, result, code}`; every event under the actor `driver`. A refused
@@ -89,9 +96,10 @@ from pathlib import Path
 
 from moxi import files, times
 
-from . import (briefing, builds, checking, findings, fix_step, folders, hand_in,
-               later_look, leads, log, next_step, parked, paths, queue_file, queue_read,
-               report_block, showing, stages, starting, step_workers, steps, telling, write)
+from . import (briefing, builds, checking, commissioning, findings, fix_step, flows,
+               folders, hand_in, later_look, leads, log, next_step, parked, paths,
+               queue_file, queue_read, report_block, showing, stages, starting,
+               step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -102,6 +110,10 @@ ACTOR = "driver"
 SETTING = "drive"
 #: How many fix passes a build gets from the driver before the lead is told.
 FIX_PASSES = "drive_fix_passes"
+#: The rounds rows 3 to 5 are kept to; empty, every round of the project.
+KEPT_TO = "drive_rounds"
+#: The load line of the machine the driver's jobs run on, which its briefs carry.
+LOAD_LINE = "drive_load_line"
 #: Row 6's command, argv words; empty, the driver never lands.
 LAND_COMMAND = "land_command"
 #: The words `land_command` may hold, each filled for the build.
@@ -194,6 +206,23 @@ class Driven:
 def is_on(settings, project: str) -> bool:
     """Whether rows 3 to 5 run for the rounds whose home is `project`."""
     return own.round_setting(settings, project, SETTING) is True
+
+
+def is_kept_from(settings, name: str) -> bool:
+    """Whether `drive_rounds` keeps rows 3 to 5 from the round `name`,
+    `<project>/<slug>`: it names rounds, by slug or by whole name, and none is this
+    one."""
+    project, _sep, slug = name.partition("/")
+    kept = own.round_setting(settings, project, KEPT_TO)
+    named = {str(one) for one in kept} if isinstance(kept, list) else set()
+    return bool(named) and not named & {slug, name}
+
+
+def load_line(settings, project: str) -> str | None:
+    """The load line the driver's briefs carry for `project`'s rounds, as set: None
+    where it is empty."""
+    found = own.round_setting(settings, project, LOAD_LINE)
+    return (found.strip() or None) if isinstance(found, str) else None
 
 
 def land_command(settings, project: str) -> list[str]:
@@ -306,7 +335,7 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
     project = name.partition("/")[0]
     if start and starting.is_on(settings, project):
         made += _row_one(name, settings=settings, dry_run=dry_run, api=api, say=say)
-    drive_on = is_on(settings, project)
+    drive_on = is_on(settings, project) and not is_kept_from(settings, name)
     lands = land_command(settings, project)
     if not drive_on and not lands:
         return made
@@ -344,18 +373,42 @@ def _row_one(name, *, settings, dry_run, api, say) -> list[Decision]:
     """Row 1, the self-start for this round alone."""
     if dry_run:
         found = showing.show(name, settings=settings, refresh=False)
-        if found.state is None or found.state.status != states.OPEN:
+        if (found.state is None or found.state.status != states.OPEN
+                or not flows.has(found.state.steps, commissioning.BUILD)):
             return []
-        every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
-                         register=found.register)
-        return [Decision(one.stage, one.step, 1, WOULD_QUEUE,
-                         "commission reads ready: the self-start would commission it")
-                for one in every
-                if one.step == steps.COMMISSION and one.stage is not None
-                and one.state == steps.READY]
+        would = (_would_start(found, stage) for stage in stages.in_plan(found.state))
+        return [one for one in would if one is not None]
     started = starting.start_round(name, by=ACTOR, settings=settings, comms=api, say=say)
     return [Decision(one.stage, steps.COMMISSION, 1, STARTED, one.line,
                      code=getattr(one, "code", None)) for one in started]
+
+
+def _would_start(found: showing.Shown, stage: states.Stage) -> Decision | None:
+    """Row 1 of a dry run for one stage of the plan, read as the self-start's pass reads
+    it (`starting.start_round`): None for a stage of another round, one built already
+    and one whose commission does not read ready; a parked stage passed over, with its
+    hold; a stage left unstarted where the project's log could not be read, since a
+    park may be there unseen; else one the self-start would commission."""
+    state = found.state
+    if stage.round is not None or stages.build_of(state, stage.id) is not None:
+        return None
+    hold = parked.of(state, found.register, stage.id)
+    if hold is not None:
+        return Decision(stage.id, steps.COMMISSION, 1, DECLINED,
+                        f"{stage.id} is {parked.WORDS}: {parked.said(hold.data())}; the "
+                        "self-start passes it over")
+    step = steps.one(state, steps.COMMISSION, stage.id, name=found.name,
+                     register=found.register)
+    if step is None or step.state != steps.READY:
+        return None
+    unread = found.register_unreadable
+    if unread is not None:
+        return Decision(stage.id, steps.COMMISSION, 1, DECLINED,
+                        f"commission reads ready, but {starting.PROJECT_LOG} could not be "
+                        f"read ({unread.file} line {unread.line} {unread.problem}), so the "
+                        "self-start would not start it")
+    return Decision(stage.id, steps.COMMISSION, 1, WOULD_QUEUE,
+                    "commission reads ready: the self-start would commission it")
 
 
 def _row_of(group: Mapping, ctx: _Round, *, drive_on: bool, lands: bool) -> int | None:
@@ -580,7 +633,8 @@ def _queue(ctx: _Round, group: Mapping, row: int, key: tuple, *, role: str | Non
     try:
         if role is not None:
             written = briefing.write(ctx.name, stage, role=role, by=ACTOR, report=report,
-                                     settings=ctx.settings, goes=goes)
+                                     settings=ctx.settings, goes=goes,
+                                     load_line=load_line(ctx.settings, ctx.found.project))
             brief = written.briefs[0]
         step_workers.mark(ctx.name, step, stage=stage, queued=True, brief=brief,
                           by=ACTOR, settings=ctx.settings)
@@ -971,9 +1025,10 @@ def drive_due(ended: Sequence[Mapping] = (), *, settings=None,
     its round, a claim that run made no longer holding it; then drive the other due
     rounds, the sweep's included, up to `drive.per_tick` rounds. Gives, for each job, `{job, run, round, answer, reason}`:
     `answer` `driven` where its round's drive ran to its end in this call, else `put
-    back` with the reason (`lock`, `per-tick`, or the error)."""
+    back` with the reason (`lock`, `per-tick`, or the error). This call is the queue's
+    tick: its look alone starts the builds put-off items name."""
     settings = own.load() if settings is None else settings
-    return _drive_due(ended, settings=settings, comms=comms, start=True)[0]
+    return _drive_due(ended, settings=settings, comms=comms, start=True, tick=True)[0]
 
 
 def drive_rounds(*, settings=None, comms=telling.LOAD) -> list[Driven]:
@@ -985,7 +1040,7 @@ def drive_rounds(*, settings=None, comms=telling.LOAD) -> list[Driven]:
 
 
 def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=None,
-               say: Callable[[str], None] | None = None
+               say: Callable[[str], None] | None = None, tick: bool = False
                ) -> tuple[list[dict], list[Driven], str | None]:
     """`drive_due`'s work: the answers, each round taken up, and the call's own fault:
     for a round put back with an error that no other round's drive went through beside,
@@ -1008,8 +1063,9 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                 f"in ({errors[name]})")
         if name and name not in first:
             first.append(name)
-    # The look runs at every tick and pass, before any switch is read.
-    later_look.look(settings=settings, comms=comms, env=env, say=say)
+    # The look runs at every tick and pass, before any switch is read; only the queue's
+    # tick (`tick`) lets it start a build an item names.
+    later_look.look(settings=settings, comms=comms, env=env, say=say, tick=tick)
     if not first and not _any_wanted(settings, start=start):
         return [], [], None
     now = time.time()

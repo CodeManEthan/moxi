@@ -25,6 +25,8 @@ the seven harnesses sessions reads:
 **Accounts.** sessions reads the transcripts of every account the core `accounts` list
 gives a harness, so a harness that can have several (Claude Code and Codex) gets one
 answer per config folder: the environment's own first, then each configured account's,
+then the harness's default folder (`~/.claude`, `~/.codex`) when it exists, while
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another and no root setting names the root,
 read as source.py reads the roots (`moxi.accounts.listed`, `env_for`, and `path_key`, so a
 folder listed twice is read once). A list that can't be read reads as the environment's
 folder alone, as the roots do. With several answers each names its folder in its lines
@@ -146,7 +148,7 @@ def _read(path: Path, parse) -> tuple[Any, str | None]:
 
 def _claude(env: Mapping[str, str]) -> Retention:
     path = claude_settings(env)
-    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
+    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8-sig")))
     if reason is None and data is not None and not isinstance(data, dict):
         reason = "does not hold a JSON object"
     file = str(path)
@@ -307,7 +309,7 @@ def _muse(env: Mapping[str, str], *, system: str | None = None) -> Retention:
                          brief="Muse Code: no retention on Windows")
     path = muse_settings(env)
     file = str(path)
-    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
+    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8-sig")))
     if reason is None and data is not None and not isinstance(data, dict):
         reason = "does not hold a JSON object"
     if reason is not None:
@@ -361,10 +363,14 @@ def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Ret
 
 def account_envs(harness: str, env: Mapping[str, str]) -> list[tuple[Path, dict[str, str]]]:
     """Each config folder of `harness` sessions reads, with the environment that names
-    it: `env`'s own first, then each configured account of the core `accounts` list, as
-    `source` reads the roots: each account's variable from `moxi.accounts.env_for`, and a
-    folder already given (by `moxi.accounts.path_key`) left out. A list that can't be read
-    gives `env`'s folder alone."""
+    it: `env`'s own first, then each configured account of the core `accounts` list, then
+    the harness's default folder when it exists, while its home variable names another
+    and no root setting names the root, as `source` reads the roots: each account's
+    variable from `moxi.accounts.env_for`, and a folder already given (by
+    `moxi.accounts.path_key`) left out. A list that can't be read gives no account's
+    folder, and a config that can't be read no default folder."""
+    from .source import _default_env
+
     base = dict(env)
     own = harness_table.own_dir(harness, base)
     assert own is not None
@@ -390,6 +396,15 @@ def account_envs(harness: str, env: Mapping[str, str]) -> list[tuple[Path, dict[
         if key not in seen:
             seen.add(key)
             found.append((config_dir, account_env))
+    try:
+        default_env = _default_env(harness, base)
+        default_dir = None if default_env is None else harness_table.own_dir(
+            harness, default_env)
+    except (ConfigError, LookupError):
+        return found                     # as the roots: no setting or home, no folder
+    if default_env is not None and default_dir is not None and default_dir.is_dir() \
+            and moxi_accounts.path_key(default_dir, base) not in seen:
+        found.append((default_dir, default_env))
     return found
 
 

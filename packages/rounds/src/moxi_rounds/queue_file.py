@@ -84,6 +84,8 @@ The kinds:
   candidate whose run was read.
 - `waiting`: the lander waits on something outside the queue (`reason`), with `on`
   when a red stacked batch waits on its lower batch.
+- `keyring wait`: GitHub CI waits for the desktop keyring (`reason` and `notice`),
+  or goes on again (`state` is `resumed`).
 - `lock wait`: a member's round lock was busy for a read or write; a later `ready`
   state ends that wait.
 - `merge failed`: a waiting member's merge failed at `head` (no conflict, no hook's
@@ -194,6 +196,7 @@ CRITICAL_HOLD = "critical hold"
 FLAKY = "flaky"
 FINISH_DONE = "finish done"
 FINISH_OWED = "finish owed"
+KEYRING_WAIT = "keyring wait"
 LOCK_WAIT = "lock wait"
 MERGE_FAILED = "merge failed"
 ROUND_WRITE = "round write"
@@ -219,6 +222,7 @@ KINDS = (
     GREEN,
     HOLD,
     JOIN,
+    KEYRING_WAIT,
     LANDED,
     LEFT,
     LEVEL,
@@ -423,10 +427,24 @@ def bad_line(repo: str, env=None) -> BadLine | None:
     one, or there is no file. Read without the file's lock and changing nothing, so the
     doctor can name the line that `read` raises on; a cut-off last line is one too, which
     `ends_partly` reads under the lock."""
+    found = _events_or_bad(repo, env)
+    return found if isinstance(found, BadLine) else None
+
+
+def read_or_bad(repo: str, env=None) -> Queue | BadLine:
+    """The repo's queue as `read` gives it from the whole file, or its `bad_line`, from
+    one parse of the file. Raises what `fold` does on a line whose fields can't be
+    folded."""
+    events = _events_or_bad(repo, env)
+    return events if isinstance(events, BadLine) else fold(repo, events)
+
+
+def _events_or_bad(repo: str, env=None) -> list[dict] | BadLine:
     try:
         data = queue_file(repo, env).read_bytes()
     except FileNotFoundError:
-        return None
+        return []
+    events = []
     for number, raw in enumerate(data.split(b"\n"), start=1):
         try:
             text = raw.decode("utf-8")
@@ -440,7 +458,8 @@ def bad_line(repo: str, env=None) -> BadLine | None:
             return BadLine(number, "not JSON")
         if not isinstance(event, dict):
             return BadLine(number, "JSON but no object")
-    return None
+        events.append(event)
+    return events
 
 
 @dataclass
@@ -655,7 +674,8 @@ class Queue:
     join of each), the `batches` in order, the pause's reason (`paused`, None when not
     paused), the target's full runs read (`mains`, each a `red` or `green` event), what
     the lander did to them (`head_runs`, the `run` events with a `head`), the `told`
-    events, the newest `waiting` event (None once a batch moved past it), every event
+    events, the newest `waiting` event (None once a batch moved past it), the active
+    `keyring wait` event, every event
     in order (`events`), and the batch each run a batch's `read` event recorded was
     read for, by the run's id (`candidate_runs`)."""
 
@@ -667,6 +687,7 @@ class Queue:
     head_runs: list[dict] = field(default_factory=list)
     told: list[dict] = field(default_factory=list)
     waiting_on: dict | None = None
+    keyring_wait: dict | None = field(default=None, kw_only=True)
     events: list[dict] = field(default_factory=list)
     candidate_runs: dict[str, str] = field(default_factory=dict)
     levels: tuple | None = field(default=None, repr=False, compare=False)
@@ -986,6 +1007,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.paused = None
     elif kind == WAITING:
         queue.waiting_on = event
+    elif kind == KEYRING_WAIT:
+        queue.keyring_wait = None if event.get("state") == RESUMED else event
     elif kind in (RED, GREEN):
         queue.mains.append(event)
     elif kind == TOLD:
@@ -1085,6 +1108,7 @@ __all__ = [
     "HOLD",
     "IN_BATCH",
     "JOIN",
+    "KEYRING_WAIT",
     "KINDS",
     "LANDED",
     "LEFT",

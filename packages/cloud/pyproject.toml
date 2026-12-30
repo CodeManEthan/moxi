@@ -64,6 +64,9 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 cloud = "moxi_cloud.module"
 
+[project.entry-points."moxi.repo.git_hooks"]
+"cloud.notes-push-gate" = "moxi_cloud.gitpieces:NOTES_PUSH_GATE"
+
 # The trigger gate, run by turns before a covered call while a switch turns it on.
 [project.entry-points."moxi.turns.guards"]
 cloud = "moxi_cloud.guards"
