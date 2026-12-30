@@ -26,6 +26,8 @@ OPTIONAL = {
                 "your own terminal.",
     "tunnel": "Gives the door an address your phone can reach away from home, on your "
               "private network or on the internet.",
+    "turns": "Gives a launch switched on for the tracker one line at its start that says "
+             "where to read your place and whether you are asleep or driving.",
 }
 #: The send-only name an ask's telling goes under, through comms' teller.
 RESERVED_NAMES = ["tracker"]
@@ -33,6 +35,11 @@ SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
 SETTINGS = "settings.toml"
+#: Run at every install, upgrade and `--setup-only`: the first install in a home puts
+#: tracker at the end of a turns start list the person set.
+SETUP = "moxi_tracker.setup:setup"
+#: The marker that the first install's start-list step has run in this home: nothing
+#: else holds what it says, so it is kept and can't be rebuilt.
 #: The timer the core writes once its switch is on: one pass that ends and tells asks.
 TIMERS = {"notify": {"command": "moxi-tracker-notify", "args": [], "every": "5m",
                      "switch": "notify.enabled",
@@ -41,5 +48,8 @@ TIMERS = {"notify": {"command": "moxi-tracker-notify", "args": [], "every": "5m"
 STORES = {
     "reports": {"root": "data", "path": "reports.db", "kind": "sqlite", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
+    "start-list": {"root": "state", "path": "start-list.json", "kind": "file",
+                   "private": False, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
 }
 SUMMARY = "A private store on your computer for phone reports about your place, driving and sleep"

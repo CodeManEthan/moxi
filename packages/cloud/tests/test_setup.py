@@ -252,3 +252,31 @@ def test_the_guards_line_where_cloud_s_config_does_not_read(vm, no_watcher):
     lines = run(vm["project"])
     assert lines[-2] == "guards: not placed; Claude Code asks as usual"
     assert lines[-1].endswith("setup stopped at cloud's config")
+
+
+def test_a_sessions_repo_gets_one_line_and_no_attach_line(vm):
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ', sessions_folders = ["/home/you/api"], sessions_days = 30 }',
+                        by="test")
+    lines = run(vm["project"])
+    assert ("past sessions: moxi cloud past-sessions lists this project's from the last 30 "
+            "days") in lines
+    assert not any("acme/api-sessions" in line for line in lines if line.startswith("attach"))
+    assert lines[-1].endswith("1 repo to attach")
+
+
+def test_without_a_sessions_repo_no_line_is_said(vm):
+    lines = run(vm["project"])
+    assert not any(line.startswith("past sessions") for line in lines)
+
+
+def test_the_sessions_repo_is_a_data_repo():
+    from moxi_cloud import gate, repos, settings
+
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ' }', by="test")
+    assert "acme/api-sessions" in setup.data_repos(settings.read(), repos.rows())
+    assert "acme/api-sessions" in gate.data_repos()
+    assert setup.needed("acme/api", settings.read(), repos.rows()) == ("", "acme/api-memory")

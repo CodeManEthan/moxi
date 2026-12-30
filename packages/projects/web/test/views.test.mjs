@@ -115,22 +115,23 @@ test("a kind is named with its module when it isn't projects'; broken ones are l
 });
 
 test("the add's body leaves out what is empty, and what the form doesn't offer", () => {
-  const form = { ...emptyForm("project"), key: " alpha ", root: "/w/alpha", create: true };
-  assert.deepEqual(addBody(form, { kinds: KINDS, notes: false }),
-                   { key: "alpha", root: "/w/alpha", kind: "project", create: true });
-  assert.deepEqual(addBody({ ...emptyForm("topic"), key: "t" }, { kinds: KINDS, notes: true }),
+  const plain = { kinds: KINDS, notes: false, separator: "/" };
+  const form = { ...emptyForm("project", "/w"), name: " alpha " };
+  assert.deepEqual(addBody(form, plain), { key: "alpha", root: "/w/alpha", kind: "project", create: true });
+  assert.deepEqual(addBody({ ...emptyForm("topic"), create: false, otherName: "t" }, { ...plain, notes: true }),
                    { key: "t", kind: "topic" });
-  const all = { key: "a", root: "/r", kind: "project", lead: " lead-a ", notesRoot: "/n", create: false };
-  assert.deepEqual(addBody(all, { kinds: KINDS, notes: true }),
-                   { key: "a", root: "/r", kind: "project", lead: "lead-a", notes_root: "/n" });
-  assert.equal(addBody(all, { kinds: KINDS, notes: false }).notes_root, undefined);
-  assert.equal(addBody({ ...all, kind: "shelf", create: true }, { kinds: KINDS, notes: false }).create,
-               undefined);
+  const all = { ...emptyForm("project"), create: false, folder: "/r/a", lead: " lead-a ", notesRoot: "/n" };
+  assert.deepEqual(addBody(all, { ...plain, notes: true }),
+                   { key: "a", root: "/r/a", kind: "project", lead: "lead-a", notes_root: "/n" });
+  assert.equal(addBody(all, plain).notes_root, undefined);
+  const shelf = addBody({ ...emptyForm("shelf", "/w"), name: "s", folder: "/r/s" }, plain);
+  assert.deepEqual(shelf, { key: "s", root: "/r/s", kind: "shelf" });
 });
 
 test("the root is sent as typed, so the page server refuses a relative one", () => {
-  assert.equal(addBody({ ...emptyForm("project"), key: "a", root: "~/x" }, { kinds: KINDS, notes: false }).root,
-               "~/x");
+  const plain = { kinds: KINDS, notes: false, separator: "/" };
+  assert.equal(addBody({ ...emptyForm("project"), create: false, folder: "~/x" }, plain).root, "~/x");
+  assert.equal(addBody({ ...emptyForm("project", "~/w"), name: "x" }, plain).root, "~/w/x");
 });
 
 test("an add's answer: done, refused with its line, or unknown", () => {

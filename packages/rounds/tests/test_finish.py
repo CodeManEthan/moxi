@@ -1151,7 +1151,8 @@ def test_a_reminder_append_error_is_reported_and_the_finish_continues(
 
     if kind == "later.added":
         assert put_off() == ()
-        assert not log.project_log(path.parent.parent).exists()
+        assert [one for one in log.read(log.project_log(path.parent.parent))
+                if one["type"] == kind] == []
         return
 
     (item,) = put_off()

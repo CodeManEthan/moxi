@@ -150,6 +150,9 @@ def test_an_offline_archive_is_skipped_recorded_named_and_listed_whole_once_it_a
                    for r in s.roots["claude"])
         row = {r.name: r for r in doctor.rows()}["folders"]
         assert row.state == "warn" and str(arch / "claude") in row.detail
+        assert (row.problem, row.fix_words, row.fix_command) == (
+            "Some archive folders were not read whole on the last run, so their sessions "
+            "may be out of date", doctor.ANSWER_FIX, None)
         assert row.fix == doctor.ANSWER_FIX
         said = cli._last_run_lines()
         assert any(str(arch / "claude") in line and "offline" in line for line in said), said
@@ -249,7 +252,10 @@ def test_an_archive_taken_off_config_is_not_tested_and_its_sessions_leave_at_the
     assert any("no longer names it" in line and str(arch / "claude") in line
                for line in cli._last_run_lines())
     row = {r.name: r for r in doctor.rows()}["folders"]
-    assert row.state == "warn" and doctor.REMOVED_FIX in row.fix
+    assert row.state == "warn" and doctor.REMOVED_FIX in row.fix_words
+    assert row.problem == ("A folder read before is no longer named in sessions' config, so "
+                           "its sessions may leave")
+    assert row.fix_command is None
     report = run("rebuild")
     assert str(arch / "claude") not in spawned
     assert report.dropped == 1 and "only in the archive" not in texts()
@@ -590,7 +596,10 @@ def test_an_archive_whose_copies_were_all_shadowed_keeps_them_once_left_empty(ar
     assert rec.why == roots.EMPTY and rec.held_entries_at is not None
     assert rec.reason.startswith("lists nothing, though it held entries at ")
     row = {r.name: r for r in doctor.rows()}["folders"]
-    assert "though it held entries at" in row.detail and doctor.EMPTIED_FIX in row.fix
+    assert "though it held entries at" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An archive folder lists nothing, though it held sessions before", doctor.EMPTIED_FIX,
+        None)
     report = run("rebuild")                          # and the next rebuild still keeps it
     assert report.dropped == 0 and "read from the live root" in texts()
     assert recorded()[str(arch / "claude")].why == roots.EMPTY
@@ -656,6 +665,9 @@ def test_an_absent_live_root_never_read_lets_archives_be_read_and_one_read_keeps
     assert report.dropped == 0 and "live then the root goes" in texts()
     row = {r.name: r for r in doctor.rows()}["folders"]
     assert doctor.LIVE_FIX in row.fix and "sessions' config" not in row.fix
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A live sessions folder did not answer the last run, so its newest sessions may be "
+        "missing", doctor.LIVE_FIX, None)
 
 
 def test_a_sessions_config_that_cant_be_read_drops_nothing(arch, tmp_path):

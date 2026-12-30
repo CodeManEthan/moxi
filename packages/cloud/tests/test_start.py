@@ -385,3 +385,12 @@ def test_cli_prints_the_gates_refusal_and_exits_1(tmp_path, monkeypatch, capsys)
     assert cli.main(["start", "--task", "fix the parser"]) == 1
     captured = capsys.readouterr()
     assert "refused (cloud.triggers): " in captured.err and captured.out == ""
+
+
+def test_the_sessions_repo_is_not_in_the_link(tmp_path, loadout):
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ', sessions_folders = ["/home/you/api"] }', by="test")
+    found = api.start(root=project(tmp_path) / "src")
+    assert found.ok and found.data_repos == ("acme/loadout", "acme/api-memory")
+    assert "acme/api-sessions" not in found.link

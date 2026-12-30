@@ -715,3 +715,32 @@ def test_presets_are_read_not_written(work):
     up(count({"launch": launch(work), "off": []}))
     up(get("/api/start-texts")[1])
     assert presets.path().read_bytes() == before
+
+
+def test_what_the_project_leaves_out_has_no_switch_and_stays_off(work, made, monkeypatch):
+    projects_cli = pytest.importorskip("moxi_projects.cli", reason="projects is not "
+                                       "installed")
+    from moxi.paths import Layout
+
+    assert projects_cli.main(["add", "Kestrel", "--root", str(work)],
+                             prog="moxi projects") == 0
+    config = Layout("projects").config_dir() / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('[packages.left_out_by_project]\nKestrel = ["notes"]\n',
+                      encoding="utf-8")
+    monkeypatch.setattr(slots, "links", lambda name: name == "projects")
+    offs = []
+
+    def start_cost(parts, *, off=(), **_kw):
+        offs.append(tuple(off))
+        return made["cost"]
+
+    monkeypatch.setattr(turns, "start_cost", start_cost)
+    made["cost"] = cost_of(ROWS)
+    said = up(count({"launch": launch(work), "off": []}))
+    fixed = {one["key"]: one["fixed"] for one in said["rows"]}
+    assert fixed["notes"] == "left out by project Kestrel" and fixed["comms"] is None
+    assert fixed["notes/text/launch"] == "with the switch above"
+    # The switches' own list, empty or not, never brings the project's back.
+    up(count({"launch": launch(work), "off": ["comms"], "count": said["count"]}))
+    assert offs[-2:] == [("notes",), ("comms", "notes")]

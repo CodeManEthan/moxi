@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -73,17 +74,91 @@ def by_launcher(sessions, launched: int, *, harness: str, ancestry=None):
     return found
 
 
-def opencode_evidence(env, cwd: str, *, run=None) -> tuple[str | None, dict | None]:
-    """`(database path, default agent's model)`, the evidence cache reads an OpenCode
-    session by, asked of the OpenCode command turns' ACP host starts; None for each that
-    could not be read. turns' ACP host reports neither, and without them the session's
-    cache reads `unknown`, which refuses every send to it."""
+#: The kind of store an OpenCode 2 session is kept in, as turns' OpenCode host names it.
+OPENCODE_2_STORE = "opencode-2"
+
+#: A version and nothing else, as OpenCode prints and reports it: `1.19.6`, `v2.7.0`,
+#: `opencode 2.7.0`, a pre-release or build after it.
+_VERSION = re.compile(r"(?:opencode\s+)?v?(\d+)(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?"
+                      r"(?:\+[0-9A-Za-z.-]+)?", re.IGNORECASE)
+#: The endings a command's file name may have on Windows.
+_LAUNCHER_ENDINGS = (".exe", ".cmd", ".bat", ".ps1")
+
+
+def _version_major(text) -> int | None:
+    """The major version of `text` when it is a version and nothing else, else None."""
+    found = _VERSION.fullmatch(text.strip()) if isinstance(text, str) else None
+    return int(found.group(1)) if found else None
+
+
+def _printed_major(out: str) -> int | None:
+    """The major version in what `opencode --version` printed: of the lines that are a
+    version and nothing else, on whichever line they stand, the one major they agree on.
+    A notice line (`update 2.8.1 available`) doesn't count; no such line, or two with
+    different majors, is None."""
+    majors = {major for line in out.splitlines()
+              if (major := _version_major(line)) is not None}
+    return majors.pop() if len(majors) == 1 else None
+
+
+def _is_opencode(command: str) -> bool:
+    """Whether a command's first word is OpenCode itself (`opencode`, a path to it, or
+    its Windows launcher), not another program that starts it."""
+    name = re.split(r"[\\/]", command)[-1].lower()
+    for ending in _LAUNCHER_ENDINGS:
+        if name.endswith(ending):
+            name = name[:-len(ending)]
+            break
+    return name == "opencode"
+
+
+def _opencode_major(binary: str, agent_version, *, run, env, cwd) -> int | None:
+    """The major version of the OpenCode the ACP host runs: the version the agent itself
+    reported (`agent_version`, from its `initialize` answer), or, when it reported none
+    and the configured command is OpenCode itself, what `opencode --version` prints.
+    None when neither tells."""
+    if isinstance(agent_version, str) and agent_version:
+        return _version_major(agent_version)
+    if not _is_opencode(binary):
+        log.info("OpenCode is started through %s and reported no version of its own: "
+                 "its version is not asked", binary)
+        return None
+    code, out = run(binary, ["--version"], env=env, cwd=cwd, timeout_s=OPENCODE_READ_S)
+    return _printed_major(out) if code == 0 else None
+
+
+def opencode_evidence(env, cwd: str, *, run=None, agent_version=None,
+                      ) -> tuple[str | None, dict | None, str | None]:
+    """`(database path, default agent's model, store)`, the evidence cache reads an
+    OpenCode session by, asked of the OpenCode command turns' ACP host starts; None for
+    each that could not be read or was not asked. turns' ACP host reports none of them.
+
+    The version comes first, from the agent itself (`agent_version`, what its `initialize`
+    answer reported) or, only where it reported none, from `opencode --version`
+    (`_opencode_major`), since on OpenCode 2 `debug config` starts a background service
+    that outlives it. OpenCode 1 is asked `db path` and `debug config`, as before; without
+    both the session's cache reads `unknown`, which refuses every send to it. OpenCode 2
+    is asked nothing more: the store is named (`OPENCODE_2_STORE`), and the daemon reads it
+    `no-cache` until cache has its clock and the database is reported. A version that
+    can't be told, or another major, is asked nothing more and names
+    `cache.UNKNOWN_OPENCODE`: its cache reads `unknown`, and a send to it is refused in
+    words that say comms couldn't tell which OpenCode it is."""
     import moxi_turns
 
     opencode = moxi_turns.opencode
     run = run or opencode.run_opencode
     try:
         binary = moxi_turns.acp_command(moxi_turns.acp_profile("opencode"), env)[0]
+        major = _opencode_major(binary, agent_version, run=run, env=env, cwd=cwd)
+        if major == 2:
+            log.info("OpenCode 2 keeps its sessions in its own store; nothing more is "
+                     "asked of it")
+            return None, None, OPENCODE_2_STORE
+        if major != 1:
+            log.warning("OpenCode's version could not be told as 1.x or 2.x (it reported "
+                        "%s): nothing more is asked of it, and its cache reads unknown",
+                        agent_version or "none")
+            return None, None, cache.UNKNOWN_OPENCODE
         code, out = run(binary, ["db", "path"], env=env, cwd=cwd,
                         timeout_s=OPENCODE_READ_S)
         lines = out.strip().splitlines() if code == 0 else []
@@ -93,12 +168,12 @@ def opencode_evidence(env, cwd: str, *, run=None) -> tuple[str | None, dict | No
         model = opencode.default_agent_model(json.loads(out)) if code == 0 else None
     except (OSError, ValueError) as exc:
         log.warning("OpenCode's cache evidence could not be read: %s", exc)
-        return None, None
+        return None, None, None
     if source is None or model is None:
         log.warning("OpenCode's cache evidence is incomplete (database %s, default agent "
                     "%s): its cache reads unknown", "read" if source else "unread",
                     "read" if model else "unread")
-    return source, model
+    return source, model, None
 
 
 @dataclass
@@ -168,8 +243,9 @@ class AcpAdapter(HostedAdapter):
         self.HARNESS = agent.harness
         self._sessions = sessions
         self._read_opencode = read_opencode
-        #: OpenCode's database and default agent's model, read once its session is found.
-        self._opencode: tuple = (None, None)
+        #: OpenCode's database, default agent's model and store, read once its session
+        #: is found (`opencode_evidence`); None before.
+        self._opencode: tuple | None = None
         super().__init__(
             agent, socket_path=socket_path, find=find, harness_pid=harness_pid,
             claim_socket=claim_socket, alive=alive, on_bound=on_bound,
@@ -195,10 +271,16 @@ class AcpAdapter(HostedAdapter):
 
     def find_session(self):
         """The host's session. OpenCode's evidence is read before the session is first
-        reported, so no report names an OpenCode session whose cache can't be read."""
+        reported, so no report names an OpenCode session whose cache can't be read. The
+        version it is read by is the agent's own, from the host's `session` answer
+        (`agent_version`)."""
         session = super().find_session()
         if self.HARNESS == "opencode":
-            self._opencode = self._read_opencode(self.agent.env_map(), self.agent.cwd)
+            info = getattr(session, "info", None)
+            version = info.get("agent_version") if isinstance(info, dict) else None
+            self._opencode = self._read_opencode(
+                self.agent.env_map(), self.agent.cwd,
+                agent_version=version if isinstance(version, str) and version else None)
         return session
 
     def cache_source(self) -> str | None:
@@ -207,19 +289,25 @@ class AcpAdapter(HostedAdapter):
             home = harness_table.own_dir("codex", self.agent.env_map())
             return str(home / "sessions") if home is not None else None
         if self.HARNESS == "opencode":
-            return self._opencode[0]
+            return self._opencode[0] if self._opencode else None
         return None
 
     def session_report(self, *, register: bool) -> dict:
         """The hosted report, with Claude's projects root or OpenCode's default agent's
-        model. A harness cache has no clock for reports no evidence and reads `no-cache`."""
+        model and the store it named. OpenCode's report carries `cache_store` once its
+        evidence is read, null for none, so the daemon replaces the store and the database
+        together. A harness cache has no clock for reports no evidence and reads
+        `no-cache`."""
         report = super().session_report(register=register)
         if self.HARNESS == "claude":
             root = cache.projects_root(self.agent.env_map())
             if root:
                 report["projects_root"] = root
         elif self.HARNESS == "opencode":
-            report["agent_model"] = self._opencode[1]
+            _, model, store = self._opencode or (None, None, None)
+            report["agent_model"] = model
+            if self._opencode is not None:
+                report["cache_store"] = store
         return report
 
     def _record_write(self, session_id: str, born_with: dict) -> None:
@@ -278,6 +366,7 @@ __all__ = [
     "AcpAdapter",
     "AcpAgent",
     "HARNESS_KINDS",
+    "OPENCODE_2_STORE",
     "by_launcher",
     "kind_for",
     "opencode_evidence",

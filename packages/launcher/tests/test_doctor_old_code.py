@@ -90,8 +90,12 @@ def test_an_old_session_not_asked_only_for_its_setting_gets_the_row(launched, va
     assert "planner (session " in row.detail and "launcher and turns changed" in row.detail
     assert 'recycle_at_limit = "relaunch" in its preset or in [defaults]' in row.detail
     assert "a fresh launch takes" in row.detail
-    assert row.fix == (f"exit the session, then moxi launcher resume {SID}, which keeps the "
-                       "conversation")
+    assert row.problem == ("A session runs Moxi code from before an update, and nothing "
+                           "restarts it")
+    assert row.fix_words == (f"Exit the session, then run moxi launcher resume {SID}, which "
+                             "keeps the conversation")
+    # Resuming a session that still runs would start it twice, so no command stands alone.
+    assert row.fix == row.fix_words and row.fix_command is None
     assert found.closed
 
 

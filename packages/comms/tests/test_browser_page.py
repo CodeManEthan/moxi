@@ -1442,11 +1442,13 @@ def test_steer_and_send_keep_one_line_in_a_narrow_window_and_tab_reaches_steer_t
     a, b = steer.bounding_box(), send_button.bounding_box()
     assert abs(a["y"] - b["y"]) < 1 and a["x"] + a["width"] <= b["x"], (a, b)
     assert b["x"] + b["width"] <= 390, b
-    # From the last control before them, the keyboard reaches Steer, then Send.
+    # From the last control before them, the keyboard reaches Steer, then Send, by the
+    # key that walks every control on this engine and system.
+    tab = pytest.importorskip("moxi_ui.testing.browser").tab
     box.locator(".cl button").last.focus()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(steer).to_be_focused()
-    page.keyboard.press("Tab")
+    tab(page)
     expect(send_button).to_be_focused()
 
 

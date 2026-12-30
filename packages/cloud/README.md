@@ -21,6 +21,7 @@ moxi cloud start --task "fix the failing test"
 | `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; with `session_guards.enabled` on it carries your guards too (see [Your guards in a cloud session](#your-guards-in-a-cloud-session)); `--env` prints the `NAME=value` lines for its Environment variables box instead |
 | `moxi cloud start [KEY] [--task TEXT] [--open \| --cli]` | on your machine: get the project's data ready, then print the session link, or with `--cli` run `claude --cloud` |
 | `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory, say whether your guards decide there; safe to run again after attaching a repo |
+| `moxi cloud past-sessions [ID...] [--all] [--json]` | inside a cloud session: list this project's past sessions from its sessions repo, or pull the ones named whole so `moxi sessions read` opens them (see [Past sessions](#past-sessions)) |
 | `moxi cloud triggers check [--all]` | join the trigger ledger with the gate's admissions and tell each line once (see [The trigger ledger and its check](#the-trigger-ledger-and-its-check)); `--all` prints every line again |
 
 `start` checks your loadout folder is current on GitHub and names the fix when it isn't
@@ -52,6 +53,7 @@ line the command prints as data and never raises for a case it refuses, and
 | `moxi cloud start --open` | runs | runs | runs |
 | `moxi cloud start --cli` | runs where `claude` is on `PATH`; with no person at a terminal it needs a pseudo-console (Windows 10 1809 or later) and refuses without one | runs where `claude` is on `PATH` | same as macOS |
 | `moxi cloud setup` | refuses: it runs only in a cloud session | refuses | runs in the cloud session's machine |
+| `moxi cloud past-sessions` | refuses: it runs only in a cloud session | refuses | runs in the cloud session's machine |
 | `moxi_cloud.api.fire` | runs | runs | runs |
 
 `start` needs `git` on `PATH` on every system.
@@ -130,7 +132,117 @@ moxi config set cloud repos.acme/api '{ memory_repo = "acme/api-memory" }'
 ```
 
 A row may set `memory_repo` (the repo memory exports this project to), `environment`
-and `loadout_repo` (each in place of the module key for this project).
+and `loadout_repo` (each in place of the module key for this project), and the three keys
+of [Past sessions](#past-sessions): `sessions_repo`, `sessions_folders` and
+`sessions_days`. A row without them works as before.
+
+## Past sessions
+
+`moxi cloud past-sessions` lets a cloud session read its own project's past sessions, as
+whole transcripts and within a time limit, from a private GitHub repo that holds them.
+It is off until the project's `repos` row names that repo:
+
+```sh
+moxi config set cloud repos.acme/api '{ sessions_repo = "acme/transcripts", sessions_folders = ["/home/you/api", "C:\\Users\\you\\api"], sessions_days = 14 }'
+```
+
+| Key | Default | Holds |
+|---|---|---|
+| `sessions_repo` | empty: the command is off | `owner/name` of the repo |
+| `sessions_folders` | empty: the command refuses and names the key | the project's folders on the computer where its sessions ran, as absolute paths, Windows paths included |
+| `sessions_days` | 14 | the limit, in days since a session's last line |
+
+A session belongs to the project when the folder it was started in is one of
+`sessions_folders` or inside one. Each folder is compared as a path of its own system,
+whatever system the command runs on: a Windows path without case and with `/` and `\`
+alike, a Linux or macOS path as it is written. A folder that only begins with the same
+letters (`/home/you/api-old` for `/home/you/api`) is not inside.
+
+The script carries the row into the session as it carries every row, and with
+`sessions_repo` set in any row it also installs sessions with its `secrets` extra.
+`moxi cloud setup` then says, in one line, `past sessions: moxi cloud past-sessions lists
+this project's from the last 14 days`. The repo is a data repo for the trigger gate, as
+a `memory_repo` is, and it is not in the link `moxi cloud start` prints: a session given
+it at its start would clone it whole.
+
+| Call | Does |
+|---|---|
+| no argument | gets the repo's newest state and lists the project's sessions younger than the limit, newest first: last change, start, size, id and name; the last line says how many and how to pull |
+| `ID...` | pulls each session whole, with its subagents and tool results, and prints `moxi sessions read <id>` for each; an ID may be the start of an id that fits only one |
+| `--all` | pulls every listed session |
+| `--json` | the same as data |
+
+An ID older than the limit, of another project, or a start that fits two sessions is
+refused with the reason, and nothing is pulled. This keeps a session to its own project
+by default; it is no lock, since whoever can read the repo can read all of it. A pull
+goes in parts of about 200 MB by the list's sizes, each with 5 minutes, and says when each
+is done; a command cut off partway is run again, and a second `--all` goes on from what
+is already there. It adds the folder above each pulled session's project folder to
+sessions' `claude.archives`, keeping what is there, so `moxi sessions read` finds it.
+
+When git is refused because the repo is not attached to the session, the command prints
+
+```
+attach: acme/transcripts (past sessions)
+acme/transcripts is only to be attached, not cloned, whatever the attach tool answers; run this same command again once it is attached
+```
+
+and exits 3. Attach the repo and run the same command again. It exits 1 when it refuses,
+and 75 while another run holds its lock.
+
+### The repo's layout
+
+Any repo laid out like this works, however it is filled:
+
+- Session files sit under project folders, as Claude Code keeps them:
+  `<project folder>/<session>.jsonl`, with the session's subagents and tool results in
+  `<project folder>/<session>/`. Project folders may sit at the top or in folders of
+  their own (`backup/<project folder>/...`).
+- At the top, `sessions.jsonl` holds one JSON object per main session, sorted by `path`:
+
+| Field | Holds |
+|---|---|
+| `session` | the session's id |
+| `path` | its file in the repo, `/`-separated |
+| `folder` | the folder it was started in: the first `cwd` in the file |
+| `started`, `changed` | the first and the last `timestamp` in the file, ISO 8601 with a zone |
+| `size_bytes` | the size of its file and everything beside it |
+| `name` | its title, or null |
+| `left_out` | optional: paths of files beside it that a pull leaves out, each named when it is pulled |
+
+A session's age is read from `changed`, never from the commits, so the list is how the
+command knows it without pulling it. A row it can't use (no id, a path outside the repo,
+a `changed` without a zone) is passed over. A session the list doesn't name is never
+offered.
+
+### The command's own clone
+
+The command works in a clone of its own in cloud's state folder, and never reads, changes
+or speaks of a clone of the repo anyone else made, one beside it included. Nothing in it
+is yours, so after every call that ends well, whatever cut the calls before it, it holds
+exactly the pulled paths, each with the content of the newest commit fetched, and
+nothing else:
+
+- It is of depth 1, without contents and without a checkout, made under another name
+  and renamed once git ended well. A git that reaches the remote has cloud's limit of 60
+  s; a checkout that fetches a part has the part's 5 minutes.
+- One lock of its own stands around its git work, and it runs one git at a time; a
+  second run waits for it up to the time of one part, then says who holds it.
+- Under that lock each call first ends a git an earlier run left running, then removes a
+  left unfinished clone and every `*.lock` file in the clone's git folder.
+- Then every call, a list or a pull, fetches the default branch, sets the sparse
+  checkout (`--no-cone`, each path anchored with a leading `/`) to `sessions.jsonl` and
+  the pulled sessions less their `left_out` files, checks the commit out with force and
+  runs `git clean -fdx`. A step that fails for another reason than the network, a
+  refusal or its time limit has the clone made again and the steps tried once more.
+- On Windows every git of the command runs with `-c core.longpaths=true`, so a pulled
+  file whose path passes 260 characters, deep under a project folder with a long name,
+  is still fetched, checked out and cleaned; no git setting of yours or the system's is
+  changed. On every system a pulled file holds the commit's bytes, whatever git's
+  line-end settings or the repo's `.gitattributes` say. Each pulled file is then opened as `moxi sessions read` opens it, and one that
+  can't be (on Windows, a path over the limit while long paths aren't switched on for
+  programs) is named with its reason in a `can't be opened here:` line, and in
+  `unopened` with `--json`; it is never left out silently.
 
 ## Fire a task
 
@@ -209,7 +321,7 @@ It is a turns guard, `cloud.triggers`, so it needs turns
 default; a switch takes effect for agent sessions started after it is set:
 
 - `triggers_guard.round`, the round half. A task whose repositories, less your data repos
-  (the loadout repo and each `memory_repo`), are not empty is a build. Its brief must
+  (the loadout repo and each `memory_repo` and `sessions_repo`), are not empty is a build. Its brief must
   hold, on a line of its own, the first line of the block `moxi rounds commission`
   prints:
 

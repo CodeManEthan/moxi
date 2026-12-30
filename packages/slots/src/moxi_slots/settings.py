@@ -58,7 +58,19 @@ def current() -> Settings:
 
 
 class NotSetUp(TmuxError):
-    """The backend executable's path is not recorded, or no longer names a program."""
+    """The backend executable's path cannot be read or does not name a program."""
+
+
+class TmuxPathUnrecorded(NotSetUp):
+    """Slots has no recorded absolute tmux path."""
+
+
+class TmuxSettingsUnreadable(NotSetUp):
+    """The settings error that kept slots from reading its tmux path."""
+
+    def __init__(self, exc: ConfigError):
+        super().__init__(f"slots' config cannot be read: {exc}")
+        self.fix = exc.fix
 
 
 _WIN_DRIVE_ABS = re.compile(r"^[A-Za-z]:[/\\]")
@@ -82,10 +94,10 @@ def tmux_path() -> str:
     try:
         value = current()["tmux"]
     except ConfigError as exc:
-        raise NotSetUp(f"slots' config cannot be read: {exc}") from None
+        raise TmuxSettingsUnreadable(exc) from None
     if not os.path.isabs(value):
-        raise NotSetUp(f"tmux's path is not recorded (the setting reads {value!r}); "
-                       f"run `{REINSTALL}` to record it")
+        raise TmuxPathUnrecorded(f"tmux's path is not recorded (the setting reads {value!r}); "
+                                 f"run `{REINSTALL}` to record it")
     if not (os.path.isfile(value) and os.access(value, os.X_OK)):
         raise NotSetUp(f"the recorded tmux, {value}, is not an executable file; run "
                        f"`{REINSTALL}` to look it up again")

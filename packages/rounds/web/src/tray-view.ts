@@ -77,7 +77,7 @@ export function trayRow(draft: Draft, host: TrayHost): TemplateResult {
     <div class="acts">
       ${draft.text !== null && !notTold ? html`<button type="button" class="linkish"
         @click=${() => host.edit(editing ? null : draft.act)}>Edit</button>` : nothing}
-      ${notTold ? html`<button type="button" class="btn" ?disabled=${host.sending} @click=${() => host.send([draft])}>
+      ${notTold ? html`<button type="button" class="btn moxi-button" ?disabled=${host.sending} @click=${() => host.send([draft])}>
         Send again</button>` : sendsAlone ? html`<button type="button" class="linkish" ?disabled=${host.sending}
         @click=${() => host.send([draft])}>${sendNowWords(draft, reach)}</button>`
         : nothing}
@@ -98,7 +98,7 @@ export function sentRow(draft: Draft, host: TrayHost): TemplateResult {
 export function receiptView(draft: Draft, host: TrayHost): TemplateResult {
   const lines = receiptLines(draft, { today: host.today, clock: host.times });
   const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""} ${one.keepsBreaks ? "keeps" : ""}"
-    >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
+    >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn moxi-button"
       ?disabled=${host.sending} @click=${() => host.send([draft])}>Send again</button></div>` : nothing}
     ${one.offer === "correct" ? host.correction(draft) : nothing}`;
   return html`<div class="receipt">${lines.map(line)}</div>`;

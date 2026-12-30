@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from moxi import config, files, owned, proc, units
 from moxi import exit as codes
+from moxi.terminal import pasted_line
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from moxi_launcher import cli, doctor, module, queue_store, scratch, settings, store, tick, waiter, watch
@@ -908,6 +909,9 @@ def test_partial_delete_is_unfinished_retried_and_reported_by_doctor(monkeypatch
         (place.name, owned.WOULD_DELETE)]
     row = doctor.scratch_row(now=NOW)
     assert row.state == "warn" and place.name in row.detail
+    assert row.problem == "A scratch folder is only half removed"
+    assert row.fix_words == "Remove what is due and finish what is half removed"
+    assert row.fix_command == pasted_line(["moxi", "launcher", "scratch", "remove"])
 
     retried = scratch.sweep(now=NOW)
     assert [(one.name, one.fate) for one in retried.trash] == [
@@ -1101,7 +1105,38 @@ def test_doctor_scratch_row_reports_overdue_removable_and_owner_gone():
     assert d_old.name in warn.detail
     assert d_fresh.name not in warn.detail
     assert d_gone1.name in warn.detail and d_gone2.name in warn.detail
-    assert warn.fix == "moxi launcher scratch remove --owner-gone"
+    assert warn.problem == "Scratch folders wait to be removed, for more than one reason"
+    assert warn.fix_words == ("Remove what is due and the folders whose owner is gone, and "
+                              "finish what is half removed")
+    assert warn.fix_command == pasted_line(
+        ["moxi", "launcher", "scratch", "remove", "--owner-gone"])
+
+
+@pytest.mark.parametrize(("overdue", "gone", "unfinished", "problem", "command"), [
+    (1, 0, 0, "A scratch folder that could be removed has waited over a day", []),
+    (2, 0, 0, "Scratch folders that could be removed have waited over a day", []),
+    (0, 1, 0, "A scratch folder is left whose owner is gone", ["--owner-gone"]),
+    (0, 2, 0, "Scratch folders are left whose owner is gone", ["--owner-gone"]),
+    (0, 0, 2, "Scratch folders are only half removed", []),
+    (1, 0, 1, "Scratch folders wait to be removed, for more than one reason", []),
+])
+def test_the_doctor_scratch_row_says_each_fault_alone(monkeypatch, overdue, gone,
+                                                      unfinished, problem, command):
+    from types import SimpleNamespace
+
+    def entries(count):
+        return tuple(SimpleNamespace(name=f"folder-{n}") for n in range(count))
+
+    monkeypatch.setattr(scratch, "inspect", lambda **kwargs: SimpleNamespace(
+        store_error=None, entries=(), overdue=entries(overdue),
+        owner_gone_entries=entries(gone), unfinished_trash=entries(unfinished),
+        enabled=True))
+    row = doctor.scratch_row(now=NOW)
+    assert row.state == "warn" and row.problem == problem
+    assert row.fix_words == (
+        "Remove what is due and the folders whose owner is gone, and finish what is half "
+        "removed" if gone else "Remove what is due and finish what is half removed")
+    assert row.fix_command == pasted_line(["moxi", "launcher", "scratch", "remove", *command])
 
 
 def test_unreadable_root_is_shown_by_list_remove_and_doctor(monkeypatch):
@@ -1115,6 +1150,9 @@ def test_unreadable_root_is_shown_by_list_remove_and_doctor(monkeypatch):
     assert listed.lines() == [f"scratch folders could not be checked: {problem}"]
     assert removed.run_line() == f"scratch sweep could not check folders: {problem}"
     assert row.state == "warn" and problem in row.detail
+    assert row.problem == ("Scratch folders could not be checked, so what waits to be "
+                           "removed isn't known")
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
 
 
 def test_runtime_store_error_is_reported_by_timer_verb_and_doctor(capsys, monkeypatch):
@@ -1129,3 +1167,8 @@ def test_runtime_store_error_is_reported_by_timer_verb_and_doctor(capsys, monkey
     assert "scratch sweep could not run" in capsys.readouterr().err
     row = doctor.scratch_row(now=NOW)
     assert row.state == "warn" and "database became unreadable" in row.detail
+    assert row.problem == ("The scratch folders could not be looked at, so what waits to "
+                           "be removed isn't known")
+    assert row.fix_words == ("Check the launcher's cache and state files, then run the "
+                             "launcher checks again")
+    assert row.fix_command is None

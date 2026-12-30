@@ -17,8 +17,10 @@ their caller passed `additions=`, which then replaces that call.
 
 What turns itself adds, per harness:
 
-- Claude: `--plugin-dir` for the runner and for the gate, and `MOXI_TURNS_ENDPOINT`, the
-  absolute endpoint command the runner spawns, so a launch loads both plugins and gets
+- Claude: `--plugin-dir` for the runner and for the gate, a third for `/previous`'s
+  plugin when the `claude` the launch's `PATH` finds has panes (2.1.351 or newer; one
+  whose version can't be read counts as older), and `MOXI_TURNS_ENDPOINT`, the
+  absolute endpoint command the runner spawns, so a launch loads the plugins and gets
   an endpoint with no user-scope install. The folders are the copy turns' setup placed
   in its data dir when this environment owns that copy and it is current, else the
   package's own. The command is the one turns' config and this Python environment give,
@@ -132,6 +134,7 @@ import json
 import logging
 import os
 import re
+import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -305,7 +308,10 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
     options and notes. `cwd` and `env` are the launch's as composed so far; `session_id`
     is the id the launcher minted and gives the harness, when it has one; `commands` the
     session commands this launch grants, bound to `session_id` when there is one. `env`
-    goes to the contributors only; turns' own additions read no variable from it.
+    goes to the contributors; turns' own additions read only its `PATH`, for Claude, to
+    find the `claude` the launch runs: its argv names the runner's and the gate's
+    folders, and `/previous`'s third when that Claude Code has panes
+    (`moxi_turns.claude_setup.claude_plugin_dirs`).
 
     For Claude and Pi, `env` of the result always holds `MOXI_TURNS_ENDPOINT`, the
     endpoint command the runner or extension spawns, and `MOXI_TURNS_GUARDS_SEEN`, the
@@ -348,8 +354,8 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
         from .claude_setup import ENDPOINT_ENV, claude_plugin_dirs, launch_endpoint
         from .guards import seen as guards_seen
 
-        runner, gate = claude_plugin_dirs()
-        argv += ["--plugin-dir", str(runner), "--plugin-dir", str(gate)]
+        for plugin_dir in claude_plugin_dirs(_launch_claude(env)):
+            argv += ["--plugin-dir", str(plugin_dir)]
         out_env[ENDPOINT_ENV] = launch_endpoint()
         out_env[guards_seen.GUARDS_SEEN_ENV] = str(guards_seen.record_path())
     if harness == "pi":
@@ -400,6 +406,12 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
     out_env.update(server_env)
     options = merge_options(options, server_options)
     return LaunchAdditions(harness, tuple(argv), out_env, options, tuple(notes))
+
+
+def _launch_claude(env: Mapping[str, str]) -> str | None:
+    """The `claude` a launch with `env` runs: the one its `PATH` finds, else this
+    process's."""
+    return shutil.which("claude", path=env.get("PATH") or os.environ.get("PATH"))
 
 
 def _pi_extension():
