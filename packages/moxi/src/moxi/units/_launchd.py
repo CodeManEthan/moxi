@@ -47,7 +47,8 @@ starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
-`print gui/<uid>`, the one read of the domain, and `sysctl -n kern.bootsessionuuid`, the
+`print gui/<uid>`, the one read of the domain, `print gui/<uid>/<label>`, the read of one
+label's state after a refused bootstrap, and `sysctl -n kern.bootsessionuuid`, the
 boot's id. "Not loaded" for a bootout and "already
 loaded" for a bootstrap are not failures; each is told apart from a real refusal by the
 domain's own `services` block, read only when the call failed, so no message text of
@@ -61,9 +62,13 @@ bootout waits until the domain no longer lists the label, at most
 unit's, and the acts' `stop` and `disable`, so a `start`, an `enable` or an install that
 comes next, from this process or another, finds the label gone. At the bound the step
 fails with words that say so, and never reads as done. A bootstrap refused while the label
-is listed reads "already loaded" only for a job that stays: `_load` waits by the same wait
-for a label on its way out (one a bootout by hand or by another process left ending), and
-bootstraps it again once it has gone.
+is listed reads "already loaded" only for a job that stays, which `_load` tells by the
+label's own state in `print gui/<uid>/<label>`: `running`, `not running`, `waiting` or
+`spawn scheduled` is done at once. A state that names a signal (`SIGTERMed`, a job a
+bootout by hand or by another process left ending), a word it does not know, or none
+readable, is waited for by the same wait; once the label has gone the plist is
+bootstrapped again, and still listed at the bound the load fails with words that say
+which it was.
 
 A unit whose plist is current (`keep`) is loaded again when launchd has not loaded it
 (`loads_kept`): an install, `--units-only` and `--setup-only` bootstrap it, with a line
@@ -126,6 +131,12 @@ _TIMER_KEY = re.compile(r"<key>Start(Interval|CalendarInterval)</key>")
 _WEEKDAY = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 # XML 1.0 has no form for these characters, escaped or not.
 _UNWRITABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿\ud800-\udfff]")
+#: A label's own states in `launchctl print gui/<uid>/<label>` that mean it is loaded
+#: and stays: a bootstrap refused in one of them is "already loaded". A state that names
+#: a signal (`SIGTERMed`) is a job launchd is ending.
+LOADED_STATES = frozenset({"not running", "running", "spawn scheduled", "waiting"})
+# The job's own line in the print of one label: one tab in front, never more.
+_STATE = re.compile(r"^\tstate = ([^\n]*)$", re.MULTILINE)
 # The bootout of a label that is not loaded: ESRCH, and "could not find service".
 _NOT_LOADED = (3, 113)
 # The login's audit session in `launchctl print gui/<uid>`'s security context.
@@ -993,12 +1004,14 @@ class LaunchdBackend:
     def _load(self, label: str, fence: Fence, path: Path) -> Ran:
         """`bootstrap` of the plist at `path`; a label that stays loaded is done.
 
-        A bootstrap launchctl refuses while the domain lists the label is "already
-        loaded" only for a job that stays: one a `bootout` (by hand, or by another
-        process) is still ending is listed too, and refuses the same way (exit 5). So the
-        load waits for the label to go (`moxi.units._load_again.gone`, at most
-        `UNLOADED_WAIT_S`): gone, the plist is bootstrapped again, and that answer
-        counts; still listed at the bound, the job stays loaded, and that is done."""
+        A bootstrap launchctl refuses while the domain lists the label is the same exit 5
+        for a job that stays loaded and for one a `bootout` (by hand, or by another
+        process) is still ending. The label's own state tells them apart (`_state`): one
+        of `LOADED_STATES` is "already loaded", done at once. Any other, a signal's
+        (`SIGTERMed`), a word this does not know, or none readable, is waited for until
+        the label goes (`moxi.units._load_again.gone`, at most `UNLOADED_WAIT_S`): gone,
+        the plist is bootstrapped again, and that answer counts; still listed at the
+        bound, the load fails with words that say which it was."""
         from . import _load_again
 
         if not path.is_file():
@@ -1013,6 +1026,9 @@ class LaunchdBackend:
         read = self._services(fence)
         if isinstance(read, Ran) or label not in read:
             return ran
+        state = self._state(label, fence)
+        if state in LOADED_STATES:
+            return _replaced(ran, ok=True)
 
         def listed() -> bool | None:
             now = self._services(fence)
@@ -1022,11 +1038,30 @@ class LaunchdBackend:
         if went is None:
             return ran
         if went is False:
-            return _replaced(ran, ok=True)
+            look = f"`launchctl print {self.target(label)}`"
+            start = f"`launchctl bootstrap {self.domain} {path}`"
+            if state is not None and state.startswith("SIG"):
+                why = (f"{label} was still ending (state = {state}) "
+                       f"{_load_again.UNLOADED_WAIT_S:g} s after launchd refused its "
+                       "bootstrap")
+            else:
+                said = "no state" if state is None else f"the state {state!r}"
+                why = (f"launchd refused the bootstrap of {label}, which it still lists "
+                       f"{_load_again.UNLOADED_WAIT_S:g} s later, with {said}, which "
+                       "Moxi can't read as loaded or ending")
+            return _replaced(ran, ok=False, reason=(
+                f"{why}; {look} looks again, and once the label has gone, {start} "
+                "starts it"))
         again = fence.run("bootstrap", self.domain, str(path))
         if again.ok:
             self._loaded(label)
         return again
+
+    def _state(self, label: str, fence: Fence) -> str | None:
+        """The label's own state in `launchctl print gui/<uid>/<label>`, or None when the
+        print fails or has none (`_label_state`)."""
+        ran = fence.run("print", self.target(label))
+        return _label_state(ran.stdout) if ran.ok else None
 
     def _loaded(self, label: str) -> None:
         """After a `bootstrap` that itself loaded the plist at `label`'s path: take the
@@ -1233,6 +1268,16 @@ def _take_mark(module: str, name: str) -> None:
         _written.take_load_again(module, name)
     except (_written.WriteRecordError, OSError):
         pass
+
+
+def _label_state(text: str) -> str | None:
+    """The job's own `state = ...` in the print of one label: the line with a single
+    tab in front. The nested blocks' lines (a coalition's `state = active`) have more,
+    and say `active` also while the job is ending. Of two such lines, one that names a
+    signal wins: a job that turns from loaded to ending reads as ending. None when there
+    is no such line."""
+    found = [state.strip() for state in _STATE.findall(text)]
+    return next((s for s in found if s.startswith("SIG")), found[0] if found else None)
 
 
 def _load(path: Path) -> dict | None:

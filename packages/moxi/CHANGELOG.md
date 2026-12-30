@@ -6,9 +6,11 @@
   each step that boots a job out (a changed unit, a removed one, `stop`, `disable`)
   waits until launchd has ended it, at most 5 s, before a bootstrap, so a bootstrap no
   longer fails with `5: Input/output error`. At that bound the step fails and says so.
-  A start right after a stop loads the job: a bootstrap refused while launchd still
-  lists a job on its way out waits for it to go and loads it, and counts as "already
-  loaded" only for a job that stays loaded.
+  A start right after a stop loads the job. A bootstrap refused while launchd still
+  lists the job reads the job's own state: one that runs, has stopped or waits for its
+  restart is "already loaded" at once; one launchd is ending (`SIGTERMed`) is waited for
+  and loaded once it has gone. Still there after 5 s, or in a state Moxi can't read, the
+  start fails, quotes the state and names the commands that look again and start it.
 - On macOS `moxi install <module>`, `--units-only` and `--setup-only` load a unit whose
   plist is current but which launchd has not loaded, and say so; before, they said the
   units were current and left it down. A unit declared `enabled = false`, switched off,
