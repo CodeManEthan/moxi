@@ -24,6 +24,7 @@ pulled paths, each with the content of the newest commit fetched, and nothing el
    lives (each git's pid and start time is written to `<clone>.gits` while it runs),
    then removes a left `<clone>.new` and every `*.lock` file in the clone's git folder.
    While such a git can't be ended, nothing is removed and the call refuses.
+   On Windows, removal waits up to `GIT_STOP_WAIT_S` in all for files still in use.
 4. Then every call, a list or a pull, runs the same four steps: fetch the remote's
    default branch (depth 1, without contents); set the sparse checkout (`--no-cone`,
    each path anchored with a leading `/`) to `sessions.jsonl` and the sessions pulled,
@@ -78,6 +79,8 @@ PART_BYTES = 200 * 1000 * 1000
 PART_TIMEOUT_S = 300.0
 #: How long a run waits for another run's lock, in seconds: the time of one part.
 LOCK_WAIT_S = PART_TIMEOUT_S
+#: How long to wait for a git to exit, or for cleanup to remove files it held, in seconds.
+GIT_STOP_WAIT_S = 10.0
 #: The exit code when the remote refuses git: attach the repo and run the command again.
 REFUSED_EXIT = 3
 #: The folder under cloud's state folder that holds the command's own clones.
@@ -385,7 +388,7 @@ def end_left_gits(clone: Path) -> None:
         return
     if proc.alive(left):
         proc.end_tree(left)
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + GIT_STOP_WAIT_S
         while proc.alive(left) and time.monotonic() < deadline:
             time.sleep(0.05)
         if proc.alive(left):
@@ -396,20 +399,51 @@ def end_left_gits(clone: Path) -> None:
 
 def clear_left(clone: Path) -> None:
     """Remove what a cut run left: the folder of an unfinished clone, and every `*.lock`
-    file in the clone's git folder. Only once no git of an earlier run lives."""
+    file in the clone's git folder. Once the earlier git has ended, share one deadline
+    across all these removals for files it still holds open."""
     end_left_gits(clone)
-    new = _side(clone, ".new")
-    if os.path.lexists(new):
-        _remove(new)
+    deadline = time.monotonic() + GIT_STOP_WAIT_S
+    _clear_clone_dir(_side(clone, ".new"), deadline=deadline)
     git_dir = long_form(clone / ".git")
     for top, _dirs, names in os.walk(git_dir):
         for name in names:
             if name.endswith(".lock"):
-                Path(top, name).unlink(missing_ok=True)
+                _clear_path(Path(top, name), Path.unlink, deadline=deadline)
+
+
+def _file_in_use(exc: BaseException) -> bool:
+    # Windows sharing and lock violations have distinct error numbers from access denied.
+    return getattr(exc, "winerror", None) in (32, 33)
+
+
+def _clear_path(path: Path, remove: Callable[[Path], None], *, deadline: float) -> None:
+    while True:
+        try:
+            remove(path)
+            return
+        except FileNotFoundError:
+            if os.path.lexists(long_form(path)):
+                raise
+            return
+        except PermissionError as exc:
+            if not _file_in_use(exc):
+                raise
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                raise Refused(f"can't remove {exc.filename or path} because it is still in use; "
+                              "run the command again once it is free") from None
+        time.sleep(min(0.05, left_s))
+
+
+def _clear_clone_dir(path: Path, *, deadline: float) -> None:
+    if os.path.lexists(long_form(path)):
+        _clear_path(path, _remove, deadline=deadline)
 
 
 def _remove(path: Path) -> None:
-    def again(func, target, _exc):
+    def again(func, target, exc):
+        if _file_in_use(exc):
+            raise exc
         os.chmod(target, 0o700)
         func(target)
 
@@ -494,8 +528,7 @@ def refresh(clone: Path, repo: str, pulled: list[Pulled]) -> str:
     for attempt in (1, 2):
         try:
             if not (clone / ".git").is_dir():
-                if os.path.lexists(clone):
-                    _remove(clone)
+                _clear_clone_dir(clone, deadline=time.monotonic() + GIT_STOP_WAIT_S)
                 make_clone(clone, repo)
             commit = fetch(clone)
             place(clone, commit, pulled)
@@ -503,8 +536,9 @@ def refresh(clone: Path, repo: str, pulled: list[Pulled]) -> str:
         except GitFailed as exc:
             if exc.kind != "other" or attempt == 2:
                 raise
-            if os.path.lexists(clone):
-                _remove(clone)
+            deadline = time.monotonic() + GIT_STOP_WAIT_S
+            _clear_clone_dir(_side(clone, ".new"), deadline=deadline)
+            _clear_clone_dir(clone, deadline=deadline)
     raise AssertionError("unreachable")
 
 

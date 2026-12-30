@@ -3,6 +3,7 @@ command's own clone on a made-up bare repo, and the clone's one rule under cut c
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -12,7 +13,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import config, proc
@@ -372,29 +375,216 @@ def test_a_left_clone_and_left_lock_files_are_cleared(made):
     assert held(own) == wanted(made.tree(commit), [])
 
 
-def test_a_living_git_of_an_earlier_run_is_ended_before_anything_is_cleared(made):
+def sharing_error(path):
+    exc = PermissionError(errno.EACCES, "the file is in use", os.fspath(path))
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize("disappears", [False, True])
+def test_clear_left_retries_a_lock_file_in_use(tmp_path, monkeypatch, disappears):
+    own = tmp_path / "clone"
+    lock = own / ".git" / "index.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    unlink = Path.unlink
+    attempts = 0
+
+    def unlink_busy(path, *args, **kwargs):
+        nonlocal attempts
+        if path == Path(past_sessions.long_form(lock)):
+            attempts += 1
+            if attempts <= 2:
+                if disappears and attempts == 2:
+                    unlink(path)
+                raise sharing_error(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink_busy)
+    past_sessions.clear_left(own)
+    assert attempts == 3
+    assert not lock.exists()
+
+
+def test_clear_left_names_a_lock_file_that_stays_in_use(tmp_path, monkeypatch):
+    own = tmp_path / "clone"
+    lock = own / ".git" / "index.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    unlink = Path.unlink
+
+    def unlink_busy(path, *args, **kwargs):
+        if path == Path(past_sessions.long_form(lock)):
+            raise sharing_error(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink_busy)
+    monkeypatch.setattr(past_sessions, "GIT_STOP_WAIT_S", 0.02)
+    with pytest.raises(past_sessions.Refused, match="run the command again") as refused:
+        past_sessions.clear_left(own)
+    assert os.fspath(lock) in str(refused.value)
+    assert lock.exists()
+
+
+def test_clear_left_uses_one_deadline_for_the_unfinished_clone_and_lock_files(
+    tmp_path, monkeypatch,
+):
+    own = tmp_path / "clone"
+    new = own.with_suffix(".new")
+    new.mkdir()
+    lock = own / ".git" / "index.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    now = 0.0
+    remove = past_sessions._remove
+    unlink = Path.unlink
+
+    def sleep(delay_s):
+        nonlocal now
+        now += delay_s
+
+    def remove_busy(path):
+        if path == new and now < 0.05:
+            raise sharing_error(path)
+        remove(path)
+
+    def unlink_busy(path, *args, **kwargs):
+        if path == Path(past_sessions.long_form(lock)):
+            raise sharing_error(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(past_sessions, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(past_sessions, "GIT_STOP_WAIT_S", 0.08)
+    monkeypatch.setattr(past_sessions, "_remove", remove_busy)
+    monkeypatch.setattr(Path, "unlink", unlink_busy)
+    with pytest.raises(past_sessions.Refused, match="run the command again") as refused:
+        past_sessions.clear_left(own)
+    assert os.fspath(lock) in str(refused.value)
+    assert not new.exists()
+    assert now == pytest.approx(0.08)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows open files can block removal")
+@pytest.mark.parametrize("released", [True, False])
+def test_clear_left_waits_for_an_open_file_in_an_unfinished_clone(tmp_path, monkeypatch, released):
+    own = tmp_path / "clone"
+    new = own.with_suffix(".new")
+    new.mkdir()
+    held_file = new / "open-file"
+    held_file.touch()
+
+    with held_file.open("rb") as fh:
+        if released:
+            def release(delay_s):
+                time.sleep(delay_s)
+                fh.close()
+
+            monkeypatch.setattr(past_sessions, "time", SimpleNamespace(
+                monotonic=time.monotonic, sleep=release))
+            past_sessions.clear_left(own)
+            assert fh.closed
+            assert not new.exists()
+        else:
+            monkeypatch.setattr(past_sessions, "GIT_STOP_WAIT_S", 0.02)
+            with pytest.raises(past_sessions.Refused, match="run the command again") as refused:
+                past_sessions.clear_left(own)
+            assert os.fspath(held_file) in str(refused.value)
+            assert held_file.exists()
+
+
+@pytest.mark.parametrize("failed_step", ["clone", "fetch"])
+def test_a_failed_git_step_clears_its_clone_before_retry(made, monkeypatch, failed_step):
+    made.add(1)
+    made.commit()
+    own = clone()
+    new = own.with_name(own.name + ".new")
+    if failed_step == "fetch":
+        past_sessions.list_sessions(now=NOW)
+    retry_dir = new if failed_step == "clone" else own
+    run_git = past_sessions.run_git
+    remove = past_sessions._remove
+    failed = False
+    attempts = 0
+
+    def fail_first_step(own, args, *, step, **kwargs):
+        nonlocal failed
+        if step == failed_step and not failed:
+            failed = True
+            if step == "clone":
+                new.mkdir(parents=True)
+            (retry_dir / "half").touch()
+            raise past_sessions.GitFailed(step, "other", "git interrupted")
+        return run_git(own, args, step=step, **kwargs)
+
+    def remove_busy(path):
+        nonlocal attempts
+        if path == retry_dir:
+            attempts += 1
+            if attempts == 1:
+                raise sharing_error(retry_dir / "half")
+        remove(path)
+
+    monkeypatch.setattr(past_sessions, "run_git", fail_first_step)
+    monkeypatch.setattr(past_sessions, "_remove", remove_busy)
+    assert past_sessions.list_sessions(now=NOW).sessions
+    assert attempts == 2
+    assert not new.exists()
+    assert not (own / "half").exists()
+
+
+def wait_for_git(child):
+    child.wait(timeout=10)
+    if sys.platform == "win32":
+        deadline = time.monotonic() + 10
+        while child.lifeline.running() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert child.lifeline.running() == 0
+
+
+def stop_git(child):
+    if sys.platform == "win32":
+        if child.lifeline.running():
+            child.lifeline.terminate()
+    elif child.poll() is None:
+        child.kill()
+    wait_for_git(child)
+
+
+@pytest.fixture
+def start_git():
+    with ExitStack() as children:
+        def start(argv, **options):
+            if sys.platform == "win32":
+                child = proc.tie(argv, creationflags=subprocess.CREATE_NO_WINDOW, **options)
+                children.callback(child.lifeline.close)
+            else:
+                child = subprocess.Popen(argv, start_new_session=True, **options)
+            children.callback(stop_git, child)
+            return child
+
+        yield start
+
+
+def test_a_living_git_of_an_earlier_run_is_ended_before_anything_is_cleared(made, start_git):
     made.add(1)
     made.commit()
     past_sessions.list_sessions(now=NOW)
     own = clone()
     gits_file = Path(os.fspath(own) + ".gits")
-    kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
-    left = subprocess.Popen(["git", "-C", os.fspath(own), "cat-file", "--batch"],
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, **kwargs)
-    try:
-        time.sleep(0.2)
-        named = proc.identity(left.pid)
-        gits_file.write_text(json.dumps({"pid": named.pid, "started": named.started}))
-        (own / ".git" / "index.lock").write_text("")
-        past_sessions.list_sessions(now=NOW)
-        assert left.wait(timeout=10) is not None
-        assert not proc.alive(named)
-        assert not gits_file.exists()
-        assert not (own / ".git" / "index.lock").exists()
-    finally:
-        if left.poll() is None:
-            left.kill()
-        left.wait()
+    left = start_git(["git", "-C", os.fspath(own), "cat-file", "--batch-check"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    left.stdin.write(b"HEAD\n")
+    left.stdin.flush()
+    assert b" commit " in left.stdout.readline()
+    named = proc.identity(left.pid)
+    assert named is not None
+    gits_file.write_text(json.dumps({"pid": named.pid, "started": named.started}))
+    (own / ".git" / "index.lock").write_text("")
+    past_sessions.list_sessions(now=NOW)
+    wait_for_git(left)
+    assert not proc.alive(named)
+    assert not gits_file.exists()
+    assert not (own / ".git" / "index.lock").exists()
 
 
 def test_a_second_run_waits_for_the_lock_then_names_its_holder(made, monkeypatch):
@@ -464,9 +654,10 @@ class Cut(BaseException):
     """The command was cut off here, as a session's command is."""
 
 
-def cutting(monkeypatch, rand: random.Random, cut_at: int, *, kill: bool):
-    """Have the `cut_at`-th git of the next call start, run for a few ms, be killed with
-    SIGKILL (or left running, `kill` false), and the call end there."""
+def cutting(monkeypatch, start_git, rand: random.Random, cut_at: int, *, kill: bool):
+    """Cut the next call a few ms into its `cut_at`-th git. With `kill`, end and wait for
+    the whole Windows Job Object or SIGKILL the leader on Linux and macOS. Otherwise
+    leave the git running."""
     real = past_sessions.run_git
     calls = [0]
     started = []
@@ -478,10 +669,8 @@ def cutting(monkeypatch, rand: random.Random, cut_at: int, *, kill: bool):
             return real(own, args, step=step, timeout_s=timeout_s, stdin_data=stdin_data,
                         cwd=cwd)
         argv = past_sessions.git_argv(own, args, step=step, cwd=cwd)
-        kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
-        child = subprocess.Popen(argv, env=past_sessions._git_env(), stdin=subprocess.PIPE,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 **kwargs)
+        child = start_git(argv, env=past_sessions._git_env(), stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         named = proc.identity(child.pid)
         if named is not None:
             past_sessions._record_git(Path(os.fspath(own) + ".gits"), named)
@@ -495,8 +684,7 @@ def cutting(monkeypatch, rand: random.Random, cut_at: int, *, kill: bool):
         if child.poll() is None:
             live.append(step)
         if kill:
-            child.kill()
-            child.wait()
+            stop_git(child)
         else:
             started.append(child)
         raise Cut
@@ -505,11 +693,12 @@ def cutting(monkeypatch, rand: random.Random, cut_at: int, *, kill: bool):
     return started
 
 
-def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monkeypatch):
+def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monkeypatch, start_git):
     """60 calls, each cut in its clone, fetch, sparse step, checkout or clean by a git
-    killed with SIGKILL or left running, and a file cut short by hand at every third;
+    killed or left running, and a file cut short by hand at every third;
     after the next call every file has the newest commit's content and no other file is
-    there. The kill is SIGKILL on Linux and macOS and TerminateProcess on Windows."""
+    there. A kill ends the whole Windows Job Object or SIGKILLs the leader on Linux and
+    macOS."""
     rand = random.Random(11)
     ids = [made.add(n, beside=rand.choice([2, 5, 9])) for n in range(10)]
     made.commit()
@@ -537,7 +726,7 @@ def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monke
         if round_no % 10 == 0 and clone().exists():
             past_sessions._remove(clone())
         steps = 6 if not clone().exists() else 5
-        left = cutting(monkeypatch, rand, rand.randrange(1, steps + 1),
+        left = cutting(monkeypatch, start_git, rand, rand.randrange(1, steps + 1),
                        kill=rand.random() < 0.8)
         with pytest.raises(Cut):
             past_sessions.list_sessions(now=NOW)
@@ -557,6 +746,7 @@ def test_after_any_cut_the_next_call_leaves_exactly_the_pulled_paths(made, monke
         for child in left:
             hits += 1
             assert child.poll() is not None
+            wait_for_git(child)
         assert held(clone()) == wanted(made.tree(commit), pulled), f"round {round_no}"
     assert hits > 0
     assert {"fetch", "sparse-checkout", "checkout"} <= set(LIVE), LIVE
