@@ -881,3 +881,36 @@ def test_an_ordinary_outcome_is_still_read_on_its_own_branch():
     ran = {"by": checking.BY_CLOUD, "branch": "cc-b1", "result_commit": "1" * 40}
 
     assert cloud_split.result_place(ran) == (cloud_check.RESULT_FILE, "cc-b1", None)
+
+
+def test_a_pair_that_ended_for_a_part_that_takes_no_parts_or_is_gone_is_no_cut_of_a_place():
+    def cut(status: str) -> dict:
+        return {"parts": [{"status": cloud_split.READ}, {"status": status}]}
+
+    assert not cloud_split.counts_as_cut(cut(cloud_split.UNSUPPORTED))
+    assert not cloud_split.counts_as_cut(cut(cloud_split.GONE))
+    assert cloud_split.counts_as_cut(cut(cloud_split.MISSING))
+    assert cloud_split.counts_as_cut({"cause": cloud_check.DEAD})
+
+
+def test_gone_parts_end_the_pair_at_once_unless_a_peer_may_still_bring_a_red():
+    request = request_of()
+    gone = {"1/2": "its start was refused"}
+    red = part_data(request, "2/2", exit=1, failed_ids=["t::broken"],
+                    packages={"launcher": "failed", "ui": "passed"})
+
+    alone = cloud_split.judge(request, {"1/2": cloud_check.Read(cloud_check.PENDING),
+                                        "2/2": got(part_data(request, "2/2"), "2" * 40)},
+                              now_s=NOW_S, gone=gone)
+    waiting = cloud_split.judge(request, {"1/2": cloud_check.Read(cloud_check.PENDING),
+                                          "2/2": cloud_check.Read(cloud_check.PENDING)},
+                                now_s=NOW_S, gone=gone)
+    decided = cloud_split.judge(request, {"1/2": cloud_check.Read(cloud_check.PENDING),
+                                          "2/2": got(red, "2" * 40)}, now_s=NOW_S, gone=gone)
+
+    assert (alone.state, [row["status"] for row in alone.parts]) == (
+        cloud_check.UNFINISHED, [cloud_split.GONE, cloud_split.READ])
+    assert "its start was refused" in alone.why[0]
+    assert waiting.state == cloud_check.PENDING
+    assert decided.state == cloud_check.RED
+

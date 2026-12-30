@@ -56,7 +56,7 @@ No part's result is ever an outcome: the pair writes one, and only once it is de
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,6 +77,9 @@ READ = "read"
 #: in `UNSUPPORTED_KEY`.
 UNSUPPORTED = "unsupported"
 UNSUPPORTED_KEY = "unsupported"
+#: A part with no result that none can bring any more: its start was refused, or it was
+#: never sent and the place booked for it is no longer its own.
+GONE = "gone"
 #: The words of a receipt's common step that passed, or had nothing to do.
 STEP_PASSED = ("pass", "none", "skipped")
 #: pytest's exit codes of a session that ran to its end, and of one that ran no test.
@@ -381,10 +384,12 @@ def aggregate(*found: Mapping) -> dict:
             "flaky": joined("flaky"), "environment_failures": joined("environment_failures")}
 
 
-def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
+def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float,
+          gone: Mapping[str, str] | None = None) -> Pair:
     """What the pair of the split `request` comes to, by what its parts' branches hold
     (`reads`, by part, each read with `read_part`), as the module's docstring says;
-    `now_s`, in seconds since the epoch, is weighed against the request's deadline."""
+    `now_s`, in seconds since the epoch, is weighed against the request's deadline.
+    `gone` names, by part, why a part with no result can bring none any more."""
     named = parts_of(request)
     if not named:
         return Pair(UNFINISHED, ("the request names no two parts",))
@@ -392,12 +397,15 @@ def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
     for one in named:
         read = reads.get(one["part"])
         status, reason = _status(request, one["part"], read)
+        if status == MISSING and (gone or {}).get(one["part"]):
+            status, reason = GONE, str(gone[one["part"]])
         rows[one["part"]] = {"part": one["part"], "branch": one["branch"],
                              "result_commit": None if read is None else read.head,
                              "status": status, "reason": reason}
     red = [row for row in rows.values() if row["status"] == RED]
     available = next((row["result_commit"] for row in [*red, *rows.values()]
-                      if row["status"] != MISSING and row["result_commit"]), None)
+                      if row["status"] not in (MISSING, GONE) and row["result_commit"]),
+                     None)
 
     def ended(state: str, why: list[str], *, data: Mapping | None = None,
               cause: str = UNFINISHED) -> Pair:
@@ -422,15 +430,15 @@ def judge(request: Mapping, reads: Mapping[str, Read], *, now_s: float) -> Pair:
             # would decide the pair.
             return Pair(PENDING, tuple(f"part {row['part']} has no result yet on "
                                        f"{row['branch']}" for row in missing)
-                        + tuple(said((UNUSABLE, UNFINISHED))),
+                        + tuple(said((UNUSABLE, UNFINISHED, GONE))),
                         tuple(rows.values()), reads=dict(reads))
         for row in missing:
             row["reason"] = "no result by the deadline"
-        return ended(UNFINISHED, said((UNUSABLE, UNFINISHED))
+        return ended(UNFINISHED, said((UNUSABLE, UNFINISHED, GONE))
                      + [f"part {row['part']} gave no result by the deadline "
                         f"{request.get('deadline')}" for row in missing],
                      cause=cloud_check.DEAD)
-    unusable = said((UNUSABLE, UNFINISHED))
+    unusable = said((UNUSABLE, UNFINISHED, GONE))
     if unusable:
         return ended(UNFINISHED, unusable)
     first, second = (reads[part].data or {} for part in PARTS)
@@ -491,6 +499,30 @@ def takes(split: Mapping | None, picked: object) -> bool:
             and set(named) <= {str(one) for one in picked})
 
 
+def unsupported_at(state, stage: str, tip: object) -> bool:
+    """Whether an outcome of a pair at `tip` on record names a part whose command takes
+    no parts there (`UNSUPPORTED`): every request at that tip then goes whole."""
+    return any(isinstance(row, dict) and row.get("status") == UNSUPPORTED
+               for ended in cloud_check.recorded(state, stage)
+               if ended.get("commit") == tip
+               for row in (ended.get("parts") if isinstance(ended.get("parts"), list)
+                           else ()))
+
+
+def goes_whole(state, stage: str, request: Mapping) -> bool:
+    """Whether `request` goes whole though the split would take it: at a tip where a
+    part's command took no parts (`unsupported_at`), whoever asked; else where the
+    request just before it at the tip is a pair that ended unfinished
+    (`after_a_cut_pair`), unless a person asked for this one (`--again`), which may split
+    again."""
+    from . import check_places
+
+    if unsupported_at(state, stage, request.get("commit")):
+        return True
+    return (request.get(check_places.AGAIN) is not True
+            and after_a_cut_pair(state, stage, request))
+
+
 def after_a_cut_pair(state, stage: str, request: Mapping) -> bool:
     """Whether the request at `request`'s tip just before it is a pair that ended
     unfinished: `request` then goes whole, as a cut check goes on to its next place."""
@@ -502,23 +534,86 @@ def after_a_cut_pair(state, stage: str, request: Mapping) -> bool:
     return ended is not None and ended["type"] == cloud_check.UNFINISHED_EVENT
 
 
-def read_pair(cwd: Path, state, request: Mapping, *, remote: str, now_s: float) -> Pair:
+def counts_as_cut(cut: Mapping) -> bool:
+    """Whether the `check.unfinished` `cut` counts against the cloud as a place of its
+    tip: not where it ended a pair whose part took no parts there, or one whose part
+    could bring nothing (`GONE`), since the whole check that follows goes the ordinary
+    road there."""
+    parts = cut.get("parts")
+    return not (isinstance(parts, list) and any(
+        isinstance(row, dict) and row.get("status") in (UNSUPPORTED, GONE)
+        for row in parts))
+
+
+def replaced(state, stage: str, request: Mapping) -> dict | None:
+    """The ordinary request the split `request` was recorded over at its send turn: the
+    request just before it at its tip, where that is no pair. Its places were booked
+    under that one's line before the split was recorded."""
+    earlier = [one for one in cloud_check.requests(state, stage)
+               if one["n"] < request["n"] and one.get("commit") == request.get("commit")]
+    if not earlier or cloud_check.is_split(earlier[-1]):
+        return None
+    return earlier[-1]
+
+
+def pair_over(state, stage: str, request: Mapping, branch: str | None = None
+              ) -> dict | None:
+    """The split request recorded over the ordinary `request` (the one it `replaced`),
+    with `branch` among its parts' where given; None where there is none."""
+    for one in cloud_check.requests(state, stage):
+        if one["n"] > request["n"] and cloud_check.is_split(one):
+            earlier = replaced(state, stage, one)
+            if earlier is None or earlier["n"] != request["n"]:
+                continue
+            if branch is None or any(part["branch"] == branch for part in parts_of(one)):
+                return one
+    return None
+
+
+def refused(state, request: Mapping, part: Mapping, _read: Read) -> str | None:
+    """Why `part` of the split `request` can bring no result by the round's `state`
+    alone: its newest send was refused, and nothing sends a refused part again. None
+    while it may still bring one."""
+    from . import cloud_place
+
+    made = cloud_place.sends(state, str(request.get("stage")), as_part(request, part),
+                             kind=cloud_place.CHECK)
+    sent = made[-1][1] if made else None
+    if sent is None or sent.get("outcome") != cloud_place.REFUSED:
+        return None
+    said = sent.get("why")
+    return "its start was refused" + (f": {said}" if isinstance(said, str) and said
+                                      else "")
+
+
+def read_pair(cwd: Path, state, request: Mapping, *, remote: str, now_s: float,
+              gone: Callable[[object, Mapping, Mapping, Read], str | None] = refused
+              ) -> Pair:
     """Read both parts' branches of the split `request` from `remote` into the repo at
     `cwd`, each result on top of a commit sent to its part as the round's `state` has
-    them (`seeds_of`), then judge the pair (`judge`). Raises `cloud_check.ReadFailed`
-    when git can't read the remote: nothing is decided on one branch alone."""
+    them (`seeds_of`), then judge the pair (`judge`), a part with no result asked of
+    `gone` (the state, the request, the part, its read) why it can bring none, if it
+    can't (`refused` by default). Raises `cloud_check.ReadFailed` when git can't read
+    the remote: nothing is decided on one branch alone."""
     reads = {one["part"]: read_part(cwd, request, one, remote=remote,
                                     seeds=seeds_of(state, request, one))
              for one in parts_of(request)}
-    return judge(request, reads, now_s=now_s)
+    why = {}
+    for one in parts_of(request):
+        read = reads[one["part"]]
+        if read.state == PENDING:
+            said = gone(state, request, one, read)
+            if said:
+                why[one["part"]] = said
+    return judge(request, reads, now_s=now_s, gone=why)
 
 
 def outcome_parts(pair: Pair, request: Mapping) -> list[dict]:
     """The `parts` an outcome of `pair` records: for each part its request's line, the
     part, its branch, its result commit or None, its status and its reason."""
     return [{"request": request.get("n"), "part": row["part"], "branch": row["branch"],
-             "result_commit": (row["result_commit"] if row["status"] != MISSING
-                               else None),
+             "result_commit": (row["result_commit"]
+                               if row["status"] not in (MISSING, GONE) else None),
              "status": row["status"], "reason": row["reason"]} for row in pair.parts]
 
 
@@ -534,8 +629,10 @@ def result_place(ran: Mapping) -> tuple[str, str, str | None]:
     return cloud_check.RESULT_FILE, str(ran.get("branch")), None
 
 
-__all__ = ["FORMAT", "MISSING", "PARTS", "PART_FILE", "Pair", "READ", "SAME_FIELDS",
-           "UNSUPPORTED", "UNSUPPORTED_KEY", "after_a_cut_pair", "aggregate", "as_part",
-           "coverage", "is_red", "judge", "outcome_parts", "part_branches", "part_faults",
-           "parts_of", "read_pair", "read_part", "receipt_faults", "result_place", "seeds_of",
-           "steps_failed", "takes", "unsupported"]
+__all__ = ["FORMAT", "GONE", "MISSING", "PARTS", "PART_FILE", "Pair", "READ",
+           "SAME_FIELDS", "UNSUPPORTED", "UNSUPPORTED_KEY", "after_a_cut_pair",
+           "aggregate", "as_part", "counts_as_cut", "coverage", "goes_whole", "is_red",
+           "judge", "outcome_parts", "pair_over", "part_branches", "part_faults",
+           "parts_of", "read_pair", "read_part", "receipt_faults", "refused", "replaced",
+           "result_place", "seeds_of", "steps_failed", "takes", "unsupported",
+           "unsupported_at"]

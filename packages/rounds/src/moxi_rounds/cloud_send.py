@@ -58,7 +58,9 @@ first of these that fits:
 
 **A check in two parts** (`cloud_check.split`, `cloud_split`). At the turn, an unsent
 ordinary request whose build's pick holds every package of the split's `with`, never sent,
-and not right after a pair at the tip that ended unfinished, takes two free places in one
+and that is not to go whole (`cloud_split.goes_whole`: at a tip where a part took no parts,
+or, unless a person asked for it, right after a pair at the tip that ended unfinished),
+takes two free places in one
 change of the count (`Sessions.add_pair`), each row naming its part; then a
 `check.split-requested` is recorded over it, under the next number at the tip, with the
 pick, a `deadline` `wait_s` from now and its two parts' branches, and the rows are named
@@ -69,12 +71,15 @@ whose text names the request's line and the part too, one part after the other a
 no wait for a result. A part that may have started a session is never sent again, and a
 refused one gives back its own place. A split request stands (`_stand_pair`) as `done`
 with its outcome on record, `answered` once its pair is decided (`cloud_split.judge`),
-`unsent` while a part is unsent and its place is still booked for it, so a check started
-again sends that part alone, `running` while a part may be going, and else until its
-deadline ends it. Asked whether it was sent, a split request answers by its parts' sends
-(`cloud_place.sends`). A part whose branch holds a result gives back its own place as soon as
-it is read, and the bookings that `give_away` reads judge a part by its own branch
-(`cloud_place.idle_under_lock`).
+`unsent` while a part is unsent and its place is still booked for it (under the split's
+line, or the ordinary request's it was recorded over), so a check started again sends that
+part alone, `running` while a part may be going, and else until its deadline ends it; once
+no part may bring a result any more (a refused start, or a part never sent whose place is
+gone, `_part_gone`), its pair is decided at once. Asked whether it was sent, a split
+request answers by its parts' sends (`cloud_place.sends`). A part whose branch holds a
+result gives back its own place as soon as it is read, each place only while its row
+still names that part (`Sessions.release`), and never by the pair's outcome; the bookings
+that `give_away` reads judge a part by its own branch (`cloud_place.idle_under_lock`).
 
 **What keeps a second session from starting** is the log, not the locks of the turn and the
 request: those spare two processes the work, and may be lost while one holds them (their
@@ -538,6 +543,30 @@ class Sessions:
                 and (named["round"], named["stage"], named["n"])
                 == (request.get("round"), request.get("stage"), request.get("n")))
 
+    def release(self, branch: str, request: Mapping) -> None:
+        """Count the session of `branch` no more where its row still names `request`, by
+        its round, stage and line, and its part where `request` names one; a row booked
+        for another since stays. Never raises for the file: a row that stays ends by
+        itself."""
+        def change(raw: bytes | None) -> bytes:
+            rows = self._rows(raw)
+            named = self._requests(raw)
+            one = named.get(branch)
+            if one is not None and (one["round"], one["stage"], one["n"],
+                                    one.get("part")) == (
+                    request.get("round"), request.get("stage"), request.get("n"),
+                    request.get("part", one.get("part"))):
+                rows.pop(branch, None)
+                named.pop(branch, None)
+            return self._written(rows, self._noted(raw), named)
+
+        try:
+            if self.file.exists():
+                files.update(self.file, change)
+        except OSError as exc:
+            self.say(f"the count of {self.repo}'s cloud sessions could not be written: "
+                     f"{exc}; {branch} counts there until its wait ends")
+
     def remove(self, branch: str) -> None:
         """Count the session of `branch` no more. Never raises for the file: a row that
         stays ends by itself."""
@@ -944,33 +973,34 @@ class Checked:
     def _stand_pair(self, state: states.State, request: Mapping, table: Mapping
                     ) -> Standing:
         """Where the split `request` stands: `done` with its outcome on record; `answered`
-        once its pair is decided (`cloud_split.read_pair`), which `_record` then records;
-        else `unsent` while a part is unsent and the place booked for it is still its own,
-        `running` while a part's session may be going, and with neither until its
-        deadline ends it (`dead` only for one with no deadline, `wait_s` after it). A part whose branch holds a result,
-        usable or not, gives back its place at once, whatever its peer does."""
+        once its pair is decided (`cloud_split.read_pair`, a part that can bring nothing
+        any more `gone`, `_part_gone`), which `_record` then records; else `unsent` while
+        a part is unsent and the place booked for it is still its own, `running` while a
+        part's session may be going, and with neither until its deadline ends it (`dead`
+        only for one with no deadline, `wait_s` after it). A part whose branch holds a
+        result, usable or not, gives back its own place at once, whatever its peer does
+        or the pair came to; a part whose session may be going keeps its own."""
         ended = self.kind.result_of(state, self.stage, request)
         if ended is not None:
             return Standing(DONE, request=request, ended=ended)
         wait_s = float(table["wait_s"])
-        pair = cloud_split.read_pair(self.look.worktree, state, request,
-                                     remote=str(table["remote"]), now_s=cloud_check._now())
-        if pair.state != cloud_check.PENDING:
-            return Standing(ANSWERED, request=request)
         counted = Sessions(self.repo, self.env, self.say, kind=self.kind)
-        booked = {"round": self.name, "stage": self.stage, "n": request["n"]}
+        pair = cloud_split.read_pair(self.look.worktree, state, request,
+                                     remote=str(table["remote"]), now_s=cloud_check._now(),
+                                     gone=self._part_gone)
         parts = []
         for part in cloud_split.parts_of(request):
             view = cloud_split.as_part(request, part)
             found = cloud_place.standing(state, self.stage, view, pair.reads[part["part"]],
                                          wait_s=wait_s, passed_s=self.clock.passed_s,
                                          kind=self.kind)
-            if found.state in (ANSWERED, cloud_check.UNUSABLE) and counted.holds(
-                    view["branch"], booked):
-                counted.remove(view["branch"])
+            if found.state in (ANSWERED, cloud_check.UNUSABLE):
+                counted.release(view["branch"], self._booked(state, request, part))
             parts.append((view, found))
         self._parts = (request["n"], parts)
-        if any(found.state == UNSENT and counted.holds(view["branch"], booked)
+        if pair.state != cloud_check.PENDING:
+            return Standing(ANSWERED, request=request)
+        if any(found.state == UNSENT and self._holds(counted, state, request, view)
                for view, found in parts):
             return Standing(UNSENT, request=request)
         going = [found for _view, found in parts if found.state == RUNNING]
@@ -982,6 +1012,50 @@ class Checked:
         dead = passed >= wait_s and check_line.seconds(request.get("deadline")) is None
         return Standing(DEAD if dead else RUNNING, request=request, since=request,
                         passed_s=passed)
+
+    def _booked(self, state: states.State, request: Mapping, part: Mapping) -> dict:
+        """The row `part` of the split `request` was booked under: the request's own line,
+        or that of the ordinary request it was recorded over where the row still names
+        that one (`cloud_split.replaced`), its part named."""
+        mine = {"round": self.name, "stage": self.stage, "n": request["n"],
+                "part": str(part["part"])}
+        earlier = cloud_split.replaced(state, self.stage, request)
+        counted = Sessions(self.repo, self.env, kind=self.kind)
+        if earlier is not None and not counted.holds(str(part["branch"]), mine) \
+                and counted.holds(str(part["branch"]), {**mine, "n": earlier["n"]}):
+            return {**mine, "n": earlier["n"]}
+        return mine
+
+    def _holds(self, counted: Sessions, state: states.State, request: Mapping,
+               view: Mapping) -> bool:
+        """Whether the place booked for the part `view` of the split `request` is still
+        its own (`_booked`); one still under the line of the ordinary request it was
+        recorded over is named the split request's now (`Sessions.rebook`)."""
+        part = {"part": view["part"], "branch": view["branch"]}
+        booked = self._booked(state, request, part)
+        if not counted.holds(str(view["branch"]), booked):
+            return False
+        if booked["n"] != request["n"]:
+            counted.rebook([str(one["branch"]) for one in cloud_split.parts_of(request)],
+                           {"round": self.name, "stage": self.stage, "n": request["n"]})
+        return True
+
+    def _part_gone(self, state: states.State, request: Mapping, part: Mapping,
+                   read: cloud_check.Read) -> str | None:
+        """Why `part` of the split `request`, whose branch holds no result (`read`), can
+        bring none any more: its start was refused (`cloud_split.refused`), or it was
+        never sent and the place booked for it is no longer its own. None while it may:
+        a part that started, or may have, is waited for."""
+        said = cloud_split.refused(state, request, part, read)
+        if said:
+            return said
+        view = cloud_split.as_part(request, part)
+        if cloud_place.sends(state, self.stage, view, kind=self.kind):
+            return None
+        counted = Sessions(self.repo, self.env, kind=self.kind)
+        if self._holds(counted, state, request, view):
+            return None
+        return "it was never sent and the place booked for it is no longer its own"
 
     def cloud(self):
         """The cloud module's API. Raises `NeedsPerson` where it is missing or gives no
@@ -1253,7 +1327,7 @@ class Checked:
         split = own.cloud_split(self.settings, self.repo)
         if (split is None or not cloud_split.takes(split, self._pick_now())
                 or cloud_place.sends(state, self.stage, request, kind=self.kind)
-                or cloud_split.after_a_cut_pair(state, self.stage, request)):
+                or cloud_split.goes_whole(state, self.stage, request)):
             return None
         wait_s = float(table["wait_s"])
 
@@ -1291,12 +1365,32 @@ class Checked:
                                    wait_s=self.lock_wait_s, at=self.at, env=self.env)
         finally:
             if written is None:
-                for one in branches:
-                    counted.remove(one)
+                self._unbook_unless_split(request, branches)
         asked = written.events[0]
         counted.rebook(branches, {"round": self.name, "stage": self.stage, "n": asked["n"]})
         self.say(f"sending the check in two parts, to {branches[0]} and {branches[1]}")
         return states.fold(list(written.round_events)), asked
+
+    def _unbook_unless_split(self, request: Mapping, branches: list[str]) -> None:
+        """After a record of the split over the ordinary `request` that gave nothing
+        back: give back the places of `branches`, booked under `request`, unless the round's
+        log holds the split all the same (`cloud_split.pair_over`), whose places they then
+        are (`Sessions.rebook`). A log that can't be read gives them back."""
+        counted = Sessions(self.repo, self.env, self.say, kind=self.kind)
+        booked = {"round": self.name, "stage": self.stage, "n": request["n"]}
+        split = None
+        try:
+            view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
+            split = cloud_split.pair_over(view.state, self.stage, request, branches[0])
+        except UnfencedTest:
+            raise
+        except (RoundsError, OSError, ValueError):
+            split = None
+        if split is not None:
+            counted.rebook(branches, {**booked, "n": split["n"]})
+            return
+        for branch, part in zip(branches, cloud_split.PARTS, strict=False):
+            counted.release(branch, {**booked, "part": part})
 
     def _send_parts(self, state: states.State, request: Mapping, table: Mapping, api,
                     counted: Sessions) -> Answer:
@@ -1310,7 +1404,6 @@ class Checked:
             raise NeedsPerson([Unmet(f"{self.kind.table}.split.start names no cloud task "
                                      "any more, so nothing was pushed", "name one, or take "
                                      f"the split out of {self.kind.table}")])
-        booked = {"round": self.name, "stage": self.stage, "n": request["n"]}
         if self._parts is not None and self._parts[0] == request["n"]:
             parts = self._parts[1]
         else:
@@ -1319,7 +1412,7 @@ class Checked:
                      for one in cloud_split.parts_of(request)]
         answers = [self._send_part(state, view, found, table, api, task, counted)
                    for view, found in parts
-                   if found.state == UNSENT and counted.holds(view["branch"], booked)]
+                   if found.state == UNSENT and self._holds(counted, state, request, view)]
         if not answers:
             raise _Moved
         return next((one for one in answers if one.outcome != REFUSED), answers[-1])
@@ -1361,7 +1454,8 @@ class Checked:
             raise
         finally:
             if not going:
-                counted.remove(branch)
+                counted.release(branch, {"round": self.name, "stage": self.stage,
+                                         "n": view["n"], "part": view["part"]})
         return answer
 
     # -- the requests ------------------------------------------------------------------
@@ -1831,11 +1925,10 @@ class Checked:
                 home=folders.Home(self.where.project, self.where.rounds_dir),
                 slug=self.where.slug, again=False, wait_s=self.lock_wait_s, at=self.at,
                 env=self.env, say=self.say, picked={at}, if_due=False, pinned=at,
-                cut=self._cut if self.among_places else None, pick=self.pick)
-        if done.ran is not None and cloud_check.is_split(done.request or {}):
-            counted = Sessions(self.repo, self.env, self.say, kind=self.kind)
-            for part in cloud_split.parts_of(done.request):
-                counted.remove(part["branch"])
+                cut=self._cut if self.among_places else None, pick=self.pick,
+                gone=self._part_gone)
+        # A pair's outcome gives back no place: each part's own end does (`_stand_pair`,
+        # `_send_part`, the sweep), and its lease.
         return done if done.ran is not None else None
 
     # -- asking afresh -----------------------------------------------------------------
@@ -1849,8 +1942,12 @@ class Checked:
         With `listed`, for a project that names the cloud among its places
         (`check_places`), the request is marked as asked for by a person, and the cloud's
         limits don't keep the build from it. An unsent request without the mark is only
-        weighed there, and may never be sent, so a new one is recorded over it."""
+        weighed there, and may never be sent, so a new one is recorded over it. A project
+        whose check may go in two parts (`cloud_check.split`) marks it too, so that a
+        person's request after a pair that ended unfinished may split again
+        (`cloud_split.goes_whole`)."""
         self.begin(limits=not listed, asks=True)
+        marks = listed or own.cloud_split(self.settings, self.repo) is not None
 
         def is_there(found: Standing) -> bool:
             return found.state == ANSWERED or found.state == UNSENT and (
@@ -1859,7 +1956,7 @@ class Checked:
         try:
             found, _state = self.see()
             while not is_there(found):
-                asked = self.ask(found, again=listed)
+                asked = self.ask(found, again=marks)
                 if asked is not None:
                     return cloud_check.CloudChecked(
                         **self._base(), branch=str(asked["branch"]), state=cloud_check.ASKED,

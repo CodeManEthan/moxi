@@ -305,9 +305,14 @@ def idle_under_lock(named: Mapping, *, kind: SendKind, settings, worktree: Path 
     `cloud_check.ReadFailed` where it gets no answer in that time.
 
     A row of a request run in two parts names its `part`, and is judged by that part's
-    branch alone (`cloud_split.as_part`): nothing is going for it once the pair is on
-    record, or the part is unsent, or its branch holds a result, usable or not, whatever
-    its peer does. A row of such a request that names no part stays."""
+    branch alone (`cloud_split.as_part`), whatever its peer does or the pair came to:
+    nothing is going for it once its branch holds a result, usable or not, or it is
+    unsent and nothing will send it any more, since the pair is on record, a newer
+    request is, or its deadline passed. An unsent part of an open pair keeps its place
+    for the sender's resume, and one whose session may be going keeps it until its own
+    end or its lease. A row that names a part under the line of the ordinary request a
+    split was recorded over is that split's (`cloud_split.pair_over`). A row of such a
+    request that names no part stays."""
 
     try:
         project, slug = folders.split(str(named["round"]))
@@ -317,19 +322,13 @@ def idle_under_lock(named: Mapping, *, kind: SendKind, settings, worktree: Path 
         request = request_numbered(view.state, stage, named["n"], kind=kind)
         if request is None:
             return False
+        if not cloud_check.is_split(request) and named.get("part") in cloud_split.PARTS:
+            # Booked for a pair before the split was recorded over this request.
+            request = cloud_split.pair_over(view.state, stage, request) or request
         if cloud_check.is_split(request):
-            if kind.result_of(view.state, stage, request) is not None:
-                return True
-            part = next((one for one in cloud_split.parts_of(request)
-                         if one["part"] == named.get("part")), None)
-            if part is None or worktree is None:
-                return False
-            read = cloud_split.read_part(worktree, request, part,
-                                         remote=str(table()["remote"]), within_s=within_s(),
-                                         seeds=cloud_split.seeds_of(view.state, request, part))
-            found = standing(view.state, stage, cloud_split.as_part(request, part), read,
-                             wait_s=float(table()["wait_s"]), passed_s=passed_s, kind=kind)
-            return found.state in {UNSENT, ANSWERED, cloud_check.UNUSABLE}
+            return _part_idle(view.state, stage, request, named, kind=kind,
+                              worktree=worktree, table=table, passed_s=passed_s,
+                              within_s=within_s)
         if kind.result_of(view.state, stage, request) is None:
             if worktree is None:
                 return False
@@ -346,6 +345,33 @@ def idle_under_lock(named: Mapping, *, kind: SendKind, settings, worktree: Path 
     except (RoundsError, OSError, ValueError, KeyError):
         return False
     return found.state in {UNSENT, DONE, ANSWERED}
+
+
+def _part_idle(state: states.State, stage: str, request: Mapping, named: Mapping, *,
+               kind: SendKind, worktree: Path | None, table: Callable[[], Mapping],
+               passed_s: Callable[[Mapping], float],
+               within_s: Callable[[], float | None]) -> bool:
+    """Whether nothing is going for the part the row `named` names of the split
+    `request`, as `idle_under_lock` says."""
+    part = next((one for one in cloud_split.parts_of(request)
+                 if one["part"] == named.get("part")), None)
+    if part is None or worktree is None:
+        return False
+    read = cloud_split.read_part(worktree, request, part, remote=str(table()["remote"]),
+                                 within_s=within_s(),
+                                 seeds=cloud_split.seeds_of(state, request, part))
+    view = cloud_split.as_part(request, part)
+    found = standing(state, stage, view, read, wait_s=float(table()["wait_s"]),
+                     passed_s=passed_s, kind=kind)
+    if found.state in {ANSWERED, cloud_check.UNUSABLE}:
+        return True
+    if found.state != UNSENT:
+        return False
+    newest = cloud_check.requests(state, stage)
+    deadline_s = check_line.seconds(request.get("deadline"))
+    return (kind.result_of(state, stage, request) is not None
+            or (newest[-1]["n"] if newest else None) != request["n"]
+            or (deadline_s is not None and time.time() >= deadline_s))
 
 
 @dataclass(frozen=True)
@@ -631,8 +657,12 @@ class CloudPlace:
 
     def has_room(self) -> bool:
         """Whether the project may have one more session going now. The request's own
-        branch, where one is recorded, does not count against it."""
+        branch, where one is recorded, does not count against it, and a request run in
+        two parts needs no more room: its parts were booked their places together, and
+        the sender sends a part only while its place is still its own."""
         request = None if self.step is None else self.step.request
+        if request is not None and cloud_check.is_split(request):
+            return True
         branch = "" if request is None else str(request.get("branch") or "")
         return not self.checked._at_limit(branch)
 
