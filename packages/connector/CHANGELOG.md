@@ -3,8 +3,11 @@
 ## Unreleased
 
 - `moxi connector enable` starts a server that is down. After it sets the switch it asks
-  the server for up to 5 s; a server that is stopped or hangs is started again once and
-  asked for up to 10 s more, and `The connector's server was started again.` comes first.
+  the server for up to 5 s; then it reads the server's unit once. One that isn't running
+  is started again once; one that runs, or whose state can't be read, is still starting:
+  `enable` says so on stderr and asks until 30 s have passed before it starts it again as
+  hung. It asks once more right before a restart, asks a restarted server for up to 30 s,
+  and `The connector's server was started again.` comes first.
   One that still doesn't answer ends `enable` in exit 1 with what the restart said and
   `moxi doctor connector`. A server that answers is never restarted. The doctor and
   `check`, `code` and `key` now name `moxi connector enable` as the fix of a server that
