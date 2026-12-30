@@ -48,6 +48,9 @@ tip as read (its head, once the branch is gone), in this order:
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
    finish, saying what of the stage's switches is still off.
+   With it released too, the build's group is closed in usage with the runs made for
+   it and its result saved (`build_usage.after_write`); the merge queue's lander does
+   the same once it lets go of its lock (`build_usage.after_landing`).
 6. Clean up (`_clean_up`), with the finish lock released. After a merge action that is
    `ok` or `found`, and only while the branch's tip is still `T`: remove the build's
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
@@ -142,8 +145,8 @@ from moxi import exit as exits
 from moxi import git as core_git
 from moxi import proc
 
-from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
-               finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
+from . import (build_usage, builds, checking, ci_refs, cut_notices, finish_actions,
+               finish_gates, finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
                quiet, rebuilding, removal, render_step, sweeping, write)
 from . import later as put_off
 from . import settings as own
@@ -498,6 +501,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
         raise Held.of(exc) from None
     finally:
         released = finish_lock.release(taken)
+    build_usage.after_write(name, written.events, written.round_events)
     told, unsent = _tell_landed(name, build, tip, done, settings,
                                 states.fold(written.round_events))
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
