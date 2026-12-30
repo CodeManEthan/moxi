@@ -342,6 +342,9 @@ at 128 KiB, the runner refuses the call and asks you to send smaller pieces.
 `partly` because a directory listing can omit the glob pattern. The web tools
 also read `partly`: their hook calls have yet to be shown.
 
+If a guard crashes, the runner writes one line to stderr and lets the call go
+on in Muse or Grok, unless another part of the call was refused or limited.
+
 | Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
 |---|---|
 | `PreToolUse` | `ok` for tools and input fields covered by the runner |
@@ -449,6 +452,9 @@ The Grok row names the differences for your matcher. Claude matchers can miss
 input as Grok sends it. A Grok-only entry gets translated input, including
 PowerShell text in shell calls. Its row reads `partly` because Windows runs
 covered only the normal tool set and a subset of hook answers.
+
+On Windows, Git Bash turns two backslashes in a hook command into one. Quote
+the path or use single backslashes.
 
 **Muse's manifest hooks.** Loadout adds hooks to Muse's `settings.json` for all
 projects. The runner supplies Claude-style input where it can. Before a tool

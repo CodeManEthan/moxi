@@ -11,6 +11,7 @@ import sys
 from moxi_loadout import hook_calls
 
 _GIT_BASH_ENV = "CLAUDE_CODE_GIT_BASH_PATH"
+_GIT_BASH_TMP_WARNING = "bash.exe: warning: could not find /tmp, please create!"
 _GROK_HOOK_PREFIX = "GROK_HOOK_"
 _PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
 _WINDOWS = sys.platform == "win32"
@@ -18,6 +19,8 @@ _WINDOWS = sys.platform == "win32"
 _EXIT_BLOCKS = ("PostToolUse", "PreCompact", "Stop", "SubagentStop", "UserPromptSubmit")
 _PATH_FIELDS = ("cwd", "file_path", "notebook_path")
 _PATCH_HEADERS = {"Add": "Write", "Delete": "Edit", "Update": "Edit"}
+_LIMIT_THEN_FAILURE = ("The hook gave an answer that limits the call and then failed "
+                       "on another part of it")
 
 
 class Refuse(ValueError):
@@ -251,6 +254,15 @@ def _denied(event: str, reason: str) -> dict:
     return {"decision": "block", "reason": reason}
 
 
+def _guard_crash(event: str, code: int, stderr: bytes) -> str:
+    message = f"{event} hook exited with code {code}"
+    lines = stderr.decode("utf-8", errors="replace").splitlines()
+    last = lines[-1] if lines else ""
+    if last and last != _GIT_BASH_TMP_WARNING:
+        message += f": {last[:200]}"
+    return message
+
+
 def _answer(event: str, code: int, stdout: bytes, stderr: bytes, tool: ToolInput | None) -> dict:
     if code == 2:
         try:
@@ -482,6 +494,7 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         inputs = (None,)
 
     answer = {}
+    crash = None
     # Consume every patch header before running a guard so malformed patches cannot
     # leave an unchecked file after a valid one.
     for tool in list(inputs):
@@ -496,17 +509,27 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         try:
             if remaining_s <= 0:
                 raise TimeoutExpired(argv, timeout_s)
-            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env, remaining_s)
+            code, stdout, stderr = _run_command(
+                argv, json.dumps(call).encode("utf-8"), call_dir, env, remaining_s)
         except (OSError, SubprocessError):
+            if crash:
+                break
             if _permission(answer) == "ask":
                 return answer
             raise
-        part = _answer(event, *result, tool)
+        if code not in (0, 2):
+            crash = crash or _guard_crash(event, code, stderr)
+            continue
+        part = _answer(event, code, stdout, stderr, tool)
         if (part.get("continue") is False or part.get("decision") == "block"
                 or _permission(part) == "deny"):
             return part
         if part and (_permission(answer) != "ask" or _permission(part) == "ask"):
             answer = part
+    if crash:
+        if _permission(answer) == "ask":
+            raise Refuse(_LIMIT_THEN_FAILURE)
+        raise ValueError(crash)
     return answer
 
 
@@ -653,6 +676,7 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
 
     session_dir = cwd if os.path.isdir(cwd) else os.getcwd()
     asked, allowed, contexts, changed, last = None, None, [], {}, {}
+    crash = None
     for tool in inputs:
         call, call_dir = payload, session_dir
         if tool is not None:
@@ -665,14 +689,18 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         try:
             if remaining_s <= 0:
                 raise TimeoutExpired(argv, timeout_s)
-            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env,
-                                  remaining_s)
+            code, stdout, stderr = _run_command(
+                argv, json.dumps(call).encode("utf-8"), call_dir, env, remaining_s)
         except (OSError, SubprocessError):
+            if crash:
+                break
             if asked is not None or changed:
-                raise Refuse("The hook gave an answer that limits the call and then failed "
-                             "on another part of it") from None
+                raise Refuse(_LIMIT_THEN_FAILURE) from None
             raise
-        part = _answer(event, *result, None)
+        if code not in (0, 2):
+            crash = crash or _guard_crash(event, code, stderr)
+            continue
+        part = _answer(event, code, stdout, stderr, None)
         if part.get("decision") == "block" or part.get("continue") is False:
             return part
         specific = part.get("hookSpecificOutput")
@@ -697,6 +725,10 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
                 raise Refuse("The hook returned an updatedInput that is not an object")
             if tool is not None and (moved := tool.changes(new)):
                 changed[tool.part] = moved
+    if crash:
+        if asked is not None or changed:
+            raise Refuse(_LIMIT_THEN_FAILURE)
+        raise ValueError(crash)
     if event != "PreToolUse":
         if contexts:
             last.setdefault("hookSpecificOutput", {})["additionalContext"] = "\n".join(contexts)

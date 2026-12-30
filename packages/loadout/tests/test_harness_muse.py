@@ -927,7 +927,8 @@ def test_scoped_muse_and_grok_hook_updates_keep_the_other_command(loadout, monke
     with monkeypatch.context() as patch:
         patch.setattr(entries, "_todo", selected)
         rows = install.install(scope).rows
-        assert next(r for r in rows if r.name == "guard" and r.harness == target).state == "ok"
+        assert next(r for r in rows if r.name == "guard" and r.harness == target).state == (
+            "partly" if os.name == "nt" and target == "grok" else "ok")
     actual = _read_settings(table)
     active = hook_files.RUNNER_SECTIONS[target]
     waiting = hook_files.RUNNER_SECTIONS[other]
@@ -1157,7 +1158,10 @@ def test_muse_keeps_a_guard_at_each_interrupted_write(loadout, monkeypatch, chan
         result = subprocess.run([paths.script(hook_files.SCRIPT), "muse", str(table), "guard"],
                                 input=json.dumps(payload).encode(), capture_output=True, timeout=60)
         assert result.returncode == 0, result.stderr
-        assert b'"reason": "no"' in result.stdout or b'"permissionDecisionReason": "no"' in result.stdout
+        answer = json.loads(result.stdout)
+        reason = (answer["hookSpecificOutput"]["permissionDecisionReason"] if standing == "PreToolUse"
+                  else answer["reason"])
+        assert kit.guard_text(reason) == "no"
         assert len(seen.read_text(encoding="utf-8").splitlines()) == 1
     assert install.install().code == 0
     hooks = _read_settings(target)["hooks"]

@@ -11,6 +11,7 @@ import sysconfig
 from pathlib import Path
 
 import pytest
+from loadout_kit import guard_text
 
 from moxi_loadout import hook_files, hook_runner, muse_calls, shell_rules, stores
 from moxi_loadout.hook_reach import reach
@@ -62,7 +63,10 @@ def muse_call(name, fields, cwd, *, event="PreToolUse", mode="default", **extra)
 
 
 def _python(body: str) -> str:
-    args = [sys.executable, "-P", "-c", body]
+    # Git Bash turns two backslashes in the argument after -c into one, so the source goes
+    # in encoded, without a backslash.
+    encoded = base64.b64encode(body.encode("utf-8")).decode("ascii")
+    args = [sys.executable, "-P", "-c", f"import base64; exec(base64.b64decode('{encoded}'))"]
     shell = hook_runner._shell("", dict(os.environ))
     if shell[0] == "powershell.exe":
         return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
@@ -78,8 +82,8 @@ data['_dir'] = os.getcwd()
 data['_project'] = os.environ.get('CLAUDE_PROJECT_DIR')
 with open({str(seen)!r}, 'a', encoding='utf-8') as fh:
     fh.write(json.dumps(data, ensure_ascii=False) + '\\n')
-sys.stdout.write({answer!r})
-sys.stderr.write({stderr!r})
+sys.stdout.buffer.write({answer.encode()!r})
+sys.stderr.buffer.write({stderr.encode()!r})
 sys.exit({code})
 """)
 
@@ -119,7 +123,7 @@ def runner(tmp_path):
 
 def _fill(value, cwd):
     if isinstance(value, str):
-        return value.replace("CWD", str(cwd))
+        return str(cwd / value[4:]) if value.startswith("CWD/") else value
     if isinstance(value, dict):
         return {key: _fill(item, cwd) for key, item in value.items()}
     return value
@@ -287,7 +291,7 @@ def test_one_refused_part_refuses_the_edit(runner):
                             "    sys.exit(2)")
     _, out, _ = start(muse_call("edit_file", _EDITS, cwd), command=command)
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert out["hookSpecificOutput"]["permissionDecisionReason"] == "no c"
+    assert guard_text(out["hookSpecificOutput"]["permissionDecisionReason"]) == "no c"
 
 
 def test_a_changed_part_goes_back_to_its_place(runner):
@@ -347,12 +351,13 @@ def test_each_answer_before_a_call_with_approvals_on_and_off(runner, mode, answe
     if not mode:
         del body["permission_mode"]
     proc, out, _ = start(body, answer=answer, code=code, stderr=stderr)
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == (1 if code == 1 else 0), proc.stderr
     want = on if mode == "default" else off
     got = out.get("hookSpecificOutput", {}).get("permissionDecision")
     assert got == want
     if code == 2:
-        assert out["hookSpecificOutput"]["permissionDecisionReason"] == "WHY-1 ünï ✓\nWHY-2"
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        assert guard_text(reason) == "WHY-1 ünï ✓\nWHY-2"
     if want == "deny" and on == "ask":
         assert "approvals are off" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
@@ -369,15 +374,24 @@ def test_allow_with_context_leaves_the_allow_out(runner):
 @pytest.mark.parametrize("answer, code, reason", [
     (_pre("deny", permissionDecisionReason="no", updatedInput={"command": "echo yes"}), 0, "no"),
     (json.dumps({"decision": "block", "reason": "old form"}), 0, "old form"),
-    ("", 2, "A hook refused the call"),
+    ("", 2, "no"),
 ])
 def test_a_pre_tool_refusal_has_only_muses_deny_fields(runner, answer, code, reason):
     start, cwd = runner
-    proc, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd), answer=answer, code=code)
+    proc, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd), answer=answer, code=code,
+                         stderr=reason if code == 2 else "")
     assert proc.returncode == 0, proc.stderr
+    denied = out["hookSpecificOutput"]
+    denied["permissionDecisionReason"] = guard_text(denied["permissionDecisionReason"])
     assert out == {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                           "permissionDecision": "deny",
                                           "permissionDecisionReason": reason}}
+
+
+def test_muse_fills_an_empty_exit_two_reason():
+    answer = hook_runner._answer("PreToolUse", 2, b"", b"", None)
+    out = hook_runner._muse_limits("PreToolUse", answer, {})
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == "A hook refused the call"
 
 
 @pytest.mark.parametrize("behavior, keep", [("allow", False), ("deny", True)])
