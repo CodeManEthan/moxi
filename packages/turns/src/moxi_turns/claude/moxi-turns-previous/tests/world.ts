@@ -52,6 +52,9 @@ export function world(on: On) {
     clock,
     registered: [] as Json[],
     endpoint: { moxi_command: MOXI, launcher: true, memory: true, sessions: true } as Json | 'old',
+    /** The asks of /ask/previous the endpoint is still to leave unanswered, and how many came. */
+    stalls: 0,
+    asks: 0,
     runs: [] as string[][],
     answers: {
       'launcher previous': { stdout: JSON.stringify({ outcome: 'found', session_id: OLD, how: 'relaunch', request_id: 'r1', reason: null, current_session_id: 'NEW' }) },
@@ -72,6 +75,11 @@ export function world(on: On) {
   on('http.fetch', async ($, e) => {
     expect(e.init?.socketPath).toBe(SOCK)
     expect(new URL(e.url).pathname).toBe('/ask/previous')
+    w.asks += 1
+    if (w.stalls > 0) {
+      w.stalls -= 1
+      return new Promise(() => {}) as never         // an endpoint too busy to answer
+    }
     if (w.endpoint === 'old') return { value: { status: 400, ok: false, headers: {}, text: '{"error": "no such path"}' } } as never
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(w.endpoint) } } as never
   })

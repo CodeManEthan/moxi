@@ -455,15 +455,22 @@ def has_panes(version_text: str | None) -> bool:
 
 def claude_has_panes(claude: str) -> bool:
     """`has_panes` of what `claude --version` prints, bounded by `PANES_WAIT_S`; False
-    when it can't be run, fails or runs out of time."""
+    when it can't be run, fails or runs out of time.
+
+    It runs through `moxi.proc.run` with `end_leftovers`, so the bound holds whatever
+    the program started: a child that keeps the output open past the bound (the node
+    behind an npm `.cmd` shim on Windows) is ended with it, and the wait is not left on
+    its pipes."""
+    from moxi.proc import run
+
     try:
-        done = subprocess.run([claude, "--version"], capture_output=True, text=True,
-                              check=False, timeout=PANES_WAIT_S, stdin=subprocess.DEVNULL,
-                              env=dict(os.environ))
+        done = run([claude, "--version"], timeout_s=PANES_WAIT_S, end_leftovers=True)
     except (OSError, subprocess.SubprocessError) as exc:
         log.info("`%s --version` could not be read: %s", claude, exc)
         return False
-    return done.returncode == 0 and has_panes(done.stdout)
+    if done.returncode != 0 or not done.stdout:
+        return False
+    return has_panes(done.stdout.decode("utf-8", "replace"))
 
 
 def launch_endpoint() -> str:

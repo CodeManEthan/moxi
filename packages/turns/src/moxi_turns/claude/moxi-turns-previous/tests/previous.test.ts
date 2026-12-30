@@ -3,7 +3,7 @@
 // and starts no turn.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { CLOSED, MAIN_SCREEN, NONE_KNOWN, ORDER_UNKNOWN, PANE, USAGE, page } from '../hooks/register'
+import { ASK_AGAIN_MS, ASK_MS, CLOSED, LEARN_EVERY_MS, MAIN_SCREEN, NONE_KNOWN, ORDER_UNKNOWN, PANE, USAGE, page, plain } from '../hooks/register'
 import { FULLSCREEN, MAIN, MOXI, OLD, PANE_ASK, PLUGINS, ROWS, readOut, world } from './world'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -31,6 +31,39 @@ describe('where /previous is registered', () => {
       expect(w.runs).toEqual([])
     })
   }
+
+  test('an endpoint that misses the bound at the start is asked once more, later in the session', PLUGINS, async ($: E, on) => {
+    const w = world(on)
+    w.stalls = 1
+    await w.boot($)
+    await w.clock.advance(ASK_MS)
+    expect(w.registered).toEqual([])
+    expect(w.asks).toBe(1)
+    await w.clock.advance(ASK_AGAIN_MS)
+    await w.clock.advance(0)
+    expect(w.asks).toBe(2)
+    expect(w.registered).toEqual([expect.objectContaining({ name: 'previous', immediate: true })])
+  })
+
+  test('one that misses it twice is not asked a third time in that session', PLUGINS, async ($: E, on) => {
+    const w = world(on)
+    w.stalls = 2
+    await w.boot($)
+    await w.clock.advance(ASK_MS)
+    await w.clock.advance(ASK_AGAIN_MS)
+    await w.clock.advance(ASK_MS)
+    for (let i = 0; i < 10; i += 1) await w.clock.advance(ASK_AGAIN_MS + LEARN_EVERY_MS)
+    expect(w.asks).toBe(2)
+    expect(w.registered).toEqual([])
+  })
+
+  test('an older endpoint\'s 400 is an answer: it is not asked again', PLUGINS, async ($: E, on) => {
+    const w = world(on)
+    w.endpoint = 'old'
+    await w.boot($)
+    for (let i = 0; i < 4; i += 1) await w.clock.advance(ASK_AGAIN_MS)
+    expect(w.asks).toBe(1)
+  })
 })
 
 describe('which session it opens', () => {
@@ -81,13 +114,32 @@ describe('which session it opens', () => {
     expect(w.opened).toEqual([])
   })
 
-  test('without the launcher, memory is asked; without either, one line', PLUGINS, async ($: E, on) => {
+  test('without the launcher, memory is asked; with no session there, one line', PLUGINS, async ($: E, on) => {
     const w = world(on)
     w.endpoint = { moxi_command: MOXI, launcher: false, memory: true, sessions: true }
-    w.answers['memory list'] = { exitCode: 1, stdout: JSON.stringify({ error: 'missing', message: 'none yet' }) }
     await w.boot($)
     expect((await w.previous($)).text).toBe(NONE_KNOWN)
     expect(w.runs).toEqual([[MOXI, 'memory', 'list', '--limit', '1', '--json']])
+  })
+
+  test('a memory that refuses, can\'t be run or answers what can\'t be read is one line naming it', PLUGINS, async ($: E, on) => {
+    const w = world(on)
+    w.endpoint = { moxi_command: MOXI, launcher: false, memory: true, sessions: true }
+    await w.boot($)
+    w.answers['memory list'] = { exitCode: 1, stdout: JSON.stringify({ error: 'missing', message: 'memory has no session table yet' }),
+      stderr: 'moxi memory list: memory has no session table yet\n' }
+    expect((await w.previous($)).text).toBe('moxi memory list: memory has no session table yet')
+    w.answers['memory list'] = { exitCode: 2 }
+    expect((await w.previous($)).text).toBe("Moxi's memory refused (exit 2).")
+    w.answers['memory list'] = { stdout: 'not JSON' }
+    expect((await w.previous($)).text).toBe("Moxi's memory gave an answer that can't be read.")
+    w.answers['memory list'] = { stdout: JSON.stringify({ sessions: 'none' }) }
+    expect((await w.previous($)).text).toBe("Moxi's memory gave an answer that can't be read.")
+    w.answers['memory list'] = 'throw'
+    const text = (await w.previous($)).text as string
+    expect(text.startsWith('memory list could not be run: ')).toBe(true)
+    expect(text.includes('\n')).toBe(false)
+    expect(w.opened).toEqual([])
   })
 
   test('with neither the launcher nor memory, no program runs', PLUGINS, async ($: E, on) => {
@@ -142,6 +194,32 @@ describe('the panel', () => {
     await ui.unmount()
   })
 
+  test('a session\'s own control codes are dropped, escape sequences whole, and a very long line is one row', PLUGINS, async ($: E, on) => {
+    const w = world(on)
+    const long = '  ' + 'a long line '.repeat(5_000)
+    const coded = [
+      '2026-12-30 09:00:01  You',
+      '  \u001b[31mred\u001b[0m and \u001b[1;4mbold\u001b[m',
+      '  \u001b[2J\u001b[H\u001b[?25lcursor\u001b[10;5H here\u001b7\u001b8\u001b(B',
+      '  \u001b]0;a title\u0007\u001b]8;;http://x\u001b\\link\u001b]8;;\u001b\\ end',
+      '  bell\u0007 back\u0008space\r over \u009b31mC1\u009b0m',
+      '\tA tab is kept',
+      long,
+    ]
+    w.answers['sessions read'] = { stdout: readOut(coded), stderr: '\u001b[33mmoxi sessions read: not redacted\u001b[0m\n' }
+    await w.boot($)
+    await w.previous($)
+    const ui = await $.ui.mount(PANE_ASK)
+    const texts = (await ui.findAll({ type: 'Text' })).map((t: E) => t.text as string)
+    expect(texts[1]).toBe('moxi sessions read: not redacted')
+    expect(texts.slice(2)).toEqual([
+      '2026-12-30 09:00:01  You', '  red and bold', '  cursor here', '  link end', '  bell backspace over C1',
+      '\tA tab is kept', long])
+    // eslint-disable-next-line no-control-regex
+    expect(texts.filter(text => /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/.test(text))).toEqual([])
+    await ui.unmount()
+  })
+
   test('typed again it closes; closed by its mark, typed again it opens', PLUGINS, async ($: E, on) => {
     const w = world(on)
     await w.boot($)
@@ -185,6 +263,12 @@ describe('the panel', () => {
 })
 
 describe('a read as the panel takes it', () => {
+  test('control characters go, an escape sequence whole; tab and line break stay', () => {
+    expect(plain('a\u001b[38;5;196mb\u001b[0m\tc\r\nd\u001b[')).toBe('ab\tc\nd')
+    expect(plain('x\u001b]2;title with no end\ny')).toBe('x\ny')
+    expect(plain('\u001bPq#0;2;0;0;0\u001b\\z\u001b')).toBe('z')
+  })
+
   test('the header ends at the first blank line; a read with no rows has no time', () => {
     expect(page(readOut([]), '')).toEqual({ header: `Claude Code session ${OLD}: the old one`, notes: [], lines: [], position: null, cut: null })
     expect(page(readOut(ROWS, '4096'), '').position).toBe('4096')
