@@ -46,8 +46,8 @@ def test_the_doctors_display_row_says_why_when_there_is_no_provider(account_plac
     row = doctor.check_display(account_places, None)
     assert (row.state, row.detail, row.fix) == ("warn", display_mac.REASON, display_mac.FIX)
     assert (row.problem, row.fix_words, row.fix_command) == (
-        "This computer can't give an agent's browser a display of its own, so agents can't "
-        "open a profile", None, None)
+        "This process can't provide a separate display, so an agent opening a profile "
+        "from here is refused", None, None)
 
 
 def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,
@@ -68,4 +68,8 @@ def test_this_macs_own_provider_refuses(account_places):
 
 @MAC
 def test_this_macs_doctor_row_warns(account_places):
-    assert doctor.check_display(account_places, None).detail == display_mac.REASON
+    row = doctor.check_display(account_places, None)
+    assert (row.state, row.detail, row.fix) == ("warn", display_mac.REASON, display_mac.FIX)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "This process can't provide a separate display, so an agent opening a profile "
+        "from here is refused", None, None)

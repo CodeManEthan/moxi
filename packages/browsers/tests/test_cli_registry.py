@@ -146,9 +146,23 @@ def test_clear_signed_in_by_hand_accepts_the_shared_account(run, account_places,
     code, _, err = run("clear", "work", "--signed-in-by-hand", agent=True)
     assert code == 3 and "--signed-in-by-hand" in err
     assert stores.accepted(account_places, "work") == ()
+    holds.hold(account_places, "work", "a captcha", audit.Who(by="agent-a"))
+    from moxi.terminal import pasted_line
+
+    command = pasted_line(["moxi", "browsers", "clear", "work", "--signed-in-by-hand"])
+    row = doctor.check_profiles(account_places, policy(account_places))
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "fail", "A profile's store looks like a copy of a signed-in store, so it can't "
+        "be opened", "For work, register a store you signed in to by hand in its place. "
+        "If the only signal for work is an account also signed in to your own store, "
+        "and you signed in to the profile by hand, you can accept the overlapping "
+        f"account with {command}. For this command, {doctor.PERSON_RUNS}. It also clears "
+        "the profile's standing holds", None)
     assert run("clear", "work", "--signed-in-by-hand")[0] == 0
+    assert holds.standing(account_places, "work") == ()
     assert [one.gaia for one in stores.accepted(account_places, "work")] == ["7"]
-    assert audit.read_history(account_places).lines[-1].detail["accepted"] == ("7",)
+    assert any(line.detail.get("accepted") == ("7",)
+               for line in audit.read_history(account_places).lines if line.act == "clear")
     assert "copy check: passed" in run("show", "work")[1]
 
 
@@ -167,14 +181,31 @@ def test_repair_audit_by_an_agent_names_damage_and_by_the_person_repairs(
     assert holds.standing(account_places, "work")
 
 
+@pytest.mark.parametrize("fault", ["missing", "damaged", "owed", "missing history"])
 def test_repair_audit_passes_every_registered_name(run, account_places, store,
-                                                   make_store):
+                                                   make_store, fault):
     add(run, store)
     add(run, make_store(account_places.home / "stores" / "b", {"Default": []}), name="b")
-    audit.audit_path(account_places).write_text("not a line\n", encoding="utf-8")
+    audit_file = audit.audit_path(account_places)
+    match fault:
+        case "missing":
+            audit_file.unlink()
+        case "damaged":
+            audit_file.write_text("not a line\n", encoding="utf-8")
+        case "owed":
+            audit.mark_needed(account_places, "a hold write failed")
+        case "missing history":
+            history = audit.read_history(account_places)
+            audit_file.write_text(history.lines[0].to_line() + "\n", encoding="utf-8")
+    assert doctor.check_audit(account_places, policy(account_places)).state == "fail"
     assert run("repair-audit")[0] == 0
     history = audit.read_history(account_places)
     assert history.intact and history.registered("work") and history.registered("b")
+    for name in ("work", "b"):
+        assert holds.standing(account_places, name)
+        assert run("show", name)[0] == 0
+        assert run("clear", name)[0] == 0
+        assert not holds.standing(account_places, name)
     assert run("repair-audit")[1].startswith("the audit is whole")
 
 
@@ -229,86 +260,124 @@ def test_doctor_rows_of_the_registry(run, account_places, store, make_store,
     assert found["stores"].state == "ok"
     make_store(store, {"Default": [], "Profile 1": []})
     loose = make_store(own_store(account_places).parent / "copy", {"Default": ["5"]})
-    assert doctor.check_profiles(account_places, policy(account_places)).state == "fail"
+    row = doctor.check_profiles(account_places, policy(account_places))
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "fail", "A profile's store looks like a copy of a signed-in store, so it can't be "
+        "opened", "For work, register a store you signed in to by hand in its place", None)
     row = doctor.check_stores(account_places, policy(account_places))
     assert row.state == "warn" and str(loose) in row.detail
+    remove = ("If you recognize a copy you made of a signed-in store, remove the copy. "
+              "Leave a store of your own as it is")
     assert (row.problem, row.fix_words, row.fix_command) == (
-        "A browser store holds a sign-in, but no profile registers it", "Remove a copy you "
-        "made of a signed-in store, or leave a store of your own as it is: a copy is never "
-        "registered", None)
+        "A browser store holds a sign-in, but no profile registers it", remove, None)
     make_store(own_store(account_places).parent / "copy-2", {"Default": ["6"]})
-    assert doctor.check_stores(account_places, policy(account_places)).problem == (
-        "Some browser stores hold a sign-in, but no profile registers them")
+    row = doctor.check_stores(account_places, policy(account_places))
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "warn", "Some browser stores hold a sign-in, but no profile registers them", remove,
+        None)
     assert "terminal of their own" in doctor.NO_TERMINAL
 
 
-def test_the_doctors_profiles_row_names_each_kind_of_fault(run, account_places, store,
-                                                          make_store, monkeypatch):
+def test_the_doctors_profiles_row_names_each_kind_of_fault(
+        run, account_places, store, make_store, monkeypatch, doctor_terminal):
     import shutil
-
-    from moxi.terminal import pasted_line
 
     other = make_store(account_places.home / "stores" / "home", {"Default": ["222"]})
     assert add(run, store)[0] == 0 and add(run, other, name="home")[0] == 0
-    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
+
+    def binary(engine, policy, places):
+        return "/bin/chrome"
+
+    monkeypatch.setattr(engines, "binary", binary)
+
+    def row():
+        return doctor.check_profiles(account_places, policy(account_places))
 
     def parts():
-        row = doctor.check_profiles(account_places, policy(account_places))
-        return row.state, row.problem, row.fix_words, row.fix_command, row.fix
+        found = row()
+        return found.state, found.problem, found.fix_words, found.fix_command
 
-    assert parts()[0] == "ok"
-    runs = doctor.PERSON_RUNS
-
-    def accept(*names):
-        return "; ".join(pasted_line(["moxi", "browsers", "clear", name, "--signed-in-by-hand"])
-                         for name in names)
+    assert row().state == "ok"
 
     def missing_binary(engine, policy, places):
-        raise engines.EngineError("Chrome isn't installed", "install it")
+        raise engines.EngineError("Chrome isn't installed", "install Chrome")
 
     monkeypatch.setattr(engines, "binary", missing_binary)
     assert parts() == ("warn", "Some profiles' browser programs can't be found or used, so "
-                       "they can't be opened", None, None, "install it")
+                       "they can't be opened", "Install Chrome", None)
     shutil.rmtree(other)
     missing = "Open home yourself once and sign in by hand"
     assert parts() == ("warn", "Some profiles have an empty or missing store and no browser "
-                       "program found", missing, None, "install it")
-    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
+                       "program found", f"{missing}. Install Chrome", None)
+    assert doctor_terminal(row()).endswith(f"  fix: {missing}. Install Chrome")
+    monkeypatch.setattr(engines, "binary", binary)
     assert parts() == ("warn", "A profile's browser store is empty or missing, so it holds no "
-                       "sign-in yet", missing, None, missing)
-    real = stores.copy_check
-    monkeypatch.setattr(stores, "copy_check", lambda store_dir, **more: stores.Check(
-        real(store_dir, **more).read, (), ("a store can't be read",)))
-    compare = "Make the store the detail names readable, so the copy check can compare it"
+                       "sign-in yet", missing, None)
+
+    personal = make_store(own_store(account_places), {"Default": ["333"]})
+    (personal / "Local State").write_text("{", encoding="utf-8")
+    compare = "For work, make the comparison stores named in the detail readable"
     assert parts() == ("warn", "Some profiles have an empty or missing store and an "
-                       "incomplete copy check", f"{missing}; m{compare[1:]}", None,
-                       f"{missing}; m{compare[1:]}")
+                       "incomplete copy check", f"{missing}. {compare}", None)
     monkeypatch.setattr(engines, "binary", missing_binary)
     assert parts() == ("warn", "Some profiles have an empty or missing store, an incomplete "
-                       "copy check and no browser program found", f"{missing}; m{compare[1:]}",
-                       None, "install it")
-    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
-    monkeypatch.setattr(stores, "copy_check", real)
-    make_store(other, {"Default": ["333"]})
+                       "copy check and no browser program found",
+                       f"{missing}. {compare}. Install Chrome", None)
+    assert doctor_terminal(row()).endswith(f"  fix: {missing}. {compare}. Install Chrome")
+    monkeypatch.setattr(engines, "binary", binary)
+    make_store(other)
+    assert str(personal) in row().detail
+    assert parts() == ("warn", "A profile's store couldn't be compared with another store, "
+                       "so its copy check is incomplete", compare, None)
+    make_store(personal, {"Default": ["333"]})
+    assert row().state == "ok"
+
+    make_store(other, {"Default": ["111"]})
+    assert parts() == (
+        "fail", "Some profiles' stores look like copies of signed-in stores, so they can't "
+        "be opened", "For work and home, register a store you signed in to by hand in its "
+        "place", None)
+    make_store(other, {"Default": ["444"]})
     make_store(store, {"Default": [], "Profile 1": []})
-    copy = ("Register a store you signed in to by hand in its place, or, for an account you "
-            f"did sign in to by hand, accept it: {accept('work')}: {runs}")
-    assert parts()[:4] == ("fail", "A profile's store looks like a copy of a signed-in store, "
-                           "so it can't be opened", copy, None)
-    stores.accounts_path(account_places, "work").parent.mkdir(parents=True, exist_ok=True)
-    stores.accounts_path(account_places, "work").write_text("[", encoding="utf-8")
-    accepted = ("Restore or mend the accepted-accounts file the detail names, or move it "
-                f"aside and accept the accounts again: {accept('work')}: {runs}")
-    assert parts()[:4] == ("fail", "A profile's list of the accounts you accepted by hand "
-                           "can't be read, so it can't be opened", accepted, None)
+    assert parts() == ("fail", "A profile's store looks like a copy of a signed-in store, "
+                       "so it can't be opened",
+                       "For work, register a store you signed in to by hand in its place",
+                       None)
+    accepted_path = stores.accounts_path(account_places, "work")
+    accepted_path.parent.mkdir(parents=True, exist_ok=True)
+    accepted_path.write_text("[", encoding="utf-8")
+    accepted = "Restore the accepted-accounts file the detail names for work"
+    assert parts() == ("fail", "A profile's list of the accounts you accepted by hand "
+                       "can't be read, so it can't be opened", accepted, None)
     shutil.rmtree(other)
     other.write_text("", encoding="utf-8")
-    unreadable = ("Make the store readable again, as the detail says, or register a store "
-                  "you signed in to by hand in its place")
-    assert parts()[:4] == ("fail", "Some profiles can't be opened, for more than one reason",
-                           f"{accepted}; m{unreadable[1:]}", None)
-    stores.accounts_path(account_places, "work").unlink()
+    unreadable = ("Make the browser store for home readable again, as the detail says, "
+                  "or register a store you signed in to by hand in its place")
+    assert parts() == (
+        "fail", "Some profiles can't open because of unreadable accepted-accounts lists "
+        "and unreadable browser stores", f"{accepted}. {unreadable}", None)
+    accepted_path.unlink()
     shutil.rmtree(store)
     make_store(store, {"Default": ["111"]})
-    assert parts()[:4] == ("fail", "A profile's browser store can't be read, so it can't be "
-                           "opened", unreadable, None)
+    assert parts() == ("fail", "A profile's browser store can't be read, so it can't be "
+                       "opened", unreadable, None)
+
+
+def test_an_already_cleared_hold_file_can_stay_out_of_line(run, account_places, store):
+    from moxi.terminal import pasted_line
+
+    assert add(run, store)[0] == 0
+    holds.hold(account_places, "work", "a captcha", audit.Who(by="agent-a"))
+    path = holds.holds_path(account_places, "work")
+    stale = path.read_text(encoding="utf-8")
+    assert run("clear", "work")[0] == 0
+    path.write_text(stale, encoding="utf-8")
+    row = doctor.check_audit(account_places, policy(account_places))
+    show = pasted_line(["moxi", "browsers", "show", "work"])
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "warn", "A profile's hold file doesn't match what the audit holds",
+        f"Check which holds still stand with {show}. It reads the audit and the hold file",
+        None)
+    assert "not held" in run("show", "work")[1]
+    assert "has no hold" in run("clear", "work")[1]
+    assert path.read_text(encoding="utf-8") == stale

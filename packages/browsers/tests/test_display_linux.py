@@ -39,8 +39,11 @@ LIVE = pytest.mark.skipif(not XVFB, reason="no Xvfb at its usual places: the liv
 @pytest.fixture
 def account_places(tmp_path):
     home = tmp_path / "account"
-    home.mkdir()
-    return places.of_account(places.Account(home=str(home)))
+    for name in ("Roaming", "Local"):
+        (home / "AppData" / name).mkdir(parents=True)
+    return places.of_account(places.Account(home=str(home),
+                                            roaming=str(home / "AppData" / "Roaming"),
+                                            local=str(home / "AppData" / "Local")))
 
 
 @pytest.fixture
@@ -283,29 +286,31 @@ def test_the_doctors_display_row_names_a_stopped_display_and_a_left_one(account_
         row = doctor.check_display(account_places, None)
         return row.state, row.problem, row.fix_words, row.fix_command
 
-    one = "The next open of work recovers it and its display"
-    assert parts() == ("warn", "A profile's separate display has stopped or no longer stays "
-                       "separate", one, None)
+    one = "The check couldn't confirm a profile's display still runs separately"
+    several = "The check couldn't confirm some profiles' displays still run separately"
+    next_open = "If a profile is still open, have its owner close it before trying a new open"
+    check_work = f"Check the display problem in the detail for work. {next_open}"
+    check_both = f"Check the display problem in the detail for home and work. {next_open}"
+    assert parts() == ("warn", one, check_work, None)
     stopped["names"] = names
-    assert parts()[1:3] == ("Some profiles' separate displays have stopped or no longer stay "
-                            "separate", "The next open of each of them recovers it and its "
-                            "display")
+    assert parts() == ("warn", several, check_both, None)
     stopped["names"] = []
     stray_dir = account_places.state_dir / display.DISPLAYS_DIR / "stray"
     left["paths"] = [stray_dir]
-    assert parts() == ("warn", "A display folder is left that no open keeps",
-                       f"Remove {stray_dir} by hand once its display has ended, as it holds only "
-                       "a used key", None)
+    remove = f"Remove {stray_dir} by hand once you confirm its display has ended"
+    assert parts() == ("warn", "A display folder is left without a readable open record "
+                       "naming it", remove, None)
     left["paths"] = [stray_dir, stray_dir.with_name("other")]
-    each = ("emove each display folder the detail names by hand once its display has ended, "
-            "as each holds only a used key")
-    assert parts()[1:3] == ("Some display folders are left that no open keeps", "R" + each)
+    each = ("Remove each display folder the detail names by hand once you confirm its "
+            "display has ended")
+    assert parts() == ("warn", "Some display folders have no readable open record naming "
+                       "them", each, None)
     stopped["names"] = ["work"]
-    assert parts()[1:3] == ("A display has stopped or doesn't stay separate, and some display "
-                            "folders are left over", f"{one}; r{each}")
+    assert parts() == ("warn", f"{one}, and some display folders lack a readable open "
+                       "record", f"{check_work}. {each}", None)
     stopped["names"], left["paths"] = names, [stray_dir]
-    assert parts()[1] == ("Some displays have stopped or don't stay separate, and a display "
-                          "folder is left over")
+    assert parts() == ("warn", f"{several}, and a display folder lacks a readable open "
+                       "record", f"{check_both}. {remove}", None)
 
 
 @LIVE
@@ -319,6 +324,27 @@ def test_the_doctors_display_row(account_places, running):
     one.close()
     row = doctor.check_display(account_places, None)
     assert row.state == "warn" and "profile work's display" in row.detail
-    display.generation_dir(account_places, "stray").mkdir(parents=True)
+    problem = "The check couldn't confirm a profile's display still runs separately"
+    words = ("Check the display problem in the detail for work. If a profile is still open, "
+             "have its owner close it before trying a new open")
+    assert (row.problem, row.fix_words, row.fix_command) == (problem, words, None)
+    stray_dir = display.generation_dir(account_places, "stray")
+    stray_dir.mkdir(parents=True)
     row = doctor.check_display(account_places, None)
     assert "display folders no open keeps" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        f"{problem}, and a display folder lacks a readable open record",
+        f"{words}. Remove {stray_dir} by hand once you confirm its display has ended", None)
+
+
+
+def test_the_doctors_display_row_limits_a_missing_window_station_to_this_process(
+        account_places, monkeypatch):
+    without_station = display.Status(
+        "windows", available=False, detail="this process's window station can't be read",
+        fix="open from a session that has a window station")
+    monkeypatch.setattr(display, "status", lambda places: without_station)
+    row = doctor.check_display(account_places, None)
+    assert (row.state, row.problem, row.fix_words, row.fix_command, row.fix) == (
+        "warn", "This process can't provide a separate display, so an agent opening a "
+        "profile from here is refused", None, None, without_station.fix)

@@ -303,6 +303,33 @@ def test_another_sessions_close_goes_through_the_gate(run, account_places, added
     assert not proc.alive(record.browser)
 
 
+@pytest.mark.parametrize("agent", [True, False], ids=["owning session", "person"])
+def test_close_when_the_supervisor_is_gone(run, account_places, added, monkeypatch, agent):
+    now = stamp(time.time())
+    session_proc = proc.identity(os.getpid())
+    assert session_proc is not None
+    owner = Owner("agent", session=AGENT.session, harness="claude", session_proc=session_proc)
+    record = OpenRecord(profile="work", generation="g1", phase="live", command=session_proc,
+                        owner=owner, opened_at=now, browser=session_proc, live_at=now)
+    closed = []
+    monkeypatch.setattr(launch, "close_browser", lambda found, rec, who: closed.append(rec))
+    with lock.profile_mutex(account_places, "work"):
+        lock.publish(account_places, record)
+    try:
+        row = doctor.check_locks(account_places, None)
+        assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+            "warn", "An agent's browser is still running while its session or supervisor "
+            "is gone, so the profile can't open until the browser closes", "Close it first: moxi "
+            "browsers close work. The agent session that owns the open can close it "
+            "directly if it is still running. For a close from outside that session, "
+            f"{doctor.PERSON_RUNS}", None)
+        assert run("close", "work", agent=agent)[0] == 0
+        assert closed == [record] and lock.read_open(account_places, "work") is None
+    finally:
+        with lock.profile_mutex(account_places, "work"):
+            lock.release(account_places, "work", record.generation)
+
+
 def test_a_browser_that_ends_at_once_refuses_and_leaves_nothing(run, account_places, added,
                                                                monkeypatch):
     monkeypatch.setenv("FAKE_BROWSER_MODE", "exit")

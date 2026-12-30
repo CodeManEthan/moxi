@@ -191,7 +191,7 @@ def test_a_second_recovery_never_removes_the_first_ones_new_generation(account_p
 
 
 def test_the_doctors_locks_row_judges_an_open_as_a_recovery_does(account_places, store,
-                                                                monkeypatch):
+                                                                monkeypatch, doctor_terminal):
     from moxi_browsers import requests
 
     agent = Owner(kind="agent", session="s1", comms="agent-a", session_proc=me())
@@ -208,25 +208,29 @@ def test_the_doctors_locks_row_judges_an_open_as_a_recovery_does(account_places,
         with pytest.raises(lock.Refused) as caught:
             lock.recover(account_places, "work", store, AGENT)
         assert caught.value.kind == lock.BUSY
-    put(account_places, record(supervisor=reused(), browser=me()))
+    put(account_places, record(owner=agent, supervisor=reused(), browser=me()))
     with pytest.raises(lock.Refused) as caught:
         lock.recover(account_places, "work", store, AGENT)
-    assert (row().state, row().detail, row().fix) == ("warn", caught.value.reason,
-                                                      caught.value.fix)
-    assert "moxi browsers close work" in row().fix and "recovers" not in row().fix
-    assert (row().problem, row().fix_words, row().fix_command) == (
-        "A session ended while its browser still runs, so the profile can't open until it is "
-        f"closed", f"The close: {doctor.PERSON_RUNS}", None)
+    assert caught.value.kind == lock.NEEDS_CLOSE
+    assert (row().state, row().detail) == ("warn", caught.value.reason)
+    close_problem = ("An agent's browser is still running while its session or supervisor "
+                     "is gone, so the profile can't open until the browser closes")
+    close = ("Close it first: moxi browsers close work. The agent session that owns the "
+             "open can close it directly if it is still running. For a close from outside "
+             f"that session, {doctor.PERSON_RUNS}")
+    assert (row().problem, row().fix_words, row().fix_command) == (close_problem, close, None)
+    assert doctor_terminal(row()).endswith(f"  fix: {close}")
     monkeypatch.setattr(requests, "reach", lambda: (True, "why"))
-    assert row().fix_words == f"The close: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}"
-    monkeypatch.setattr(requests, "reach", lambda: (False, "why"))
+    ask_close = f"{close}; {doctor.AGENT_ASKS}"
+    assert (row().problem, row().fix_words, row().fix_command) == (
+        close_problem, ask_close, None)
+    assert doctor_terminal(row()).endswith(f"  fix: {ask_close}")
     path = lock.record_path(account_places, "work")
     path.write_text("{", encoding="utf-8")
     damaged = lock.examine(account_places, "work")[1]
-    assert row().state == "warn" and "by hand" in row().fix and "recovers" not in row().fix
-    assert (row().problem, row().fix, row().fix_words, row().fix_command) == (
-        "A profile's open record is damaged, so its next open is refused", damaged.fix, None,
-        None)
+    assert (row().problem, row().fix_words, row().fix_command) == (
+        "A profile's open record is damaged, so its next open is refused",
+        "L" + damaged.fix[1:], None)
     left = ("A profile's open was left behind, and its next open recovers it",
             "Nothing needs doing for work: its next open recovers it", None)
     for rec in (record(phase="opening"), record(browser=reused())):
@@ -238,23 +242,33 @@ def test_the_doctors_locks_row_judges_an_open_as_a_recovery_does(account_places,
     put(account_places, record(phase="opening"))
     lock.record_path(account_places, "home").write_text("{", encoding="utf-8")
     damaged = lock.examine(account_places, "home")[1]
-    assert (row().problem, row().fix, row().fix_words) == (
-        "Some profiles' open records are damaged, and others were left behind", damaged.fix,
-        left[1])
+    look = f"L{damaged.fix[1:]}"
+    assert (row().problem, row().fix_words, row().fix_command) == (
+        "Profiles have damaged open records and opens left behind",
+        f"{look}; n{left[1][1:]}", None)
+
+    denied_dir = lock.record_path(account_places, "denied")
+    denied_dir.write_text("{}", encoding="utf-8")
     real = lock.examine
-    monkeypatch.setattr(lock, "examine", lambda found, name: real(found, name)
-                        if name == "work" else (_ for _ in ()).throw(PermissionError("no")))
-    assert (row().problem, row().fix, row().fix_words) == (
-        "Some profiles' open records can't be read, and others were left behind",
-        "Restore this account's access to "
-        f"{lock.record_path(account_places, 'home')}; nothing needs doing for work: its next "
-        "open recovers it", "Restore this account's access to "
-        f"{lock.record_path(account_places, 'home')}; nothing needs doing for work: its next "
-        "open recovers it")
-    lock.record_path(account_places, "work").unlink()
-    assert (row().problem, row().fix_words) == (
+
+    def examine(found, name):
+        if name == "denied":
+            raise PermissionError("no")
+        return real(found, name)
+
+    monkeypatch.setattr(lock, "examine", examine)
+    put(account_places, record(owner=agent, supervisor=reused(), browser=me()))
+    access = f"Restore this account's access to {denied_dir}"
+    mixed = f"{access}; {damaged.fix}; c{ask_close[1:]}"
+    assert (row().problem, row().fix_words, row().fix_command) == (
+        "Profiles have unreadable open records, damaged open records and browsers still "
+        "running without live owners", mixed, None)
+    assert doctor_terminal(row()).endswith(f"  fix: {mixed}")
+    path.unlink()
+    lock.record_path(account_places, "home").unlink()
+    assert (row().problem, row().fix_words, row().fix_command) == (
         "A profile's open record can't be read, so whether it is open is not known",
-        f"Restore this account's access to {lock.record_path(account_places, 'home')}")
+        access, None)
 
 
 def test_a_reused_pid_is_never_taken_for_the_open_or_ended(account_places, store):

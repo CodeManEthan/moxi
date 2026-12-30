@@ -20,8 +20,8 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   several the words name both for each); `fail` naming a hold file that can't be read,
   with `moxi browsers repair-audit`.
 - locks: judged as `lock.recover` judges a record (`lock.examine`). `ok` naming each open
-  in use; `warn` naming one left behind, which the next open recovers, one to close first
-  because its session ended and its browser runs, or a record that can't be read, each
+  in use; `warn` naming one left behind, which the next open recovers, a browser still
+  running without a live owner, or a record that can't be read or is damaged, each
   with what to do; `off` with no open.
 - audit: `ok` when the audit reads whole, browsers' state folder is writable and each
   registered profile has its history and hold file in line with it; `fail` for a
@@ -36,8 +36,8 @@ opens a browser, takes a profile's mutex or writes a profile's state.
 - display: whether this system's provider can make a separate display for an agent's
   browser, found without starting one (`display.status`). `ok` naming what it uses and
   each open's display in use; `warn` when it can't, saying why and what would let it,
-  for a recorded display that no longer runs or stays separate, and for a display
-  folder no open record keeps, which nothing serves once its display has ended.
+  for a recorded display that can't be confirmed running and separate, and for a display
+  folder no readable open record names.
 - guard: the profile-open guard (`guard`). `off` with neither its switch nor turns'
   `guards.run` turning it on, naming the command the person runs; `fail` when it is on
   but turns is not installed, its loader reports a problem with it, or doesn't run it;
@@ -64,7 +64,7 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   them now (`network.read` of the neighbour table as it is: the doctor sends nothing,
   so a router not seen lately can read as missing until an open asks it). `ok` when
   every one is; `warn` naming each that isn't, with `moxi browsers record-network`, and
-  a web route that can't be recorded, such as a full-tunnel VPN's, with what to turn off;
+  routes with a missing gateway or link address, with how to establish a readable route;
   a reading of the routes that fails gives no remedy; `off` with no profile.
 - shim: the PATH shims (`shim`). `off` with none written, naming `moxi browsers shim`;
   `warn` when the shim folder isn't first on this process's PATH, with the line that puts
@@ -75,8 +75,8 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   folders in this version and refuses acts and opens until the variables are unset.
 
 Each `warn` or `fail` row says what is wrong in one sentence (`problem`) and gives its
-remedy as words and, where one command is safe to run alone, that command; a ready-made
-remedy, a refusal's or another object's own, stays the row's `fix`. Rows that name a
+remedy as words and, where one command is safe to run alone, that command. The words
+include any ready-made remedy the row uses. Rows that name a
 person act say how to do it: the person runs the command at their own terminal, over SSH
 too. Such a command stands apart as the row's command only while the requests row is
 `ok`, when an agent may run it to ask the person; else the words name it. The holds and audit rows also name the other way while the
@@ -191,15 +191,27 @@ def _damaged(places: Places, names: list[str]) -> dict[str, holds.HoldFileDamage
     return {name: one for name, one in found.items() if one is not None}
 
 
-def _damaged_fix(damaged: dict[str, holds.HoldFileDamaged]) -> tuple[str | None, str]:
-    """The ready-made fix and the words for hold files that can't be read: their own fix
-    when they share one, else words naming both steps, since files that can't be opened
-    need their access back before the repair."""
+def _repair_words(step: str, *, damaged_holds_only: bool = False) -> str:
+    """The repair step, ways to approve it, its effects and how to reopen a profile."""
+    held = ("Repair puts profiles with damaged hold files on hold for review if the audit "
+            "is whole. A rebuilt audit puts every registered profile on hold for review."
+            if damaged_holds_only else
+            "Rebuilding the audit puts every registered profile on hold for review.")
+    return _shut(f"{step}: {_person_runs()}. Repair closes every agent's open browser. "
+                 f"{held} Review and clear each hold before reopening its profile")
+
+
+def _damaged_words(damaged: dict[str, holds.HoldFileDamaged]) -> str:
+    """Restore access where needed, then give the complete hold file repair remedy."""
     fixes = list(dict.fromkeys(one.fix for one in damaged.values()))
+    repair = pasted_line(REPAIR)
     if len(fixes) == 1:
-        return fixes[0], _cap(_person_runs())
-    return None, ("Restore this account's access to each hold file that can't be opened, "
-                  f"then repair the audit with {pasted_line(REPAIR)}: {_person_runs()}")
+        step = _cap(fixes[0].removesuffix(audit.REPAIR_COMMAND)
+                    + f"repair the audit with {repair}")
+    else:
+        step = ("Restore this account's access to each hold file that can't be opened, "
+                f"then repair the audit with {repair}")
+    return _repair_words(step, damaged_holds_only=True)
 
 
 def _held_words(names: list[str]) -> str:
@@ -229,19 +241,19 @@ def check_holds(places: Places, policy) -> Row:
     held_names = [name for name, _ in waiting]
     if damaged:
         found = "; ".join(one.found for one in damaged.values())
-        fix, words = _damaged_fix(damaged)
+        words = _damaged_words(damaged)
         if waiting:
             problem = ("A profile's hold file can't be read and other profiles are held, so "
                        "none of them opens" if len(damaged) == 1 else
                        "Some profiles' hold files can't be read and others are held, so none "
                        "of them opens")
-            words = f"{words}; after that, {_held_words(held_names)}"
+            words = f"{words}. After the repair, {_held_words(held_names)}"
         else:
             problem = ("A profile's hold file can't be read, so that profile stays shut"
                        if len(damaged) == 1 else
                        "Some profiles' hold files can't be read, so those profiles stay shut")
         return Row(MODULE, "holds", "fail", f"{found}; held: {detail}" if detail else found,
-                   fix, problem=problem, fix_words=words)
+                   problem=problem, fix_words=words)
     if not waiting:
         return Row(MODULE, "holds", "ok", "no hold is waiting for the person")
     if len(waiting) == 1:
@@ -263,24 +275,20 @@ def check_holds(places: Places, policy) -> Row:
 _LOCK_FAULTS = {
     "unread": ("A profile's open record can't be read, so whether it is open is not known",
                "Some profiles' open records can't be read, so whether they are open is not "
-               "known", "can't be read"),
+               "known", "unreadable open records"),
     lock.UNCERTAIN: ("A profile's open record is damaged, so its next open is refused",
                      "Some profiles' open records are damaged, so their next opens are "
-                     "refused", "are damaged"),
-    lock.NEEDS_CLOSE: ("A session ended while its browser still runs, so the profile can't "
-                       "open until it is closed",
-                       "Sessions ended while their browsers still run, so those profiles "
-                       "can't open until closed", "have a browser still running"),
+                     "refused", "damaged open records"),
+    lock.NEEDS_CLOSE: ("An agent's browser is still running while its session or supervisor "
+                       "is gone, so the profile can't open until the browser closes",
+                       "Agents' browsers are still running while their sessions or "
+                       "supervisors are gone, so those "
+                       "profiles can't open until the browsers are closed",
+                       "browsers still running without live owners"),
     "left": ("A profile's open was left behind, and its next open recovers it",
              "Some profiles' opens were left behind, and each one's next open recovers it",
-             "were left behind"),
+             "opens left behind"),
 }
-
-
-def _kinds_problem(subject: str, said: list[str]) -> str:
-    """One sentence for faults of two kinds: `subject` with the first kind's words, then
-    the other's."""
-    return f"{subject} {said[0]}, and others {said[1]}"
 
 
 def _locks_problem(kinds: list[str]) -> str:
@@ -288,14 +296,11 @@ def _locks_problem(kinds: list[str]) -> str:
     if len(seen) == 1:
         one, several, _ = _LOCK_FAULTS[seen[0]]
         return one if len(kinds) == 1 else several
-    if len(seen) > 2:
-        return "Some profiles' open records need settling, in more than one way"
-    return _kinds_problem("Some profiles' open records",
-                          [_LOCK_FAULTS[kind][2] for kind in seen])
+    return "Profiles have " + _and([_LOCK_FAULTS[kind][2] for kind in seen])
 
 
 def check_locks(places: Places, policy) -> Row:
-    live, found, kinds, words, ready = [], [], [], [], []
+    live, found, kinds, words = [], [], [], []
     lock_dir = places.state_dir / lock.LOCKS_DIR
     names = sorted(path.stem for path in lock_dir.glob("*.json")) if lock_dir.is_dir() else []
     for name in names:
@@ -313,24 +318,26 @@ def check_locks(places: Places, policy) -> Row:
         elif refused is not None:
             found.append(refused.reason)
             kinds.append(refused.kind)
-            ready.append(refused.fix)
+            remedy = refused.fix
+            if refused.kind == lock.NEEDS_CLOSE:
+                remedy += (". The agent session that owns the open can close it directly "
+                           "if it is still running. For a close from outside that session, "
+                           f"{_person_runs()}")
+            words.append(remedy)
         elif record is not None:
             found.append(f"profile {name}'s {record.phase} open was left behind")
             kinds.append("left")
             words.append(f"nothing needs doing for {name}: its next open recovers it")
     if found:
-        closes = kinds.count(lock.NEEDS_CLOSE)
-        if closes:
-            words.append(f"{'the close' if closes == 1 else 'each close'}: {_person_runs()}")
-        return Row(MODULE, "locks", "warn", "; ".join(found), "; ".join(ready) or None,
+        return Row(MODULE, "locks", "warn", "; ".join(found),
                    problem=_locks_problem(kinds),
-                   fix_words=_cap("; ".join(words)) if words else None)
+                   fix_words=_cap("; ".join(words)))
     if not live:
         return Row(MODULE, "locks", "off", "no profile is open")
     return Row(MODULE, "locks", "ok", "open: " + ", ".join(live))
 
 
-def _audit_problem(record, history: audit.History, found: list[str]) -> str:
+def _audit_problem(record, history: audit.History) -> str:
     """The sentence for the fault the audit row's detail names: a repair owed or
     unfinished, a missing or damaged audit, or a profile with no history."""
     if record is not None:
@@ -344,35 +351,36 @@ def _audit_problem(record, history: audit.History, found: list[str]) -> str:
 
 def check_audit(places: Places, policy) -> Row:
     history = audit.read_history(places)
-    if history.state == audit.UNREADABLE or (
-            places.state_dir.is_dir() and not files.writable(places.state_dir)):
+    unreadable = history.state == audit.UNREADABLE
+    repair = f"repair the audit with {pasted_line(REPAIR)}"
+    if unreadable or (places.state_dir.is_dir() and not files.writable(places.state_dir)):
         detail = history.problem or f"{places.state_dir} can't be written"
+        access = audit.audit_path(places) if unreadable else places.state_dir
         return Row(MODULE, "audit", "fail", detail,
                    problem=("Browsers' audit can't be read, so the profiles stay shut"
-                            if history.state == audit.UNREADABLE else
+                            if unreadable else
                             "Browsers' state folder can't be written, so its audit can't "
                             "take new lines"),
-                   fix_words=_shut(f"Restore this account's access to {places.state_dir}, "
-                                   f"then repair the audit with {pasted_line(REPAIR)}: "
-                                   f"{_person_runs()}"))
+                   fix_words=(f"Restore this account's access to {access}, then "
+                              "check again. If the audit still needs repair, "
+                              + _repair_words(repair)))
     names = _names(policy)
     found = [audit.problem(places, name, history) for name in names]
     found = [one for one in found if one]
     record = audit.read_repair(places)
     if record is not None or found or (not history.intact and history.state != audit.MISSING):
         detail = found[0] if found else (history.problem or record.reason)
-        words, command = _person_act("Repair the audit", REPAIR)
         return Row(MODULE, "audit", "fail", detail,
-                   problem=_audit_problem(record, history, found),
-                   fix_words=_shut(words), fix_command=command)
+                   problem=_audit_problem(record, history),
+                   fix_words=_repair_words(_cap(repair)))
     if history.state == audit.MISSING:
         return Row(MODULE, "audit", "off", "no audit yet: no profile is registered")
     damaged = _damaged(places, names)
     if damaged:
         first = next(iter(damaged.values()))
-        return Row(MODULE, "audit", "fail", first.found, first.fix,
+        return Row(MODULE, "audit", "fail", first.found,
                    problem="A profile's hold file can't be read, so that profile stays shut",
-                   fix_words=_shut(_cap(_person_runs())))
+                   fix_words=_damaged_words(damaged))
     for name in names:
         listed = {one.hold for one in holds.read_file(places, name)}
         now = {one.hold for one in holds.standing(places, name, history)}
@@ -380,8 +388,8 @@ def check_audit(places: Places, policy) -> Row:
             return Row(MODULE, "audit", "warn",
                        f"profile {name}'s hold file is out of line with the audit",
                        problem="A profile's hold file doesn't match what the audit holds",
-                       fix_words=("Nothing needs doing: the next open or clear of the "
-                                  "profile settles it"))
+                       fix_words=(f"Check which holds still stand with {_line('show', name)}. "
+                                  "It reads the audit and the hold file"))
     count = len(history.lines)
     return Row(MODULE, "audit", "ok",
                f"{count} line{'' if count == 1 else 's'}, readable and in line with the holds")
@@ -398,30 +406,27 @@ def check_requests(places: Places, policy) -> Row:
 
 
 def _display_parts(stopped: list[str], left: list[Path]) -> tuple[str, str]:
-    """The sentence and the words for recorded displays that stopped or don't stay
-    separate (`stopped`, their profiles) and display folders no open keeps."""
+    """Wording for recorded displays that fail the probe and folders no readable open
+    record names."""
     said, words = [], []
     if stopped:
-        said.append("A profile's separate display has stopped or no longer stays separate"
+        said.append("The check couldn't confirm a profile's display still runs separately"
                     if len(stopped) == 1 else
-                    "Some profiles' separate displays have stopped or no longer stay "
-                    "separate")
-        words.append(f"the next open of {stopped[0]} recovers it and its display"
-                     if len(stopped) == 1 else
-                     "the next open of each of them recovers it and its display")
+                    "The check couldn't confirm some profiles' displays still run separately")
+        words.append(f"check the display problem in the detail for {_and(stopped)}. "
+                     "If a profile is still open, have its owner close it before trying "
+                     "a new open")
     if left:
-        said.append("A display folder is left that no open keeps" if len(left) == 1 else
-                    "Some display folders are left that no open keeps")
-        words.append(f"remove {left[0]} by hand once its display has ended, as it holds "
-                     "only a used key" if len(left) == 1 else
-                     "remove each display folder the detail names by hand once its display "
-                     "has ended, as each holds only a used key")
+        said.append("A display folder is left without a readable open record naming it"
+                    if len(left) == 1 else
+                    "Some display folders have no readable open record naming them")
+        words.append(f"remove {left[0]} by hand once you confirm its display has ended"
+                     if len(left) == 1 else
+                     "remove each display folder the detail names by hand once you "
+                     "confirm its display has ended")
     if len(said) == 2:
-        first = ("A display has stopped or doesn't stay separate" if len(stopped) == 1 else
-                 "Some displays have stopped or don't stay separate")
-        second = ("a display folder is left over" if len(left) == 1 else
-                  "some display folders are left over")
-        return f"{first}, and {second}", _cap("; ".join(words))
+        left_clause = "a display folder lacks" if len(left) == 1 else "some display folders lack"
+        return f"{said[0]}, and {left_clause} a readable open record", ". ".join(map(_cap, words))
     return said[0], _cap(words[0])
 
 
@@ -429,8 +434,8 @@ def check_display(places: Places, policy) -> Row:
     found = display.status(places)
     if not found.available:
         return Row(MODULE, "display", "warn", found.detail, found.fix or None,
-                   problem="This computer can't give an agent's browser a display of its "
-                           "own, so agents can't open a profile")
+                   problem="This process can't provide a separate display, so an agent "
+                           "opening a profile from here is refused")
     used, problems, keep, stopped = [], [], [], []
     lock_dir = places.state_dir / lock.LOCKS_DIR
     names = sorted(path.stem for path in lock_dir.glob("*.json")) if lock_dir.is_dir() else []
@@ -604,25 +609,31 @@ def check_accounts(places: Places, policy) -> Row | None:
                          "open a signed-in profile")
 
 
-#: What the network row says of each kind of fault: alone, for several profiles, and the
-#: words for it.
+#: What the network row says of each kind of fault, alone or in a combined sentence.
 _NETWORK_ONE = {
     "machine": "A profile doesn't list this computer among its machines, so agents can't "
                "open it here",
     "id": "This computer's id can't be read, so agents can't open a profile here",
-    "network": "A profile doesn't record the network this computer is on, so agents can't "
-               "open it for the web",
-    "vpn": "This computer's network can't be told apart, so agents can't open profiles for "
-           "the web",
-    "route": "This computer has no web route, so the network it is on can't be told",
-    "unread": "This computer's network can't be read, so agents can't open profiles for the "
-              "web",
+    "network": "A profile has no recorded match for this computer's network, so an agent "
+               "can't open it if it has any sites off this computer",
+    "router": "agents may be refused when opening profiles with sites off this computer",
+    "route": "The check found no default route, which agents need to open profiles with "
+             "sites off this computer",
+    "unread": "The check couldn't read this computer's network, so agents may be refused "
+              "when opening profiles with sites off this computer",
 }
 _NETWORK_SEVERAL = {
     "machine": "Some profiles don't list this computer among their machines, so agents "
                "can't open them here",
-    "network": "Some profiles don't record the network this computer is on, so agents can't "
-               "open them for the web",
+    "network": "Some profiles have no recorded match for this computer's network, so an "
+               "agent can't open those that have any sites off this computer",
+}
+_NETWORK_MIXED = {
+    "machine": "some profiles omit this computer from their machines",
+    "id": "this computer's id couldn't be read",
+    "network": "some profiles have no recorded match for this computer's network",
+    "route": "the check found no default route",
+    "unread": "the check couldn't read the network",
 }
 
 
@@ -631,28 +642,47 @@ def _reading_kind(reading) -> str:
     be made, it found no web route, or a route has no router with a link address."""
     if reading.problem:
         return "unread"
-    return "vpn" if reading.routes else "route"
+    return "router" if reading.routes else "route"
 
 
-def _network_words(kind: str, names: list[str]) -> str | None:
+def _router_gaps(reading) -> list[str]:
+    """The missing parts of the passive router reading."""
+    gaps = []
+    if any(not route.router for route in reading.routes):
+        gaps.append("a default route has no router")
+    if any(route.router and not route.link for route in reading.routes):
+        gaps.append("a router's link address is missing")
+    return gaps
+
+
+def _network_words(kind: str, names: list[str], reading, *,
+                   machine_command_in_parts: bool) -> str | None:
     """The words for one kind of the network row's faults, over the profiles `names`."""
     if kind == "machine":
-        return (f"Print this computer's id, then add it to the machines of {_and(names)} "
+        how = "" if machine_command_in_parts else f" with {_line('show', names[0], '--machine-id')}"
+        return (f"Print this computer's id{how}, then add it to the machines of {_and(names)} "
                 "in browsers' config")
     if kind == "id":
-        return ("Make this computer's id readable, as the detail says, then add it to each "
-                "profile's machines in browsers' config")
+        return (f"Make this computer's id readable, then print it with "
+                f"{_line('show', names[0], '--machine-id')} and add it to the machines "
+                f"of {_and(names)} in browsers' config")
     if kind == "network":
-        lines = "; ".join(f"{_line('record-network', name)} --label LABEL" for name in names)
-        return ("Record the network this computer is on now, giving it a name in place of "
-                f"LABEL: {lines}; {'the record' if len(names) == 1 else 'each record'}: "
+        lines = _and([_line("record-network", name, "--label", "LABEL") for name in names])
+        when = "Once the network can be identified, record" if reading.problems() else "Record"
+        return (f"{when} this computer's network with {lines}, giving it a name in place "
+                f"of LABEL. For {'this command' if len(names) == 1 else 'each command'}, "
                 f"{PERSON_RUNS}")
-    if kind == "vpn":
-        return ("Turn off a VPN or exit node that carries all traffic while agents use a "
-                "profile; a router that hasn't answered lately is asked again at the next "
-                "open")
+    if kind == "router":
+        words = []
+        if any(not route.router for route in reading.routes):
+            words.append("If a full-tunnel VPN or exit node is supplying the route without "
+                         "a router, switch to a route with a router you can record")
+        if any(route.router and not route.link for route in reading.routes):
+            words.append("Check that the router is reachable. An agent's open asks the "
+                         "router again if its link address is missing")
+        return ". ".join(words)
     if kind == "route":
-        return "Connect this computer to a network, then check again"
+        return "Restore a default route through a router you can reach, then check again"
     return None
 
 
@@ -690,23 +720,25 @@ def check_network(places: Places, policy) -> Row:
         faults = {kind: faults[kind] for kind in _NETWORK_ONE if kind in faults}
         kinds = list(faults)
         command = None
-        if kinds == ["machine"]:
+        if kinds == ["machine"] and len(faults["machine"]) == 1:
             command = ["moxi", "browsers", "show", faults["machine"][0], "--machine-id"]
         if len(kinds) == 1:
             kind = kinds[0]
             several = len(faults[kind]) > 1 and kind in _NETWORK_SEVERAL
             problem = _NETWORK_SEVERAL[kind] if several else _NETWORK_ONE[kind]
-        elif {"machine", "id"} & set(kinds):
-            problem = "Agents can't open some profiles here, for more than one reason"
+            if kind == "router":
+                problem = f"{_cap(_and(_router_gaps(reading)))}, so {problem}"
         else:
-            problem = "Agents can't open some profiles for the web, for more than one reason"
-        said = [one for one in (_network_words(kind, names)
-                                for kind, names in faults.items()) if one]
-        if "network" in faults and reading.problems():
-            said = [f"Once this computer's network can be told, {one[:1].lower()}{one[1:]}"
-                    if one.startswith("Record") else one for one in said]
-        words = "; ".join(one if index == 0 else one[:1].lower() + one[1:]
-                          for index, one in enumerate(said)) or None
+            facts = [_and(_router_gaps(reading)) if kind == "router" else _NETWORK_MIXED[kind]
+                     for kind in kinds]
+            problem = _cap(_and(facts))
+        remedy_order = [kind for kind in kinds if kind != "network"]
+        if "network" in faults:
+            remedy_order.append("network")
+        said = [_network_words(kind, faults[kind], reading,
+                               machine_command_in_parts=command is not None)
+                for kind in remedy_order]
+        words = ". ".join(one for one in said if one) or None
         return Row(MODULE, "network", "warn", "; ".join(bad), problem=problem,
                    fix_words=words, fix_command=command)
     shown = ", ".join(one.shown() for one in reading.routes)
@@ -738,7 +770,11 @@ _PROFILE_FAULTS = {
                "Some profiles' browser programs can't be found or used, so they can't be "
                "opened"),
 }
-#: What a sentence for a warning of several kinds names of each.
+_PROFILE_FAILS = {
+    "accepted": "unreadable accepted-accounts lists",
+    stores.UNREADABLE: "unreadable browser stores",
+    "copy": "signs of copied stores",
+}
 _PROFILE_WARNS = {
     "missing": "an empty or missing store",
     "unchecked": "an incomplete copy check",
@@ -746,28 +782,32 @@ _PROFILE_WARNS = {
 }
 
 
-def _profile_words(kind: str, names: list[str]) -> str | None:
-    """The words for one kind of the profiles row's faults, over the profiles `names`; a
-    binary's fix is its refusal's own, which the row gives as its fix."""
-    accept = "; ".join(_line("clear", name, "--signed-in-by-hand") for name in names)
+def _profile_words(kind: str, names: list[str], shared_only: list[str]) -> str | None:
+    """The words for one kind of the profiles row's faults, over the profiles `names`."""
+    shown = _and(names)
     if kind == "accepted":
-        return ("Restore or mend the accepted-accounts file the detail names, or move it "
-                f"aside and accept the accounts again: {accept}: {PERSON_RUNS}")
+        return f"Restore the accepted-accounts file the detail names for {shown}"
     if kind == stores.UNREADABLE:
-        return ("Make the store readable again, as the detail says, or register a store "
-                "you signed in to by hand in its place")
+        return (f"Make the browser store for {shown} readable again, as the detail says, "
+                "or register a store you signed in to by hand in its place")
     if kind == "copy":
-        return ("Register a store you signed in to by hand in its place, or, for an "
-                f"account you did sign in to by hand, accept it: {accept}: {PERSON_RUNS}")
+        replace = f"For {shown}, register a store you signed in to by hand in its place"
+        if not shared_only:
+            return replace
+        accept = _and([_line("clear", name, "--signed-in-by-hand") for name in shared_only])
+        return (f"{replace}. If the only signal for {_and(shared_only)} is an account "
+                "also signed in to your own store, and you signed in to the profile by hand, "
+                f"you can accept the overlapping account with {accept}. For this command, "
+                f"{PERSON_RUNS}. It also clears the profile's standing holds")
     if kind == "missing":
         return f"Open {_and(names)} yourself once and sign in by hand"
     if kind == "unchecked":
-        return ("Make the store the detail names readable, so the copy check can compare "
-                "it")
+        return f"For {shown}, make the comparison stores named in the detail readable"
     return None
 
 
-def _profiles_parts(faults: dict[str, list[str]], *, fail: bool) -> tuple[str, str | None]:
+def _profiles_parts(faults: dict[str, list[str]], remedies: list[str], *,
+                    shared_only: list[str]) -> tuple[str, str]:
     """The sentence and the words for the profiles row's faults of `faults`' kinds, in
     the order `_PROFILE_FAULTS` lists them."""
     faults = {kind: faults[kind] for kind in _PROFILE_FAULTS if kind in faults}
@@ -775,14 +815,13 @@ def _profiles_parts(faults: dict[str, list[str]], *, fail: bool) -> tuple[str, s
     if len(kinds) == 1:
         one, several = _PROFILE_FAULTS[kinds[0]]
         problem = several if len(faults[kinds[0]]) > 1 else one
-    elif fail:
-        problem = "Some profiles can't be opened, for more than one reason"
+    elif set(kinds) <= _PROFILE_FAILS.keys():
+        problem = ("Some profiles can't open because of "
+                   + _and([_PROFILE_FAILS[kind] for kind in kinds]))
     else:
         problem = "Some profiles have " + _and([_PROFILE_WARNS[kind] for kind in kinds])
-    said = [one for one in (_profile_words(kind, names) for kind, names in faults.items())
-            if one]
-    words = "; ".join(one if index == 0 else one[:1].lower() + one[1:]
-                      for index, one in enumerate(said)) or None
+    said = [_profile_words(kind, names, shared_only) for kind, names in faults.items()]
+    words = ". ".join(dict.fromkeys(_cap(one) for one in [*said, *remedies] if one))
     return problem, words
 
 
@@ -791,7 +830,7 @@ def check_profiles(places: Places, policy) -> Row:
     if not live:
         return Row(MODULE, "profiles", "off", "no profile is registered")
     own = [path for _, path in engines.own_stores(places)]
-    failed, warned, fixes = [], [], []
+    failed, warned, fixes, shared_only = [], [], [], []
     fails: dict[str, list[str]] = {}
     warns: dict[str, list[str]] = {}
     for profile in live:
@@ -805,6 +844,8 @@ def check_profiles(places: Places, policy) -> Row:
                   if one.name != profile.name}
         check = stores.copy_check(profile.store_dir, own=own, others=others,
                                   accepted=accepted)
+        if check.signals and all(one.kind == stores.SHARED_ACCOUNT for one in check.signals):
+            shared_only.append(profile.name)
         if check.read.state == stores.NEW:
             warned.append(f"{profile.name}: its store {profile.store_dir} is empty or "
                           "missing")
@@ -825,14 +866,13 @@ def check_profiles(places: Places, policy) -> Row:
             warns.setdefault("binary", []).append(profile.name)
             fixes.append(exc.fix)
     if failed:
-        problem, words = _profiles_parts(fails, fail=True)
+        problem, words = _profiles_parts(fails, [], shared_only=shared_only)
         return Row(MODULE, "profiles", "fail", "; ".join(failed), problem=problem,
                    fix_words=words)
     if warned:
-        problem, words = _profiles_parts(warns, fail=False)
+        problem, words = _profiles_parts(warns, fixes, shared_only=[])
         return Row(MODULE, "profiles", "warn", "; ".join(warned),
-                   "; ".join(dict.fromkeys(fixes)) or None, problem=problem,
-                   fix_words=words)
+                   problem=problem, fix_words=words)
     return Row(MODULE, "profiles", "ok", f"{len(live)} profile{'' if len(live) == 1 else 's'}"
                ": stores, binaries and copy checks pass")
 
@@ -847,8 +887,8 @@ def check_stores(places: Places, policy) -> Row:
                             if len(found) == 1 else
                             "Some browser stores hold a sign-in, but no profile registers "
                             "them"),
-                   fix_words="Remove a copy you made of a signed-in store, or leave a store "
-                             "of your own as it is: a copy is never registered")
+                   fix_words="If you recognize a copy you made of a signed-in store, remove "
+                             "the copy. Leave a store of your own as it is")
     return Row(MODULE, "stores", "ok", "no unregistered signed-in store beside the "
                "engines' own or in doctor.scan_dirs")
 
@@ -888,8 +928,8 @@ def check_guard(places: Places, policy) -> Row:
                    f"the profile-open guard is on ({on}) but turns doesn't run it",
                    problem="The profile-open guard is on, but turns doesn't run it, so "
                            "agents' opens are refused",
-                   fix_words="Write turns' hooks again, which makes it run the guard",
-                   fix_command=["moxi", "install", "turns"])
+                   fix_words="Check that turns' guard loader can read its settings and "
+                             "select the browsers profile-open guard declaration")
     return Row(MODULE, "guard", "ok",
                f"the profile-open guard is on ({on}); turns judges "
                f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, on "
@@ -919,8 +959,7 @@ def check_shim(places: Places, policy) -> Row:
             f"{', '.join(stale)} no longer runs this install's Moxi" if stale else "")
             if part)
         if gone and stale:
-            problem = ("Some shims find no program to run past their folder, and some no "
-                       "longer run this install's Moxi")
+            problem = "The shims have missing browser targets and outdated Moxi references"
         elif gone:
             problem = ("A shim finds no browser program to run past its folder"
                        if len(gone) == 1 else
@@ -938,9 +977,9 @@ def check_shim(places: Places, policy) -> Row:
         return Row(MODULE, "shim", "warn",
                    f"the shims ({', '.join(names)}) are written, but {shim_dir} isn't first "
                    "on this process's PATH, so they check nothing here",
-                   problem="The shims' folder isn't first on this process's PATH, so the "
-                           "shims check nothing here",
-                   fix_words=f"Add this line to {where}, then start a new shell: {line}")
+                   problem="The shims aren't first on PATH, so a browser program may run "
+                           "without going through them",
+                   fix_words=f"Add `{line}` to {where}, then start a new shell of that kind")
     return Row(MODULE, "shim", "ok",
                f"{shim_dir} is first on PATH, with shims for {', '.join(names)}; a "
                "program run by its full path reaches none")

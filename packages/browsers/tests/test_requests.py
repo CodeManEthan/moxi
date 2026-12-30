@@ -169,12 +169,16 @@ def test_the_doctor_names_both_ways_only_while_a_request_can_reach_the_person(
     from moxi.terminal import pasted_line
 
     repair = pasted_line(doctor.REPAIR)
+    effects = ("Repair closes every agent's open browser. Rebuilding the audit puts every "
+               "registered profile on hold for review. Review and clear each hold before "
+               "reopening its profile")
     row = doctor.check_audit(account_places, policy)
     assert "own terminal" in row.fix and "--request ID" not in row.fix
     assert doctor.NO_TERMINAL in row.fix
     assert (row.problem, row.fix_words, row.fix_command) == (
         "Browsers' audit is damaged, so the profiles stay shut",
-        f"Repair the audit with {repair}: {doctor.PERSON_RUNS}; {doctor.NO_TERMINAL}", None)
+        f"Repair the audit with {repair}: {doctor.PERSON_RUNS}. {effects}; "
+        f"{doctor.NO_TERMINAL}", None)
     assert doctor.check_requests(account_places, policy).state == "off"
     fake = SimpleNamespace(**{name: (lambda *a, **k: None) for name in requests.CALLS})
     monkeypatch.setattr(requests, "launcher", lambda: (fake, ""))
@@ -185,7 +189,8 @@ def test_the_doctor_names_both_ways_only_while_a_request_can_reach_the_person(
     assert doctor.NO_TERMINAL not in row.fix
     assert (row.problem, row.fix_words, row.fix_command) == (
         "Browsers' audit is damaged, so the profiles stay shut",
-        f"Repair the audit: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}", repair)
+        f"Repair the audit with {repair}: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}. {effects}",
+        None)
 
 
 # -- taking and giving back --------------------------------------------------------------------
