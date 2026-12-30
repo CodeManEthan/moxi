@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -61,6 +62,9 @@ SET_ASIDE = "set-aside"
 REASONS = (QUIET, COUNT, SET_ASIDE)
 #: How long an append waits for the record's lock, in seconds.
 LOCK_S = 30.0
+#: The record's lock within this process: the connector's callbacks after two calls can
+#: run in two threads at once, and the file lock is not re-entrant.
+_APPENDING = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -139,7 +143,8 @@ def append(rows: Iterable[dict], *, env=None, now: float | None = None,
     target.parent.mkdir(parents=True, exist_ok=True)
     stamp = log.stamp(time.time() if now is None else now)
     written: list[dict] = []
-    with files.lock(target.with_name(target.name + ".lock"), timeout_s=LOCK_S):
+    with _APPENDING, files.lock(target.with_name(target.name + ".lock"),
+                                timeout_s=LOCK_S):
         journal = read_journal(env=env) if wanted is not None else []
         for row in rows:
             row = {"at": stamp, "batch": secrets.token_hex(8), **row}
@@ -334,6 +339,204 @@ def held(identities: Iterable[str], *, settings=None, env=None) -> list[Hold]:
                   key=lambda hold: (hold.identity, hold.latest.at, hold.ref, hold.latest.n))
 
 
-__all__ = ["CACHE", "CACHE_VERSION", "COUNT", "JOURNAL", "LOCK_S", "QUIET", "REASONS",
-           "RELEASE", "SET_ASIDE", "Hold", "Put", "Read", "append", "cache_file", "ended",
-           "held", "journal_file", "read", "read_journal", "summaries"]
+# -- the releases -----------------------------------------------------------------------
+
+#: The comms interface that records the chat's calls and receipts (`chat_activity`) and
+#: tells where a process stands (`session_place`).
+INTERFACE = 16
+#: Load comms when it is needed (the default of `comms`).
+LOAD = object()
+#: Where a release is checked: at a put, after a completed call, on the notice pass.
+AT_PUT = "put"
+AT_CALL = "call"
+AT_PASS = "pass"
+
+
+def comms_api():
+    """comms' API at `INTERFACE`, or None when comms is not installed or is older."""
+    from moxi import modules
+
+    if not modules.available("comms"):
+        return None
+    found = modules.load("comms", interface=INTERFACE)
+    return found.api if found.ok else None
+
+
+def _comms(comms):
+    return comms_api() if comms is LOAD else comms
+
+
+def _setting(settings, key: str, default=None):
+    """`settings[key]`, or `default` where a mapping a caller made holds no such key."""
+    try:
+        return settings[key]
+    except KeyError:
+        return default
+
+
+def quiet_minutes(settings) -> int:
+    """`notices.chat_quiet_minutes`, 0 for none."""
+    return max(0, int(_setting(settings, "notices.chat_quiet_minutes", 0) or 0))
+
+
+def held_max(settings) -> int:
+    """`asking.held_max`, 0 for none."""
+    return max(0, int(_setting(settings, "asking.held_max", 0) or 0))
+
+
+def timer_on(settings) -> bool:
+    """`notices.timer`: whether the notice pass runs."""
+    return bool(_setting(settings, "notices.timer"))
+
+
+def _receipts(hold: Hold, activity) -> list:
+    """The receipts that say the text of a put of `hold` was handed to its identity."""
+    wanted = {put.message for put in hold.puts if put.message is not None}
+    return [one for one in activity.receipts
+            if one.identity == hold.identity and wanted & set(one.ids)]
+
+
+def _seen_by_a_later_call(hold: Hold, activity) -> bool:
+    """Whether the newest put's text was handed to the app before the start of a
+    completed call: the app has had a call to act on it. Sequence numbers settle equal
+    times."""
+    started = activity.last_started.get(hold.identity)
+    if started is None:
+        return False
+    newest = hold.latest.message
+    return any(newest in one.ids and one.seq < started.start_seq
+               for one in activity.receipts if one.identity == hold.identity)
+
+
+def spell(identity: str, activity, minutes: int) -> str | None:
+    """The quiet spell `identity` is in, named by the event it counts from, once
+    `minutes` have passed since the later of its last completed call and its last
+    receipt with no call of it in flight; None otherwise, and with neither."""
+    if minutes <= 0 or any(one.identity == identity for one in activity.live):
+        return None
+    marks = []
+    call = activity.completed.get(identity)
+    if call is not None:
+        marks.append((call.seq if call.seq is not None else call.start_seq,
+                      call.end if call.end is not None else call.start))
+    receipt = activity.latest.get(identity)
+    if receipt is not None:
+        marks.append((receipt.seq, receipt.at))
+    if not marks:
+        return None
+    seq, at = max(marks)
+    if activity.now - at < minutes * 60:
+        return None
+    return f"{identity}@{seq}"
+
+
+def _row(reason: str, identity: str | None, chosen: list[Hold], *, spell_id=None,
+         **more) -> dict:
+    """One release row: the holds `chosen` let go, with the batch each putter is owed."""
+    items: dict[str, dict] = {}
+    batches: dict[str, list[str]] = {}
+    for hold in chosen:
+        item = items.setdefault(hold.ref, {"ref": hold.ref, "ends": {}, "putters": []})
+        item["ends"].setdefault(hold.identity, []).extend(put.key for put in hold.puts)
+        for putter in hold.putters:
+            if putter not in item["putters"]:
+                item["putters"].append(putter)
+            refs = batches.setdefault(putter, [])
+            if hold.ref not in refs:
+                refs.append(hold.ref)
+    row = {"event": RELEASE, "reason": reason, "identity": identity,
+           "items": list(items.values()), "putters": batches, **more}
+    if spell_id is not None:
+        row["spell"] = spell_id
+    return row
+
+
+def _plan(found: Read, activity, *, settings, quiet: bool) -> list[dict]:
+    """The rows that let go of what `found` holds, by quiet (when `quiet`) and by count."""
+    rows: list[dict] = []
+    minutes = quiet_minutes(settings) if quiet else 0
+    most = held_max(settings)
+    by_identity: dict[str, list[Hold]] = {}
+    for hold in found.holds.values():
+        by_identity.setdefault(hold.identity, []).append(hold)
+    for identity, listed in sorted(by_identity.items()):
+        listed.sort(key=lambda hold: (hold.latest.at, hold.ref, hold.latest.n))
+        spell_id = spell(identity, activity, minutes)
+        if spell_id is not None:
+            chosen = [hold for hold in listed if _receipts(hold, activity)]
+            if chosen:
+                rows.append(_row(QUIET, identity, chosen, spell_id=spell_id))
+                listed = [hold for hold in listed if hold not in chosen]
+        if most > 0 and len(listed) > most:
+            eligible = [hold for hold in listed if _seen_by_a_later_call(hold, activity)]
+            chosen = eligible[:len(listed) - most]
+            if chosen:
+                rows.append(_row(COUNT, identity, chosen))
+    return rows
+
+
+def _still_wanted(journal: list[dict], row: dict) -> dict | None:
+    """`row` as it may still be written beside `journal`: without the puts a row there
+    already let go, and nothing for a spell already released."""
+    if row.get("spell") is not None and any(
+            one.get("event") == RELEASE and one.get("spell") == row["spell"]
+            for one in journal):
+        return None
+    gone = ended(journal)
+    items = []
+    for item in row["items"]:
+        ends = {identity: [key for key in keys if (key, identity) not in gone]
+                for identity, keys in item["ends"].items()}
+        ends = {identity: keys for identity, keys in ends.items() if keys}
+        if ends:
+            items.append({**item, "ends": ends})
+    if not items:
+        return None
+    if len(items) == len(row["items"]):
+        return row
+    kept_refs = {item["ref"] for item in items}
+    putters = {putter: [ref for ref in refs if ref in kept_refs]
+               for putter, refs in row["putters"].items()}
+    return {**row, "items": items,
+            "putters": {putter: refs for putter, refs in putters.items() if refs}}
+
+
+def release(*, at: str, settings=None, env=None, comms=LOAD) -> list[dict]:
+    """Let go of the holds that may go now, and return the rows written. `at` says where
+    this runs: `AT_PASS`, the notice pass, checks the quiet spell (only while
+    `notices.timer` is on) and the count; `AT_PUT` and `AT_CALL` check the count only. A
+    release writes its row and the batch each putter is owed in one append and sends
+    nothing. Nothing is let go without comms' record of the chat's calls and receipts
+    (comms older than `INTERFACE`, or none), and nothing while both
+    `notices.chat_quiet_minutes` and `asking.held_max` are 0."""
+    from . import settings as own
+
+    settings = own.load() if settings is None else settings
+    quiet = at == AT_PASS and timer_on(settings) and quiet_minutes(settings) > 0
+    if not quiet and held_max(settings) <= 0:
+        return []
+    api = _comms(comms)
+    read_activity = getattr(api, "chat_activity", None)
+    if read_activity is None:
+        return []
+    identities = tuple(read_activity().identities)
+    if not identities:
+        return []
+    # Question state is read whole before the record's lock is taken.
+    found = read(identities, settings=settings, env=env)
+    if not found.holds:
+        return []
+    ids = sorted({put.message for hold in found.holds.values() for put in hold.puts
+                  if put.message is not None})
+    activity = read_activity(ids)
+    rows = _plan(found, activity, settings=settings, quiet=quiet)
+    if not rows:
+        return []
+    return append(rows, env=env, wanted=_still_wanted)
+
+
+__all__ = ["AT_CALL", "AT_PASS", "AT_PUT", "CACHE", "CACHE_VERSION", "COUNT", "INTERFACE",
+           "JOURNAL", "LOAD", "LOCK_S", "QUIET", "REASONS", "RELEASE", "SET_ASIDE", "Hold",
+           "Put", "Read", "append", "cache_file", "comms_api", "ended", "held", "held_max",
+           "journal_file", "quiet_minutes", "read", "read_journal", "release", "spell",
+           "summaries", "timer_on"]

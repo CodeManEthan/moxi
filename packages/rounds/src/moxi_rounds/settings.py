@@ -188,6 +188,8 @@ def check(settings):
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     for key, least in DRIVE_COUNTS.items():
         _check_small_fixes_count(settings.file, key, settings[key], least)
+    for key, least in HELD_COUNTS.items():
+        _check_small_fixes_count(settings.file, key, settings[key], least)
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
@@ -287,6 +289,9 @@ SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
 DRIVE_COUNTS = {"defaults.drive_fix_passes": 0,
                 "drive.per_tick": 1,
                 "drive.sweep_minutes": 0}
+#: The counts that let a chat app's questions go, and the least each may be.
+HELD_COUNTS = {"asking.held_max": 0,
+               "notices.chat_quiet_minutes": 0}
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_build", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
