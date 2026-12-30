@@ -432,7 +432,11 @@ def check_due(name: str, stage: str) -> dict:
     `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
     at the tip failed and none passed there), `check-not-ready` (`next` reads the check
     step as other than ready), `check-in-line` (a check of the stage waits in the
-    machine's check line or holds a place of its lock), `check-step-owned` (the
+    machine's check line or holds a place of its lock), `check-on-lane` (a check of the
+    stage placed on a lane from that line, while its waiter lives), `check-in-cloud` (the
+    stage's cloud request at the tip is asked, being sent or sent with no recorded end,
+    less than the project's `cloud_check.wait_s` ago), `check-driven` (another check of
+    the build holds its build's lock), `check-step-owned` (the
     check step has a worker record, a name or `queued`) and, from interface 12,
     `check-waits-verdict` (the project's check table sets `wait_for_verdict` and the
     stage's verification does not count at the tip), and `detail` says it in a line; both are None when due. `cwd` is the build's worktree, `lead` the round's

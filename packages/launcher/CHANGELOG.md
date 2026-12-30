@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The tick no longer drops the check that follows a build while another whole check of
+  that stage runs or waits: in the machine's check line, on a lane, in a cloud session,
+  driving the build, or as a job of the queue that carries the check step or runs
+  `moxi rounds check ROUND B<n>`. The reading waits, says why in a `check-held` event,
+  and is read again each minute; once that check ends with no result (cut, given up,
+  unfinished, its job ended or removed) the check is queued then.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.
