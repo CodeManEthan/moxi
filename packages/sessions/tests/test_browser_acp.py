@@ -342,7 +342,8 @@ def test_live_chat_waiting_interactions_options_and_acts(full_shell, ui_contexts
         composer.get_by_label("Message").fill(value)
         composer.get_by_role("button", name=label, exact=True).click()
     composer.get_by_role("button", name="Cancel", exact=True).click()
-    composer.get_by_role("button", name="Release", exact=True).click()
+    with page.expect_response("**/m/turns/api/release"):
+        composer.get_by_role("button", name="Release", exact=True).click()
 
     expect(composer).to_contain_text("Release only ends Moxi's wait; it does not stop the agent's work.")
     assert [path for path, _ in turns.posts] == [
@@ -430,7 +431,8 @@ def test_a_permission_option_press_sends_that_option(full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     turns = TurnsRoutes(page)
     panel = open_session(page)
-    panel.locator("moxi-sessions-waiting").get_by_role("button", name="Always allow").click()
+    with page.expect_response("**/m/turns/api/answer"):
+        panel.locator("moxi-sessions-waiting").get_by_role("button", name="Always allow").click()
     expect(panel.locator("moxi-sessions-waiting")).to_contain_text("Waiting on you")
     assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
                                        "option": "always"})]
@@ -1231,7 +1233,7 @@ def test_a_subagent_s_request_shows_its_name_in_the_chat_and_beside_the_link(
     expect(waiting.locator("article")).to_have_attribute("aria-label", "Shell")
     expect(waiting.get_by_role("heading", level=3)).to_have_text("Shell")
 
-    with page.expect_request("**/m/turns/api/answer"):
+    with page.expect_response("**/m/turns/api/answer"):
         waiting.get_by_role("button", name="Allow once").click()
     assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
                                        "option": "once"})]
