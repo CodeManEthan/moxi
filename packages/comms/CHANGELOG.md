@@ -32,8 +32,13 @@
   senders, and gives a command you can copy when it can be run on its own.
 - On Windows, Claude Code sessions send and receive mail at turn boundaries, including
   after an adapter is replaced or the daemon restarts. Use a version of Moxi turns whose
-  README says it works in Claude Code sessions on Windows. Headless Claude Code, the
-  Codex wrapper and Pi are unavailable on Windows.
+  README says it works in Claude Code sessions on Windows. Headless Claude Code and Pi
+  are unavailable on Windows.
+- On Windows, `moxi comms codex` starts a named Codex session under turns' Codex host,
+  with a moxi-turns whose README says that host runs there, and mail reaches the session
+  at turn boundaries. Where turns says its host can't start, the wrapper and `moxi comms
+  doctor` give turns' reason, as on every system. The doctor still says that Codex's
+  sandbox isn't proved to let the agent's shell reach comms' named pipe.
 - On Windows, if a reader is holding an adapter's claim file open when the session
   ends, the adapter retries the removal.
 - Comms keeps every message by default. Set `[local] retain_days` to a positive number

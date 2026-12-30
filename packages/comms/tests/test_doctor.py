@@ -21,6 +21,10 @@ from moxi_dev.testing import console_script
 from moxi import exit as moxi_exit
 from moxi_comms import checks, cli, config, paths
 
+#: A reason turns' `codex_host_refusal` might give: the wrapper and the doctor repeat it
+#: and decide nothing about the system themselves.
+STAND_IN_REFUSAL = "the app-server's socket path is too long here"
+
 
 def doctor(env=None, socket_path=None):
     """One doctor run with this test's environment (the rig's tmp roots) under `env`."""
@@ -449,16 +453,32 @@ def test_the_codex_row_repeats_turns_host_refusal(tmp_path, monkeypatch):
 
     def host_refusal(env=None):
         seen["env"] = env
-        return "it doesn't run on Windows yet"
+        return STAND_IN_REFUSAL
 
     monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
     _, out = doctor(env={"PATH": str(tmp_path), "STAMPED_FOR_TEST": "yes"})
     lines = out.splitlines()
     codex_row = next(i for i, line in enumerate(lines) if line.startswith("codex"))
     assert lines[codex_row + 1].strip() == (
-        "moxi comms codex is refused here, as turns' Codex host can't start: it doesn't "
-        "run on Windows yet")
+        f"moxi comms codex is refused here, as turns' Codex host can't start: "
+        f"{STAND_IN_REFUSAL}")
     assert seen["env"]["STAMPED_FOR_TEST"] == "yes"
+
+
+def test_the_codex_row_says_nothing_of_a_refusal_where_turns_gives_none(
+        tmp_path, monkeypatch):
+    """Where turns' host can start, on Windows as on Linux and macOS, the doctor has no
+    refused line for the wrapper; the sandbox line is Windows' alone."""
+    import moxi_turns
+
+    monkeypatch.setattr(moxi_turns, "codex_host_refusal", lambda env=None: None,
+                        raising=False)
+    _, out = doctor(env={"PATH": str(tmp_path)})
+    assert "moxi comms codex is refused here" not in out
+    lines = out.splitlines()
+    codex_row = next(i for i, line in enumerate(lines) if line.startswith("codex"))
+    after = lines[codex_row + 1].strip()
+    assert (after == cli.CODEX_SANDBOX_UNPROVED) is (sys.platform == "win32"), after
 
 
 def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
