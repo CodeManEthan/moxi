@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doc line of `packages.left_out_by_project` and the README say that Moxi's launcher
+  reads the list at each launch, resume and relaunch in the project, and that an agent
+  started without the launcher is still told about every package.
 - Edit on the Projects page lists which packages the project's agents are told about,
   rounds among them, ticked unless the project's list leaves it out, and says that it
   counts from an agent's next start and that an agent started without Moxi's launcher is
