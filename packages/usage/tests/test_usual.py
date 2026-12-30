@@ -12,7 +12,7 @@ import pytest
 
 import moxi.store
 from moxi import modules
-from moxi_usage import api, groups, module, readings, usual
+from moxi_usage import api, cli, groups, module, points, readings, usual
 
 from test_points import (T, UNIT_PRICE, add_run, clock, config, account_row, forbidden,
                          priced, ready_account, stored, walk_keys)
@@ -258,6 +258,106 @@ def test_a_group_opened_with_its_guess_keeps_the_ranges_as_they_stood():
     assert again == saved
 
 
+# --- held or not ----------------------------------------------------------------------
+
+def a_record(*, total=1.5, is_complete=True, guess=True, low=1.0, high=2.0,
+             outcome="finished", has_result=True, accounts=("work",)):
+    opening = groups.GroupOpening(group=GROUP, opened_at=T, closed_at=T + 60,
+                                  outcome=outcome)
+    result = (usual.GroupResult(at=T + 60, total=total, is_complete=is_complete,
+                                accounts=accounts) if has_result else None)
+    return usual.GroupRecord(opening=opening, repo=REPO,
+                             guess=a_guess(low=low, high=high) if guess else None,
+                             result=result)
+
+
+@pytest.mark.parametrize(("changes", "state", "is_judged"), [
+    ({}, usual.INSIDE, True),
+    ({"total": 1.0}, usual.INSIDE, True),
+    ({"total": 2.0}, usual.INSIDE, True),
+    ({"total": 2.5}, usual.ABOVE, True),
+    ({"total": 0.5}, usual.BELOW, True),
+    ({"total": 2.5, "is_complete": False}, usual.ABOVE, False),
+    ({"total": 2.0, "is_complete": False}, usual.NOT_KNOWN, False),
+    ({"total": 0.5, "is_complete": False}, usual.NOT_KNOWN, False),
+    ({"total": None, "is_complete": False}, usual.NOT_KNOWN, False),
+    ({"guess": False}, usual.NO_GUESS, False),
+    ({"low": None, "high": None}, usual.NO_RANGE, False),
+    ({"outcome": "dropped"}, usual.DROPPED, False),
+    ({"has_result": False}, usual.NO_RESULT, False),
+])
+def test_only_a_complete_result_with_a_range_is_judged(changes, state, is_judged):
+    found = usual.held(a_record(**changes))
+    assert (found.state, found.is_judged) == (state, is_judged)
+    assert found.state in usual.HELD_STATES
+    assert found.as_dict() == {"state": state, "is_judged": is_judged}
+
+
+def test_figures_are_points_of_each_accounts_week_with_the_range_rounded_outward():
+    rates = {"work": points.WeekRate(usage_account="work", account_name="Work",
+                                     typical=0.13),
+             "shaky": points.WeekRate(usage_account="shaky", account_name="Shaky",
+                                      typical=None, reason=points.NOT_STEADY)}
+    record = a_record(total=1.5, accounts=("elsewhere", "shaky", "work"))
+    work_figure = usual.WeekFigure(usage_account="work", account_name="Work", low=0.1,
+                                   high=0.3, used=pytest.approx(0.195))
+    shaky = usual.WeekFigure(usage_account="shaky", account_name="Shaky",
+                             reason=points.NOT_STEADY)
+    assert usual.week_figures(record, rates) == (shaky, work_figure)
+    assert shaky.as_dict()["unknown"] == ["low", "high", "used"]
+    # a range's ends land on a tenth when the scaling meets one
+    exact = {"work": points.WeekRate(usage_account="work", account_name="Work", typical=0.2)}
+    (found,) = usual.week_figures(a_record(low=0.5, high=1.5), exact)
+    assert (found.low, found.high) == (0.1, 0.3)
+    assert usual.week_figures(a_record(has_result=False), rates) == ()
+    (no_guess,) = usual.week_figures(a_record(guess=False, accounts=("work",)), rates)
+    assert (no_guess.low, no_guess.high) == (None, None) and no_guess.used is not None
+    ranges = usual.UsualRanges(repo=REPO, part="builder", landed=20, incomplete=0,
+                               cloud_checked=0, accounts=("work",),
+                               whole=a_guess().whole, part_range=a_guess().part_range)
+    (shown,) = usual.range_figures(ranges, rates)
+    assert (shown.low, shown.high, shown.used) == (0.1, 0.3, None)
+
+
+#: Climbs whose conservative rate is five times their optimistic one.
+UNSTEADY = (3, 9, 3, 9, 3)
+
+
+def test_a_weekly_rate_is_given_where_it_is_steady(clock):
+    now = ready_account(windows=(("7d", 10_080),))
+    clock["now"] = now
+    (rate,) = points.week_rates().values()
+    assert rate.usage_account == "work" and rate.reason is None
+    assert rate.typical == pytest.approx(15 / (5 * UNIT_PRICE))
+
+
+def test_a_weekly_rate_that_is_not_steady_gives_no_figure(clock):
+    now = ready_account(windows=(("7d", 10_080),), deltas=UNSTEADY)
+    clock["now"] = now
+    (rate,) = points.week_rates().values()
+    assert (rate.typical, rate.reason) == (None, points.NOT_STEADY)
+
+
+def test_an_account_with_no_weekly_window_has_no_weekly_rate(clock):
+    now = ready_account()
+    clock["now"] = now
+    assert points.week_rates() == {}
+
+
+def test_points_group_shows_no_figure_on_a_window_whose_rate_is_not_steady(clock, capsys):
+    now = ready_account(deltas=UNSTEADY)
+    clock["now"] = now
+    groups.open_group(GROUP, T - 3 * 3600)
+    add_run("b1", ended=now - 300, tokens=[stored()])
+    label("b1", "builder")
+    result = points.group_usage_points(GROUP)
+    cost = next(item for item in result.whole.costs if item.window == "5h")
+    assert cost.points.typical.value is None and cost.reason == points.NOT_STEADY
+    assert cli.main(["points", "group", GROUP]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == f"  whole: 1 run counted; ? ({points.NOT_STEADY})"
+
+
 # --- the interface --------------------------------------------------------------------
 
 def test_interface_24_exports_the_guesses_and_results():
@@ -273,3 +373,9 @@ def test_interface_24_exports_the_guesses_and_results():
     assert found.api.usual_ranges is usual.usual_ranges
     assert found.api.guess_group is usual.guess_group
     assert "UsualRanges" in api.__all__
+    assert found.api.held is usual.held
+    assert found.api.week_rates is points.week_rates
+    assert found.api.week_figures is usual.week_figures
+    assert found.api.range_figures is usual.range_figures
+    assert found.api.HELD_STATES == usual.HELD_STATES
+    assert {"Held", "WeekFigure", "WeekRate"} <= set(api.__all__)

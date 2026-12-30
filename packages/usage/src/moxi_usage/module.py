@@ -43,7 +43,9 @@
 #: `group_usage_points` and their types.
 #: Interface 24 is 23 plus the guess and the result saved for each opening of a group:
 #: `save_guess`, `save_result`, `group_records`, `repo_records`, and a repo's usual
-#: ranges, `usual_ranges` and `guess_group`, with their types.
+#: ranges, `usual_ranges` and `guess_group`, whether a result held (`held`) and the
+#: figures in points of an account's week (`week_rates`, `week_figures`,
+#: `range_figures`), with their types.
 #: A caller that needs a name asks for the interface that adds it: a later number
 #: doesn't promise it, as 17 to 24 don't promise 16's names. One written against 1
 #: still loads.
