@@ -107,6 +107,84 @@ def test_the_off_hook_says_the_grants_are_revoked_and_writes_no_file_when_none(c
     assert not grants.Store().exists()
 
 
+@pytest.fixture
+def said_applied(monkeypatch):
+    """The core's unit writer, stood in by one that prints as the core does."""
+    import moxi.config
+
+    def apply_units(module, key, **kw):
+        print(f"{module}: applying units for {key}")
+        return []
+
+    monkeypatch.setattr(moxi.config, "apply_units", apply_units)
+
+
+def _entry(monkeypatch):
+    monkeypatch.setattr(origins, "tunnel_address", lambda: SimpleNamespace(
+        state="on", exposure="internet", host="door.example.net", port=443,
+        provider="tailscale"))
+
+
+def test_disable_prints_what_it_did(config_file, said_applied, monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+    _entry(monkeypatch)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines() == [
+        "Every grant is revoked, so the next sign-in needs a code from moxi connector code.",
+        "connector: applying units for enabled",
+        "The connector is off.",
+        "The tunnel entry connector/mcp stays until moxi tunnel remove connector/mcp.",
+    ]
+    assert got.err == ""
+    kept = grants.Store().view()["grants"]
+    assert {g["revoked_by"] for g in kept.values()} == {"disable"}
+    rows = [r for r in calllog.read_rows() if r.get("kind") == "revoke"]
+    assert [(r.get("all"), r.get("by"), r.get("count")) for r in rows] == [
+        (True, "disable", 2)]
+
+
+def test_disable_prints_a_revoke_that_failed_and_still_turns_off(config_file, said_applied,
+                                                                 no_tunnel, capsys):
+    from moxi_connector import grants
+
+    config_file("enabled = true\n")
+    path = grants.grants_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    assert cli.main(["disable"]) == 1
+    got = capsys.readouterr()
+    assert got.out.splitlines() == ["connector: applying units for enabled",
+                                    "The connector is off."]
+    err = got.err.splitlines()
+    assert err[0].startswith("The grants couldn't be revoked: ") and len(err) == 2
+    assert err[1] == "  fix: moxi connector revoke --all"
+    assert not enabled()
+
+
+def test_disable_prints_a_revoke_row_it_couldnt_write(config_file, said_applied, no_tunnel,
+                                                      monkeypatch, capsys):
+    from uipage_kit import seed_grants
+
+    config_file("enabled = true\n")
+    seed_grants()
+
+    def event(*a, **kw):
+        raise OSError("the log is full")
+
+    monkeypatch.setattr(calllog, "event", event)
+    assert cli.main(["disable"]) == 0
+    got = capsys.readouterr()
+    assert got.out.splitlines()[0] == cli.REVOKED_ALL
+    assert got.err.splitlines() == [
+        "The revoke couldn't be written to the call log: the log is full"]
+
+
 # -- status -------------------------------------------------------------------------------
 
 def test_status_while_off(config_file, no_tunnel, capsys):
