@@ -1,0 +1,19 @@
+{
+  "tip": "8e69acada55f52f58b176994c48344adbdfb27a0",
+  "base": "bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "command": "uv run --locked moxi-dev check --base bc7b1b1857862ac5aba9492e69a305f738f0fd41",
+  "exit": 0,
+  "packages": {
+    "services": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1,
+    "ui": 24
+  },
+  "duration_s": 1742,
+  "notes": "All static steps and the services and ui suites passed, browser tests included (Chromium 1243 linked as 1248). git 2.43.0 (git-core PPA blocked), so repo ran in fallback mode; its reader suite passed."
+}
