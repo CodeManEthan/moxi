@@ -1,0 +1,17 @@
+{
+  "tip": "c88ada5908f2b186af7bdd3388154fcdb77f478a",
+  "base": "8052e40bfee0de38a6d0c8ec77bbf6119fa6d0c1",
+  "command": "uv run --locked moxi-dev check --base 8052e40bfee0de38a6d0c8ec77bbf6119fa6d0c1",
+  "exit": 0,
+  "packages": {
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24
+  },
+  "duration_s": 1287,
+  "notes": "All steps and the ui suite (with browser tests) plus 13 reader suites passed. git 2.43.0 is older than 2.54 (PPA blocked); repo readers passed regardless."
+}
