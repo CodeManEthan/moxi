@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from moxi import config as core_config
 from moxi import proc
+from moxi_dev.testing import need_symlinks
 from test_check_by_memory import hold_place
 
 from moxi_rounds import (check_line, checking, commissioning, dropping, finishing, log, next_step,
@@ -390,6 +391,149 @@ def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, r
     scratch = Path(checking.commission_of(folded(opened), _build(opened))["scratch"])
     assert not (scratch.expanduser() / render_step.BASE_WORKTREE).exists()
     assert "render-base" not in repo.git("worktree", "list")
+
+
+#: The render test the build adds, which alone draws the page `answers`.
+TIP_TEST = "pkg/tests/test_answers_page.py"
+
+
+def tip_index_naming(rendered: render_step.Rendered, test: str) -> None:
+    """Rewrite the tip set's index so its page `answers` was shot by `test`, in a run of
+    the package `pkg`."""
+    index_path = rendered.shots_dir / render_step.INDEX_FILE
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index["runs"] = [{"package": "pkg"}]
+    for record in index["pages"]:
+        record["test"] = test
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def seen_at_base(monkeypatch) -> list:
+    """What the base worktree holds of `TIP_TEST` and of the page when the command
+    runs: None for a file it lacks."""
+    seen = []
+    held = checking.run_held
+
+    def run_held(taken, argv, *, cwd, **rest):
+        seen.append(tuple((Path(cwd) / one).read_text(encoding="utf-8")
+                          if (Path(cwd) / one).exists() else None
+                          for one in (TIP_TEST, "page.html")))
+        return held(taken, argv, cwd=cwd, **rest)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+    return seen
+
+
+def test_a_base_run_shoots_a_page_by_the_tip_s_test_the_base_lacks(
+        opened, work, monkeypatch, capsys):
+    work.commit(TIP_TEST, "def test_shows_answers():\n    pass")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers[light]")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    rendered = shoot(at_base=True, say=said.append)
+
+    assert rendered.has_set
+    assert seen == [("def test_shows_answers():\n    pass\n", None)]
+    assert said == [f"the base {rendered.head[:12]} takes the tip's {TIP_TEST}, which it "
+                    "lacks, to shoot its pages"]
+
+
+def test_a_base_run_keeps_the_base_s_own_test_where_it_holds_the_one_named(
+        opened, repo, monkeypatch, write_config):
+    repo.commit(TIP_TEST, "def test_shows_answers():\n    assert 'base'")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    work = type(repo)(made.worktree)
+    work.commit(TIP_TEST, "def test_shows_answers():\n    assert 'tip'")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    shoot(at_base=True, say=said.append)
+
+    assert seen == [("def test_shows_answers():\n    assert 'base'\n", None)]
+    assert said == []
+
+
+def test_a_base_run_lays_the_tip_s_whole_file_where_the_base_holds_it_without_the_test(
+        opened, repo, monkeypatch):
+    repo.commit(TIP_TEST, "def test_other():\n    assert 'base'")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    work = type(repo)(made.worktree)
+    tip_file = "def test_other():\n    assert 'tip'\n\n\ndef test_shows_answers():\n    pass"
+    work.commit(TIP_TEST, tip_file)
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    rendered = shoot(at_base=True, say=said.append)
+
+    # The base's other test in the file is the tip's version afterwards.
+    assert rendered.has_set
+    assert seen == [(tip_file + "\n", None)]
+    assert said == [f"the base {rendered.head[:12]} takes the tip's {TIP_TEST}, which it "
+                    "lacks, to shoot its pages"]
+
+
+def refused_line(rendered: render_step.Rendered) -> str:
+    return (f"the base {rendered.head[:12]} does not take the tip's {TIP_TEST}: its place "
+            "there is a link or leads out of the base's tree, so its pages are shot "
+            "without it")
+
+
+def test_a_base_run_lays_nothing_through_a_linked_tests_dir_of_the_base(
+        opened, repo, monkeypatch, tmp_path):
+    need_symlinks()
+    repo.git("config", "core.symlinks", "true")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo.root / "pkg").mkdir()
+    (repo.root / "pkg" / "tests").symlink_to(outside, target_is_directory=True)
+    repo.git("add", "--", "pkg/tests")
+    repo.git("commit", "-q", "-m", "a linked tests folder")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    work = type(repo)(made.worktree)
+    work.git("rm", "-q", "--", "pkg/tests")
+    work.commit(TIP_TEST, "def test_shows_answers():\n    pass")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    rendered = shoot(at_base=True, say=said.append)
+
+    assert list(outside.iterdir()) == []
+    assert rendered.has_set and seen == [(None, None)]
+    assert said == [refused_line(rendered)]
+
+
+def test_a_base_run_lays_nothing_over_a_linked_file_of_the_base(
+        opened, repo, monkeypatch, tmp_path):
+    need_symlinks()
+    repo.git("config", "core.symlinks", "true")
+    outside = tmp_path / "outside.py"
+    outside.write_text("kept", encoding="utf-8")
+    (repo.root / "pkg" / "tests").mkdir(parents=True)
+    (repo.root / TIP_TEST).symlink_to(outside)
+    repo.git("add", "--", TIP_TEST)
+    repo.git("commit", "-q", "-m", "a linked test file")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    work = type(repo)(made.worktree)
+    work.git("rm", "-q", "--", TIP_TEST)
+    work.commit(TIP_TEST, "def test_shows_answers():\n    pass")
+    judged(opened, work.rev(), before=True, page="answers")
+    tip_index_naming(shoot(), "tests/test_answers_page.py::test_shows_answers")
+    seen = seen_at_base(monkeypatch)
+    said = []
+
+    rendered = shoot(at_base=True, say=said.append)
+
+    assert outside.read_text(encoding="utf-8") == "kept"
+    assert rendered.has_set and seen == [("kept", None)]
+    assert said == [refused_line(rendered)]
 
 
 def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
