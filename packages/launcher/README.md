@@ -5330,7 +5330,8 @@ running launches, which it gives Home (see "The names it gives Home").
 - **The launch log** is Home's Launches section.
 - **Past sessions** resume from `Resume` on an ended launch in Home's Launches list, on
   every install, and, with sessions, from an opened row of the Sessions page; both open
-  Home's box on that session.
+  Home's box on that session. An ended launch you may run again has `Run again` there
+  too, which opens Home's box on that launch.
 
 The launcher's page server runs what the browser asks. A launch in a slot or headless is
 handed to a detached job that runs it, so closing the browser doesn't stop it. A preview can be launched once, within `page.launch_wait_s` seconds (600), and
@@ -5951,7 +5952,16 @@ started, with `(stale)` beside a launch still starting long after it should have
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. `Resume` stands at the end of the line of an ended
 launch that can be resumed, a small button, open or not, and pressing it opens Home's box
-without opening the line. Click a launch to open it: where it ran and its
+without opening the line. `Run again` stands after it on an ended launch you may run
+again: one you made that did not fail, is no relaunch, resume or fork, did not work in a
+scratch folder and recorded where its values came from; a row that can do only one of the
+two has that one. It is a link to `/m/ui/box/again/<request id>`, which shows what will run
+and sends nothing until the box's own button is pressed. A screen reader announces each
+link's visible words, the launch's name and its time to the minute in the shown zone and
+clock. For an earlier day, it announces the date as well, and the date's tooltip shows
+the full launch time. If the time is unavailable, it announces the link and launch name
+alone. A plain press on either link goes there with no page load,
+and one with a modifier key opens a new tab. Click a launch to open it: where it ran and its
 comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
 resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything
 itself), its reason, and for a live launch its
@@ -5968,8 +5978,11 @@ to that launch's row. The section reads `GET /api/launches`, `GET /api/state` an
 an addressed launch, joined on `request_id`, and read again when a launch turns `running`
 to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
 follows the stream's topics `launches` and `sessions`; each row of
-`/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`harness_name`, `model` and `effort` as `/api/running` gives them. A log that can't be
+`/api/launches` carries `name`, what the launch is called wherever it is listed,
+`harness_name`, `model` and `effort` as `/api/running` gives them, and `again`, true when
+the reader may run that launch again by the rule `/api/recent` holds to, in every page,
+in the read by `?request=` and in the `launches` topic's rows. A row without `again`, from
+an older launcher, draws no `Run again`. A log that can't be
 read says so, and the report to Home says `unread: true`; else the report has no parts and
 no needs. The phone's gateway reaches none of those routes: there the component reads
 nothing and reports nothing, so the phone's Home shows no Launches list.
