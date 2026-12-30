@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
+  level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
+- An opening of a group can carry its repo, a guess and a result, each saved once
+  (`save_guess`, `guess_group`, `save_result`, store step 12); a guess is refused once
+  its opening has closed. `usual_ranges` gives a repo's usual range of the whole and of
+  one part, named by one or more labels, from its newest 40 complete finished openings
+  once it has 20, `held` says whether a result fell inside, above or below its guess, or
+  not known, and `moxi usage points record REPO` lists a repo's builds with the share
+  that held over the last 40 judged and how many were left out. A window whose rate is
+  not steady shows no figure, in `points group` too. Interface 24.
 - Group usage reads openings and runs together and marks figures as lower bounds
   when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
   reopened group open.

@@ -80,6 +80,22 @@ _SCHEMA = (
         failed INTEGER NOT NULL DEFAULT 0
     );
     """,
+    """
+    CREATE TABLE asks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        place TEXT,
+        agent TEXT NOT NULL,
+        made REAL NOT NULL,
+        until REAL NOT NULL,
+        ended REAL,
+        ended_by TEXT,
+        change_at REAL,
+        change_arrived REAL,
+        told REAL
+    );
+    CREATE INDEX asks_ended ON asks (ended);
+    """,
 )
 
 

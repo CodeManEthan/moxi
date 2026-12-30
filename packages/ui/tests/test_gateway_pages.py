@@ -4,7 +4,9 @@ policy serves them unchanged."""
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 
 from moxi_ui.loopback.api import response_headers
 from test_gateway_redact import Gate
@@ -12,6 +14,7 @@ from test_gateway_redact import Gate
 from moxi_ui.gateway.access import PAGES, Access, web_file
 
 _SCRIPT = re.compile(rb"<script\b([^>]*)>(.*?)</script>", re.S)
+_TOKENS = Path(__file__).resolve().parents[1] / "web" / "tokens.json"
 
 
 def _access(tmp_path):
@@ -33,6 +36,21 @@ def test_the_pages_load_only_their_own_scripts_and_hold_no_inline_script_or_styl
         assert b'src="' + script + b'"' in attrs, page
         assert inline.strip() == b"", page
         assert not re.search(rb"<style|\sstyle=|\son[a-z]+=", body, re.I), page
+
+
+def test_the_pages_are_titled_by_their_plain_name_have_no_heading_and_carry_the_default_themes_colour():
+    tokens = json.loads(_TOKENS.read_text())
+    first = next(iter(tokens["$themes"].values()))
+    light_set, dark_set = first["light"], first["dark"]
+    bg = tokens["bg"]["$extensions"]["moxi"]["sets"]
+    for page, title in (("pair.html", b"Pair this phone - Moxi"), ("signin.html", b"Sign in - Moxi")):
+        body = web_file(page)
+        assert re.findall(rb"<title>(.*?)</title>", body) == [title], page
+        assert b"<h1" not in body, page
+        metas = re.findall(rb'<meta name="theme-color" media="([^"]*)" content="([^"]*)">', body)
+        assert metas == [(b"(prefers-color-scheme: light)", bg[light_set].encode()),
+                         (b"(prefers-color-scheme: dark)", bg[dark_set].encode())], page
+        assert body.index(b"theme-color") < body.index(b"</head>"), page
 
 
 def test_the_pages_are_sent_with_the_gateway_policy_and_clear_the_origin_first(tmp_path):

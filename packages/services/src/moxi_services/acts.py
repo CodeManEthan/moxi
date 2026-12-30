@@ -317,9 +317,20 @@ def _log_fix(st: units.UnitState | None) -> str | None:
     return f"its log: {st.log}" if st is not None and st.log else None
 
 
+#: How long a daemon's re-read after a stop waits for it to read stopped, in seconds:
+#: launchd answers a stop while the process is still closing.
+STOP_WAIT_S = 5.0
+#: The pause between those reads, in seconds.
+STOP_READ_EVERY_S = 0.1
+
+
 def _check_running(row: Row, *, want: bool, lines: list[str]) -> int:
-    """A daemon's re-read after start, restart or stop: `active` exactly when `want`."""
+    """A daemon's re-read after start, restart or stop: `active` exactly when `want`.
+    After a stop it reads again until the daemon no longer reads `active`, for at most
+    `STOP_WAIT_S` seconds, before the verdict."""
     st = state.read_one(row)
+    if not want:
+        st = _read_until_stopped(row, st)
     why = _unknown(st)
     if why is not None:
         lines.append(f"{row.id}: unknown after the act: {why}")
@@ -331,6 +342,16 @@ def _check_running(row: Row, *, want: bool, lines: list[str]) -> int:
     lines.append(f"{row.id} reads {st.state}{detail}, not "
                  f"{'running' if want else 'stopped'}")
     raise _Done(moxi.exit.ERROR, (), _log_fix(st))
+
+
+def _read_until_stopped(row: Row, st: units.UnitState | None) -> units.UnitState | None:
+    """`st`, or a later read of `row` while `st` reads `active`, until one doesn't or
+    `STOP_WAIT_S` has passed."""
+    deadline = time.monotonic() + STOP_WAIT_S
+    while st is not None and st.state == "active" and time.monotonic() < deadline:
+        time.sleep(STOP_READ_EVERY_S)
+        st = state.read_one(row)
+    return st
 
 
 def _check_enabled(row: Row, *, enabled: bool, lines: list[str], wrapped: bool = False) -> int:

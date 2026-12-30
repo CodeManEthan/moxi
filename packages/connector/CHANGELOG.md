@@ -20,6 +20,25 @@
 - The announcement gives the Modules page its short line, `an MCP server for the Claude
   apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
   unit files and their digest are unchanged.
+- `moxi connector enable` starts a server that is down. After it sets the switch it asks
+  the server for up to 5 s; then it reads the server's unit once. One that isn't running
+  is started again once; one that runs, or whose state can't be read, is still starting:
+  `enable` says so on stderr and asks until 30 s have passed before it starts it again as
+  hung. It asks once more right before a restart, asks a restarted server for up to 30 s,
+  and `The connector's server was started again.` comes first.
+  One that still doesn't answer ends `enable` in exit 1 with what the restart said and
+  `moxi doctor connector`. A server that answers is never restarted. The doctor and
+  `check`, `code` and `key` now name `moxi connector enable` as the fix of a server that
+  doesn't answer, in place of `moxi install connector`, which left an unchanged unit as
+  it was.
+- The page server's acts, not yet shown on any page: `POST /api/revoke` revokes one
+  sign-in or key, `POST /api/check` runs the check `moxi connector check` runs,
+  `POST /api/shut-off` revokes every sign-in and key, turns the switch off and takes
+  down tunnel's public address, and `GET /api/status` says how a press's job stands,
+  each step with its code. An act from a page server whose environment places the
+  connector's folders where your terminal doesn't is refused, with nothing written.
+  `moxi connector disable` takes the same two steps as Shut off and prints what it did
+  before.
 
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.

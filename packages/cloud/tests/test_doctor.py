@@ -481,13 +481,17 @@ def test_terminal_start_bounds_claude_auth_status(tmp_path, monkeypatch):
 
 
 def test_terminal_start_when_claude_auth_status_cannot_run(tmp_path, monkeypatch):
-    stand_in_claude(tmp_path, monkeypatch)
+    claude = str(tmp_path / "bin" / "claude")
+    monkeypatch.setattr(doctor.shutil, "which", {"claude": claude}.get)
+    asked = []
 
-    def refuse(*args, **kwargs):
+    def refuse(argv, **kwargs):
+        asked.append(argv)
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(proc, "run", refuse)
     row = doctor.terminal_start_row()
+    assert asked == [[claude, "auth", "status"]]
     assert row.state == "warn" and row.detail.startswith("claude auth status could not run: ")
     parts(row, "Claude Code did not say whether it is signed in, so a session starts only by "
                "its link", "Check that claude runs here and is signed in")

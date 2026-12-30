@@ -47,7 +47,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
         "stage_files": 0, "stage_packages": 0,
         "start_kind": "work",
         "start_when_ready": False,
-        "drive": False, "drive_fix_passes": 2, "land_command": [],
+        "drive": False, "drive_fix_passes": 2, "drive_load_line": "",
+        "drive_rounds": [], "land_command": [],
         "widening_words": ["standing", "always", "never", "every time", "each time",
                            "from now on", "without asking", "on its own", "permanently",
                            "for good"]}

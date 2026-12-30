@@ -90,16 +90,19 @@ def test_on_and_well_every_row_is_ok():
     assert got["grants"].detail == "2 grants"
 
 
-DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
-                  "Disabling revokes every grant")
+ENABLE = ("run moxi connector enable, which gives a server that runs time to answer and "
+          "then starts it again if it still doesn't answer. If the server answers but "
+          "has to start again, run moxi connector disable, then moxi connector enable. "
+          "Disabling revokes every grant")
 RESTART = ("restart the connector's server with moxi services restart connector/server "
            "if services is installed. Restarting cuts the calls chat apps have in hand. "
-           + DISABLE_ENABLE)
+           "Without services, " + ENABLE)
 SILENCES = {
     "cold": ("Nothing listens on the connector's control socket, so its door may have stopped",
              "If the server has stopped, start the connector's server with "
              "moxi services start connector/server if services is installed. "
-             + DISABLE_ENABLE, None),
+             "Without services, run moxi connector enable, which starts a server "
+             "that is down", None),
     "late": ("The connector's control socket gave no answer in time, so its door may be "
              "stuck or busy",
              f"Check again in a moment. If it still gives no answer, {RESTART}",
@@ -121,6 +124,8 @@ def test_no_answer_while_on_fails_the_process_and_hides_the_providers(silence):
     assert rows["process"].state == "fail"
     assert "nothing serves the socket" in rows["process"].detail
     assert said(rows["process"]) == SILENCES[silence or "broken"]
+    if silence == "cold":
+        assert rows["process"].fix == "moxi connector enable"
     assert not {"providers", "mint gate", "comms identity"} & set(rows)
 
 

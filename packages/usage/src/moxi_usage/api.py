@@ -72,6 +72,12 @@ Interface 23 is interface 19 plus the labels of runs and their groups, marked be
 `GROUP_DROPPED`, and `group_usage_points` with `GroupUsagePoints`, `GroupPartPoints`
 and `GroupRun`. A caller that labels a run or reads a group's usage loads usage with
 `interface=23`.
+Interface 24 is interface 23 plus the guess and the result saved for each opening of a
+group and the usual ranges of a repo, marked below: `save_guess`, `save_result`,
+`group_records`, `repo_records`, `usual_ranges`, `guess_group`, `held`,
+`HELD_STATES`, `week_rates`, `week_figures`, `range_figures`, `usage_record`,
+`GroupRecord`, `GroupGuess`, `GroupResult`, `Held`, `RecordEntry`, `UsageRecord`,
+`UsualRange`, `UsualRanges`, `WeekFigure` and `WeekRate`. A caller that saves or reads them loads usage with `interface=24`.
 
 Model facts (`moxi_usage.models`):
 
@@ -203,6 +209,53 @@ from `moxi_usage.points`):
   the `reasons` it is not. An opening is complete only when it closed as finished, a run
   of it is counted, none is uncounted or expired and `missing_runs` is 0. Expiry leaves
   the remaining figures as lower bounds. None when the group has no such opening.
+
+Guesses and results (under interface 24; `moxi_usage.usual`):
+
+* `save_guess(group, opened_at, *, repo, guess)`: save a `GroupGuess` (the usual ranges
+  as they stood, the whole and one part's, each a `UsualRange` with how many groups it
+  rests on, and the label names of the part, `parts`) as the guess of one opening, made
+  in `repo`. Saved once, while the opening is open: a guess on record is returned as it
+  is, closed or not, and a first guess on a closed opening raises ValueError.
+* `save_result(group, *, opened_at=None, repo=None, cloud_checks=0, now=None)`: save
+  what a closed opening used as its runs stand now, as a `GroupResult`: the total and
+  each part's, the runs counted and not counted, the cloud checks the caller sent that
+  left no run record, whether it is complete and the accounts its counted runs ran on.
+  Saved once: a result on record is returned as it is. An open opening raises
+  ValueError.
+* `usual_ranges(repo, *, parts)`: the repo's usual ranges as they stand, the whole and
+  that of one part, as `UsualRanges`. `parts` is one label name or several that make
+  the part, trimmed, without repeats, in any order; a part's size in an opening is the
+  sum over those names. Each range is the 10th to the 90th percentile of the newest 40
+  openings of the repo that closed as finished with a complete saved result, and
+  unknown (no rough guess) while fewer than 20 are; with how many landed openings were
+  looked at, how many of them were left out, how many used had a cloud check and the
+  accounts they ran on.
+* `guess_group(group, repo, *, opened_at, parts, now=None)`: open the group at
+  `opened_at` and save the repo's ranges as they stand as its guess, with the names
+  of the part it was made from.
+* `held(record)`: how a `GroupRecord`'s result stands against its guess, as `Held`:
+  `state` is one of `HELD_STATES`. Only a complete result with a guess whose range is
+  known is judged (`is_judged`), by size alone: `inside`, `above` or `below`. An
+  incomplete one is `above` when its lower bound is already over the range, else
+  `not known`; then `no guess`, `no range` (the guess was saved with no range),
+  `dropped` and `no result`.
+* `week_rates(*, now=None)`: each account whose weekly window has a rate, as a
+  `WeekRate`, with no rate and the reason `rate not steady yet` where its
+  conservative rate is more than three times its optimistic one.
+* `week_figures(record, rates)` and `range_figures(ranges, rates)`: a record's range
+  and result, or a repo's usual range, in points of each account's week as if all of
+  it ran there, as `WeekFigure`s: one per account the runs ran on that has a weekly
+  rate, the range's ends rounded outward to a tenth, and no values where the rate is
+  not steady.
+* `usage_record(repo, *, now=None)`: the repo's record of guesses against results, as
+  `UsageRecord`: each closed opening as a `RecordEntry` (its record, how it held and
+  its figures), oldest first, and over the newest 40 judged how many were inside
+  (`share`), with how many landed openings from the oldest of those on were left out
+  as incomplete, how many of those were already above, and how many had no guess.
+* `group_records(group)` and `repo_records(repo)`: each opening with its repo, guess
+  and result (`GroupRecord`), oldest first. The guess and the result are kept in the
+  internal size and never shown: their `as_dict` holds no figure of it.
 
 Usage points (under interface 19; `moxi_usage.points`):
 
@@ -501,12 +554,36 @@ _HOMES: dict[str, str] = {
         "UsagePointProfile",
         "UsagePoints",
         "UsageWindowPoints",
+        "WeekRate",
         "WindowCost",
         "group_usage_points",
         "job_usage_points",
         "usage_point_jobs",
         "usage_points",
+        "week_rates",
     ), "points"),
+    **dict.fromkeys((
+        "GroupGuess",
+        "GroupRecord",
+        "GroupResult",
+        "HELD_STATES",
+        "Held",
+        "RecordEntry",
+        "UsageRecord",
+        "UsualRange",
+        "UsualRanges",
+        "WeekFigure",
+        "group_records",
+        "guess_group",
+        "held",
+        "range_figures",
+        "repo_records",
+        "save_guess",
+        "save_result",
+        "usage_record",
+        "usual_ranges",
+        "week_figures",
+    ), "usual"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
     "observed_account": "client",

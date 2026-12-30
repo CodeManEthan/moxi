@@ -217,5 +217,43 @@ def passed(steps: list[Step]) -> bool:
     return bool(steps) and all(s.passed for s in steps)
 
 
-__all__ = ["Fetch", "HEADER", "KEEP", "LIFE", "Probes", "Reply", "STEP_WAIT", "Step",
-           "USER_AGENT", "fetch", "passed", "run"]
+@dataclass(frozen=True)
+class Checked:
+    """One check run and recorded: its `url`, `steps`, whether it `passed` (the note
+    aside), the first step that `failed`, what the call without a sign-in got
+    (`unsigned_status`), and `row_error`, the exception that kept its `check` row out of
+    the call log, else None."""
+
+    url: str
+    steps: list[Step]
+    passed: bool
+    failed: str | None
+    unsigned_status: int | None
+    row_error: Exception | None = None
+
+
+def check(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
+          provider: str | None = None) -> Checked:
+    """`run` against `origin`, then its `check` row in the call log: what `moxi connector
+    check` and the connector's page both do. Raises what `run` raises (`moxi.ipc.IpcError`
+    when the control socket stops answering); the row's own failure is returned."""
+    from . import calllog
+
+    steps = run(origin, ask=ask, fetch=fetch, provider=provider)
+    counted = [s for s in steps if s.name != "note"]
+    ok = passed(counted)
+    failed = next((s.name for s in steps if not s.passed), None)
+    unsigned = next((s.status for s in steps if s.name == "unsigned"), None)
+    try:
+        calllog.CallLog().write({"at": calllog.now(), "kind": "check", "url": origin.url,
+                                 "passed": ok, "failed": failed,
+                                 "steps": {s.name: s.passed for s in counted},
+                                 "unsigned_status": unsigned},
+                                durable=True, collapse=None)
+    except Exception as exc:  # noqa: BLE001 - the check's answer stands without its row
+        return Checked(origin.url, steps, ok, failed, unsigned, exc)
+    return Checked(origin.url, steps, ok, failed, unsigned)
+
+
+__all__ = ["Checked", "Fetch", "HEADER", "KEEP", "LIFE", "Probes", "Reply", "STEP_WAIT", "Step",
+           "USER_AGENT", "check", "fetch", "passed", "run"]

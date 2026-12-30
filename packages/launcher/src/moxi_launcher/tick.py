@@ -1603,7 +1603,7 @@ class _Tick:
                 return
             if item is None:
                 self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no longer "
-                           "in presets.toml", expect=("launching",))
+                           "in presets.toml", expect=("launching",), never_started=True)
                 return
             if job.settings.get("base"):
                 # Not before the displacement pass, which may end it unstarted.
@@ -1674,12 +1674,17 @@ class _Tick:
                                      "reason": job.reason})
 
     def _fail(self, job: queue_store.Job, code: str, words: str, *,
-              expect: Sequence[str], request_id: str | None = None) -> None:
+              expect: Sequence[str], request_id: str | None = None,
+              never_started: bool = False) -> None:
+        """Fail `job` with `code` and `words`. With `never_started`, the job's last run
+        ended at its launch before its harness started, and is marked so
+        (`queue_store.NEVER_STARTED`): it began no agent session."""
         text = (f"queue: {job.chain}: {job.job_id} failed ({code}: {words}). "
                 f"{_held_behind_words(self.conn, job)}"
                 + (f" Run log: {_run_log(request_id, self.env)}." if request_id else ""))
         new = queue_store.update(
             self.conn, job.seq, expect=expect, state="failed", reason=code,
+            **({"runs": _never_started} if never_started else {}),
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
@@ -2816,7 +2821,8 @@ class _Tick:
                                                 api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
             if recorded_choice is None and not accounts.configured(item.harness, self.env):
-                self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+                self._fail(job, "usage-account", _words(exc), expect=(job.state,),
+                           never_started=again)
                 return None
             selected_seed = None
         if recorded_choice is not None and selected_seed is not None:
@@ -2859,7 +2865,7 @@ class _Tick:
             cwd = str(resolved.values.get("cwd") or job.cwd)
         except (catalog.Refused, ConfigError) as exc:
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                       expect=(job.state,))
+                       expect=(job.state,), never_started=again)
             return None
         if planned is not None:
             drawn = (resolved.identity
@@ -2956,7 +2962,7 @@ class _Tick:
                 and existing_handle.get("source_root") != selected.source_root):
             self._fail(job, "usage-account",
                        "the usage account's source root changed before launch",
-                       expect=("launching",))
+                       expect=("launching",), never_started=True)
             return None
         if selected is not None and existing_handle is None:
             started_at = (job.last_run or {}).get("usage_started_at")
@@ -2972,9 +2978,11 @@ class _Tick:
                 handle = usage_client.begin(
                     self.usage_api, request_id, item.name, selected, job.work,
                     str(resolved.values.get("model")) if resolved.values.get("model")
-                    else None, float(started_at), env=self.env)
+                    else None, float(started_at), label=round_step.run_label(job),
+                    env=self.env)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
-                self._fail(job, "usage-begin", _words(exc), expect=("launching",))
+                self._fail(job, "usage-begin", _words(exc), expect=("launching",),
+                           never_started=True)
                 return None
             fresh_runs = [dict(run) for run in job.runs]
             fresh_runs[-1]["usage_job"] = handle
@@ -2995,7 +3003,7 @@ class _Tick:
             self._finish_usage(job, "launch-failed")
             self._fail(job, "handoff-folder", f"its hand-off file "
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
-                       expect=("launching",))
+                       expect=("launching",), never_started=True)
             return None
         name = api.launch_name(resolved)
         declaration_id = None
@@ -3042,7 +3050,7 @@ class _Tick:
             if not (_past_size(exc) and "handoff" in request.typed):
                 self._finish_usage(job, "launch-failed")
                 self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                           expect=("launching",))
+                           expect=("launching",), never_started=True)
                 return None
             # Its hand-off given by its path, as one line; still past a limit, held.
             request = dataclasses.replace(request, handoff_by_path=True)
@@ -3058,7 +3066,8 @@ class _Tick:
                     self._hold_past_size(job, _words(exc), _words(by_path_exc))
                 else:
                     self._fail(job, getattr(by_path_exc, "code", "refused"),
-                               _words(by_path_exc), expect=("launching",))
+                               _words(by_path_exc), expect=("launching",),
+                               never_started=True)
                 return None
             job = queue_store.mark_last_run(self.conn, job.seq, expect=("launching",),
                                             handoff_by_path=True) or job
@@ -3067,7 +3076,9 @@ class _Tick:
                                session_id=getattr(result, "session_id", None))
             self._fail(job, result.reason or "failed",
                        _launch_failed_words(self.conn, request_id, result.reason, result),
-                       expect=("launching",), request_id=request_id)
+                       expect=("launching",), request_id=request_id,
+                       never_started=getattr(result, "pid", None) is None
+                       and not getattr(result, "duplicate", False))
             return None
         session_id = getattr(result, "session_id", None)
         if session_id:
@@ -3173,7 +3184,8 @@ class _Tick:
             try:
                 run["usage_job"] = usage_client.begin(
                     self.usage_api, request_id, item.name, observed, job.work,
-                    str(model) if model else None, float(started_at), env=self.env)
+                    str(model) if model else None, float(started_at),
+                    label=round_step.run_label(job), env=self.env)
                 run.pop("usage_error", None)
             except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
                 run["usage_error"] = _words(exc) or type(exc).__name__
@@ -3686,6 +3698,13 @@ def _reuse_marks(planned: Mapping[str, Any] | None, fresh_because: Sequence[str]
     elif clear:
         out["fresh_because"] = None
     return out
+
+
+def _never_started(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`runs`, as the row holds them, with the last marked `queue_store.NEVER_STARTED`."""
+    if runs:
+        runs[-1][queue_store.NEVER_STARTED] = True
+    return runs
 
 
 def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:

@@ -24,13 +24,16 @@ def said(row) -> tuple:
     return row.problem, row.fix_words, row.fix_command
 
 
-DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
-                  "Disabling revokes every grant")
+ENABLE = ("run moxi connector enable, which gives a server that runs time to answer and "
+          "then starts it again if it still doesn't answer. If the server answers but "
+          "has to start again, run moxi connector disable, then moxi connector enable. "
+          "Disabling revokes every grant")
 RESTART = ("restart the connector's server with moxi services restart connector/server "
            "if services is installed. Restarting cuts the calls chat apps have in hand. "
-           + DISABLE_ENABLE)
+           "Without services, " + ENABLE)
 START = ("start the connector's server with moxi services start connector/server "
-         "if services is installed. " + DISABLE_ENABLE)
+         "if services is installed. Without services, run moxi connector enable, "
+         "which starts a server that is down")
 
 
 def test_health_fails_with_no_daemon_and_passes_once_it_serves(make_host):

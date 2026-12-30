@@ -20,16 +20,21 @@ ASK_WAIT = 2.0
 #: The control socket's protocol versions this side speaks.
 VERSIONS = (1, 1)
 #: The fix printed by `moxi connector check` when the daemon doesn't answer, and by
-#: `moxi connector code` and `moxi connector key` when they can't reach it to mint a grant.
-RESTART = "moxi install connector"
-#: The connector's own way to start or restart the server without services.
-_DISABLE_ENABLE = ("Without services, run moxi connector disable, then moxi connector enable. "
-                   "Disabling revokes every grant")
+#: `moxi connector code` and `moxi connector key` when they can't reach it to mint a grant:
+#: `enable` starts a server that is down, and starts again one that runs but doesn't answer.
+RESTART = "moxi connector enable"
+#: What `enable` does with a server that runs but doesn't answer, and the fallback for a
+#: server that answers but has to start again, which `enable` alone leaves as it is.
+_ENABLE = ("run moxi connector enable, which gives a server that runs time to answer and "
+           "then starts it again if it still doesn't answer. If the server answers but "
+           "has to start again, run moxi connector disable, then moxi connector enable. "
+           "Disabling revokes every grant")
 RESTART_WORDS = ("restart the connector's server with moxi services restart connector/server "
                  "if services is installed. Restarting cuts the calls chat apps have in hand. "
-                 + _DISABLE_ENABLE)
+                 "Without services, " + _ENABLE)
 START_WORDS = ("start the connector's server with moxi services start connector/server "
-               "if services is installed. " + _DISABLE_ENABLE)
+               "if services is installed. Without services, run moxi connector enable, "
+               "which starts a server that is down")
 #: Each kind of silence of the control socket (`silence`): its sentence, its remedy's
 #: words and the command they name, as `(problem, words, command)`.
 SILENCES = {
@@ -84,7 +89,12 @@ def health():
     try:
         answer = ask("status")
     except ipc.IpcError as exc:
-        problem, words, command = SILENCES[silence(exc)]
+        kind = silence(exc)
+        problem, words, command = SILENCES[kind]
+        if kind == "cold":
+            return Row(MODULE, "server", "fail",
+                       f"the control socket doesn't answer within {ASK_WAIT:g} s: {exc}",
+                       RESTART, problem=problem, fix_words=words)
         return Row(MODULE, "server", "fail",
                    f"the control socket doesn't answer within {ASK_WAIT:g} s: {exc}",
                    problem=problem, fix_words=words,

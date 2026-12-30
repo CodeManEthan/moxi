@@ -10,8 +10,18 @@
     moxi connector grants [--json]
     moxi connector revoke <id> | --all
 
-`on` sets the switch (the core writes and starts the daemon) and prints the next steps.
-`off` revokes every grant, then sets the switch false. `status` shows the address, the
+`on` sets the switch (the core writes and starts the daemon), then asks the control socket
+for up to `ENABLE_WAIT` seconds. With no answer it reads the server's unit once
+(`moxi.units.status`): one that isn't running is started again at once
+(`moxi.units.restart`); one that runs, or whose state can't be read, is still starting,
+says so on stderr (`STILL_STARTING`) and is asked until `STARTING_WAIT` seconds after the
+first ask, then started again as hung. Right before a restart it asks once more, so a
+server that has just begun to answer is left alone. A restarted server is asked for up to
+`RESTART_WAIT` seconds, so an `enable` that ends well leaves a server that answers. One
+that answers is never restarted, and there is one restart at most. Then it prints the
+next steps.
+`off` revokes every grant, then sets the switch false (both steps are `shut`'s, which the
+connector's page takes too). `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
 the process, each provider with its tools and rows, the grants, the sign-ins whose
 facilitate switch is on and whether the facilitate reminder is your own, the last call
@@ -28,7 +38,8 @@ file keeps, with each one's kind, app and identity; `revoke` revokes one, or eve
 with `--all`, which also drops every client, so each app needs the connector added again.
 Both read and write the grants file itself, so they work with the process up or down.
 
-Exit codes: 0 ok; 1 the check failed, or a step went wrong; 2 usage; 3 refused (the
+Exit codes: 0 ok; 1 the check failed, or a step went wrong (`enable` whose server doesn't
+answer once started again); 2 usage; 3 refused (the
 connector is off, has no address, or its process doesn't answer). `code` and `key` exit 77
 when the mint gate refuses or no gate is installed, naming the check that failed, or when
 the process refuses the identity; 3 when the process refuses the address or the label (a
@@ -56,7 +67,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
-from . import calllog, checks, doctor, facilitate, instructions, probe, startup
+from . import calllog, checks, doctor, facilitate, instructions, probe, shut, startup
 from . import origin as origins
 
 MODULE = "connector"
@@ -86,7 +97,10 @@ def _set_switch(*, enabled: bool, by: str) -> list[str]:
 
     lines = io.StringIO()
     with contextlib.redirect_stdout(lines):
-        config.set_value(MODULE, "enabled", enabled, by=by)
+        if enabled:
+            config.set_value(MODULE, "enabled", value=True, by=by)
+        else:
+            shut.switch_off(by=by)
     return [line for line in lines.getvalue().splitlines() if line.strip()]
 
 
@@ -108,17 +122,106 @@ def _revoke_row(**fields: Any) -> None:
 
 
 def revoke_every_grant() -> str | None:
-    """Revoke every grant in the grants file, before `disable` sets the switch false, so no
-    grant stays valid behind a port nothing holds. Returns the line `disable` prints about
-    it. Raises when the file can't be written."""
-    count = _store().revoke_all(by="disable")
-    if count:
-        _revoke_row(all=True, by="disable", count=count)
+    """Revoke every grant in the grants file (`shut.revoke_every_grant`), before `disable`
+    sets the switch false, so no grant stays valid behind a port nothing holds. Returns
+    the line `disable` prints about it. Raises when the file can't be written."""
+    done = shut.revoke_every_grant(by="disable")
+    if done.row_error is not None:
+        print(f"The revoke couldn't be written to the call log: {done.row_error}",
+              file=sys.stderr)
     return REVOKED_ALL
 
 
+#: Seconds `enable` asks the control socket for an answer before it reads the server's
+#: unit; seconds from that first ask it waits for a server whose unit runs (or can't be
+#: read) before it takes it as hung; and seconds it asks once it has started it again.
+ENABLE_WAIT = 5.0
+STARTING_WAIT = 30.0
+RESTART_WAIT = 30.0
+#: How often it asks again in those times.
+ASK_EVERY = 0.1
+#: The line `enable` prints first when it started the server again.
+STARTED_AGAIN = "The connector's server was started again."
+#: The line `enable` prints to stderr while it waits for a server whose unit runs.
+STILL_STARTING = "The connector's server is still starting."
+#: The line of an `enable` whose server didn't answer after it was started again.
+STILL_DOWN = "The connector's server doesn't answer, though it was started again."
+
+
+def _now() -> float:
+    """The clock `enable` waits by, in seconds (monotonic)."""
+    import time
+
+    return time.monotonic()
+
+
+def _sleep(seconds: float) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def _answers(within: float) -> bool:
+    """Whether the server answers `status` on the control socket within `within`
+    seconds. It asks at least once, also when `within` is 0 or less."""
+    from moxi import ipc
+
+    deadline = _now() + within
+    while True:
+        left = deadline - _now()
+        try:
+            checks.ask("status", wait=max(0.1, min(checks.ASK_WAIT, left)))
+        except ipc.IpcError:
+            pass
+        else:
+            return True
+        if _now() >= deadline:
+            return False
+        _sleep(ASK_EVERY)
+
+
+def _unit_runs() -> bool:
+    """Whether the server's unit runs, as the core's `moxi.units.status` reads it once;
+    True also when its state can't be read (`unknown`), so that a server that may still
+    be starting isn't ended."""
+    from . import listen
+
+    return listen.server_unit_state() in ("active", "unknown")
+
+
+def _restart() -> list[str]:
+    """Start the connector's server again, once. Returns what the restart said."""
+    from moxi import units
+
+    try:
+        acted = units.restart(MODULE, ["server"])
+    except Exception as exc:  # noqa: BLE001 - said, and enable ends in 1
+        return [f"connector/server: the restart failed: {exc}"]
+    return [line for one in acted for line in one.lines if line.strip()]
+
+
 def _on(args, out: TextIO) -> int:
-    for line in _set_switch(enabled=True, by="moxi connector enable"):
+    said = _set_switch(enabled=True, by="moxi connector enable")
+    begun = _now()
+    restarted = False
+    answered = _answers(ENABLE_WAIT)
+    if not answered and _unit_runs():
+        print(STILL_STARTING, file=sys.stderr)
+        answered = _answers(begun + STARTING_WAIT - _now())
+    if not answered and not _answers(0):
+        lines = _restart()
+        if not _answers(RESTART_WAIT):
+            for line in said:
+                print(line, file=out)
+            for line in lines:
+                print(line, file=sys.stderr)
+            print(STILL_DOWN, file=sys.stderr)
+            print("  fix: moxi doctor connector", file=sys.stderr)
+            return codes.ERROR
+        restarted = True
+    if restarted:
+        print(STARTED_AGAIN, file=out)
+    for line in said:
         print(line, file=out)
     snap = doctor.take(ask=_no_ask)
     print("The connector is on.", file=out)
@@ -311,23 +414,13 @@ def _check(args, out: TextIO, *, fetch: probe.Fetch | None = None) -> int:
         return checks.ask(method, params)
 
     try:
-        steps = probe.run(found, ask=ask, fetch=fetch or probe.fetch, provider=snap.edge)
+        done = probe.check(found, ask=ask, fetch=fetch or probe.fetch, provider=snap.edge)
     except ipc.IpcError as exc:
         raise Refused(f"the connector stopped answering during the check: {exc}",
                       checks.RESTART) from None
-    passed = probe.passed([s for s in steps if s.name != "note"])
-    failed = next((s.name for s in steps if not s.passed), None)
-    try:
-        calllog.CallLog().write({"at": calllog.now(), "kind": "check", "url": found.url,
-                                 "passed": passed, "failed": failed,
-                                 "steps": {s.name: s.passed for s in steps
-                                           if s.name != "note"},
-                                 "unsigned_status": next(
-                                     (s.status for s in steps if s.name == "unsigned"),
-                                     None)},
-                                durable=True, collapse=None)
-    except Exception as exc:  # noqa: BLE001 - the check's answer stands without its row
-        print(f"The check's result couldn't be written to the call log: {exc}",
+    steps, passed = done.steps, done.passed
+    if done.row_error is not None:
+        print(f"The check's result couldn't be written to the call log: {done.row_error}",
               file=sys.stderr)
     if args.json:
         print(json.dumps({"url": found.url, "passed": passed,
@@ -695,7 +788,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     verbs.add_parser("enable", help="turn the connector on",
                      description="Set the switch; the core writes and starts the daemon. "
-                                 "Prints the next steps.")
+                                 "A server that doesn't answer within 5 s is started "
+                                 "again when its unit isn't running; one whose unit runs "
+                                 "is given 30 s to answer, then started again. A server "
+                                 "started again is given 30 s more. Prints the next "
+                                 "steps.")
     verbs.add_parser("disable", help="revoke every grant and turn the connector off",
                      description="Revoke every grant, so the next sign-in needs a code, "
                                  "then set the switch false. The tunnel entry stays.")
@@ -791,5 +888,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi connector") -> 
         return _fail(args, name, str(exc), exc.fix, exc.exit_code)
 
 
-__all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "KEY_GIVE", "NOPERM", "REVOKED_ALL",
-           "Refused", "VERBS", "main", "revoke_every_grant"]
+__all__ = ["ACTS_AS_APP", "ADD_IN_APP", "ADD_IN_CLAUDE", "ASK_EVERY", "ENABLE_WAIT", "KEY_GIVE",
+           "NOPERM", "RESTART_WAIT", "REVOKED_ALL", "STARTED_AGAIN", "STARTING_WAIT", "STILL_DOWN",
+           "STILL_STARTING", "Refused",
+           "VERBS", "main", "revoke_every_grant"]

@@ -341,9 +341,14 @@ def build(snap: Snapshot) -> list[Row]:
         rows.append(Row(MODULE, "process", "ok", "the control socket answers"
                         + (f" (pid {pid})" if pid else "")))
     else:
-        rows.append(_row("process", "fail",
-                         f"the switch is on and the control socket doesn't answer: "
-                         f"{snap.error}", Fault(*checks.SILENCES[snap.silence or "broken"])))
+        fault = Fault(*checks.SILENCES[snap.silence or "broken"])
+        detail = (f"the switch is on and the control socket doesn't answer: "
+                  f"{snap.error}")
+        if (snap.silence or "broken") == "cold":
+            rows.append(Row(MODULE, "process", "fail", detail, checks.RESTART,
+                            problem=fault.problem, fix_words=fault.words))
+        else:
+            rows.append(_row("process", "fail", detail, fault))
 
     if snap.origin is None:
         rows.append(_row("address", "fail", NO_ADDRESS, _address_fault(snap)))
