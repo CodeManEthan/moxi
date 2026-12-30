@@ -155,8 +155,11 @@ def launch_args(argv) -> dict:
 # -- the window --------------------------------------------------------------------------
 
 def window_argv(binary: str, url: str, session_id: str) -> list[str]:
-    """`opencode attach` on one session of a running server."""
-    return [binary, "attach", url, "--session", str(session_id)]
+    """`opencode attach` on one session of a running server: OpenCode 1's window
+    (`opencode_wire.Wire1.window_argv`)."""
+    from .opencode_wire import Wire1
+
+    return Wire1.window_argv(binary, url, session_id)
 
 
 class OpenCodeWindow:
@@ -253,12 +256,12 @@ class OpenCodeWindow:
         return http is None or http.url != url or server is None or not server.alive
 
     def _answers(self, url: str) -> bool:
-        """Whether the server at `url` still answers its health route."""
+        """Whether the server at `url` still answers its wire's health route."""
         from .opencode_server import Http, NoAnswer, Unreachable
 
         try:
             status, _ = Http(url, self.harness.password, timeout=HEALTH_WAIT).json(
-                "GET", "/global/health")
+                "GET", self.harness.wire.health)
         except (Unreachable, NoAnswer):
             return False
         return status == 200
@@ -273,7 +276,7 @@ class OpenCodeWindow:
         binary = self.binary or harness.binary or resolve_binary(env.get("PATH"))
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
-        argv = window_argv(binary, url, harness.session_id)
+        argv = harness.wire.window_argv(binary, url, harness.session_id)
         with self._take_back_lock:
             self._taken_back = False
         self.terminal.save()
