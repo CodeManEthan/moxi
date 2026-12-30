@@ -82,6 +82,10 @@ test("the current entry: the module's page, and on the shell's own routes Home o
   assert.deepEqual(current("/m/ui/box/name/planner/"), ["ui/"]);
   assert.deepEqual(current("/m/ui/box/project/billing-export"), ["ui/"]);
   assert.deepEqual(current("/m/ui/modules"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/cache"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/cache/components"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modulesx"), []);
   assert.deepEqual(current("/m/ui/settings"), []);
   assert.deepEqual(current("/m/ui/settings/alpha"), []);
   assert.deepEqual(current("/m/alpha/"), ["alpha/"]);
@@ -98,6 +102,9 @@ test("the page's name on every route, and none where the shell shows a message",
   assert.equal(name("/m/ui/box/name/a%2Fb"), "Home");
   assert.equal(name("/m/ui/box/project/billing-export/"), "Home");
   assert.equal(name("/m/ui/modules"), "Modules");
+  assert.equal(name("/m/ui/modules/cache"), "Modules");
+  assert.equal(name("/m/ui/modules/ui/servers"), "Modules");
+  assert.equal(name("/m/ui/modulesx"), null);
   assert.equal(name("/m/ui/settings"), "Settings");
   assert.equal(name("/m/ui/settings/alpha"), "Settings");
   assert.equal(name("/m/ui/settingsx"), null);
@@ -113,6 +120,29 @@ test("the page's name on every route, and none where the shell shows a message",
   assert.equal(name("/m/nopage/"), null);
   assert.equal(name("/m/missing/"), null);
   assert.equal(name("/elsewhere"), null);
+});
+
+test("each address of Home's box is Home, with or without a slash at its end, and no other under box", () => {
+  const home = ["box/seat/planner", "box/preset/crew", "box/preset/crew:planner:2", "box/again/req-1",
+                "box/edit-seat/planner", "box/edit-preset/crew", "box/edit-helper/tidy",
+                "box/new/project-preset", "box/new/helper", "box/new/helper/tidy",
+                "box/resume/sess-1", "box/name/planner", "box/project/billing-export"];
+  for (const route of home) {
+    assert.equal(isHomeRoute(route), true, route);
+    assert.equal(isHomeRoute(`${route}/`), true, `${route}/`);
+  }
+  for (const route of ["box/preset/crew~3Ablue:ops~2F2", "box/seat/two~20words", "box/new/helper/caf~C3~A9",
+                       "box/name/ops%2F2", "box/project/ops%2F2", "box/resume/ops%2F2"]) {
+    assert.equal(isHomeRoute(route), true, route);
+  }
+  const refused = ["box/nope/x", "box/seat", "box/seat/a/b", "box/new/seat", "box/new/project-preset/x",
+                   "box", "box/new", "box/new/helper/a/b", "box//planner", "box/again", "box/edit-helper",
+                   "seat/planner", "box/new/helper//x", "box/new/helper//", "box/preset/crew:", "box/preset/:ops",
+                   "box/preset?id=crew&name=", "box/preset/crew:~FF", "box/seat/~C3", "box/new/helper/~ED~A0~80"];
+  for (const route of refused) {
+    assert.equal(isHomeRoute(route), false, route);
+    if (!route.includes("?")) assert.equal(isHomeRoute(`${route}/`), false, `${route}/`);
+  }
 });
 
 test("on the phone the top line names Home on a settings route, and every other page as the desk does", () => {

@@ -21,7 +21,9 @@ An unclosed block, an end with no start and a start inside a block are refused t
 heading of its `README.md` outside code fences, which may not start with a number.
 `unguarded` names each package under the repository's `packages/` that holds a block in
 a `.py` or `.ts` file and has no `tests/test_keep_sorted.py` to run the check. `check`
-is both, and is what a package's own `tests/test_keep_sorted.py` asserts empty.
+is both, and is what a package's own `tests/test_keep_sorted.py` asserts empty. In a
+copy of the files that is in no git repository, `check` raises `unittest.SkipTest`, which
+pytest reports as a skip.
 
 Files are those git lists (tracked, and untracked but not ignored), read as UTF-8 with
 universal newlines. Each hit names the file by its path from the repository's root,
@@ -30,11 +32,13 @@ with `/`, and its line.
 
 from __future__ import annotations
 
+import os
 import re
-import subprocess
+import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gitcalls
 from .prose import prose_lines
 
 #: Where each fix points.
@@ -64,22 +68,19 @@ class Hit:
         return f"{self.path}:{self.line}: keep-sorted: {self.what}; {self.fix}"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
-    return done.stdout.decode("utf-8", "surrogateescape")
-
-
-def _files(root: Path) -> list[str]:
-    listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    return sorted({p for p in listed.split("\0") if p})
-
-
 def _top(package_dir: Path) -> tuple[Path, str]:
     """The repository root holding `package_dir`, and `package_dir`'s path from it ("" at
     the root itself), with `/`."""
-    up = _git(package_dir, "rev-parse", "--show-cdup").strip()
-    prefix = _git(package_dir, "rev-parse", "--show-prefix").strip()
+    up = gitcalls.read(package_dir, "rev-parse", "--show-cdup").line
+    prefix = gitcalls.read(package_dir, "rev-parse", "--show-prefix").line
     return package_dir / up if up else package_dir, prefix
+
+
+def _in_repository(package_dir: Path) -> bool:
+    """Whether `package_dir` or a directory above it holds a `.git`, whatever git makes
+    of it."""
+    package_dir = package_dir.resolve()
+    return any(os.path.lexists(at / ".git") for at in (package_dir, *package_dir.parents))
 
 
 def _read(path: Path) -> str | None:
@@ -243,7 +244,7 @@ def scan(package_dir: Path) -> list[Hit]:
     package_dir = Path(package_dir)
     _root, prefix = _top(package_dir)
     hits = []
-    for name in _files(package_dir):
+    for name in gitcalls.files(package_dir):
         suffix = Path(name).suffix
         if suffix not in _COMMENT and name != "README.md":
             continue
@@ -262,7 +263,7 @@ def unguarded(repo_root: Path) -> list[Hit]:
     holds a keep-sorted block in a `.py` or `.ts` file and no `tests/test_keep_sorted.py`;
     the hit names the first such file and line."""
     repo_root = Path(repo_root)
-    files = _files(repo_root)
+    files = gitcalls.files(repo_root)
     present = set(files)
     hits = []
     seen = set()
@@ -290,8 +291,13 @@ def unguarded(repo_root: Path) -> list[Hit]:
 
 def check(package_dir: Path) -> list[Hit]:
     """`scan` of the package at `package_dir`, and `unguarded` of the repository holding
-    it."""
-    root, _prefix = _top(Path(package_dir))
+    it. Raises `unittest.SkipTest` where neither `package_dir` nor any directory above it
+    holds a `.git`: with no repository, git lists no files to read. Where one does and git
+    fails, git's failure is raised."""
+    package_dir = Path(package_dir)
+    if not _in_repository(package_dir):
+        raise unittest.SkipTest(f"the files are not in a git repository: {package_dir}")
+    root, _prefix = _top(package_dir)
     return scan(package_dir) + unguarded(root)
 
 

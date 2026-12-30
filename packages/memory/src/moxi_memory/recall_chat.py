@@ -500,9 +500,13 @@ def start_lock(deadline: float | None = None) -> Iterator[None]:
 
     files.private_dir(chat_dir())
     path = chat_dir() / START_LOCK
-    left = _left(deadline)
-    if not _start_gate.acquire(timeout=-1 if left is None else left):
-        raise files.LockTimeout(path, os.getpid())
+    if deadline is None:
+        _start_gate.acquire()
+    else:
+        # a timed acquire can return a little before its timeout on Windows
+        while not _start_gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise files.LockTimeout(path, os.getpid())
     try:
         with files.lock(path, timeout_s=_left(deadline)):
             yield

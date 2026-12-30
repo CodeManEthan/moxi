@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import itertools
 import os
-import sys
 
 import pytest
 
@@ -23,8 +22,6 @@ from moxi_turns.results import ENV_MAX_NAMES, ERROR_CAPABILITY
 from test_codex_host import FakeAppServer, FakeClient
 from test_opencode_host import World
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe client comes later")
 
 #: The launch's own variables, stamped into the environment every host starts from.
 LAUNCH = {"MOXI_T_ENV_ONE": "one", "MOXI_T_ENV_EMPTY": "", "MOXI_T_ENV_SPACE": "a b=c"}
@@ -78,7 +75,8 @@ def hosts(launch_env, tmp_path):
     world = World(tmp_path)
     oc = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                   server_factory=world.factory,
-                                  backoff_factory=lambda: itertools.repeat(0.05))
+                                  backoff_factory=lambda: itertools.repeat(0.05),
+                                  version=lambda _binary: "1.19.6")
     sessions["opencode"] = opencode._run(oc)
     stops.append(lambda: end_endpoint(oc.endpoint))
 
@@ -132,6 +130,7 @@ def test_a_launch_env_given_to_a_host_is_what_it_answers(launch_env, tmp_path):
     oc = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                   server_factory=world.factory,
                                   backoff_factory=lambda: itertools.repeat(0.05),
+                                  version=lambda _binary: "1.19.6",
                                   env={"MOXI_T_ENV_ONE": "given"})
     s = opencode._run(oc)
     try:

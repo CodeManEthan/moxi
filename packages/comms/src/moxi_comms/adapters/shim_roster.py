@@ -1,71 +1,18 @@
-"""The launch context comms gives a session: the roster snapshot and the roster deltas.
+"""The names comms gives a session at start and the joins and leaves at each prompt.
 
-comms' listener (`moxi_comms.listener`) answers turns with what this module renders, at
-a session's start and at each prompt; the Codex wrapper puts the same layer one into a
-thread's developer instructions (`codex.layer_one_text`). comms writes no hook of its own:
-turns carries the text into the session.
+The start text follows the instructions for sending and replying, or sits between the
+tools instructions and the CLI fallback. If the daemon doesn't answer, the start gives
+the offline line. The instructions come from `context.layer_one`.
 
-The launch roster snapshot: a labeled verbatim `moxi comms agents` snapshot, given at
-session start, recipient-side, after the context block.
+The roster memory is in the session's runtime directory (`listener.memory_path`). It
+maps each live qualified name to its tier and adapter. Older memories hold a bare
+tier. The diff reads only the names and leaves out the session's own. A failed roster
+read leaves the memory in place. A missing or unreadable memory seeds quietly at the
+next successful read. Notices ride prompts that happen anyway.
 
-Roster deltas: after birth, roster changes ride turns that happen anyway. `delta` diffs
-the live roster against the session's roster memory -- `roster.json` in the session's
-RUNTIME dir (`listener.memory_path`) -- and gives only the joins and leaves, one
-parenthetical line, self excluded, every tier included, ephemerals too. Nothing changed
--> None, not an empty line: most turns get nothing. Presence never wakes anyone; this
-rides turns, it never causes one.
-
-LAYER ONE: what a session is given at start is EXACTLY the agent-facing context block
-(`context.layer_one_block`: the one canonical constant, with the director sentence for a
-session that declared a director), the line naming which comms to run
-(`context.MOXI_COMMS_PATH_LINE`, as a Codex or OpenCode session gets it), and then the
-current roster. Nothing else. A session whose launch carries comms' tools gets the tools
-form instead (`context.layer_one`): the tools block, the roster, then the CLI as the
-fallback with the path line, as a Codex or OpenCode session with the tools gets it. Everything an agent meets only conditionally -- the tiers,
-the marks, what an unmarked frame means, the catch-up digest -- is layer two, pulled
-through `moxi comms help <term>`. The block renders on the offline branch too: how to
-send and reply is true whether or not the daemon answered.
-
-The snapshot IS the verb's output: both call `roster_view.render_agents`, so "verbatim"
-holds by construction rather than by a second rendering kept in sync. The delta diffs by
-qualified name alone -- the name is the identity, so adapter churn under an
-unchanged name is not news -- and shows a join's tier the way the verb shows it.
-Both show the names an agent can message: every live binding. Waiting mail does not ride
-deltas: joins and leaves are the signal.
-
-The state file is the qualified-name->{tier, adapter} map as this session last saw it
-(a memory written before reply-enforcement holds the bare tier): advisory
-session-lifetime memory, not STATE-contract data -- losing it costs at most one quiet
-re-seed, never mail. It is written atomically (temp + rename in the same directory). The
-snapshot SEEDS it on a successful query -- and only then: the offline envelope seeds
-nothing, because "the roster is empty" and "comms was down" must not be confused in
-memory any more than in rendering.
-
-`delta` failure modes:
-  * daemon unreachable -> nothing, and the file does NOT advance (silent skip -- the
-    session-start line and the adapter's own offline surfacing carry the honesty; a
-    per-prompt nag would duplicate them). The next successful diff carries the
-    accumulated truth: at-least-once, replayed against a roster instead of a record.
-  * state file missing or unreadable -> seed from the current roster, say nothing.
-    An unknown baseline must not announce the whole world as newly joined.
-  * self (the qualified identity from MOXI_COMMS_NAME / MOXI_COMMS_SCOPE / MOXI_COMMS_GLOBAL) is
-    filtered from BOTH sides -- the own-binding race would otherwise make the first
-    prompt announce "you joined".
-
-The daemon being unreachable degrades honestly and never raises: a listener that fails
-costs its own context, and comms being down must never stop an agent from working.
-
-Which comms to run: the line names the command the session's wrapper stamped,
-`MOXI_COMMS_COMMAND`. A session an older wrapper started has no stamp, and the line
-names this process's own install instead (`context.own_comms`); the listener runs in
-turns' endpoint process, whose install is the launching one where one Moxi environment
-serves every session. With neither, the line names the bare `moxi comms`, as the Codex and
-OpenCode wrappers' do.
-
-The own-binding race: the session's adapter binds before `claude` starts, so the snapshot
-normally lists the session's own binding. When the session carries an identity stamp and
-the roster comes back with no name it can message, one honest line says its own
-registration may not have completed, rather than reading as partners being unreachable.
+A session that goes without comms' start text (`context.leaves_start_text_out`) skips
+the joins and leaves too. Its memory still advances and unanswered reminders still
+come.
 """
 
 from __future__ import annotations
@@ -76,25 +23,29 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .. import claimfile
 from .. import directors as directors_mod
-from ..constants import COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PATH_CLASS_ENV, SCOPE_ENV
+from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
+                         PATH_CLASS_ENV, SCOPE_ENV)
 from ..context import (BARE_COMMS, CONTEXT_BLOCK, PATH_CLASSES, layer_one, layer_one_form,
                        own_comms)
-from ..roster_view import render_agents
+from ..name_holders import BY_HAND, NOT_LOGGED, NO_LAUNCH, mark_of
 from ..client import DaemonClient
 from ..scoping import GLOBAL, qualify
 
 #: Layer one leads with the context block -- imported, never copied, so "from the one
 #: canonical constant" holds by construction.
 BLOCK = CONTEXT_BLOCK
-LABEL = ("Comms roster as of session start (snapshot — `moxi comms agents` is always "
-         "current):")
+NAMES_PREFIX = "You can write to: "
+NO_PEERS = "Nobody else can be written to right now."
 OFFLINE = ("comms was offline at session start; `moxi comms agents` shows the live roster "
            "once comms is back.")
-#: appended ONLY when the session is identity-stamped and the roster came back empty:
-#: the one case where the own-binding race could read as an outage.
-OWN_BINDING_RACE = ("(this session's own binding as {name} may not have completed "
-                    "registration yet; `moxi comms agents` will show it.)")
+#: The seat marks that call for a relaunch, and the words the agent sees.
+_RELAUNCH_NOTES = {
+    BY_HAND: "it was started by hand, not by its own launch, so relaunch it",
+    NOT_LOGGED: "its launch isn't on record, so relaunch it",
+    NO_LAUNCH: "it wasn't started by its own launch, so relaunch it",
+}
 DELTA_OPEN = "(comms roster update: "
 DELTA_CLOSE = " — `moxi comms agents` is always current.)"
 
@@ -117,20 +68,7 @@ def fetch(socket_path=None, *, timeout: float = 2.0) -> dict | None:
 
 
 def usable(info) -> bool:
-    """Is this a roster response both modes can render: a dict whose `bindings` is a
-    list?
-
-    The default view, the only one the snapshot and the delta render, reads `bindings`
-    alone, so that is all this checks; `pending` is no longer read anywhere. (The
-    daemon's `agents` answer still carries an always-empty `pending`, for the `usable`
-    of an adapter started before it, which required one.) `fetch` already absorbs
-    transport failures, but a version-skewed daemon can answer with a dict this build
-    does not know how to index -- and `render_agents` reaching for a missing `bindings`
-    would raise a KeyError out of `main()`, which is a FAILED SessionStart hook: exactly
-    the blocked launch this module promises never to cause. A response we cannot render
-    is a roster we did not get, so it takes the offline branch and the honest line that
-    goes with it. The block ships either way.
-    """
+    """Whether the daemon gave a roster with a list of live bindings."""
     return isinstance(info, dict) and isinstance(info.get("bindings"), list)
 
 
@@ -145,19 +83,19 @@ def roster_of(info: dict) -> dict[str, dict]:
             for b in info["bindings"]}
 
 
-def entry_of(value) -> dict:
-    """One remembered name, whatever build wrote it: a memory written before holds
-    the bare tier and no adapter, and renders exactly as it did."""
-    if isinstance(value, dict):
-        return {"tier": value.get("tier"), "adapter": value.get("adapter")}
-    return {"tier": value, "adapter": None}
-
-
 def self_identity(env=None) -> str | None:
-    """The session's own qualified identity: what its claim holds when the session has
-    a claim socket, else the launch stamp, or None."""
-    from ..claimhold import claim_overlay
-    env = claim_overlay(env if env is not None else os.environ)
+    """The session's own qualified name from its claim record or launch stamp.
+
+    turns can render the roster from outside the session's process tree. The claim file
+    gives the name without asking the adapter to authorize the rendering process.
+    """
+    from ..claimhold import record_at
+
+    env = env if env is not None else os.environ
+    if socket := env.get(CLAIM_SOCKET_ENV):
+        found = record_at(socket, env)
+        if found is not None:
+            return claimfile.held_identity(found[1])
     name = env.get(NAME_ENV)
     if not name:
         return None
@@ -173,10 +111,34 @@ def snapshot(socket_path=None, *, env=None, timeout: float = 2.0) -> tuple[str, 
     return render_snapshot(info, env=env)
 
 
+def _relaunch_notes(info: dict, names: list[str]) -> list[str]:
+    """One note per named binding whose seat mark calls for a relaunch."""
+    selected = set(names)
+    notes = []
+    for binding in info["bindings"]:
+        name = binding["qualified"]
+        if name not in selected:
+            continue
+        mark = mark_of(binding.get("seat_mark"))
+        note = _RELAUNCH_NOTES.get(mark.reason) if mark else None
+        if note:
+            notes.append(f"{name}: {note}")
+    return sorted(notes)
+
+
+def roster_text(info: dict, *, self_q: str | None) -> str:
+    """One sorted line of writable names, with relaunch notes below it."""
+    names = sorted(b["qualified"] for b in info["bindings"] if b["qualified"] != self_q)
+    if not names:
+        return NO_PEERS
+    return "\n".join([NAMES_PREFIX + ", ".join(names), *_relaunch_notes(info, names)])
+
+
 def render_snapshot(info: dict | None, *, env=None) -> tuple[str, bool]:
-    """The context block and the labeled snapshot envelope for a fetched roster (None --
-    or anything `usable` cannot render -- is the offline branch). The block leads both
-    branches: how to send and reply does not depend on liveness."""
+    """Render sending instructions and the writable names, with any relaunch notes.
+
+    If the roster is unusable, render the offline line and return False with the text.
+    """
     env = env if env is not None else os.environ
     # The session's launch-declared directors, as its `moxi-comms-claude` stamped them
     # (the full stamp less the policy stamp): a session with one gets the director
@@ -189,11 +151,8 @@ def render_snapshot(info: dict | None, *, env=None) -> tuple[str, bool]:
     if not usable(info):
         return with_block(OFFLINE, directors=directors, comms=comms, form=form,
                           path_class=path_class), False
-    lines = [LABEL, render_agents(info)]
-    name = env.get(NAME_ENV)
-    if name and not info["bindings"]:
-        lines.append(OWN_BINDING_RACE.format(name=name))
-    return with_block("\n".join(lines), directors=directors, comms=comms, form=form,
+    body = roster_text(info, self_q=self_identity(env))
+    return with_block(body, directors=directors, comms=comms, form=form,
                       path_class=path_class), True
 
 
@@ -277,13 +236,12 @@ def diff(before: dict[str, str], current: dict[str, str],
     return joins, leaves
 
 
-def render_delta(joins: list[str], leaves: list[str], current: dict) -> str:
-    """One parenthetical line. A join shows its tier the way the verb shows it;
-    a leave is just the name -- the tier of someone gone is not news. The operator's
-    join and leave read like any name's."""
-    parts = [f"{q} [{entry_of(current[q])['tier']}] is now reachable" for q in joins]
+def render_delta(joins: list[str], leaves: list[str], info: dict) -> str:
+    """One line of joins and leaves, with relaunch notes for new names below it."""
+    parts = [f"{q} is now reachable" for q in joins]
     parts += [f"{q} left" for q in leaves]
-    return DELTA_OPEN + "; ".join(parts) + DELTA_CLOSE
+    line = DELTA_OPEN + "; ".join(parts) + DELTA_CLOSE
+    return "\n".join([line, *_relaunch_notes(info, joins)])
 
 
 #: The key the delta keeps the ignored reminders it has already shown under, in the same
@@ -315,7 +273,7 @@ def unanswered_for(info: dict, self_q: str | None, shown: list) -> tuple[list[st
 
 
 def delta(socket_path=None, state_path: Path | str = "", *, env=None,
-          timeout: float = 2.0) -> tuple[str | None, bool]:
+          timeout: float = 2.0, tell_changes: bool = True) -> tuple[str | None, bool]:
     """The delta envelope text (None = nothing to say), and whether the daemon
     answered.
 
@@ -327,7 +285,8 @@ def delta(socket_path=None, state_path: Path | str = "", *, env=None,
     Beside the joins and leaves it carries, once each, the ignored reminders that name
     this session as the author: one line per record, on a turn that happens anyway. An
     unknown roster baseline still announces no roster change; the records are shown,
-    since none has been shown to this memory yet.
+    since none has been shown to this memory yet. With `tell_changes` False the joins and
+    leaves are left out and the memory advances all the same.
     """
     env = env if env is not None else os.environ
     state_path = Path(state_path)
@@ -349,6 +308,7 @@ def delta(socket_path=None, state_path: Path | str = "", *, env=None,
     joins, leaves = diff(before, current, self_q)
     if (before != current or shown != shown_before) and not write_state(state_path, memory):
         return None, True                      # could not advance -> nothing announced
-    parts = [render_delta(joins, leaves, current)] if joins or leaves else []
+    parts = ([render_delta(joins, leaves, info)]
+             if tell_changes and (joins or leaves) else [])
     parts += owed_lines
     return ("\n".join(parts) or None), True

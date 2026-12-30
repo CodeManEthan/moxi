@@ -29,7 +29,9 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets
+from moxi_launcher import presets, scratch
+
+fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -110,6 +112,7 @@ def work_dir_fixture(shell):
 
 @pytest.fixture
 def page(shell, fake, work_dir, ui_times, ui_contexts):
+    kit.wait_for_day(ui_times.zone)
     return ui_times.context(shell).pages[0]
 
 
@@ -130,9 +133,9 @@ def note(whose: str, when: str, *, them: bool = False) -> str:
     return f"Filled from {whose} last launch, {when}. The preset sets nothing for {'them' if them else 'it'}."
 
 
-def today_at(at, times) -> str:
-    """When a launch made today at `at` was made, as the fill's lines say it under `times`."""
-    return f"today {kit.clock_text(at, times)}"
+def fill_time(at, times, page) -> str:
+    """When the launch was made, as the fill's lines say it."""
+    return kit.near_text(at, times, page, say_today=True)
 
 
 def open_options(piece):
@@ -217,7 +220,7 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     expect(piece.locator('[data-line="changed"] b')).to_have_text(["Extra folders", "Native name"])
     body = launch(page, piece, "say the word first")
     assert "filled" not in body, body
-    when = today_at(kit.newest_launch(shell).created_at, ui_times)
+    at = kit.newest_launch(shell).created_at
     # Opened again on the project: what that launch typed fills, and is no change.
     piece = kit.open_home(page)
     expect(item(piece)).to_have_count(0)
@@ -231,7 +234,8 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     listed = open_list(piece)
     # A folder under the home folder is written from `~`.
     expect(listed.locator("[data-fill]")).to_have_text(["Extra folders~/work/proj-bClear", "Native namehelper-1Clear"])
-    expect(listed.locator(".fnote")).to_have_text(note("this project's", when, them=True))
+    expect(listed.locator(".fnote")).to_have_text(
+        note("this project's", fill_time(at, ui_times, page), them=True))
     kit.assert_colour(listed.locator(".fnote"), "text-dim")
     ui_times.check(piece)
     item(piece).click()
@@ -241,7 +245,7 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     open_sub(panel, "access", "Reach")
     expect(panel.locator('[data-row="add_dir"] li')).to_have_text([f"{extra}Remove"])
     came = panel.locator('[data-from="add_dir"]')
-    expect(came).to_have_text(f"from the last launch, {when}Clear")
+    expect(came).to_have_text(f"from the last launch, {fill_time(at, ui_times, page)}Clear")
     kit.assert_colour(came.locator("span"), "text-dim")
     ui_times.check(piece)
     expect(panel.locator('button[data-group="seat"] .sum')).to_have_text("Native name helper-1")
@@ -256,7 +260,9 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     body = launch(page, piece, "say the word second")
     assert body["filled"] == ["add_dir"], body
     assert body["values"]["add_dir"] == [extra] and body["values"]["native_name"] == "helper-2", body
-    assert flagged(argv_of(harness, "say the word second"), "--add-dir") == [extra]
+    second = argv_of(harness, "say the word second")
+    own = scratch.place_of(kit.newest_launch(shell).request_id, env=shell.env)
+    assert flagged(second, "--add-dir") == [extra, str(own)]
     # A filled value stays after a launch; Clear puts the form's value back.
     expect(item(piece)).to_have_text("Extra folders▾")
     came.get_by_role("button", name="Clear Extra folders").click()
@@ -281,7 +287,7 @@ def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell, ui_tim
     add_dir(panel, extra)
     body = launch(page, piece, "say the word planner")
     assert body["seat"] == "planner" and body["values"]["add_dir"] == [extra], body
-    when = today_at(kit.newest_launch(shell).created_at, ui_times)
+    at = kit.newest_launch(shell).created_at
     piece = kit.open_home(page)
     # The other seat, in the same project, fills nothing from the planner's launch.
     pick_seat(piece, "scout")
@@ -296,7 +302,7 @@ def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell, ui_tim
     pick_seat(piece, "planner")
     expect(item(piece)).to_have_text("Extra folders▾")
     listed = open_list(piece)
-    expect(listed.locator(".fnote")).to_have_text(note("this agent's", when))
+    expect(listed.locator(".fnote")).to_have_text(note("this agent's", fill_time(at, ui_times, page)))
     ui_times.check(piece)
     body = press(page, piece)
     assert body["seat"] == "planner" and body["filled"] == ["add_dir"], body
@@ -311,14 +317,14 @@ def test_a_value_that_can_do_harm_filled_from_the_last_launch_is_in_the_warning_
     panel.locator('[data-ask="permission_mode"]').get_by_role("button", name="Turn on").click()
     body = launch(page, piece, "say the word harm")
     assert body["off_posture"] is True and "filled" not in body, body
-    when = today_at(kit.newest_launch(shell).created_at, ui_times)
+    at = kit.newest_launch(shell).created_at
     # Opened again on the same folder: filled, in the warning colour, and nothing asked.
     piece = kit.open_home(page)
     expect(item(piece)).to_have_text("Permission mode▾")
     kit.assert_colour(item(piece).locator("span").first, "danger")
     listed = open_list(piece)
     kit.assert_colour(listed.locator('[data-fill="permission_mode"] .d'), "danger")
-    expect(listed.locator(".fnote")).to_have_text(note("this folder's", when))
+    expect(listed.locator(".fnote")).to_have_text(note("this folder's", fill_time(at, ui_times, page)))
     ui_times.check(piece)
     item(piece).click()
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
@@ -375,7 +381,7 @@ def pick_harness(piece, label: str) -> None:
 
 def comms_shown(route) -> None:
     """`/api/catalog`'s answer with the comms identity and scope rows shown, as with comms."""
-    answer = route.fetch()
+    answer = fetch_read(route)
     data = answer.json()
     for harness in data["harnesses"]:
         for row in harness["fields"]:
@@ -418,7 +424,8 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     panel = open_options(piece)
     open_sub(panel, "seat", "Comms")
     expect(control(panel, "identity")).to_have_value("cdx")
-    expect(panel.locator('[data-from="identity"]')).to_have_text(f"from the last launch, {today_at(at, ui_times)}Clear")
+    expect(panel.locator('[data-from="identity"]')).to_have_text(
+        f"from the last launch, {fill_time(at, ui_times, page)}Clear")
     ui_times.check(piece)
     expect(panel.locator('[data-refused="identity-taken"]')).to_have_count(1)
     expect(panel.locator("[data-namesake]")).to_have_text(namesake + ".")

@@ -16,8 +16,8 @@ import pytest
 from moxi import paths as core_paths, terminal
 from moxi.paths import Layout, UnfencedTest as CoreUnfencedTest
 
-from moxi_rounds import (folders, index, opening, paths, places, queue_file, removal,
-                         settings, sweeping, write)
+from moxi_rounds import (folders, index, opening, paths, places, queue_file, quiet,
+                         removal, settings, sweeping, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import RoundsError, UnfencedTest
 
@@ -79,6 +79,7 @@ def _writers():
         "round lock": lambda: write.round_lock("proj-a", "a-round"),
         "project lock": lambda: write.project_lock("proj-a"),
         "queue": lambda: queue_file.queue_dir("proj-a"),
+        "quiet": quiet.quiet_dir,
         "scratch": places.scratch_root,
         "sweep trash": removal.trash_dir,
         "sweep start file": sweeping.started_file,
@@ -229,7 +230,7 @@ ALLOWED = {
     ("export.py", "write", "expanduser"): (1, "the export folder the user names"),
     ("settings.py", "_check_dir", "expanduser"): (1, "a project's `dir` setting"),
     ("settings.py", "_check_rounds_dirs_apart", "expanduser"): (1, "the same setting"),
-    ("folders.py", "root", "expanduser"): (1, "the root a project's record names"),
+    ("folders.py", "_root", "expanduser"): (1, "the root a project's record names"),
     ("folders.py", "roots", "expanduser"): (1, "the same, for every project"),
     ("folders.py", "project_root_at", "expanduser"): (1, "the same, for a written file"),
     ("folders.py", "_rounds_dir", "expanduser"): (1, "a project's `dir` setting"),
@@ -239,6 +240,14 @@ ALLOWED = {
     ("pagehandlers.py", "_home", "Path.home"): (1, "the home folder the page shows"),
     ("switch_scan.py", "_schema", "moxi.config Schema"): (
         1, "the core's reader of a schema's text, which git gave; it reads no file"),
+    ("start_lines.py", "_turns_setting", "moxi.config.load"): (
+        1, "turns' own settings, which the core places, read for its listeners' bound "
+           "and its start list"),
+    ("start_lines.py", "_turns_setting", "moxi.config.schema_for"): (
+        1, "the schema turns' announcement names, for that read"),
+    ("start_preview.py", "_placed", "moxi.paths as a module"): (
+        1, "the home folder and the tools' skills folders a launch's environment places, "
+           "read for the skill a tool lists; nothing of rounds' is placed there"),
 }
 
 #: The core's resolvers of places outside rounds' layout, refused outside `paths.py`.

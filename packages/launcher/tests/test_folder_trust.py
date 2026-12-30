@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -351,7 +352,31 @@ def test_a_real_git_worktree_gets_the_tied_paths_with_one_common_form(tmp_path):
     assert "git: reads" in line
 
 
+def _git_found() -> tuple[int, int] | None:
+    """The first two numbers of the version of the git on PATH, or None when it can't say."""
+    try:
+        done = subprocess.run(["git", "version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"(\d+)\.(\d+)", done.stdout)
+    return (int(found[1]), int(found[2])) if done.returncode == 0 and found else None
+
+
+#: The first git with `worktree add --relative-paths`.
+RELATIVE_PATHS_FROM = (2, 48)
+GIT_FOUND = _git_found()
+#: Skipped under an older git on Linux, but never on GitHub's Linux runners, which are
+#: where the test is known to run: there an older git fails it. Read at import, since the
+#: test fence takes `GITHUB_ACTIONS` out of the environment a test sees.
+NEEDS_RELATIVE_PATHS = pytest.mark.skipif(
+    sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS") != "true"
+    and (GIT_FOUND is None or GIT_FOUND < RELATIVE_PATHS_FROM),
+    reason="needs git 2.48 or later for `worktree add --relative-paths`; the git found is "
+           + (".".join(map(str, GIT_FOUND)) if GIT_FOUND else "none"))
+
+
 @POSIX
+@NEEDS_RELATIVE_PATHS
 @pytest.mark.usefixtures("needs_symlinks")
 def test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules(tmp_path):
     base = tmp_path / "with space"

@@ -4,6 +4,8 @@
 
 import type { ApiResult } from "/m/ui/client.js";
 
+import type { EarlierHistory, TodayHistory } from "./history-model.ts";
+
 /** A command line the page offers to copy; the page runs none. */
 export interface Command {
   label: string;
@@ -51,6 +53,9 @@ export interface ProblemRow {
   event: string | null;
   /** Its fix is a refresh of this repo. */
   refresh: boolean;
+  /** A `no-module` problem's: when the piece's module was uninstalled, in epoch seconds;
+   * null when repo noted no time. */
+  uninstalled_at: number | null;
 }
 
 export interface SpecRow {
@@ -71,8 +76,16 @@ export interface SpecRow {
   last_commit: string | null;
   last_commit_time: number | null;
   remote: string | null;
-  pushed: { branch: string; sha: string }[];
-  push_failed: { branch: string; error: string | null; failed_at: number | null }[];
+  /** The one line its module says it does; null when it says none. */
+  doc: string | null;
+  /** The `<module>/<name>` of the timer that runs it, its Services row; null for none. */
+  timer: string | null;
+  /** Each branch's last pushed commit, with when the committer pushed it (null when not
+   * known). */
+  pushed: { branch: string; sha: string; at: number | null }[];
+  /** Each branch whose last push failed: that failure's time, and `since` when its run of
+   * failed pushes began (null when not known). */
+  push_failed: { branch: string; error: string | null; failed_at: number | null; since: number | null }[];
   /** Each branch with commits its remote lacks; `ahead` null when it was never pushed. */
   unpushed: { branch: string; ahead: number | null }[];
   run: Command;
@@ -105,6 +118,7 @@ export interface RepoRow {
   specs: SpecRow[];
   specs_problem: string | null;
   records: RecordRow[];
+  history?: TodayHistory | null;
   /** The lines `moxi repo rules` prints under its heading, less the commit-proof line;
    * null when they can't be built. */
   rules: string[] | null;
@@ -247,7 +261,20 @@ function parseRepo(data: unknown): RepoRow | null {
     if (!isList(data[key]) || !(data[key] as unknown[]).every(isRow)) return null;
   }
   if (!isList(data.own_hooks) || !data.own_hooks.every((event) => typeof event === "string")) return null;
+  const history = data.history;
+  if (history != null && (!isRow(history) || !isList(history.counts) || !isList(history.entries))) {
+    return { ...data, history: null } as unknown as RepoRow;
+  }
   return data as unknown as RepoRow;
+}
+
+/** A read of the earlier days, or null when their history isn't available. */
+export function parseHistory(data: unknown): EarlierHistory | null {
+  if (!isRow(data) || !isRow(data.history)) return null;
+  const history = data.history;
+  const days = history.days;
+  if (!isList(days) || !days.every((day) => isRow(day) && typeof day.day === "string" && isList(day.entries))) return null;
+  return history as unknown as EarlierHistory;
 }
 
 /** A list of rows under `key`, `[]` when the answer has none, or null when it isn't one. */

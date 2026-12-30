@@ -1,11 +1,15 @@
 """How full a session's context is: `context(session_id)`, read through sessions alone.
 
 sessions finds the session's records (`find`), and for an agent its own file among the
-session's subagents (`subagents`); `last_request` reads that source's newest request back
-from its end, a synthetic request passed over. On a main session that is the newest
-request on its own chain; on an agent's file, the agent's own newest request. Its input
-tokens are the whole prompt, so they are the context. The window is the one the harness
-reported on that request when it wrote one, else the model table's (`models.context_window`).
+session's subagents (`subagents`); `last_context` reads that source's newest size back
+from its end, the size the harness wrote, cached tokens included. On most harnesses that
+is the input tokens of the newest request on the source's own chain (a synthetic request
+passed over): on a main session its own, on an agent's file the agent's, the whole prompt.
+On Grok Build it is the newest tool call's size, which holds that model call's output
+too, since Grok writes a request only when a turn ends, as a sum over the turn. The
+window is the one the harness reported on the newest request (`last_request`) when it
+wrote one, else the model table's (`models.context_window`) for the model that request
+names; on Grok that is the last finished turn's.
 
 This needs no turns: the read is a few blocks from the end of one file.
 """
@@ -25,16 +29,22 @@ HARNESSES = harnesses.SESSIONS
 #: How deep `context` looks for an agent among nested subagents (Codex and OpenCode list
 #: only a session's direct children).
 AGENT_DEPTH = 8
+#: Why a Grok session has no context yet: its sizes are on its tool calls.
+NO_CALL = "the session has made no tool call yet"
+#: Why the window is unknown when no request names the model (a Grok session in its
+#: first turn).
+NO_MODEL = "no request names the model yet, so its window is unknown"
 
 
 @dataclass(frozen=True)
 class Context:
     """One session's or agent's context.
 
-    `tokens` is the newest request's whole prompt, `window` the model's context window,
+    `tokens` is the newest size (`last_context`), `window` the model's context window,
     `percent` the share of the window used (0-100); each is `UNKNOWN` when it cannot be
-    said, and `reason` then says why. `model`, `request_time` (epoch seconds) and `path`
-    (the source read) describe what was read, and `harness` is the harness that held
+    said, and `reason` then says why. `model` (the newest request's), `request_time` (the
+    time of the record the size stands on, in epoch seconds) and `path` (the source read)
+    describe what was read, and `harness` is the harness that held
     the session (None when none did, or more than one did). `found` is false when the
     session is in no harness asked or in more than one, or the agent is not among its
     subagents; `reason` then says which, naming the harnesses asked or, for a session in
@@ -158,11 +168,11 @@ def _agent(sessions: Any, source: Any, agent_id: str) -> tuple[Any, str]:
 def context(session_id: str, *, harness: str | None = None, agent_id: str | None = None,
             env: Mapping[str, str] | None = None,
             session_roots: Mapping[str, Any] | None = None) -> Context:
-    """The context of `session_id` (or of its agent `agent_id`), from its newest request.
+    """The context of `session_id` (or of its agent `agent_id`), from its newest size.
 
     `harness` is one of `HARNESSES`; None asks each, and a session more than
-    one holds is not found. A session or agent that cannot be found or read, or a source
-    with no request yet, gives a `Context` whose `tokens` is `UNKNOWN`, with the reason;
+    one holds is not found. A session or agent that cannot be found or read, a source
+    whose size should be there and isn't, or a source with no size yet, gives a `Context` whose `tokens` is `UNKNOWN`, with the reason;
     one not found, or held by more than one harness, has `found` false. Raises
     `moxi.config.ConfigError` when sessions' or usage's config cannot be read."""
     from moxi_sessions import api as sessions
@@ -181,32 +191,33 @@ def context(session_id: str, *, harness: str | None = None, agent_id: str | None
             return Context(session_id, held_by, agent_id, reason=why, found=False)
     path = getattr(getattr(source, "source", source), "path", None)
     try:
-        last = sessions.last_request(source)
+        size = sessions.last_context(source)
+        last = sessions.last_request(source) if size.tokens is not None else None
     except (sessions.Unreadable, OSError) as exc:
         return Context(session_id, held_by, agent_id, path=path,
                        reason=f"the session's records cannot be read: {exc}")
-    request = last.request
-    if request is None:
-        said = ("the read reached its limit before a request" if last.ended == "limit"
-                else "the session holds no request yet")
+    if size.tokens is None:
+        kind = "tool call" if size.holds_output else "request"
+        said = (f"the read reached its limit before a {kind}" if size.ended == "limit"
+                else NO_CALL if size.holds_output else "the session holds no request yet")
         return Context(session_id, held_by, agent_id, path=path, reason=said)
-    model = _known_text(request.model) or _known_text(request.response_model)
-    tokens = request.input_tokens
-    if not isinstance(tokens, int) or isinstance(tokens, bool):
-        return Context(session_id, held_by, agent_id, model=model or UNKNOWN,
-                       request_time=request.time, path=path,
-                       reason="the newest request does not say its input tokens")
-    window = context_window(model or UNKNOWN, request.context_window,
-                            provider=request.provider, env=env)
+    tokens = size.tokens
+    request = last.request if last is not None else None
+    model = provider = reported = None
+    if request is not None:
+        model = _known_text(request.model) or _known_text(request.response_model)
+        provider, reported = request.provider, request.context_window
+    window = context_window(model or UNKNOWN, reported, provider=provider, env=env)
     percent = UNKNOWN
     reason = None
     if window is UNKNOWN:
         reason = (f"the model table gives no window for {model}" if model
-                  else "the newest request names no model, so its window is unknown")
+                  else "the newest request names no model, so its window is unknown"
+                  if request is not None else NO_MODEL)
     else:
         percent = 100.0 * tokens / window
     return Context(session_id, held_by, agent_id, tokens=tokens, window=window,
-                   percent=percent, model=model or UNKNOWN, request_time=request.time,
+                   percent=percent, model=model or UNKNOWN, request_time=size.time,
                    path=path, reason=reason)
 
 

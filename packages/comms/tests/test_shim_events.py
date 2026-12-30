@@ -332,11 +332,16 @@ def test_a_completing_digest_prunes_exactly_its_own_ids(daemon, make_shim):
     assert [p["message_id"] for p in s.queue] == ["105", "106"], "105 deduped"
 
 
-def test_a_new_binding_starts_with_nothing_held(daemon, make_shim):
+def test_a_new_binding_holds_nothing_and_acks_what_the_launch_answered(daemon,
+                                                                        make_shim):
     """A reconnect: the last binding's rows wait again and the daemon hands them to the
-    new one, so the register sends no `holding`, the shim lets go of what it held and
-    queued, and a turn end it could not send goes (its digest has ended)."""
+    new one, so the register sends no `holding`, the shim lets go of what it queued, and
+    a turn end it could not send goes (its digest has ended). The message whose turn was
+    answered stays answered in the launch: handed again, it is reopened and acked, not
+    put in again; the one that was only queued goes in."""
     s = make_shim()
+    injected: list = []
+    s.injector = injected.append
     deliver(daemon, s, 101)
     s.on_turn_boundary()                                # flushes 101
     deliver(daemon, s, 102)
@@ -348,11 +353,15 @@ def test_a_new_binding_starts_with_nothing_held(daemon, make_shim):
     assert wait_until(lambda: len(daemon.registers) == 2)
     assert "holding" not in daemon.registers[1]
     assert s.unreported_handled == [] and s.queue == [] and s.held_ids == set()
-    deliver(daemon, s, 101, 102)                        # the new binding's catch-up
-    s.on_turn_boundary()                                # flushes both
-    s.on_turn_boundary()                                # and they complete
-    turn = turns(daemon, 2)[-1]
-    assert turn["handled"] == ["101", "102"] and turn["_conn"] == 1
+    daemon.push(101, 102)                               # the new binding's catch-up
+    assert wait_until(lambda: "101" in s.in_hand.copies and "102" in s.held_ids)
+    s.on_turn_boundary()                                # 101 acked; 102 flushed
+    s.on_turn_boundary()                                # and 102 completes
+    on_new = [t for t in turns(daemon, 4) if t["_conn"] == 1]
+    assert on_new[0]["handled"] == ["101"] and on_new[0]["hand_in_failed"] is True
+    assert on_new[-1]["handled"] == ["102"]
+    assert sum("body 101" in text for text in injected) == 1, "101 went in once"
+    assert sum("body 102" in text for text in injected) == 1
 
 
 # ---------------------------------------------------------------- a turn's start

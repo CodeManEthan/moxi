@@ -1,19 +1,37 @@
 """What every test of the launcher shares: the one time its launches are named at, a
 short startup watch, a `/tmp` of its own for scratch launches, the `slot_target` mark,
 which skips a test of the slot target on native Windows unless the test is also marked
-`on_windows`, and the groups the browser test files are dealt into for xdist's workers."""
+`on_windows`, the groups the browser test files are dealt into for xdist's workers, and a
+stand-in for the start count `preview` asks for."""
 
 from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
-from moxi import config
+from moxi import config, modules
 
 import launcher_starts as starts
-from moxi_launcher import names, settings, startup, store
+from moxi_launcher import api, names, presets, settings, start_count, startup, store
 from moxi_launcher.compose import common
+
+
+@pytest.fixture(autouse=True)
+def tracker_announcement(monkeypatch):
+    """Keep the optional Tracker announcement independent of the test installation."""
+    real = modules.announced
+    stamp = {}
+
+    def announced(name):
+        if name == "tracker":
+            return SimpleNamespace(ok=bool(stamp), session_env=stamp)
+        return real(name)
+
+    monkeypatch.setattr(modules, "announced", announced)
+    return stamp
+
 
 #: Why a test marked `slot_target` is skipped on native Windows.
 SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
@@ -62,6 +80,20 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture
+def ui_contexts(ui_contexts):
+    """ui's `ui_contexts`, with each context's reads of `/api/targets` answered with
+    `cloud_offered` false (`launcher_page_kit.without_cloud`), and each context and its
+    pages unrouted with errors ignored before ui closes them. Whether cloud is offered
+    depends on whether it installs and loads on the machine, so without this a browser
+    test would see a Cloud row in the button's menu on one machine and not another. A test
+    of the Cloud row answers the read on its page (`test_browser_home_cloud.py`)."""
+    import launcher_page_kit as kit
+
+    with kit.without_cloud_contexts(ui_contexts) as open_context:
+        yield open_context
+
+
+@pytest.fixture
 def ticking_store_clock(monkeypatch):
     """`store.now` that never gives one time twice. On Windows the wall clock moves in
     steps of about 15 ms, so writes a test makes at once can share a time, and a read of
@@ -101,6 +133,16 @@ def no_reaper(monkeypatch):
     from moxi import proc
 
     monkeypatch.setattr(proc, "reap", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_codex_host_refusal(monkeypatch):
+    """turns answers its Codex host's refusal and gives no reason, whatever system the
+    test runs on, so a headless launch is not held to Unix sockets in Python: a test of
+    the refusal puts its own reason in, and a test of an older turns its own answer to
+    `presets.headless_without_sockets`."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: False)
 
 
 @pytest.fixture(autouse=True)
@@ -191,3 +233,22 @@ def short_startup_watch(monkeypatch):
         return real(*args, wait_s=wait_s, **kwargs)
 
     monkeypatch.setattr(startup, "watch", watch)
+
+
+#: `api.start_count` as the launcher has it, before any test puts a stand-in there.
+_REAL_START_COUNT = api.start_count
+
+
+@pytest.fixture(autouse=True)
+def no_start_count(monkeypatch):
+    """`moxi launcher preview` asks every installed package for its share of the launch's
+    start (`api.start_count`), which waits on them: every test gets a stand-in that asks
+    nothing and answers no count. A test of the count asks for `real_start_count`."""
+    monkeypatch.setattr(api, "start_count", lambda request, composition, *, env=None:
+                        start_count.Asked(problem="not counted in this test"))
+
+
+@pytest.fixture
+def real_start_count(monkeypatch):
+    """The real `api.start_count`, in place of the suite's stand-in."""
+    monkeypatch.setattr(api, "start_count", _REAL_START_COUNT)

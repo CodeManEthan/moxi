@@ -10,9 +10,11 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from memory_fake_launcher import FakeLauncher, install, needs_interface
+from moxi import files
 
 from moxi_memory import recall_chat, recalls
 from moxi_memory import settings as memory_settings
@@ -234,6 +236,26 @@ def test_with_the_start_lock_held_elsewhere_a_start_is_busy_within_its_budget(la
         holder.kill()
         holder.wait()
     assert launcher.launched == []
+
+
+def test_the_start_lock_waits_again_when_a_timed_acquire_returns_early(monkeypatch):
+    """The lock asks again for the time left when its first timed acquire gives up with half the
+    budget left. The clock is the test's own, so no sleep's precision decides it."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    monkeypatch.setattr(recall_chat, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setattr(recall_chat, "_start_gate", EarlyGate())
+    with pytest.raises(files.LockTimeout), recall_chat.start_lock(100.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 # -- collecting ---------------------------------------------------------------------------

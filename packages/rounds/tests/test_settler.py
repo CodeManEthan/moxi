@@ -352,8 +352,8 @@ def test_the_settler_starts_only_for_an_act_with_a_session(monkeypatch):
                               verb="claim", caller_=acts.Caller("codex", "t", sole=True),
                               at_s=100.0, spawn=spawn)
     [(argv, how)] = started
-    assert argv[1:3] == ["-m", "moxi_rounds.settler"]
+    assert argv[1:4] == ["-P", "-m", "moxi_rounds.settler"]
     assert how["detached"] is True
     import json
 
-    assert json.loads(argv[3])["deadline_s"] == 100.0 + acts.SETTLE_S
+    assert json.loads(argv[4])["deadline_s"] == 100.0 + acts.SETTLE_S

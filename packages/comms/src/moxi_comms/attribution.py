@@ -79,15 +79,8 @@ def from_record(db, msg) -> Author:
     if msg.author_kind == AUTHOR_IDENTITY:
         name, scope = split_tag(msg.author_id)
         scope = scope or GLOBAL
-        if _reserved_at(db, qualify(name, scope), msg.timestamp):
-            tier = TIER_SEND_ONLY
-        elif directory.standing_row(db, name, scope) is not None:
-            tier = TIER_STANDING
-        elif is_auto_name(name):
-            tier = TIER_EPHEMERAL
-        else:
-            tier = TIER_CHOSEN
-        return Author(name, scope, qualify(name, scope), tier, VERIFIED)
+        return Author(name, scope, qualify(name, scope),
+                      identity_tier(db, name, scope, msg.timestamp), VERIFIED)
     if msg.author_kind in (AUTHOR_OPERATOR, AUTHOR_OPERATOR_OLD):
         row = directory.operator(db, msg.author_id)
         if row:
@@ -100,6 +93,51 @@ def from_record(db, msg) -> Author:
         # into comms.db; what it left proves only its display.
         return from_display(msg.author_display)
     return unknown()
+
+
+def identity_tier(db, name: str, scope: str, at) -> str:
+    """The tier a daemon-stamped identity row by `name@scope` reads at, posted `at` (the
+    record's timestamp spelling): `send-only` when a module held the name reserved then,
+    else `standing` with a standing row now, `ephemeral` for an `agent-N`, else `chosen`.
+    `from_record` reads a stored message's author by it, and the daemon's `session`
+    answer to a sender who asks to steer reads the sender by it at the present moment."""
+    if _reserved_at(db, qualify(name, scope), at):
+        return TIER_SEND_ONLY
+    if directory.standing_row(db, name, scope) is not None:
+        return TIER_STANDING
+    if is_auto_name(name):
+        return TIER_EPHEMERAL
+    return TIER_CHOSEN
+
+
+def qualified_from_row(msg) -> str | None:
+    """The qualified name `from_record` gives `msg`'s author, read off the row with no
+    lookup; None for an operator's row, whose name only the directory holds."""
+    if msg.author_kind in (AUTHOR_RESERVED, AUTHOR_IDENTITY):
+        name, scope = split_tag(msg.author_id)
+        return qualify(name, scope or GLOBAL)
+    if msg.author_kind in (AUTHOR_OPERATOR, AUTHOR_OPERATOR_OLD):
+        return None
+    if msg.author_kind == "webhook":
+        return from_display(msg.author_display).qualified
+    return unknown().qualified
+
+
+def tier_at(conn, qualified: str, at: str) -> str | None:
+    """The tier `qualified` was bound at when `at` (the record's timestamp spelling) was
+    stamped, from the binding history; None when no session's binding covers `at`.
+
+    The stamps are whole seconds and an interval holds both its ends, so a release and a
+    bind in one second can both cover `at`. The answer is then `standing` only when every
+    one of them is, else the tier of the newest that isn't. Raises `sqlite3.Error` when
+    the history can't be read."""
+    tiers = [row[0] for row in conn.execute(
+        "SELECT tier FROM bindings WHERE qualified = ? AND kind = 'session' "
+        "AND bound_at <= ? AND (released_at IS NULL OR released_at >= ?) "
+        "ORDER BY id DESC", (qualified, at, at))]
+    if not tiers:
+        return None
+    return next((tier for tier in tiers if tier != TIER_STANDING), TIER_STANDING)
 
 
 def _reserved_at(db, qualified: str, at) -> bool:

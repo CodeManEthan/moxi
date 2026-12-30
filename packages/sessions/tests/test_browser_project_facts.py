@@ -206,11 +206,17 @@ def test_the_projects_page_draws_sessions_facts(both, ui_contexts):
     def row(key: str):
         return panel.locator(f'section[data-part="projects"] moxi-ui-row[data-key="{key}"]')
 
-    expect(row("atlas-api").locator(".l2")).to_have_text("1 active recently")
-    expect(row("atlas-api")).to_have_attribute("fact", re.compile("^last active "))
-    expect(row("kestrel-web")).to_have_attribute("fact", re.compile("^last active "))
-    expect(row("kestrel-web").locator(".l2")).to_be_hidden()
-    expect(row("quiet")).to_have_attribute("fact", "not used yet")
+    def status(key: str):
+        return row(key).locator('[data-line="status"]')
+
+    def active(key: str):
+        return row(key).locator('[data-line="active"]')
+
+    expect(status("atlas-api")).to_have_text("1 active recently")
+    expect(active("atlas-api")).to_have_text(re.compile("^last active "))
+    expect(active("kestrel-web")).to_have_text(re.compile("^last active "))
+    expect(status("kestrel-web")).to_be_hidden()
+    expect(active("quiet")).to_have_text("not used yet")
     keys = panel.locator('section[data-part="projects"] moxi-ui-row')
     expect(keys.first).to_have_attribute("data-key", "atlas-api")
     assert keys.evaluate_all("rows => rows.map(row => row.dataset.key)") == [
@@ -221,9 +227,9 @@ def test_the_projects_page_draws_sessions_facts(both, ui_contexts):
     loose = group.locator("moxi-ui-row")
     expect(loose).to_have_count(1)
     expect(loose).to_have_attribute("name", "~/scratch")
-    expect(loose).to_have_attribute("where", "1 session this week")
+    expect(loose.locator('[data-line="activity"]')).to_have_text("1 session this week")
 
-    row("atlas-api").locator('[slot="acts-one"]').click()
+    row("atlas-api").get_by_role("button", name="Open atlas-api").click()
     opened = row("atlas-api").locator('[data-part="opened"] [data-label="Sessions"]')
     expect(opened.locator(".ol")).to_contain_text("2 sessions this week")
     link = opened.get_by_role("link", name="Sessions")
@@ -246,8 +252,8 @@ def test_without_sessions_the_projects_page_draws_no_sessions_fact_and_no_gap(ui
     expect(panel.locator('section[data-part="folders"]')).to_have_count(0)
     for key in ("atlas-api", "kestrel-web"):
         item = panel.locator(f'moxi-ui-row[data-key="{key}"]')
-        expect(item.locator(".l2")).to_be_hidden()
-        assert not item.get_attribute("fact")
+        expect(item.locator('[data-line="status"]')).to_be_hidden()
+        expect(item.locator('[data-line="active"]')).to_have_count(0)
 
 
 def test_without_projects_the_component_reports_null(ui_shells, tmp_path_factory, ui_contexts):

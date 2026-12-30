@@ -12,15 +12,17 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
   with no record, one naming the target it would have), so the placer names the placement
   and keeps it; none of its steps is applied. An item never placed has nothing to carry.
 - Only an item the manifest drops (from its section, or a harness from its list) or
-  disables plans a `remove`, and a module skill whose module is not installed: it reads
+  disables plans a `remove` (from a harness that isn't present only as
+  `moxi_loadout.presence` says), and a module skill whose module is not installed: it reads
   `off`, and a placement of it loadout still holds (the module's uninstall failed to
   remove it) is removed.
 
 Sources: an item's own `source` key wins; else `<folder>/skills/<n>/`, or
 `<folder>/agents/<n>.md` or `<folder>/agents/<n>.toml`; else, in a project section, the
 project's own copy in Claude's project folder for the kind, or for an agent its own
-`<n>.toml` in Codex's project folder (held: placed from where it is, and nothing is
-placed onto it). A copy loadout placed there itself (under a copy form) is not the
+`<n>.toml` in Codex's project folder, or its own skill in `.agents/skills` (held:
+placed from where it is, and nothing is placed onto it). A copy loadout placed
+there itself (under a copy form) is not the
 project's own. An item found both in the folder and held, or an agent found in both
 forms (in the folder, or the project's own), is a clash, not an order. A missing or
 symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
@@ -28,7 +30,7 @@ symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
 `<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
-to a harness row the core's table adds) as it is and to Codex and OpenCode as a generated
+to a harness row the core's table adds) as it is and to Codex, OpenCode and Grok as a generated
 file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
 a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
 other harness: for each other one its want reads `off`, saying that harness doesn't read
@@ -42,7 +44,10 @@ A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest.
 nobody has placed it, install places it as the module and takes it over
 (`moxi_loadout.adoption`), so the module's own skills step finds it handed over.
 
-States: `ok`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source`, `off`.
+States: `ok`, `partly`, `missing`, `stale`, `modified`, `blocked`, `would-commit`,
+`bad-source`, `off`. `partly` is placed, and not holding in full in that harness: the
+reason names the part, and the row says whether the person can mend it. An install can't,
+so it leaves without fault.
 A step the placer refused for a path in the way reads `blocked`, one whose path git tracks
 `would-commit`, both by the step's cause, never its reason. A target git would commit
 because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`). A placement
@@ -56,26 +61,28 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import convert, ledger
+from moxi_loadout import borrowed, convert, ledger, muse_agents, takes
 from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 
 OWNER = "loadout"
 #: The kinds the core placer places.
 PLACED_KINDS = ("skill", "agent")
-STATES = ("ok", "missing", "stale", "modified", "blocked", "would-commit", "bad-source",
-          "off")
+STATES = ("ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
+          "bad-source", "off")
 #: The states a run leaves without fault.
-FINE = ("ok", "off")
+FINE = ("ok", "partly", "off")
 #: The exit code each state gives an install when it is left after the write.
 STATE_CODES = {"bad-source": ERROR, "missing": ERROR, "stale": ERROR, "blocked": REFUSED,
                "modified": REFUSED, "would-commit": REFUSED}
 _KIND_DIRS = {"skill": "skills", "agent": "agents"}
+_SHARED_SKILLS = Path(takes.PROJECT_SHARED_SKILLS)
+_MUSE_SKILL_DIRS = tuple(Path(path) for path in takes.MUSE_PROJECT_SKILL_DIRS.values())
 #: The kind and name a want of the global file carries, in `if-absent` mode.
 GLOBAL_KIND = "global"
 
@@ -141,6 +148,19 @@ class Want:
     #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
     #: and install places it again.
     same_as_source: bool = False
+    #: The harness takes no item of this kind or form (`Row.unsupported`).
+    unsupported: bool = False
+    #: What of it doesn't hold in its harness once placed, and whether the person can mend
+    #: that.
+    partly: str = ""
+    mendable: bool = False
+    inactive: str = ""
+    #: The Claude file that supplies Grok's shared text in if-absent mode.
+    borrowed_global: Path | None = None
+    #: A project skill served by a shared or another harness's copy.
+    borrowed_skill: Path | None = None
+    #: The placer still records Grok's global file, which was edited at its target.
+    edited_placement: bool = False
 
     @property
     def scope(self) -> str:
@@ -158,7 +178,12 @@ class Row:
     """One line of the run's report: an item for one harness, or a placement no longer
     wanted (`kind` and `name` from its record, when it has one). `replaceable` says that
     `install --replace` places over what stands in its way: an occupant (one git tracks
-    among them) or a file edited by hand."""
+    among them) or a file edited by hand. `mendable` says that the person can mend
+    some of what a `partly` row doesn't hold, or bring calls to a hook that is `off` for the
+    way its matcher is written; it is false in every other state. `unsupported` marks an
+    `off` row whose harness takes no item of that kind or form, and no other `off` row: not
+    one switched off, or one whose module isn't installed or is broken. The page's view
+    has it (`moxi_loadout.view`), `status --json` doesn't."""
 
     scope: str | None
     kind: str
@@ -169,6 +194,16 @@ class Row:
     target: str | None = None
     code: int = 0
     replaceable: bool = False
+    mendable: bool = False
+    unsupported: bool = False
+    #: An independent read of a copy of this off item, shown as information in the doctor.
+    borrowed: bool = False
+
+    @property
+    def needs_you(self) -> bool:
+        """The person has something to do about it: any state not in `FINE`, or a `partly`
+        or `off` row they can mend."""
+        return self.state not in FINE or self.mendable
 
     def line(self) -> str:
         where = "" if self.scope in (None, USER) else f" in project {self.scope}"
@@ -178,7 +213,8 @@ class Row:
     def as_json(self) -> dict:
         return {"scope": self.scope, "kind": self.kind, "name": self.name,
                 "harness": self.harness, "state": self.state, "reason": self.reason,
-                "target": self.target, "replaceable": self.replaceable}
+                "target": self.target, "replaceable": self.replaceable,
+                "mendable": self.mendable}
 
 
 @dataclass
@@ -199,11 +235,26 @@ class Plan:
     copies: set[str] | None = None
     #: The harness table's names, in its order: the harnesses every item is planned for.
     harnesses: list[str] = field(default_factory=list)
+    #: The core's harness table, by name, whose folders win over loadout's own.
+    table: dict = field(default_factory=dict)
     #: Each project section's root, by the section's name, for those that resolved.
     roots: dict[str, str] = field(default_factory=dict)
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
     #: agents}`, each relative to a project's root.
     project_dirs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Harnesses with a project skill folder set by the user.
+    explicit_skill_dirs: frozenset[str] = frozenset()
+    #: Project skill wants grouped by their physical project root and item name.
+    project_skills: dict[tuple[Path, str], list[Want]] = field(default_factory=dict)
+    #: The harnesses that aren't present, which get only the items that name them
+    #: (`moxi_loadout.presence`), and the scope of the run the plan is for.
+    absent: frozenset[str] = frozenset()
+    scope: Scope = field(default_factory=lambda: Scope())
+    #: The bytes the run leaves in a harness file, by path, for those it hasn't written yet,
+    #: and what OpenCode then finds for each project's agents (`opencode_agents.added`), by
+    #: root, None for every project's.
+    planned: dict[str, bytes] = field(default_factory=dict)
+    opencode: dict = field(default_factory=dict)
 
     @property
     def resolved_all(self) -> bool:
@@ -212,6 +263,68 @@ class Plan:
 
     def record(self, step) -> dict | None:
         return self.ledger["placed"].get(str(step.target))
+
+    def skill_project(self, step) -> tuple[Path, str] | None:
+        """The project of a removal, also when only the core placer records it."""
+        from moxi.place import target_key
+
+        if step.item.kind != "skill" or step.item.dest is None:
+            return None
+        name = step.item.name
+        record = self.record(step)
+        if record is not None:
+            root = self.roots.get(record.get("section"))
+            return (Path(root).resolve(), name) if root is not None else None
+        native = self.project_dirs.get(step.item.harness, {}).get("skills")
+        skill_dirs = [_SHARED_SKILLS, *_MUSE_SKILL_DIRS]
+        if native is not None:
+            skill_dirs.append(Path(native))
+        for root in self.roots.values():
+            real = Path(root).resolve()
+            if str(step.target) in {target_key(real / d / name) for d in skill_dirs}:
+                return real, name
+        return None
+
+    def stands(self, step) -> bool:
+        """Whether the placement the placer would take out in `step` is left as it is,
+        since its harness isn't present (`presence.stands`)."""
+        from moxi_loadout import presence
+
+        if step.item.harness not in self.absent:
+            return False
+        if self.skill_project(step) is not None \
+                and self.manifest.harnesses("skill", step.item.name) is not None:
+            return False
+        r = self.record(step)
+        if r is None:
+            project = self.skill_project(step)
+            if project is None:
+                return True
+            root, name = project
+            return any(Path(path).resolve() == root and presence.stands(
+                self.manifest, self.scope, section, "skill", name, step.item.harness)
+                for section, path in self.roots.items())
+        return presence.stands(self.manifest, self.scope, r.get("section"),
+                               str(r.get("kind")), str(r.get("item")), step.item.harness)
+
+    def waits_for_skill(self, step) -> bool:
+        """A project skill's old path can go once every replacement already stands."""
+        from moxi.place import target_key
+
+        key = self.skill_project(step)
+        if key is None:
+            return False
+        root, name = key
+        shared = str(step.target) == target_key(root / _SHARED_SKILLS / name)
+        if shared:
+            readers = takes.PROJECT_SHARED_SKILL_READERS
+        else:
+            readers = {step.item.harness}
+            if str(step.target) in {target_key(root / d / name) for d in _MUSE_SKILL_DIRS}:
+                readers.add("muse")
+        return any(w.harness in readers and w.state != "off"
+                   and (w.step is None or w.step.action != "keep" or w.inactive)
+                   for w in self.project_skills.get(key, ()))
 
 
 @dataclass(frozen=True)
@@ -246,20 +359,29 @@ class Scope:
 # -- building the plan ---------------------------------------------------------------------
 
 def build(manifest: Manifest, machine, data: dict, *,
-          resolver: Callable[[str], Resolution] = resolve_key) -> Plan:
+          resolver: Callable[[str], Resolution] = resolve_key,
+          absent: frozenset[str] = frozenset(), scope: Scope = Scope(),
+          planned: dict[str, bytes] | None = None) -> Plan:
     """Every want of the manifest, resolved, with its generated file and its carried items.
-    Plans nothing yet (see `run`): a caller may write the generated files first."""
-    from moxi import place
+    Plans nothing yet (see `run`): a caller may write the generated files first. A harness
+    in `absent` gets only the items that name it. `planned` gives the bytes the run will
+    leave in a harness file that an agent's file depends on."""
+    from moxi import config, place
+
+    from moxi_loadout.settings import PROJECT_DIRS
 
     rows, skipped = place.harnesses()
-    # Pi's skills folder follows PI_CODING_AGENT_DIR on this run. The core placer has no
-    # built-in Pi folder, so Pi is loadout's own adapter row and _want gives its skill an
-    # explicit destination below.
-    every = list(rows)
-    if "pi" not in every:
-        every.append("pi")
+    # A harness the core's table has no folder for is loadout's own adapter row, and
+    # its placements get an explicit destination (`harness.place_dir`).
+    every = takes.names(rows)
+    given = [h for h in every if h not in absent]
+    explicit = (machine.settings[PROJECT_DIRS]
+                if machine.settings.source(PROJECT_DIRS) != config.DEFAULT else {})
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, project_dirs=dict(machine.project_dirs))
+                harnesses=every, table=rows, project_dirs=dict(machine.project_dirs),
+                explicit_skill_dirs=frozenset(h for h, dirs in explicit.items() if "skills" in dirs),
+                absent=absent,
+                scope=scope, planned=planned or {})
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
     sticky = None
@@ -281,10 +403,23 @@ def build(manifest: Manifest, machine, data: dict, *,
         for kind in PLACED_KINDS:
             for name in section.names(kind):
                 harnesses = manifest.harnesses(kind, name)
-                for harness in (every if harnesses is None else harnesses):
-                    plan.wants.append(_want(plan, machine, section, root, kind, name,
-                                            harness, user_skills))
-    plan.wants += _global_wants(plan, manifest, every)
+                for harness in (given if harnesses is None else harnesses):
+                    want = _want(plan, machine, section, root, kind, name, harness, user_skills)
+                    plan.wants.append(want)
+                    if kind == "skill" and root is not None and not want.module:
+                        key = Path(root).resolve(), name
+                        plan.project_skills.setdefault(key, []).append(want)
+    _route_project_skills(plan)
+    for (agents_dir, user), wants in muse_agent_dirs(plan).items():
+        reason = _muse_agent_link(agents_dir, user=user, replace_own=True)
+        if not reason:
+            continue
+        for want in wants:
+            filename = want.item.dest.name
+            want.generated = want.item = None
+            _carry(plan, want, "blocked", reason, REFUSED, filename=filename,
+                   root=plan.roots.get(want.scope), machine=machine)
+    plan.wants += _global_wants(plan, manifest, given)
     return plan
 
 
@@ -302,8 +437,9 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
     from moxi_loadout import harness as hz
 
     source = Path(manifest.global_file)
-    names = [h for h in every if h in hz.HARNESSES]
-    mine = {place.target_key(p.path) for p in place.status(OWNER) if p.state != "modified"}
+    names = [h for h in every if h in takes.ROWS and takes.ROWS[h].global_form]
+    states = placed_states()
+    mine = {path for path, state in states.items() if state != "modified"}
     dests = {h: hz.global_file(h) for h in names}
     occupied = {h for h in names if os.path.lexists(dests[h])
                 and not _placed_here(dests[h], mine, source, globalfile.generated_path(h))}
@@ -330,6 +466,8 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
         if manifest.global_mode != "if-absent":
             out.pop()
             continue
+        if h == "grok":
+            want.edited_placement = edited(place.target_key(dest), "copy", states)
         if h in blocked:
             want.state, want.reason, want.code = "blocked", blocked[h], REFUSED
             want.carried = () if h in occupied else _global_items(plan, h, None, dest)
@@ -340,17 +478,24 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
             want.carried = _global_items(plan, h, None, dest)
             continue
         part = in_use.get(h)
-        if h in occupied or part is None:
+        if (h in occupied and not want.edited_placement) or (part is None and h != "muse"):
             want.item = Item(source, h, dest.name, "agent", dest=dest)
             continue
         try:
-            text = globalfile.assemble([globalfile.read(source), globalfile.read(part)])
+            files = [source, part] if part is not None else [source]
+            text = globalfile.assemble(globalfile.read(file) for file in files)
         except (OSError, UnicodeDecodeError) as exc:
             want.state, want.code = "bad-source", ERROR
-            want.reason = f"{part} or {source} can't be read ({exc})"
+            want.reason = f"{globalfile.named(files)} can't be read ({exc})"
             want.carried = _global_items(plan, h, None, dest)
             continue
-        data = globalfile.generated_bytes([source, part], text)
+        if h == "muse" and not text:
+            out.pop()
+            continue
+        if part is None:
+            want.item = Item(source, h, dest.name, "agent", dest=dest)
+            continue
+        data = globalfile.generated_bytes(files, text)
         try:
             now = gen.read_bytes()
         except OSError:
@@ -448,8 +593,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     if section.is_disabled(kind, name, harness):
         want.state, want.reason = "off", "disabled"
         return want
-    if kind == "agent" and harness == "pi":
-        want.state, want.reason = "off", "Pi doesn't read loadout agent files"
+    if kind == "agent" and harness in takes.ROWS and takes.ROWS[harness].agent.form is None:
+        want.state, want.reason = "off", takes.ROWS[harness].agent.off
+        want.unsupported = True
         return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:
@@ -466,8 +612,8 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     want.description = description if isinstance(description, str) else None
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
-        if harness != convert.TOML_HARNESS:
-            want.state = "off"
+        if harness != takes.TOML_HARNESS:
+            want.state, want.unsupported = "off", True
             want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
                            f"{convert.TOML_SUFFIX} agent")
             return want
@@ -483,26 +629,95 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                 return _carry(plan, want, "bad-source", f"{source} {_why(exc)}", ERROR,
                               filename=filename, root=root, machine=machine)
             source = _generated(plan, want, root, name, source, text)
-    elif kind == "agent" and harness in convert.SUFFIX:
+    elif kind == "agent" and convert.converter(harness) is not None:
         source, filename = _generate(plan, want, root, name, source, fields, body)
+        if want.state == "blocked":
+            return _carry(plan, want, want.state, want.reason, want.code,
+                          filename=_filename(kind, name, harness), root=root, machine=machine)
+        if want.state is not None:
+            return want
         held = False
-    dest = None
-    if harness == "pi" and kind == "skill" and root is None:
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / filename
-    elif root is not None:
+    if root is None:
+        dest = _own_dest(plan, harness, kind, filename)
+    else:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
             return _carry(plan, want, "blocked",
                           f"harness {harness} has no project folder for {_KIND_DIRS[kind]} "
                           "(the setting project_folders)", REFUSED, filename=filename)
         dest = Path(root) / project_dir / filename
+    if harness == "muse" and kind == "skill":
+        if problem := _muse_skill(want, fields, dest if root is None else None):
+            return _carry(plan, want, "blocked", problem, REFUSED,
+                          filename=filename, root=root, machine=machine)
     from moxi.place import Item
 
-    want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held,
+    shared = root is not None and dest is not None \
+        and dest.relative_to(root).parts[0] == ".agents"
+    form = "copy" if kind == "agent" and (shared or harness == "muse") else None
+    want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held, form=form,
                      root=Path(root) if held else None)
+    if harness == "muse" and kind == "agent" and shared and _antigravity_present():
+        warning = "Antigravity can read this project agent and may hang on Muse's tools."
+        want.partly = " ".join(filter(None, (want.partly, warning)))
     return want
+
+
+def _antigravity_present() -> bool:
+    from moxi import harnesses
+
+    for path in (harnesses.config_dir("antigravity"), harnesses.own_dir("antigravity")):
+        if path is None:
+            continue
+        try:
+            if next(path.iterdir(), None) is not None:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
+
+
+def muse_agent_dirs(plan: Plan) -> dict[tuple[Path, bool], list[Want]]:
+    """Directories with a Muse agent want, with user scope distinguished from projects."""
+    out: dict[tuple[Path, bool], list[Want]] = {}
+    for want in plan.wants:
+        if want.harness == "muse" and want.kind == "agent" and want.item is not None:
+            out.setdefault((want.item.dest.parent, want.section.is_user), []).append(want)
+    return out
+
+
+def _muse_agent_link(agents_dir: Path, *, user: bool, replace_own: bool = False) -> str:
+    """Why Muse drops the agents directory. A proven Loadout link can be replaced."""
+    from moxi import place
+
+    from moxi_loadout import harness
+
+    home = harness.home("muse") if user else None
+    ours = None
+    try:
+        for link in muse_agents.links(agents_dir, home=home):
+            if replace_own and link.parent == agents_dir:
+                if ours is None:
+                    ours = {place.target_key(p.path) for p in place.status(OWNER)
+                            if p.harness == "muse" and p.kind == "agent"
+                            and p.form == "link" and p.state in ("ok", "stale")}
+                if place.target_key(link) in ours:
+                    continue
+            return (f"Muse skips every agent in {agents_dir} while {link} is a link. "
+                    "Move the link aside or replace it with a regular file or directory")
+    except OSError as exc:
+        return f"Can't check {agents_dir} for links: {_why(exc)}"
+    return ""
+
+
+def muse_agent_blocks(plan: Plan) -> dict[tuple[str, str], str]:
+    """The reason for each Muse agent that is unreadable where it stands."""
+    return {(want.scope, want.name): reason
+            for (agents_dir, user), wants in muse_agent_dirs(plan).items()
+            if (reason := _muse_agent_link(agents_dir, user=user))
+            for want in wants}
 
 
 def _module_want(plan: Plan, want: Want, user_skills) -> Want:
@@ -546,13 +761,190 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
         fields = {}
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
-    dest = None
-    if want.harness == "pi":
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / skill
+    dest = _own_dest(plan, want.harness, "skill", skill)
+    if want.harness == "muse" and (problem := _muse_skill(want, fields, dest)):
+        return _carry(plan, want, "blocked", problem, REFUSED, filename=skill)
     want.item = Item(want.source, want.harness, skill, dest=dest)
     return want
+
+
+def _muse_skill(want: Want, fields: Mapping, dest: Path | None) -> str:
+    if not borrowed.skill_has_description(fields):
+        return f"Muse needs a description. Add one to {want.source / 'SKILL.md'}."
+    if dest is not None:
+        want.inactive = borrowed.muse_skill_off(dest / "SKILL.md")
+    return ""
+
+
+def _route_project_skills(plan: Plan) -> None:
+    """Choose one shared copy, or Muse's first readable native project copy."""
+    from moxi import place
+
+    for (root, name), wants in plan.project_skills.items():
+        shared = root / _SHARED_SKILLS / name
+        viable = [w for w in wants if w.item is not None]
+        if not viable:
+            continue
+        shared_key = place.target_key(shared)
+        named_shared = {w.harness for w in viable if w.harness in plan.explicit_skill_dirs
+                        and place.target_key(w.item.dest) == shared_key}
+        later_copy = None
+        native = {place.target_key(w.item.dest): w.item for w in viable
+                  if w.harness in takes.MUSE_PROJECT_SKILL_DIRS}
+        for skill_dir in _MUSE_SKILL_DIRS:
+            path = root / skill_dir / name
+            source = _project_copy(plan, path, name, description=True)
+            if source or place.target_key(path) in native:
+                later_copy = path, source
+                break
+        personal = _project_copy(plan, shared, name)
+        has_native = later_copy is not None or bool(
+            named_shared.intersection(takes.MUSE_PROJECT_SKILL_DIRS))
+        copy_shared = any(w.harness == "antigravity" for w in viable) or (
+            not has_native and any(w.harness == "muse" for w in viable))
+        share = personal or bool(named_shared) or copy_shared
+        carried = not share and _carried_shared_skill(plan, wants, shared)
+        for want in viable:
+            item = want.item
+            automatic = want.harness not in plan.explicit_skill_dirs
+            alias = automatic and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES
+            if carried and alias:
+                want.borrowed_skill = shared
+                want.carried = (replace(item, dest=shared),)
+                want.item = None
+                if want.harness == "muse":
+                    want.inactive = borrowed.muse_skill_off(shared / "SKILL.md", root=root)
+                want.state, want.reason, want.code = _standing(want)
+                continue
+            use_shared = (alias and share) or want.harness in named_shared
+            if use_shared:
+                item = replace(item, dest=shared, form="copy" if copy_shared else None)
+                if personal:
+                    # A source kept in place needs no symlink probe in its parent folder.
+                    item = replace(item, source=shared, held=True, root=root, form="copy")
+            elif automatic and want.harness == "muse":
+                dest, held = later_copy
+                item = replace(item, dest=dest, form=None)
+                if held:
+                    item = replace(item, source=dest, held=True, root=root, form="copy")
+                else:
+                    item = replace(native[place.target_key(dest)], harness=want.harness)
+            if want.harness == "muse":
+                if personal and use_shared and not _project_copy(
+                        plan, shared, name, description=True):
+                    want.state, want.code = "blocked", REFUSED
+                    want.reason = f"Muse needs a description. Add one to {shared / 'SKILL.md'}."
+                    want.borrowed_skill = shared
+                    want.item = None
+                    continue
+                want.inactive = borrowed.muse_skill_off(item.dest / "SKILL.md", root=root)
+            reads_shared = use_shared and (personal or (alias and (
+                named_shared or want.harness == "codex")))
+            if reads_shared or (want.harness == "muse" and automatic and not use_shared):
+                want.borrowed_skill = item.dest
+            want.item = item
+
+
+def _carried_shared_skill(plan: Plan, wants: list[Want], shared: Path) -> bool:
+    """A refused or absent harness still keeps its managed shared copy."""
+    from moxi.place import target_key
+
+    from moxi_loadout import presence
+
+    fields = _skill_fields(shared)
+    if fields.get("name") != shared.name or not borrowed.skill_has_description(fields):
+        return False
+    key = target_key(shared)
+    if any(item.dest is not None and target_key(item.dest) == key
+           for want in wants for item in want.carried):
+        return True
+    record = plan.ledger["placed"].get(key, {})
+    harness = record.get("harness")
+    return harness in plan.absent and presence.stands(
+        plan.manifest, plan.scope, record.get("section"), "skill", shared.name, harness)
+
+
+def _skill_fields(skill_dir: Path) -> Mapping:
+    try:
+        fields, _ = convert.read(skill_dir / "SKILL.md")
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return fields
+
+
+def _project_copy(plan: Plan, path: Path, name: str, *, description: bool = False) -> bool:
+    """A skill held by the project, outside the placer's ownership."""
+    from moxi import place
+
+    if not path.is_dir() or path.is_symlink() or path.is_junction() \
+            or _copied_by_loadout(plan, path):
+        return False
+    key = place.target_key(path)
+    record = plan.ledger["placed"].get(key)
+    if record is not None:
+        item = ledger.item_of(record)
+        if item is None or not item.held or place.target_key(item.source) != key:
+            return False
+    fields = _skill_fields(path)
+    return fields.get("name") == name and (
+        not description or borrowed.skill_has_description(fields))
+
+
+def read_project_skill(plan: Plan, row: Row) -> Row:
+    """During a move back to native folders, the shared copy still gets read; and Muse
+    reads a project's own copy while another harness's copy it would read first is
+    missing."""
+    if row.kind == "skill" and row.harness == "muse" and row.state == "missing":
+        return _muse_reads_held(plan, row)
+    if row.kind != "skill" or row.harness not in takes.PROJECT_SHARED_SKILL_ALIASES \
+            or row.target is None \
+            or row.state not in ("ok", "off"):
+        return row
+    root = plan.roots.get(row.scope)
+    if root is None:
+        return row
+    if row.harness in plan.explicit_skill_dirs:
+        return row
+    root = Path(root).resolve()
+    shared = root / _SHARED_SKILLS / row.name
+    if Path(row.target) == shared:
+        return row
+    fields = _skill_fields(shared)
+    if fields.get("name") != row.name or not borrowed.skill_has_description(fields):
+        return row
+    inactive = (borrowed.muse_skill_off(shared / "SKILL.md", root=root)
+                if row.harness == "muse" else "")
+    return replace(row, target=str(shared), state="off" if inactive else "ok",
+                   reason=inactive or f"{row.harness} reads this project skill at {shared}")
+
+
+def _muse_reads_held(plan: Plan, row: Row) -> Row:
+    """A missing Muse row, as Muse reads the skill now: from the project's own copy in a
+    folder Muse goes through, when there is one."""
+    from moxi import place
+
+    root = plan.roots.get(row.scope)
+    if root is None or row.target is None:
+        return row
+    root = Path(root).resolve()
+    for skill_dir in _MUSE_SKILL_DIRS:
+        path = root / skill_dir / row.name
+        if place.target_key(path) == place.target_key(row.target) \
+                or not _project_copy(plan, path, row.name, description=True):
+            continue
+        inactive = borrowed.muse_skill_off(path / "SKILL.md", root=root)
+        return replace(row, target=str(path), state="off" if inactive else "ok", code=0,
+                       reason=inactive or f"muse reads this project skill at {path}")
+    return row
+
+
+def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
+    """Where `filename` goes at user scope for a harness loadout places for by itself;
+    None where the core's harness table gives the folder."""
+    from moxi_loadout import harness as hz
+
+    place_dir = hz.place_dir(harness, kind, plan.table)
+    return None if place_dir is None else place_dir / filename
 
 
 class _BadSource(Exception):
@@ -562,6 +954,8 @@ class _BadSource(Exception):
 def _source(plan: Plan, machine, section: Section, root, kind, name):
     """The item's source, whether it is held, and an agent's frontmatter and body (a
     `.toml` agent's keys, and no body)."""
+    from moxi import place
+
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     own = plan.manifest.source_of(kind, name)
     held = False
@@ -577,8 +971,11 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
                 raise _BadSource(f"clash: {found[0]} and {found[1]}")
             mine = found[0] if found else mine
         theirs = _theirs(machine, root, kind, name)
-        real = [t for t in theirs
-                if t.exists() and not t.is_symlink() and not _copied_by_loadout(plan, t)]
+        shared = Path(root) / _SHARED_SKILLS / name if root is not None and kind == "skill" else None
+        real = [t for t in theirs if t.exists() and not t.is_symlink()
+                and not (t.is_junction() and (t == shared
+                                             or place.target_key(t) in plan.ledger["placed"]))
+                and not _copied_by_loadout(plan, t)]
         if os.path.lexists(mine) and real:
             raise _BadSource(f"clash: {mine} and the project's own {real[0]}")
         if len(real) > 1:
@@ -612,15 +1009,17 @@ def _theirs(machine, root, kind, name) -> list[Path]:
     the kind, and for an agent also its `.toml` form in Codex's. Empty outside a project."""
     if root is None:
         return []
-    forms = [("claude", convert.SOURCE_SUFFIX if kind == "agent" else "")]
-    if kind == "agent":
-        forms.append((convert.TOML_HARNESS, convert.TOML_SUFFIX))
     out = []
-    for harness, suffix in forms:
-        project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
-        if project_dir is not None:
+    if kind == "skill":
+        shared = Path(root) / _SHARED_SKILLS / name
+        if (shared / "SKILL.md").is_file():
+            out.append(shared)
+    for row in takes.ROWS.values():
+        suffix = row.source_suffixes.get(kind)
+        project_dir = machine.project_dirs.get(row.name, {}).get(_KIND_DIRS[kind])
+        if suffix is not None and project_dir is not None:
             out.append(Path(root) / project_dir / (name + suffix))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _copied_by_loadout(plan: Plan, path: Path) -> bool:
@@ -652,14 +1051,34 @@ def _why(exc) -> str:
 
 def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
-    Returns its path and the placed file name."""
+    Returns its path and the placed file name. Where nothing is left for the agent to do
+    there, `want` reads `off` and has no file, and where its source lacks what the harness
+    requires, `blocked`."""
     harness = want.harness
     extra = plan.manifest.item("agent", name).get(harness)
-    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
-    path = _generated(plan, want, root, name, source, text)
-    if lost:
-        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
+    there = () if harness != "opencode" else (_added(plan, root),)
+    made = convert.converter(harness)(name, fields, body, extra, *there)
+    if made.notes:
+        want.notes = (f"{harness} agent {name}: " + "; ".join(made.notes),)
+    if made.off:
+        want.state, want.reason = "off", made.off
+        return source, ""
+    if made.blocked:
+        want.state, want.reason, want.code = "blocked", made.blocked, REFUSED
+        return source, ""
+    path = _generated(plan, want, root, name, source, made.text)
+    want.partly, want.mendable = made.partly, made.mendable
     return path, path.name
+
+
+def _added(plan: Plan, root):
+    """What a person or a project added to OpenCode, for the agents of the project at
+    `root`; read once per plan."""
+    from moxi_loadout import opencode_agents
+
+    if root not in plan.opencode:
+        plan.opencode[root] = opencode_agents.added(root, plan.planned)
+    return plan.opencode[root]
 
 
 def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
@@ -672,7 +1091,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
     if root is not None:
         digest = hashlib.sha256(os.fspath(root).encode("utf-8", "surrogatepass"))
         generated_dir = generated_dir / f"project-{digest.hexdigest()[:16]}"
-    path = generated_dir / (name + convert.SUFFIX[harness])
+    path = generated_dir / (name + convert.suffix(harness))
     data = convert.with_header(os.fspath(source), text)
     try:
         now = path.read_bytes()
@@ -688,7 +1107,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
 def _filename(kind: str, name: str, harness: str) -> str:
     if kind == "skill":
         return name
-    return name + convert.SUFFIX.get(harness, convert.SOURCE_SUFFIX)
+    return name + convert.suffix(harness)
 
 
 def _carry(plan: Plan, want: Want, state: str, reason: str, code: int, *,
@@ -726,19 +1145,35 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
     from moxi import place
 
     items, owners = [], []
+    shared: dict[str, list[Want]] = {}
     for want in plan.wants:
         if want.item is not None:
-            items.append(want.item)
-            owners.append(want)
+            if not want.section.is_user and want.kind == "skill" and want.item.dest is not None:
+                shared.setdefault(place.target_key(want.item.dest), []).append(want)
+            else:
+                items.append(want.item)
+                owners.append([want])
+    for wants in shared.values():
+        first = min(wants, key=lambda w: (
+            w.borrowed_skill is not None, not plan.scope.covers(w.scope, w.kind, w.name)))
+        items.append(first.item)
+        owners.append(wants)
+    named = set(shared)
     for want in plan.wants:
         for item in want.carried:
+            if item.kind == "skill" and item.dest is not None and not want.section.is_user:
+                key = place.target_key(item.dest)
+                if key in named:
+                    continue
+                named.add(key)
             items.append(item)
-            owners.append(None)
+            owners.append([])
     steps = place.plan(OWNER, items, git_s=git_seconds)
-    for want, step in zip(owners, steps[:len(items)]):
-        if want is not None:
+    for wants, step in zip(owners, steps[:len(items)]):
+        for want in wants:
             want.step = step
-    plan.removals = [s for s in steps[len(items):] if s.action == "remove"]
+    plan.removals = [s for s in steps[len(items):]
+                     if s.action == "remove" and not plan.stands(s) and not plan.waits_for_skill(s)]
     adoptable = _adoptable(plan)
     states: dict[str, str] | None = None
     for want in plan.wants:
@@ -808,6 +1243,8 @@ def state_of(want: Want) -> tuple[str, str, int]:
     the state gives if it is left so."""
     if want.state is not None:
         return want.state, want.reason, want.code
+    if want.borrowed_global is not None:
+        return "ok", f"reads the shared text in {want.borrowed_global}", 0
     step = want.step
     if step is None:
         return "off", "", 0
@@ -815,6 +1252,9 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return "ok", f"{want.module} placed it; install takes it over", 0
     if want.commit is not None:
         return "would-commit", want.commit, REFUSED
+    if want.edited_placement and step.action == "refuse":
+        return ("modified", f"{step.target} was edited by hand; run moxi loadout install "
+                "--replace global:global@grok to replace it", REFUSED)
     if want.kind == GLOBAL_KIND and step.action == "refuse" \
             and step.cause in ("occupant", "tracked"):
         return "ok", f"{step.target} is there already; if-absent leaves it", 0
@@ -832,7 +1272,7 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return "missing", "", ERROR
     if step.action in ("keep", "skip"):
         return ("stale", "its generated file is out of date", ERROR) if pending \
-            else ("ok", "", 0)
+            else _standing(want)
     if step.action == "add":
         return "missing", "", ERROR
     if step.action == "update":
@@ -843,7 +1283,31 @@ def state_of(want: Want) -> tuple[str, str, int]:
         if step.cause in ("source", "io"):
             return "bad-source", step.reason, ERROR
         return "blocked", step.reason, REFUSED
-    return "ok", "", 0
+    return _standing(want)
+
+
+def _standing(want: Want) -> tuple[str, str, int]:
+    """The state of a want that is placed as it should be: `ok`, or `partly` with what
+    doesn't hold."""
+    if want.inactive:
+        return "off", want.inactive, 0
+    if want.borrowed_skill is not None:
+        return "ok", f"{want.harness} reads this project skill at {want.borrowed_skill}", 0
+    return ("partly", want.partly, 0) if want.partly else ("ok", "", 0)
+
+
+def placed_row(want: Want) -> Row:
+    """The row of a want this run placed or kept."""
+    return row(want, *_standing(want))
+
+
+def holds_project_skill(step) -> bool:
+    """Whether a keep step reads a project skill in place for Muse or from the shared folder."""
+    from moxi.place import HELD_IN_PLACE
+
+    item = step.item
+    return (item.kind == "skill" and step.reason == HELD_IN_PLACE and item.root is not None
+            and (item.harness == "muse" or item.dest == item.root / _SHARED_SKILLS / item.name))
 
 
 def places(want: Want, *, forced: bool = False) -> bool:
@@ -874,10 +1338,16 @@ def replaceable(want: Want) -> bool:
         return False
     if want.generated is not None and want.generated[2] == "modified":
         return True
+    if want.edited_placement:
+        return step.action == "refuse" and step.cause == "occupant"
     return want.kind != GLOBAL_KIND and step.action == "refuse" and step.cause == "occupant"
 
 
 def target_of(want: Want) -> str | None:
+    if want.borrowed_global is not None:
+        return str(want.borrowed_global)
+    if want.borrowed_skill is not None:
+        return str(want.borrowed_skill)
     return None if want.step is None or want.step.target is None else str(want.step.target)
 
 
@@ -886,7 +1356,9 @@ def row(want: Want, state: str | None = None, reason: str | None = None,
     s, r, c = state_of(want)
     return Row(want.scope, want.kind, want.name, want.harness, state or s,
                r if reason is None else reason, target_of(want), c if code is None else code,
-               state is None and replaceable(want))
+               state is None and replaceable(want),
+               mendable=(state or s) == "partly" and want.mendable,
+               unsupported=want.unsupported)
 
 
 def removal_row(plan: Plan, step) -> Row:
@@ -929,6 +1401,6 @@ def exit_code(codes: Iterable[int]) -> int:
 
 
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
-           "Scope", "build", "run", "state_of", "row", "removal_row", "rows", "sourced_rows",
+           "Scope", "build", "run", "state_of", "row", "placed_row", "removal_row", "rows", "sourced_rows",
            "exit_code",
-           "places", "replaceable", "target_of", "placed_states", "edited"]
+           "holds_project_skill", "places", "replaceable", "target_of", "placed_states", "edited"]

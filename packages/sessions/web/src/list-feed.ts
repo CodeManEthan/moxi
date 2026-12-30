@@ -6,6 +6,14 @@
 
 import { SHAPE } from "./feed.ts";
 import { setHarnessNames } from "./harness-names.ts";
+import type { ApiResult } from "/m/ui/client.js";
+
+/** Ask for prompt matches. An older server refuses the key before handling the read. */
+export async function readWithTyped(read: (path: string) => Promise<ApiResult>, path: string): Promise<ApiResult> {
+  const answer = await read(`${path}${path.includes("?") ? "&" : "?"}typed=1`);
+  return answer.status === 400 && isTable(answer.data) && answer.data.error === "unknown key: typed"
+    ? read(path) : answer;
+}
 
 /** `{at, who, text}`: the newest thing said in a session's last turn, whoever said it.
  * The list draws no line from it. */
@@ -44,6 +52,8 @@ export interface ListRow {
   activity: Said | null;
   /** The newest message of the whole session that its record marks as typed, else null. */
   prompt: Message | null;
+  /** The newest matching prompt, cut by the server. Absent from an older server. */
+  typed?: { at: number | null; text: string | null } | null;
   /** A session not started by a program that changed within the recent setting of `now`. */
   recent: boolean;
   /** The key of the project that holds the session's folder; null where none does, the
@@ -52,15 +62,20 @@ export interface ListRow {
   /** The kind of root holding this session (`live`, `cowork`, `cloud`, `uploaded`,
    * `archive`). Absent from an older server, where it reads as `live`. */
   held_in?: string;
+  /** True for a stored copy of a cloud Claude Code session. Absent from an older server. */
+  is_cloud?: boolean;
+  /** A stored copy's claude.ai/code link; null on every other row. Absent from an older
+   * server. */
+  link?: string | null;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
- * `found` have `rows`; a day has `program`; `earlier` has `oldest`. */
+ * `found` and `typed` have `rows`; a day has `program`; `earlier` has `oldest`. */
 export interface Group {
-  /** `recent`, `found`, `earlier`, `undated`, or a day as `YYYY-MM-DD`. */
+  /** `recent`, `found`, `typed`, `earlier`, `undated`, or a day as `YYYY-MM-DD`. */
   key: string;
   /** The sessions started in a terminal (`recent`, a day); of both kinds (`found`,
-   * `earlier`). */
+   * `typed`, `earlier`). */
   count: number;
   /** The place to ask `/api/more` from; null when `rows` holds the whole group. */
   before: string | null;
@@ -97,20 +112,23 @@ export interface ListAnswer {
   roots: Root[];
   harnesses: { harness: string; count: number }[];
   groups: Group[];
+  finds_typed?: boolean;
+  typed_late?: boolean;
 }
 
-/** `/api/more`: `group`, `kind` and `rows` for `recent`, a day and `found`; `groups` and
+/** `/api/more`: `group`, `kind` and `rows` for `recent`, a day, `found` and `typed`; `groups` and
  * `left` for `earlier`; `before` in both. The keys of the other form are absent. */
 export interface MoreAnswer {
   shape: number;
   before: string | null;
   group?: string;
-  /** `main`, `program`, or null for `found`. */
+  /** `main`, `program`, or null for `found` and `typed`. */
   kind?: string | null;
   rows?: ListRow[];
   groups?: Group[];
   /** How many sessions remain in `earlier` after `groups`. */
   left?: number;
+  typed_late?: boolean;
 }
 
 /** One subagent of an opened session. */
@@ -123,7 +141,7 @@ export interface SessionSubagent {
 }
 
 /** `/api/session`: a row, and what an opened session shows under it. */
-export interface SessionAnswer extends Omit<ListRow, "subagents"> {
+export interface SessionAnswer extends Omit<ListRow, "subagents" | "typed"> {
   shape: number;
   /** The model's newest message when no user message follows it, else null. */
   reply: Message | null;
@@ -161,12 +179,14 @@ export interface FoldersAnswer {
    * projects did not answer, `projects_detail` then saying why. */
   projects: ProjectCount[] | null;
   projects_detail: string | null;
+  typed_late?: boolean;
 }
 
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
 const isTable = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string";
+const isOptionalBool = (value: unknown): boolean => value === undefined || typeof value === "boolean";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const orNull = (value: unknown, is: (value: unknown) => boolean): boolean =>
   value === null || value === undefined || is(value);
@@ -181,7 +201,9 @@ function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
     && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
-    && orNull(value.project, isText) && orNull(value.held_in, isText);
+    && orNull(value.typed, isMessage)
+    && orNull(value.project, isText) && orNull(value.held_in, isText) && orNull(value.link, isText)
+    && orNull(value.is_cloud, (is) => typeof is === "boolean");
 }
 
 function isGroup(value: unknown): boolean {
@@ -203,6 +225,7 @@ const isDay = (value: unknown): value is string => isText(value) && /^\d{4}-\d{2
  * what the model reads before drawing is checked. */
 export function parseList(data: unknown): ListAnswer | null {
   if (!isShape(data) || !isNumber(data.now) || !isDay(data.today)) return null;
+  if (!isOptionalBool(data.finds_typed) || !isOptionalBool(data.typed_late)) return null;
   if (!isNumber(data.all) || !isNumber(data.total) || !orNull(data.unreadable, isNumber)) return null;
   if (!isList(data.roots) || !data.roots.every(isRoot)) return null;
   if (!isList(data.harnesses)
@@ -214,7 +237,7 @@ export function parseList(data: unknown): ListAnswer | null {
 
 /** `/api/more`'s value, or null: the next rows of a group, or the next older days. */
 export function parseMore(data: unknown): MoreAnswer | null {
-  if (!isShape(data) || !orNull(data.before, isText)) return null;
+  if (!isShape(data) || !orNull(data.before, isText) || !isOptionalBool(data.typed_late)) return null;
   if (isList(data.groups)) {
     if (!data.groups.every(isGroup) || !isNumber(data.left)) return null;
   } else if (!isText(data.group) || !orNull(data.kind, isText) || !isList(data.rows) || !data.rows.every(isRow)) {
@@ -244,6 +267,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
 /** `/api/folders`' value, or null. */
 export function parseFolders(data: unknown): FoldersAnswer | null {
   if (!isShape(data) || !isList(data.folders) || !isNumber(data.more)) return null;
+  if (!isOptionalBool(data.typed_late)) return null;
   if (!data.folders.every((row) => isTable(row) && isText(row.folder) && isNumber(row.count)
                           && orNull(row.changed, isNumber))) return null;
   if (!orNull(data.projects, (value) => isList(value) && value.every((row) => isTable(row) && isText(row.key)

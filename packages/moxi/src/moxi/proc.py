@@ -3,7 +3,9 @@
 - `run` runs a command to its end with a deadline. Its stdin is closed or fed (secrets
   travel on stdin, never in argv or the environment), its output is captured, left alone
   or written to a file, and on timeout the whole tree it started is killed, not only the
-  first process (with `end_tree=True`, what it left running is ended once it exits too).
+  first process (with `end_tree=True`, what it left running is ended once it exits too;
+  with `leader_grace_s`, the first process is asked alone before the rest, on POSIX).
+  With `no_window=True` it opens no console window on Windows.
   With `leave_tree=True`, stdin is closed, output goes to temporary files, and a timeout
   or interrupt ends only the first process while everything it started is left alone.
   A caller may tag the run, hear its first process once it starts, and have everything
@@ -35,6 +37,8 @@
 - `process_env` reads another process's environment, where the system lets one: on
   Linux and macOS as it was started, on Windows as it is now. `cmdline` reads its
   command line.
+- `lower_priority` lowers the calling process's priority, and with it that of every
+  process it starts afterwards, for work that should give way to what the person does.
 - `status` says how a detached child this process started ended.
 - `parent` reads another process's parent pid, with the standard library only.
 - `run` and `spawn` take `cap=`, a memory cap (`Cap`) or its plan (`CapPlan`): the
@@ -42,8 +46,15 @@
   picks which), bound to this process so it ends when this process ends. `capped_argv`
   is that command line for a caller that execs into it, `capped_here` says what cap can
   end this process, `cap_policy` reads the core's `memory_cap.*` settings, and `reap`
-  ends every Moxi scope whose waiter is gone. These come from `moxi._cap` and
-  `moxi._reap`, loaded at first use.
+  ends every Moxi scope whose waiter is gone. `suggested_cap` gives the memory limit to
+  suggest for one agent session on this machine (`SuggestedCap`), or says that none can
+  be made here. These come from `moxi._cap` and `moxi._reap`, loaded at first use.
+- `memory_kills` lists the processes the kernel ended for memory in one scope since a
+  time, each (`MemoryKill`) with its pid, name, time and whether the scope's own limit,
+  another group's or the whole machine did it; its answer (`MemoryKills`) also says
+  whether systemd-oomd ended the unit, and whether the system's log could be read: on
+  macOS and Windows it says there is no such log. `KillLog` holds the calls it makes.
+  These come from `moxi._kills`, loaded at first use.
 
 psutil is imported only inside the functions that use it, so importing this module is
 cheap.
@@ -94,6 +105,8 @@ _HANDLE_POLL = 0.05
 LIFELINES = ("stdin", "fd", "watch")
 #: How long `spawn(..., cap=)` waits for its command to start under the cap, in seconds.
 CAP_START_S = 30.0
+# The nice value `lower_priority` gives this process on Linux and macOS.
+_LOWERED_NICE = 10
 # The most of each output stream `run(..., leave_tree=True)` returns.
 _LEAVE_TREE_OUTPUT_LIMIT_BYTES = 1 << 20
 
@@ -167,9 +180,11 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
         capture: bool = True, output: str | os.PathLike | None = None,
         first_signal: str = "SIGTERM", grace_s: float | None = None,
+        leader_grace_s: float | None = None,
         end_tree: bool = False, leave_tree: bool = False, tag: str | None = None,
         on_start: Callable[[ProcId], None] | None = None,
-        end_leftovers: bool = False, cap=None, terminal: bool = False,
+        end_leftovers: bool = False, cap=None, no_window: bool = False,
+        terminal: bool = False,
         watch: Callable[[str], bool] | None = None,
         keys: Callable[[str], bytes | str | None] | None = None
         ) -> subprocess.CompletedProcess | TerminalRun:
@@ -198,6 +213,15 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     and only then runs, so everything it starts is in the job too; on timeout the job is
     terminated, which ends the whole tree.
 
+    With `leader_grace_s`, a timeout on POSIX sends `first_signal` to the first child
+    alone, then gives it and the rest of its group up to that many seconds to end by
+    themselves. `run` raises as soon as the group is empty; only when a member still runs
+    after `leader_grace_s` does the group get `first_signal`, `grace_s` and SIGKILL as
+    above. It is for a child whose helper has work left once the child ends: an ssh with
+    a ProxyCommand, which still has to carry ssh's goodbye. On Windows it changes
+    nothing. `terminal`, `leave_tree` and `end_leftovers` end a run by rules of their
+    own, so `leader_grace_s` with any of them raises `ValueError`.
+
     With `end_tree`, whatever the child left running is ended once it exits too, so
     nothing it started outlives the run: POSIX: its process group gets SIGKILL; Windows:
     its job is terminated. A process that left the group (POSIX) still escapes.
@@ -213,6 +237,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     `CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, and makes no Job Object.
     `leave_tree` takes no `stdin_data`,
     `capture=False`, `output`, `end_tree`, `end_leftovers`, `cap` or `terminal`.
+
+    With `no_window`, the child gets a console with no window on Windows
+    (`CREATE_NO_WINDOW`); without it, a console program started by a process that has no
+    console opens a console window of its own. What the child starts shares that console,
+    so a question one of them asks there is never seen. Elsewhere it does nothing, and it
+    changes nothing for a `leave_tree` run, which never has a window, or a `terminal` one.
 
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
     other exception while a usual run waits (an interrupt) kills the tree at once and
@@ -301,6 +331,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       `capture=False`, `output` and `cap` raise `ValueError`, and so do `watch` and `keys`
       without `terminal=True`.
     """
+    if leader_grace_s is not None:
+        for refused, given in (("terminal=True", terminal), ("leave_tree=True", leave_tree),
+                               ("end_leftovers=True", end_leftovers)):
+            if given:
+                raise ValueError(f"run(..., leader_grace_s=...) takes no {refused}: such a "
+                                 "run is ended by rules of its own")
     if leave_tree and terminal:
         raise ValueError("run(..., leave_tree=True) takes no terminal: it waits on the "
                          "command's own process and captures output in temporary files")
@@ -346,7 +382,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     return _run(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env, cwd=cwd,
                 capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
                 end_tree=end_tree, tag=tag, on_start=on_start,
-                end_leftovers=end_leftovers, plan=plan, started=[started_r, started_w])
+                end_leftovers=end_leftovers, leader_grace_s=leader_grace_s,
+                no_window=no_window, plan=plan, started=[started_r, started_w])
 
 
 def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: str,
@@ -438,8 +475,8 @@ def _terminate_one_windows(proc: subprocess.Popen) -> None:
 
 
 def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
-         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, plan,
-         started: list[int]
+         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, leader_grace_s,
+         no_window: bool, plan, started: list[int]
          ) -> subprocess.CompletedProcess:
     """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
     to (`[-1, -1]` without one), and closes each end it holds; an end already closed reads
@@ -452,8 +489,9 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
                             cwd=cwd, capture=capture, output=output,
                             first_signal=first_signal, grace_s=grace_s,
                             end_tree=end_tree, tag=tag,
-                            on_start=on_start, end_leftovers=end_leftovers, plan=plan,
-                            started=started, begun=begun)
+                            on_start=on_start, end_leftovers=end_leftovers,
+                            leader_grace_s=leader_grace_s, no_window=no_window,
+                            plan=plan, started=started, begun=begun)
     finally:
         for fd in started:
             if fd >= 0:
@@ -462,7 +500,7 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
 
 def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
                  first_signal, grace_s, end_tree: bool, tag, on_start,
-                 end_leftovers: bool, plan,
+                 end_leftovers: bool, leader_grace_s, no_window: bool, plan,
                  started: list, begun: float) -> subprocess.CompletedProcess:
     global _LAST_INTERRUPT
 
@@ -472,6 +510,8 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
     options: dict = {}
     if _WINDOWS:
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
+        if no_window:
+            options["creationflags"] |= subprocess.CREATE_NO_WINDOW
     else:
         options["start_new_session"] = True
     if started_w >= 0:
@@ -526,7 +566,7 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                                     grace_s=grace_s)
             else:
                 out, err = _end_timed_out(proc, job, first_signal=first_signal,
-                                     grace_s=grace_s)
+                                          grace_s=grace_s, leader_grace_s=leader_grace_s)
             raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
                                             stderr=err) from None
         if end_leftovers:
@@ -564,11 +604,18 @@ def _join_job(proc: subprocess.Popen, job) -> None:
 
 def _resume(proc: subprocess.Popen) -> None:
     """Let `proc`, started suspended (`_CREATE_SUSPENDED`), run. One that can't be resumed
-    would never run, so it is killed and the failure raised."""
-    import psutil
-
+    would never run, so it is killed and the failure raised. psutil does it in one call;
+    a Python without psutil (`python -m moxi.source` needs none) does it through a
+    snapshot of the system's threads, which is slower."""
     try:
-        psutil.Process(proc.pid).resume()
+        try:
+            import psutil
+        except ImportError:
+            from . import _win
+
+            _win._resume(proc.pid)
+        else:
+            psutil.Process(proc.pid).resume()
     except BaseException:
         proc.kill()
         raise
@@ -845,10 +892,17 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
     """What `_end_run` ends, as `moxi._watch.end` reads a set: every live process in the
     group `pgid` and, with a `tag`, every one whose environment carries it, this process
     left out. A process whose environment can't be read is in the set only by its
-    group."""
+    group, unless an earlier look found its tag: one found so stays in the set until it
+    has ended, as a process being killed can stop showing its environment while it still
+    runs (Linux reads it empty once the process has let go of its memory). One an earlier
+    look found by its group stays too while its group can't be read: on macOS that read
+    fails for a killed process some milliseconds before the process list lets it go."""
     import psutil
 
     me = os.getpid()
+    # psutil compares processes by pid and start time
+    tagged: set = set()
+    grouped: set = set()
 
     def members() -> list:
         found = []
@@ -858,10 +912,13 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
             try:
                 in_group = os.getpgid(process.pid) == pgid
             except OSError:
-                continue  # gone
-            if not in_group and (tag is None or (process_env(process.pid) or {}).get(
-                    RUN_TAG_ENV) != tag):
-                continue
+                in_group = process in grouped  # gone, or about to be: the list says which
+            if in_group:
+                grouped.add(process)
+            elif process not in tagged:
+                if tag is None or (process_env(process.pid) or {}).get(RUN_TAG_ENV) != tag:
+                    continue
+                tagged.add(process)
             try:
                 if process.status() == psutil.STATUS_ZOMBIE:
                     continue
@@ -892,34 +949,81 @@ def _output_file(output: str | os.PathLike) -> int:
 
 
 def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
-              grace_s: float | None = None) -> tuple:
+                   grace_s: float | None = None,
+                   leader_grace_s: float | None = None) -> tuple:
     """Kill a timed-out child's whole tree and collect what it wrote.
 
     POSIX: `first_signal` to the group, then up to `grace_s` seconds for the group to
-    empty (`KILL_GRACE` when None), then SIGKILL to whatever of it is left. The first child may end and close its pipes
-    well before then while another member, one that ignores SIGTERM and holds no pipe,
-    keeps running; the group, not the first child, decides when the grace is over.
+    empty (`KILL_GRACE` when None), then SIGKILL to whatever of it is left. The first
+    child may end and close its pipes well before then while another member, one that
+    ignores SIGTERM and holds no pipe, keeps running; the group, not the first child,
+    decides when the grace is over. An interrupt during a wait kills the group at once.
+
+    With `leader_grace_s`, `first_signal` goes to the first child alone before that, and
+    the group gets its own only if a member still runs `leader_grace_s` seconds later.
+    The first child's end is no reason to signal the rest: they may be finishing its work.
     """
     if job is not None:
         job.terminate()
         return _drain(proc)
+    try:
+        return _end_group(proc, _sig(first_signal),
+                          KILL_GRACE if grace_s is None else grace_s, leader_grace_s)
+    except BaseException:
+        # `communicate` may have reaped the first child as it was interrupted, and then
+        # nothing after this would end the rest of the group.
+        _signal_group(proc.pid, _sig("SIGKILL"))
+        raise
+
+
+def _end_group(proc: subprocess.Popen, signum: int, grace_s: float,
+               leader_grace_s: float | None) -> tuple:
+    """`_end_timed_out`'s POSIX end: the signals and the waits between them."""
     import time
 
-    grace_s = KILL_GRACE if grace_s is None else grace_s
-    _signal_group(proc.pid, _sig(first_signal))
+    said = None
+    if leader_grace_s is not None:
+        deadline = time.monotonic() + leader_grace_s
+        try:
+            os.kill(proc.pid, signum)  # not reaped yet, so the pid is still its own
+        except PermissionError:
+            pass  # it runs as another account; the group's signal is tried after the grace
+        said = _said_within(proc, leader_grace_s)
+        if said is not None and _group_ends(proc.pid, deadline):
+            return said
+    _signal_group(proc.pid, signum)
     deadline = time.monotonic() + grace_s
-    try:
-        out, err = proc.communicate(timeout=grace_s)
-    except subprocess.TimeoutExpired:
+    if said is None:
+        said = _said_within(proc, grace_s)
+    if said is None:
         _signal_group(proc.pid, _sig("SIGKILL"))
         return _drain(proc)
-    # The first child is reaped and its pipes are closed. The kernel gives no new process
-    # a pid that still names a group, so the group id stays ours while any member lives.
-    while _group_alive(proc.pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if _group_alive(proc.pid):
+    if not _group_ends(proc.pid, deadline):
         _signal_group(proc.pid, _sig("SIGKILL"))
-    return out, err
+    return said
+
+
+def _said_within(proc: subprocess.Popen, wait_s: float) -> tuple | None:
+    """What the first child wrote, once it has ended and its pipes are closed; None when
+    that takes more than `wait_s` seconds, and a later call goes on from there."""
+    try:
+        return proc.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _group_ends(pgid: int, deadline: float) -> bool:
+    """Wait until process group `pgid`, whose first child is reaped, is empty, or the
+    `time.monotonic` time `deadline` passes; whether it is empty. The kernel gives no new
+    process a pid that still names a group, so the group id stays ours while any member
+    lives."""
+    import time
+
+    while _group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _end_left(proc: subprocess.Popen, job) -> None:
@@ -1100,7 +1204,9 @@ def tie(args, /, **options) -> subprocess.Popen:
 
     `args` and `options` are what `subprocess.Popen` takes, used as given (on Windows
     with one flag added, below): the child's process group, session, console,
-    environment and pipes are the caller's choice and are never changed. The `Popen`
+    environment and pipes are the caller's choice and are never changed. With no `env`,
+    or `env=None`, the child gets a copy of this process's environment, as `run` and
+    `spawn` give it (`moxi._mark`, Programs named without a folder). The `Popen`
     is returned once the child is tied; it carries the lifeline as `lifeline`, an
     object with `close()`, as `spawn`'s child does. Closing it, or this process ending
     by any death, ends the child and its descendants. Keep the lifeline for as long as
@@ -1120,6 +1226,8 @@ def tie(args, /, **options) -> subprocess.Popen:
     can't be put in the job or let run, it is ended, the job closed and the error
     raised.
     """
+    if options.get("env") is None:
+        options["env"] = dict(os.environ)
     if _WINDOWS:
         from . import _win
 
@@ -2063,6 +2171,47 @@ def cmdline(pid: int) -> list[str] | None:
         return None
 
 
+def lower_priority() -> bool:
+    """Lower the calling process's priority: nice 10 on Linux and macOS, the below-normal
+    priority class on Windows. A process that already runs at that priority or a lower one
+    is left as it is, so this never raises one.
+
+    Returns whether the process runs at that priority or a lower one now. False means the
+    system refused, and the process goes on as it was; nothing is raised. A process
+    started afterwards inherits the priority, on every system; one already running keeps
+    its own. A process can't be sure of getting its old priority back, so call this only
+    in one whose remaining work may all run slower.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.lower_priority()
+        except OSError:
+            return False
+    try:
+        for thread in _own_threads():
+            try:
+                if os.getpriority(os.PRIO_PROCESS, thread) < _LOWERED_NICE:
+                    os.setpriority(os.PRIO_PROCESS, thread, _LOWERED_NICE)
+            except ProcessLookupError:
+                pass  # a thread that has ended since it was listed
+        return os.getpriority(os.PRIO_PROCESS, 0) >= _LOWERED_NICE
+    except OSError:
+        return False
+
+
+def _own_threads() -> list[int]:
+    """The ids `os.setpriority` takes to reach all of this process: on Linux, where the
+    nice value is each thread's own, its threads; elsewhere 0, the process itself."""
+    if sys.platform != "linux":
+        return [0]
+    try:
+        return [int(name) for name in os.listdir("/proc/self/task")]
+    except OSError:
+        return [0]
+
+
 def _a_pid(pid) -> bool:
     return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
 
@@ -2090,13 +2239,6 @@ def _cmdline(pid: int) -> list[str]:
     if _WINDOWS:
         return list(_psutil_read(pid, "cmdline"))
     raise OSError(f"no reader of another process's command line on {sys.platform}")
-
-
-def _linux_env(pid: int, root: str = "/proc") -> dict[str, str] | None:
-    try:
-        return _linux_read_env(pid, root)
-    except OSError:
-        return None
 
 
 def _linux_read_env(pid: int, root: str) -> dict[str, str]:
@@ -2207,13 +2349,6 @@ def _exists(pid: int) -> bool:
     return True
 
 
-def _mac_env(pid: int) -> dict[str, str] | None:
-    try:
-        return _pairs(_procargs2_parts(_mac_procargs(pid))[1])
-    except OSError:
-        return None
-
-
 # macOS's sysctl names: <sys/sysctl.h>.
 _CTL_KERN = 1
 _KERN_ARGMAX = 8
@@ -2222,12 +2357,10 @@ _KERN_PROCARGS2 = 49
 _POINTER = 8
 
 
-def _procargs2(raw: bytes) -> dict[str, str] | None:
-    """The environment in a `KERN_PROCARGS2` answer, or None for an answer cut short."""
-    try:
-        return _pairs(_procargs2_parts(raw)[1])
-    except OSError:
-        return None
+def _procargs2_path(raw: bytes) -> str:
+    """The path a program was started by, a link's own path where it was one, in a
+    `KERN_PROCARGS2` answer (`_procargs2_parts` gives its layout)."""
+    return raw[4:].split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
 
 
 def _procargs2_parts(raw: bytes) -> tuple[list[str], list[bytes]]:
@@ -2430,11 +2563,13 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-# The cap's names, from `moxi._cap` and `moxi._reap`, loaded at their first use so that
-# importing this module stays cheap.
+# The cap's names, from `moxi._cap`, `moxi._kills` and `moxi._reap`, loaded at their
+# first use so that importing this module stays cheap.
 _CAP_NAMES = {"Cap": "_cap", "CapError": "_cap", "CapPlan": "_cap", "HeldCap": "_cap",
-              "Policy": "_cap", "cap_plan": "_cap", "cap_policy": "_cap",
-              "capped_argv": "_cap", "capped_here": "_cap", "Reaped": "_reap",
+              "KillLog": "_kills", "MemoryKill": "_kills", "MemoryKills": "_kills",
+              "Policy": "_cap", "SuggestedCap": "_cap", "cap_plan": "_cap",
+              "cap_policy": "_cap", "capped_argv": "_cap", "capped_here": "_cap",
+              "memory_kills": "_kills", "suggested_cap": "_cap", "Reaped": "_reap",
               "reap": "_reap"}
 
 
@@ -2452,7 +2587,10 @@ __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EX
            "plain_text", "ProcId", "run",
            "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
            "last_interrupt", "identity",
-           "alive", "children", "end_tree", "process_env", "cmdline", "status", "parent",
+           "alive", "children", "end_tree", "process_env", "cmdline", "lower_priority",
+           "status", "parent",
            "Cap",
-           "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
-           "cap_policy", "capped_argv", "capped_here", "reap"]
+           "CapError", "CapPlan", "HeldCap", "KillLog", "MemoryKill", "MemoryKills",
+           "Policy", "Reaped", "SuggestedCap", "cap_plan",
+           "cap_policy", "capped_argv", "capped_here", "memory_kills", "reap",
+           "suggested_cap"]

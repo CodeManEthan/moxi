@@ -837,3 +837,54 @@ def test_the_largest_round_bound_reaches_the_wire_in_whole_seconds():
     assert rpc.ROUND_TIMEOUT_MAX_MS == 2**31 - 1
     assert client._round_params((2**31 - 1) // 1000) == {
         "round_timeout_ms": (2**31 - 1) // 1000 * 1000}
+
+
+# -- the window and the guards ------------------------------------------------------------
+
+@pytest.mark.parametrize("answer, window", [({"window": True}, True),
+                                            ({"window": False}, False),
+                                            ({}, None)])
+def test_window_is_the_session_answers_boolean_and_none_without_one(answer, window):
+    assert client.Session("unused", answer).window is window
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", None, [True], {"window": True}], ids=repr)
+def test_a_window_that_is_no_boolean_reads_none(value):
+    assert client.Session("unused", {"window": value}).window is None
+
+
+@pytest.mark.parametrize("answer, guards", [({"guards": ["t.a", "t.b"]}, {"t.a", "t.b"}),
+                                            ({"guards": []}, set()),
+                                            ({}, None)])
+def test_guards_are_the_session_answers_ids_and_none_without_them(answer, guards):
+    got = client.Session("unused", answer).guards
+    assert got == (None if guards is None else frozenset(guards))
+    assert got is None or isinstance(got, frozenset)
+
+
+@pytest.mark.parametrize("value", ["t.a", ["t.a", 1], [None], {"t.a": True}, None, 3],
+                         ids=repr)
+def test_guards_that_are_no_list_of_ids_read_none(value):
+    assert client.Session("unused", {"guards": value}).guards is None
+
+
+def test_an_endpoint_that_gives_neither_reads_none_for_both(make_endpoint):
+    make_endpoint()
+    s = turns.find(session_id="s-1")
+    assert "window" not in s.info and "guards" not in s.info
+    assert (s.window, s.guards) == (None, None)
+
+
+def test_refresh_reads_the_window_and_the_guards_again(make_endpoint):
+    _, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    assert (s.window, s.guards) == (None, None)
+    fake.has_window = lambda: True
+    fake.held_guards = lambda: ("t.a",)
+    assert (s.window, s.guards) == (None, None)        # the last answer, until asked again
+    s.refresh()
+    assert (s.window, s.guards) == (True, frozenset({"t.a"}))
+    fake.has_window = lambda: False
+    fake.held_guards = lambda: ()
+    s.refresh()
+    assert (s.window, s.guards) == (False, frozenset())

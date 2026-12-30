@@ -9,9 +9,12 @@ start.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import textwrap
+
+from moxi_turns.hooks import run
 
 
 def drive(code: str, stdin: bytes | str = b"", *, env=None, stdin_devnull=False,
@@ -35,8 +38,16 @@ def drive(code: str, stdin: bytes | str = b"", *, env=None, stdin_devnull=False,
     return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace")
 
 
+def wall_left() -> float | None:
+    """Seconds left on the kit's innermost wall, or None while no kit wall stands, whatever
+    timer the caller installed for its own reasons."""
+    if not run._ARMED:
+        return None
+    return signal.getitimer(signal.ITIMER_REAL)[0]
+
+
 class Recorder:
-    """A stdout double that counts every `write` and every `flush` (the law 8 gauge)."""
+    """A stdout double that counts every `write` and every `flush` (the law 7 gauge)."""
 
     def __init__(self, fail: BaseException | None = None):
         self.writes: list[str] = []

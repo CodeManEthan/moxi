@@ -1,4 +1,5 @@
-"""`moxi ui`: open, serve, status, stop, signout, and `gateway` (`moxi_ui.gateway.verbs`).
+"""`moxi ui`: open, serve, status, stop, signout, `gateway` (`moxi_ui.gateway.verbs`) and
+`shots` (`moxi_ui.shots`), the shot runner any project's render command can name.
 
 Every call `moxi ui` makes to the shell goes through loopback's `call` on the runtime
 file it read, which proves the shell before it sends the token. A shell that fails the
@@ -43,7 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from moxi import files, times
+from moxi import files, terminal, times
 from moxi.log import LOG_FILE_ENV
 from moxi.config import ConfigError
 from moxi.paths import Layout, python
@@ -68,6 +69,8 @@ POLL = 0.1
 STATUS_POLL = 2.0
 #: Redirect files older than this are swept.
 REDIRECT_AGE = 60.0
+#: How long a sign-in link works, in words.
+_TICKET_LIFE = f"{session.TICKET_TTL // 60} minutes"
 #: Lines of the shell's log printed when it fails to start.
 LOG_TAIL = 20
 
@@ -591,7 +594,7 @@ def hand_over(url: str, *, printed: bool, say: Callable[[str], Any] = print) -> 
         say(url)
         return
     if _wsl():
-        say("Paste this into your browser to sign in (it works once, within 30 s):")
+        say(f"Paste this into your browser to sign in (it works once, within {_TICKET_LIFE}):")
         say(url)
         return
     if _platform() in ("darwin", "win32"):
@@ -599,7 +602,7 @@ def hand_over(url: str, *, printed: bool, say: Callable[[str], Any] = print) -> 
     else:
         target = url
     if not _open_browser(target):
-        say("no browser could be started; open this URL to sign in (once, within 30 s):")
+        say(f"no browser could be started; open this URL to sign in (once, within {_TICKET_LIFE}):")
         say(url)
 
 
@@ -612,7 +615,8 @@ def cmd_open(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
         say(f"the shell holds http://127.0.0.1:{port}/")
         return 0
     tickets = session.Tickets(layout().runtime_dir(create=True) / TICKETS_DIR)
-    hand_over(session.signin_url(port, tickets.mint()), printed=args.print, say=say)
+    ticket = tickets.mint(person=terminal.person())
+    hand_over(session.signin_url(port, ticket), printed=args.print, say=say)
     return 0
 
 
@@ -776,6 +780,14 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi ui") -> int:
     verbs.add_parser("signout", help="sign every browser out",
                      description="End every browser session the shell holds.")
     _gateway_parser(verbs)
+    verbs.add_parser("shots", add_help=False,
+                     help="shoot a project's pages and write index.json for moxi rounds "
+                          "render (moxi ui shots --help)")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["shots"]:
+        from . import shots
+
+        return shots.run(argv[1:])
     args = parser.parse_args(argv)
     say = print
     handlers = {"open": cmd_open, "serve": cmd_serve, "status": cmd_status, "stop": cmd_stop,

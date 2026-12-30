@@ -4,13 +4,14 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  ACTIVE_RECENTLY, addMore, CLEAR, countLine, filterLine, FIND_PLACEHOLDER, folderMenu, GONE, harnessMenu, statusLine,
+  ACTIVE_RECENTLY, addMore, CLEAR, COLUMNS, columnsOf, countLine, filterLine, FIND_PLACEHOLDER, folderMenu, GONE, harnessMenu, statusLine,
   unlistedLine, WAITING, whenMenu, whenOf, whenWords, dateWords, dayAfter, dayLabel, dayStart, dayWords, EARLIER, earlierLine, FIND_MAX,
   foldersPath, folderWords, groupLabel, harnessWords, HIDE, isFiltered, keyOf, lastSegment, listPath, listView, morePath,
-  NO_FILTERS, NO_MATCH, NO_SESSIONS, NO_SESSIONS_SENTENCE, noticeOf, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
+  NO_FILTERS, NO_MATCH, NO_SESSIONS, NO_SESSIONS_SENTENCE, NOT_RUNNING, NOT_RUNNING_NOTE, noticeOf, numberPieces,
+  problemLine, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
   rowName, rowView,
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
-  UNDATED,
+  TYPED_FIND_PLACEHOLDER, TYPED_FIND_SCOPE, typedPieces, UNDATED,
 } from "../src/list.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
@@ -44,6 +45,23 @@ const answer = (groups, over = {}) => ({
 const stateOf = (groups, over = {}, query = NONE) => refresh(null, answer(groups, over), query).state;
 const draw = (state, options = {}) => listView(state, { times: UTC, ...options });
 const names = (rows) => rows.map((one) => one.session);
+
+test("an open request leads an Active recently row and leaves other groups in their order", () => {
+  const state = stateOf([recent([row("a", NOW), row("b", NOW - 5), row("b", NOW - 6, { harness: "opencode" })]),
+                         day("2026-11-07", [row("c", NOW - 86400)])]);
+  const asks = new Map([
+    ["claude/b", { words: "asks: Check the release", since: at("2026-11-08 19:02") }],
+    ["claude/c", { words: "asks: Check yesterday's note", since: at("2026-11-08 19:00") }],
+  ]);
+  const groups = draw(state, { asks }).groups;
+  assert.deepEqual(groups[0].rows.map((row) => row.key), ["claude/b", "claude/a", "opencode/b"]);
+  assert.deepEqual(groups[0].rows[0].state, {
+    mark: "yours", words: "waiting on you", heavy: true, more: "asks: Check the release · since 19:02",
+  });
+  assert.equal(groups[0].rows[2].state.mark, "off");
+  assert.equal(groups[1].rows[0].state.mark, "off");
+  assert.deepEqual(names(draw(state).groups[0].rows), ["a", "b", "b"]);
+});
 
 /**
  * A stand-in for the list's two routes over `sessions`, cut as the page server cuts
@@ -352,48 +370,65 @@ test("a row is never named by its id or by anything said in it", () => {
 
 // -- a row --------------------------------------------------------------------------------------
 
-test("line two is the typed message: its time, You: and its text, with Open as the one act", () => {
+test("a row's message is the typed message: its time, You and its text, and every row opens", () => {
   const view = rowView(row("s1", NOW, {
     folder: "/work/kestrel-web", started: at("2026-11-08 18:45"),
     prompt: typed(at("2026-11-08 19:09"), "Run the visual regression suite and report every diff over 0.5%."),
   }), TODAY, TODAY, false, UTC);
   assert.deepEqual(view, {
     key: "claude/s1", harness: "claude", session: "s1", route: "claude/s1",
-    name: "kestrel-web · started today 18:45", where: null, fact: null, factHeavy: false,
-    lead: null, leadHeavy: false, time: "19:09", saidBy: "you",
+    name: "kestrel-web · started today 18:45", where: null, harnessName: "Claude Code", model: null,
+    state: { mark: "off", words: "not running in Moxi", heavy: false, more: null },
+    fact: null, factHeavy: false, lead: null, leadHeavy: false, time: "19:09", saidBy: "you",
     rest: "Run the visual regression suite and report every diff over 0.5%.",
-    lines: 2, act: "Open", open: false, on: TODAY, cache: null,
+    said: { you: true, text: "Run the visual regression suite and report every diff over 0.5%.", at: at("2026-11-08 19:09") },
+    typed: null, note: null, opens: true, open: false, on: TODAY, cache: null,
   });
   assert.equal(rowView(row("s1", NOW), "2026-11-06", TODAY, false, UTC).on, "2026-11-06");
 });
 
-test("a row with no typed message is one line with no act, whatever was said in it last", () => {
+test("a stored row's State is the dashed ring and not running in Moxi, then its subagents", () => {
+  assert.equal(NOT_RUNNING, "not running in Moxi");
+  const plain = rowView(row("s1", NOW), TODAY, TODAY, false, UTC);
+  assert.deepEqual(plain.state, { mark: "off", words: NOT_RUNNING, heavy: false, more: null });
+  const subs = rowView(row("s1", NOW, { subagents: 3 }), TODAY, TODAY, false, UTC);
+  assert.deepEqual(subs.state, { mark: "off", words: "not running in Moxi · 3 subagents", heavy: false, more: null });
+  assert.equal(rowView(row("s1", NOW, { subagents: 1 }), TODAY, TODAY, false, UTC).state.words, "not running in Moxi · 1 subagent");
+});
+
+test("a stored row's cells name the harness and no model", () => {
+  const codex = rowView(row("s1", NOW, { harness: "codex", model: "gpt-5" }), TODAY, TODAY, false, UTC);
+  assert.deepEqual([codex.harnessName, codex.model], ["Codex", null]);
+  assert.deepEqual([rowView(row("s1", NOW, { harness: "unlisted" }), TODAY, TODAY, false, UTC).harnessName], ["unlisted"]);
+});
+
+test("a row with no typed message has no time and no message, whatever was said in it last", () => {
   for (const activity of [null, { at: NOW, who: "agent", text: "Done. I changed three files." },
                           { at: NOW, who: "you", text: "typed, says the last turn" }, { at: NOW, who: null, text: "injected" }]) {
     const view = rowView(row("s1", NOW, { activity, prompt: null }), TODAY, TODAY, false, UTC);
-    assert.deepEqual([view.lines, view.lead, view.time, view.saidBy, view.rest, view.act], [1, null, null, null, null, null]);
+    assert.deepEqual([view.lead, view.time, view.saidBy, view.rest, view.said, view.opens], [null, null, null, null, null, true]);
   }
   const opened = rowView(row("s1", NOW), TODAY, TODAY, true, UTC);
-  assert.deepEqual([opened.lines, opened.act, opened.open], [1, null, true]);
+  assert.deepEqual([opened.opens, opened.open], [true, true]);
 });
 
-test("the subagent count leads line two, and alone still makes a second line", () => {
+test("the subagent count is the row's lead", () => {
   assert.equal(subagentsLead(row("s1", NOW, { subagents: 2 })), "2 subagents");
   assert.equal(subagentsLead(row("s1", NOW, { subagents: 1 })), "1 subagent");
   assert.equal(subagentsLead(row("s1", NOW, { subagents: 0 })), null);
   assert.equal(subagentsLead(row("s1", NOW, { subagents: null })), null);
   const alone = rowView(row("s1", NOW, { subagents: 3 }), TODAY, TODAY, false, UTC);
-  assert.deepEqual([alone.lines, alone.lead, alone.time, alone.saidBy, alone.rest, alone.act], [2, "3 subagents", null, null, null, "Open"]);
+  assert.deepEqual([alone.lead, alone.time, alone.saidBy, alone.rest], ["3 subagents", null, null, null]);
   const both = rowView(row("s1", NOW, { subagents: 2, prompt: typed(at("2026-11-08 08:55"), "Find out why.") }), TODAY, TODAY, false, UTC);
   assert.deepEqual([both.lead, both.time, both.saidBy, both.rest], ["2 subagents", "08:55", "you", "Find out why."]);
 });
 
-test("a session a program started never shows You: or a typed message", () => {
+test("a session a program started never shows You or a typed message", () => {
   const view = rowView(row("s1", NOW, { by_program: true, prompt: typed(NOW, "not a person's") }), TODAY, TODAY, false, UTC);
-  assert.deepEqual([view.lines, view.time, view.saidBy, view.rest, view.act], [1, null, null, null, null]);
+  assert.deepEqual([view.time, view.saidBy, view.rest, view.said, view.opens], [null, null, null, null, true]);
 });
 
-test("the time before line two's text is the typed message's own, with its day when that is not the group's", () => {
+test("the row's time is the typed message's own, with its day when that is not the group's", () => {
   const view = (when, on) => rowView(row("s1", NOW, { prompt: typed(when, "hello") }), on, TODAY, false, UTC).time;
   assert.equal(view(at("2026-11-08 19:09"), TODAY), "19:09");
   assert.equal(view(at("2026-11-07 23:58"), TODAY), "yesterday 23:58");
@@ -402,28 +437,35 @@ test("the time before line two's text is the typed message's own, with its day w
   assert.equal(view(null, TODAY), null);
   // A message with no time read still shows, without one.
   const untimed = rowView(row("s1", NOW, { prompt: typed(null, "hello") }), TODAY, TODAY, false, UTC);
-  assert.deepEqual([untimed.saidBy, untimed.rest, untimed.lines], ["you", "hello", 2]);
+  assert.deepEqual([untimed.saidBy, untimed.rest, untimed.said], ["you", "hello", { you: true, text: "hello", at: null }]);
 });
 
-test("line two's text is one line of at most 300 characters, and an empty one is no line", () => {
+test("the row's text is one line of at most 300 characters, kept whole for the opened row, and an empty one is none", () => {
   const view = (text) => rowView(row("s1", NOW, { prompt: typed(NOW, text) }), TODAY, TODAY, false, UTC);
   assert.equal(view("  first\n\nsecond\tthird  ").rest, "first second third");
   assert.equal([...view("é".repeat(REST_MAX + 40)).rest].length, REST_MAX);
-  assert.deepEqual([view(" \n ").lines, view(" \n ").saidBy, view(" \n ").time], [1, null, null]);
-  assert.deepEqual([view(null).lines, view(null).rest], [1, null]);
+  assert.equal([...view("é".repeat(REST_MAX + 40)).said.text].length, REST_MAX + 40);
+  assert.deepEqual([view(" \n ").said, view(" \n ").saidBy, view(" \n ").time], [null, null, null]);
+  assert.deepEqual([view(null).said, view(null).rest], [null, null]);
 });
 
-test("nothing the list reads stands at the right end of line one", () => {
+test("nothing the list reads stands in the Cache cell of a day's row", () => {
   const view = rowView(row("s1", NOW, { model: "model-1", size: 9, prompt: typed(NOW, "hello"), subagents: 2 }), TODAY, TODAY, false, UTC);
   assert.equal(view.fact, null);
 });
 
-test("an opened row's act reads Close, and a row of a harness the page has no view for has no route", () => {
-  const prompt = typed(NOW, "hello");
-  assert.equal(rowView(row("s1", NOW, { prompt }), TODAY, TODAY, true, UTC).act, "Close");
+test("a row of a harness the page has no view for has no route", () => {
   assert.equal(rowView(row("a b", NOW, { harness: "codex" }), TODAY, TODAY, false, UTC).route, "codex/a%20b");
   assert.equal(rowView(row("p1", NOW, { harness: "pi" }), TODAY, TODAY, false, UTC).route, "pi/p1");
   assert.equal(rowView(row("s1", NOW, { harness: "gemini" }), TODAY, TODAY, false, UTC).route, null);
+});
+
+test("a row's problem line is comms' held mail for its session", () => {
+  const sessions = [row("s1", NOW - 60), row("s2", NOW - 120)];
+  const view = listView(stateOf([recent(sessions)]), { times: UTC, held: (session) => (session === "s2" ? "2 held" : null) });
+  assert.deepEqual(view.groups[0].rows.map((one) => one.note), [null, "2 held"]);
+  assert.equal(problemLine("Its link to Moxi has trouble: it broke", null, "1 held"), "Its link to Moxi has trouble: it broke · 1 held");
+  assert.equal(problemLine(null, ""), null);
 });
 
 // -- the groups ---------------------------------------------------------------------------------
@@ -527,6 +569,71 @@ test("the find field's results are one group with no label, and the days with no
   assert.equal(view.count, "31 of 62 sessions");
 });
 
+test("prompt matches have their own heading, snippets and scope even beside no named matches", () => {
+  const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
+  const empty = (key) => ({ key, count: 0, rows: [], before: null });
+  const matched = { ...empty("typed"), count: 2, before: "p",
+                    rows: [row("p", NOW, { typed: { at: NOW, text: "An Echo." } })] };
+  const view = draw(stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query));
+  assert.deepEqual(view.groups.map(({ label, note }) => [label, note]), [["In your prompts", null]]);
+  assert.equal(view.findHint, TYPED_FIND_PLACEHOLDER);
+  assert.equal(view.findScope, TYPED_FIND_SCOPE);
+  assert.deepEqual(view.groups[0].rows[0].typed, typedPieces("An Echo.", "echo"));
+  const state = stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query);
+  const page = showMore(state, "typed");
+  assert.equal(new URLSearchParams(morePath(page, query).split("?")[1]).has("kind"), false);
+  const none = draw(stateOf([empty("found"), empty("typed")], { total: 0, finds_typed: true }, query));
+  assert.equal(none.empty.line, NO_MATCH);
+  assert.equal(none.findScope, TYPED_FIND_SCOPE);
+  const older = draw(stateOf([empty("found")], { total: 0 }, query));
+  assert.equal(older.empty.line, NO_MATCH);
+  assert.equal(older.findHint, FIND_PLACEHOLDER);
+  assert.equal(older.findScope, null);
+});
+
+for (const [reason, hasTypedShape] of [["the provider stops answering", true], ["the server uses the older shape", false]]) {
+  test(`a paged name find drops its kept excerpt when ${reason}`, () => {
+    const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
+    const rows = Array.from({ length: 31 }, (_, index) => row(`echo-${index}`, NOW - index));
+    const found = { key: "found", count: rows.length, rows: rows.slice(0, 30), before: "first" };
+    const empty = { key: "typed", count: 0, rows: [], before: null };
+    const available = answer([found, empty], { total: rows.length, finds_typed: true, typed_late: false });
+    const first = refresh(null, available, query).state;
+    const match = { ...rows[30], typed: { at: NOW, text: "An Echo." } };
+    const more = showMore(first, "found");
+    const paged = addMore(first, more, { group: "found", rows: [match], before: null }).state;
+    const opened = toggleOpen(paged, keyOf(match));
+
+    const stillAvailable = refresh(opened, available, query);
+    assert.deepEqual(stillAvailable.reads, []);
+    assert.deepEqual(draw(stillAvailable.state).groups[0].rows.at(-1).typed, typedPieces("An Echo.", "echo"));
+
+    const unavailable = hasTypedShape
+      ? answer([found, empty], { total: rows.length, finds_typed: false, typed_late: false })
+      : answer([found], { total: rows.length });
+    const { state, reads } = refresh(stillAvailable.state, { ...unavailable, now: NOW + 1 }, query);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(names(state.groups[0].rows), names(rows));
+    assert.equal(state.groups[0].pages, 1);
+    assert.equal(showMore(state, "found"), null);
+    const view = draw(state);
+    assert.equal(view.findHint, FIND_PLACEHOLDER);
+    assert.equal(view.findScope, null);
+    assert.equal(view.groups[0].rows.at(-1).open, true);
+    assert.equal(view.groups[0].rows.at(-1).typed, null);
+  });
+}
+
+test("bold pieces use ASCII folding for ASCII words and Unicode folding for other words", () => {
+  const text = "…<b>RÉcho</b> &amp; <script>echo</script> Straße and STRASSE, ﬃ and FFI, aaa 🐈…";
+  const pieces = typedPieces(text, "écho echo &amp; STRASSE ffi aa 🐈");
+  assert.equal(pieces.map(({ text }) => text).join(""), text);
+  assert.deepEqual(pieces.filter(({ match }) => match).map(({ text }) => text),
+    ["Écho", "&amp;", "echo", "STRASSE", "FFI", "aaa", "🐈"]);
+  assert.deepEqual(typedPieces("STRASSE and FFI", "straße ﬃ").filter(({ match }) => match).map(({ text }) => text),
+    ["STRASSE", "FFI"]);
+});
+
 // -- the count line -----------------------------------------------------------------------------
 
 test("the count is M sessions, and N of M sessions when a filter or the find field leaves some out", () => {
@@ -549,10 +656,30 @@ test("the count is M sessions, and N of M sessions when a filter or the find fie
 
 // -- empty states and notices -------------------------------------------------------------------
 
+test("the header's summary is the list's count, each number its own piece", () => {
+  const sessions = [row("s1", NOW - 60), row("s2", NOW - 120)];
+  const view = draw(stateOf([recent(sessions)], { all: 1200, total: 2 }));
+  assert.deepEqual(view.summary, [{ key: "count", text: "1,200 sessions", pieces: [
+    { text: "1,200", number: true }, { text: " sessions", number: false }] }]);
+  const narrowed = draw(stateOf([recent(sessions)], { all: 62, total: 15 }, queryOf({ ...NO_FILTERS, harness: "claude" }, TODAY, UTC)));
+  assert.deepEqual(narrowed.summary.map((part) => part.pieces.map((piece) => [piece.text, piece.number])),
+                   [[["15", true], [" of ", false], ["62", true], [" sessions", false]]]);
+  assert.deepEqual(numberPieces("3 running"), [{ text: "3", number: true }, { text: " running", number: false }]);
+});
+
+test("each group's heading counts what it holds, and the first carries the note that its rows aren't running here", () => {
+  const view = draw(stateOf([recent([row("s1", NOW - 60)], { count: 4, before: "x" }),
+                             day("2026-11-07", [row("s2", at("2026-11-07 10:00"))], { program: { count: 3 } })]));
+  assert.deepEqual(view.groups.map((one) => [one.key, one.label, one.count, one.note]), [
+    ["recent", ACTIVE_RECENTLY, 4, NOT_RUNNING_NOTE], ["2026-11-07", "Yesterday", 4, null]]);
+  assert.equal(NOT_RUNNING_NOTE, "ended, or started outside Moxi");
+});
+
 test("a machine with no session reads No sessions yet, with the link only where the launcher is", () => {
   const state = stateOf([recent([])], { all: 0, total: 0, harnesses: [] });
   assert.deepEqual(draw(state), {
-    count: null, running: null, groups: [], notices: [], unlisted: null,
+    count: null, summary: [], running: null, groups: [], notices: [], unlisted: null,
+    findHint: FIND_PLACEHOLDER, findScope: null,
     empty: { line: "No sessions yet.", sentence: NO_SESSIONS_SENTENCE, start: null },
   });
   assert.equal(draw(state, { launcher: true }).empty.start, "Start one from Home");
@@ -884,8 +1011,8 @@ test("opened rows stay open over a refresh, and a row closes again", () => {
   const sessions = run("a", "2026-11-07", 4, { prompt: typed(at("2026-11-07 11:00"), "hello") });
   const routes = server(sessions);
   let kept = toggleOpen(refresh(null, routes.list(), NONE).state, keyOf(sessions[1]));
-  assert.deepEqual(draw(kept).groups[0].rows.map((one) => [one.open, one.act]),
-                   [[false, "Open"], [true, "Close"], [false, "Open"], [false, "Open"]]);
+  assert.deepEqual(draw(kept).groups[0].rows.map((one) => [one.open, one.opens]),
+                   [[false, true], [true, true], [false, true], [false, true]]);
   kept = refresh(kept, { ...routes.list(), now: NOW + 30 }, NONE).state;
   assert.deepEqual(draw(kept).groups[0].rows.map((one) => one.open), [false, true, false, false]);
   assert.deepEqual(draw(toggleOpen(kept, keyOf(sessions[1]))).groups[0].rows.map((one) => one.open), [false, false, false, false]);
@@ -1165,4 +1292,23 @@ test("a cowork or uploaded row carries its root kind mark after its name", () =>
   assert.deepEqual(rowName(named, TODAY, UTC), { name: "Brief", where: "outputs · cowork" });
   const up = row("s3", NOW, { folder: "/other/app", held_in: "uploaded" });
   assert.equal(rowName(up, TODAY, UTC).where, "uploaded");
+});
+
+test("a stored cloud copy is marked cloud after its name and keeps its link", () => {
+  const link = "https://claude.ai/code/session_0123456789abcdef";
+  const copy = row("s4", NOW, { folder: null, held_in: "cloud", is_cloud: true, link });
+  assert.equal(rowName(copy, TODAY, UTC).where, "cloud");
+  const view = rowView(copy, TODAY, TODAY, false, UTC);
+  assert.equal(view.heldIn, "cloud");
+  assert.equal(view.link, link);
+  assert.equal(rowView(row("s5", NOW, { link: null }), TODAY, TODAY, false, UTC).link, undefined);
+});
+
+test("the second column is labelled Project with projects, else Folder as the filter is", () => {
+  assert.deepEqual(columnsOf(true).map((column) => column.label),
+    ["Session", "Project", "State", "Last message", "Cache", "Harness"]);
+  assert.equal(columnsOf(true), COLUMNS);
+  assert.deepEqual(columnsOf(false).map((column) => column.label),
+    ["Session", "Folder", "State", "Last message", "Cache", "Harness"]);
+  assert.deepEqual(columnsOf(false).map((column) => column.key), COLUMNS.map((column) => column.key));
 });

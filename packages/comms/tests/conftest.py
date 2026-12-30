@@ -24,6 +24,7 @@ placeholders.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import math
@@ -33,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +46,7 @@ from moxi_comms import scoped as scoped_mod
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
 from moxi_comms.claimfile import HOLDS
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
+from moxi_comms.client import DaemonError
 from moxi_comms.daemon import Daemon
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.membership import SELF, root_of
@@ -150,6 +153,33 @@ class WrapperHandle:
         pass
 
 
+class StartFails:
+    """A stand-in for an adapter whose start raises `cause`, for a wrapper's `serve`: it
+    has what `serve` sets and reads before the start, and `HARNESS`."""
+
+    def __init__(self, cause: BaseException, *, harness: str = "", qualified="planner@proj-a"):
+        self.cause, self.HARNESS = cause, harness
+        self.agent = types.SimpleNamespace(qualified=qualified)
+        self.tool_token = object()
+        self.exit_requested = threading.Event()
+        self.stopped = False
+
+    def start(self) -> None:
+        raise self.cause
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def startup_failure_logged(caplog, adapter: StartFails) -> list[str]:
+    """The lines `serve` logged for `adapter`'s failed start, after checking they came
+    from the wrappers' shared logger, which names no harness."""
+    lines = [r for r in caplog.records if "failed during startup" in r.getMessage()]
+    assert [r.name for r in lines] == ["comms.wrapper"], caplog.text
+    assert adapter.stopped
+    return [r.getMessage() for r in lines]
+
+
 #: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a
 #: stale socket file). Python has no `AF_UNIX` on Windows, where comms' sockets are
 #: named pipes.
@@ -221,12 +251,21 @@ def turns_plugins(tmp_path) -> Path:
     """turns' Claude plugins' folder, as its launch additions name it through its API:
     the folder that holds the runner's and the gate's. A launch reads it and writes
     nothing there."""
+    plugin_dirs = [Path(word) for word in turns_plugin_words(tmp_path).split()[1::2]]
+    # The runner and the gate, and /previous's plugin where this Claude Code has panes.
+    assert len(plugin_dirs) in (2, 3), plugin_dirs
+    assert len({plugin_dir.parent for plugin_dir in plugin_dirs}) == 1, plugin_dirs
+    return plugin_dirs[0].parent
+
+
+def turns_plugin_words(cwd) -> str:
+    """The `--plugin-dir` words turns' launch additions give a Claude launch from `cwd`
+    with this process's environment, joined as a launch line prints them."""
     import moxi_turns
 
-    words = moxi_turns.launch_additions("claude", cwd=tmp_path, env=dict(os.environ)).argv
-    plugin_dirs = [Path(words[i + 1]) for i, word in enumerate(words) if word == "--plugin-dir"]
-    assert len(plugin_dirs) == 2 and plugin_dirs[0].parent == plugin_dirs[1].parent, words
-    return plugin_dirs[0].parent
+    words = moxi_turns.launch_additions("claude", cwd=cwd, env=dict(os.environ)).argv
+    return " ".join(f"--plugin-dir {words[i + 1]}" for i, word in enumerate(words)
+                    if word == "--plugin-dir")
 
 
 def files_under(root_dir: Path) -> dict:
@@ -698,6 +737,21 @@ def threads_end():
 
 
 @pytest.fixture(autouse=True)
+def stop_secrets_worker(threads_end):
+    """secrets' fallback worker, if a test started it, is stopped when the test comes
+    down, before `threads_end` looks.
+
+    Where google-re2 is not installed (its `re2` extra installs it only below Python
+    3.15), secrets scans in a child process with a thread kept for the life of the
+    process. secrets is an optional module, reached at call time: a test run where it is
+    absent, or never loaded, imports nothing of it here."""
+    yield
+    fallback = sys.modules.get("moxi_secrets.fallback")
+    if fallback is not None:
+        fallback.shutdown()
+
+
+@pytest.fixture(autouse=True)
 def no_daemon_outlives_its_test(env):
     """No comms daemon still serves the test's own address when the test comes down.
 
@@ -1100,6 +1154,30 @@ def frame_kinds(frames, kind):
 # binding's own connection. These send them raw through an adapter's own daemon client,
 # so a test of the daemon does not depend on which adapter code sends them.
 
+def reregister(adapter) -> None:
+    """Replace a harness adapter's live registration: close its connection and register
+    again, trying until the daemon has dropped the old binding.
+
+    It holds `claims.register_lock` throughout, as `start` does, so the adapter's
+    supervisor skips its turn while the claim is offline here. The old connection's close
+    says nothing, since the adapter is marked offline before it."""
+    with adapter.claims.register_lock:
+        with adapter._lock:
+            old, adapter._daemon = adapter._daemon, None
+            adapter.offline = True
+        if old is not None:
+            old.close()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while True:
+            try:
+                adapter.connect_daemon()
+                return
+            except DaemonError as exc:
+                if "already bound" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
+
 def own_activity(adapter, **fields) -> None:
     """One `activity` frame on `adapter`'s own daemon connection, with its session
     report (session id, `projects_root`, `turned`) and `fields`. `adapter` is a
@@ -1170,3 +1248,38 @@ def record_rows(record, qualified: str | None = None) -> set:
     if qualified is None:
         return rows
     return {mid for mid, q in rows if q == qualified}
+
+
+@pytest.fixture(autouse=True)
+def _saved_settings_in_tmp(tmp_path, monkeypatch):
+    """The launcher's reading of a harness's saved settings (`saved_asking`, which comms'
+    wrappers ask whether an agent's shell sends) looks for the administrator's files in
+    tmp, so no test reads the machine's. Nothing without the launcher."""
+    try:
+        saved_asking = importlib.import_module("moxi_launcher.saved_asking")
+        claude_sandbox = importlib.import_module("moxi_launcher.compose.claude_sandbox")
+    except ImportError:
+        return
+    managed = tmp_path / "administrator"
+    monkeypatch.setattr(claude_sandbox, "MANAGED_DIRS",
+                        {system: str(managed / "claude")
+                         for system in claude_sandbox.MANAGED_DIRS})
+    monkeypatch.setattr(claude_sandbox, "MANAGED_PREFERENCES",
+                        str(managed / "claude-preferences"))
+    dirs = saved_asking._opencode_dirs
+    monkeypatch.setattr(saved_asking, "_opencode_dirs",
+                        lambda env: {**dirs(env), "managed": managed / "opencode"})
+    monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: managed / "codex")
+
+    def no_registry_value(place: str) -> str:
+        raise FileNotFoundError(place)
+
+    monkeypatch.setattr(saved_asking, "_registry_text", no_registry_value)
+
+
+@pytest.fixture
+def pi_shell_available(monkeypatch):
+    """Treat Pi's default shell as installed in tests of its other settings."""
+    from moxi_comms.adapters import shell_send
+
+    monkeypatch.setattr(shell_send, "_pi_default_shell", lambda *_: True)

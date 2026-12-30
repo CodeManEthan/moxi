@@ -45,20 +45,15 @@ Removal takes turns' hook out whether or not Codex is still installed.
 Every write holds turns' lock on the Codex config (`lock_path`) and goes through the
 core's TOML editor, which keeps the file's comments and order.
 
-The terminal-shell line. While the removal guard is on, turns also keeps
-`unified_exec_tty = false` under `[features]` in that `config.toml` (`follow_guard`), so
-agents in runs started by hand open no terminal shell. Whether the guard is on is the guard
-loader's answer (`removal_guard`), and whether this Codex has the feature is that Codex's
-(`codex_tty`), asked in an empty folder. turns writes the line only when this Codex lists
-the feature as on and the file doesn't name it, asks again, and takes its line out when
-the answer still isn't off. A value of the user's is never changed. `SWITCH_FILE` in
-turns' state directory records each config file turns wrote the line in and whether turns
-made the `[features]` table; without a record the line is the user's. A record goes as
-soon as turns finds its file without the key, or with another value than false. turns
-takes its line out when the guard is off or this Codex no longer lists the feature, and
-uninstall takes out every line on record. The file is the one Codex reads, every link
-followed (`_config_file`), and each read, write, record and removal of the line names that
-file. What decides a write or the drop of a record is read under the lock it holds.
+The terminal-shell line. turns writes nothing of Codex's features. `SWITCH_FILE` in turns'
+state directory names each config file that may still hold `unified_exec_tty = false`
+under `[features]` as turns' line (`SWITCH_LINE`), and whether turns made that table;
+without a record a line is the user's, and turns never changes it. `take_switches` takes
+the line out of every file on record, with the table when turns made it and nothing else
+is in it, and drops each record whose file no longer says false. Setup and teardown run
+it, whatever the guards; the doctor's row (`switch_row`) names each file on record that
+still holds the line, and asks Codex nothing. What decides a removal or the drop of a
+record is read under turns' lock.
 
 The run check starts the written command through Codex's hook shell. Setup runs it after
 each write, and the doctor's "Codex hook runs" row runs it on every doctor pass, because
@@ -69,9 +64,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
 import socket
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Mapping
@@ -80,7 +78,7 @@ from pathlib import Path
 
 from moxi import harnesses as harness_table
 
-from . import codex_hooks, codex_shell, codex_tty
+from . import codex_hooks, codex_shell
 
 #: Codex's own variable naming its config folder.
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
@@ -95,18 +93,28 @@ LABEL = codex_hooks.PRE_TOOL.label
 TIMEOUT_S = codex_hooks.TOOL_TIMEOUT
 #: The timeout Codex gives a handler that names none, in seconds.
 CODEX_DEFAULT_TIMEOUT_S = codex_hooks.DEFAULT_TIMEOUT
+#: The timeout Codex gives a `SessionEnd` handler that names none, and the most it gives one.
+SESSION_END_TIMEOUT_S = 1
+SESSION_END_LIMIT_S = 3
+#: The events whose groups run whatever their matcher says, which Codex drops.
+EVENTS_WITHOUT_MATCHER = ("Stop", "UserPromptSubmit")
 #: How long the doctor's question to Codex may take in all, in seconds: the app-server's
 #: start, `initialize` and `hooks/list`.
 ASK_TIMEOUT_S = 10.0
 #: turns' lock on the Codex config, in its state directory: no lock file is left in the
 #: user's Codex folder.
 LOCK_FILE = "codex-config.lock"
-#: The record of the config files turns wrote its terminal-shell line in, in its state
+#: The record of the config files that may hold turns' terminal-shell line, in its state
 #: directory: `{<the file's real path>: {"made_table": bool}}`.
 SWITCH_FILE = "codex-terminal-shells.json"
+#: That line's table and key in a Codex `config.toml`, and the line as it is written.
+SWITCH_TABLE = "features"
+SWITCH_FEATURE = "unified_exec_tty"
+SWITCH_LINE = f"{SWITCH_FEATURE} = false"
 #: The trust statuses a file read gives, besides Codex's own.
 MISSING = "missing"
 DISABLED = "disabled"
+HOOKS_OFF = "hooks-off"
 UNTRUSTED = "untrusted"
 MODIFIED = "modified"
 
@@ -117,6 +125,10 @@ class CodexConfigError(RuntimeError):
 
 class CodexUnasked(RuntimeError):
     """Codex could not be asked about its hooks; the message says why."""
+
+
+class _CodexExtraMissing(CodexUnasked):
+    """The Codex host extra is needed to ask about the hook."""
 
 
 class _Unchanged(Exception):
@@ -225,20 +237,37 @@ def wanted(env: Mapping[str, str] | None = None, *, ping: list[str] | None = Non
             "hooks": [codex_hooks.handler(command_line(argv), TIMEOUT_S)]}
 
 
+def hook_hash(event: str, group: Mapping, handler: int = 0) -> str:
+    """The hash Codex trusts handler number `handler` of an `event`'s `group` by, from both
+    as written: Codex fills in what is left out, holds a `SessionEnd` hook to
+    `SESSION_END_LIMIT_S`, and leaves a matcher out where the event takes none."""
+    one = dict(group["hooks"][handler])
+    default, limit = CODEX_DEFAULT_TIMEOUT_S, None
+    if event == "SessionEnd":
+        default, limit = SESSION_END_TIMEOUT_S, SESSION_END_LIMIT_S
+    timeout = max(1, one.get("timeout", default))
+    normal = {"type": one.get("type", "command"), "command": one.get("command"),
+              "timeout": timeout if limit is None else min(timeout, limit),
+              "async": bool(one.get("async", False))}
+    normal |= {key: one[key] for key in ("statusMessage", "additionalContextLimit")
+               if one.get(key) is not None}
+    matcher = group.get("matcher") if event not in EVENTS_WITHOUT_MATCHER else None
+    return codex_hooks.trusted_hash(event_label(event), normal,
+                                    matcher if isinstance(matcher, str) else None)
+
+
 def group_hash(group: Mapping) -> str:
-    """The hash Codex trusts `group` by, from its handler and matcher as written, with
-    Codex's defaults for a field left out."""
-    one = dict(group["hooks"][0])
-    handler = {"type": one.get("type", "command"), "command": one.get("command"),
-               "timeout": one.get("timeout", CODEX_DEFAULT_TIMEOUT_S),
-               "async": bool(one.get("async", False))}
-    matcher = group.get("matcher")
-    return codex_hooks.trusted_hash(LABEL, handler, matcher if isinstance(matcher, str)
-                                    else None)
+    """`hook_hash` of turns' own group."""
+    return hook_hash(EVENT, group)
 
 
-def trust_key(path: Path, index: int, handler: int = 0) -> str:
-    return f"{path}:{LABEL}:{index}:{handler}"
+def event_label(event: str) -> str:
+    """An event's name in a trust key and its hash: `pre_tool_use` for `PreToolUse`."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+
+
+def trust_key(path: Path, index: int, handler: int = 0, event: str = EVENT) -> str:
+    return f"{path}:{event_label(event)}:{index}:{handler}"
 
 
 # -- reading -------------------------------------------------------------------------------
@@ -304,8 +333,8 @@ def _holds_hooks(hooks: Mapping) -> bool:
     return any(isinstance(v, list) and v for k, v in hooks.items() if k != "state")
 
 
-def _groups(hooks: Mapping) -> list:
-    groups = hooks.get(EVENT)
+def _groups(hooks: Mapping, event: str = EVENT) -> list:
+    groups = hooks.get(event)
     return list(groups) if isinstance(groups, list) else []
 
 
@@ -335,14 +364,50 @@ def files_status(env: Mapping[str, str] | None = None) -> tuple[Placed | None, s
     placed = find(env)
     if placed is None:
         return None, MISSING
-    entry = trust_entry(placed.key, env)
+    return placed, _trust(trust_entry(placed.key, env), placed.hash)
+
+
+def _trust(entry: dict | None, hash_value: str) -> str:
+    """What the `hooks.state` entry `entry` says of a hook whose hash is `hash_value`."""
     if entry is None or not entry.get("trusted_hash"):
-        return placed, UNTRUSTED
+        return UNTRUSTED
     if entry.get("enabled") is False:
-        return placed, DISABLED
-    if entry.get("trusted_hash") != placed.hash:
-        return placed, MODIFIED
-    return placed, codex_hooks.TRUSTED
+        return DISABLED
+    return codex_hooks.TRUSTED if entry["trusted_hash"] == hash_value else MODIFIED
+
+
+def codex_hook_trust(file: str | os.PathLike, event: str, group: int, handler: int = 0, *,
+                     env: Mapping[str, str] | None = None) -> str:
+    """Whether Codex runs one hook of the user's, by Codex's own rule and from its files
+    alone: handler number `handler` of group number `group` of `event` in `file`, the
+    `hooks.json` or `config.toml` of the Codex folder `env` names. One of
+
+    - `trusted`: Codex runs it;
+    - `untrusted`: nobody has trusted a hook at its place, so Codex skips it;
+    - `modified`: the hook trusted at its place was another one, or this one before a
+      change, so Codex skips it;
+    - `disabled`: it is switched off in Codex;
+    - `hooks-off`: `hooks = false` under `[features]` switches every hook off;
+    - `missing`: the file holds no such hook.
+
+    A place is a number, so a hook written or taken out above another moves that one off
+    its trust. Raises `CodexConfigError` when a file that is there can't be read, and
+    `ValueError` when `file` isn't one of that folder's two."""
+    config_dir, file = codex_dir(env), Path(file)
+    if file.name not in (HOOKS_FILE, CONFIG_FILE) \
+            or os.path.realpath(file.parent) != os.path.realpath(config_dir):
+        raise ValueError(f"{file} is not a hooks file of {config_dir}")
+    path = config_dir / file.name
+    held = _groups(_hooks_of((_read_json if file.name == HOOKS_FILE else _read_toml)(path)),
+                   event)
+    try:
+        hash_value = hook_hash(event, held[group], handler)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return MISSING
+    features = (_read_toml(config_dir / CONFIG_FILE) or {}).get(SWITCH_TABLE)
+    if isinstance(features, Mapping) and features.get("hooks") is False:
+        return HOOKS_OFF
+    return _trust(trust_entry(trust_key(path, group, handler, event), env), hash_value)
 
 
 # -- writing -------------------------------------------------------------------------------
@@ -576,24 +641,6 @@ def _remove_one(env: Mapping[str, str] | None, placed: Placed) -> None:
 # -- the terminal-shell line ---------------------------------------------------------------
 
 
-def removal_guard(env: Mapping[str, str] | None = None) -> tuple[bool | None, str | None]:
-    """Whether the removal guard is on, as the guard loader and its record say
-    (`guards.seen.facts`): `(value, None)`, or `(None, why)` when turns' config can't be
-    read. A guard that is on but didn't load is on."""
-    from moxi.config import ConfigError
-
-    from . import config, guards
-    from .guards import seen
-
-    try:
-        listed = list(config.load(env)[guards.ON_KEY])
-    except ConfigError as exc:
-        return None, str(exc)
-    loaded = guards.load(listed, env=os.environ if env is None else env)
-    last = seen.read_record(seen.record_path(env))
-    return seen.facts(loaded, last, config_ok=True, env=env)["removal"], None
-
-
 def _switch_path(env: Mapping[str, str] | None) -> Path:
     return lock_path(env).with_name(SWITCH_FILE)
 
@@ -630,21 +677,16 @@ def _record_switch(env: Mapping[str, str] | None, path: Path, record: dict | Non
         raise CodexConfigError(f"cannot write {where}: {exc}") from exc
 
 
-def _config_file(env: Mapping[str, str] | None) -> Path:
-    """The file Codex reads as the user's `config.toml`, every link followed, so its name
-    may be another: the one `SWITCH_FILE` names and the terminal-shell line goes in."""
-    return Path(os.path.realpath(codex_dir(env) / CONFIG_FILE))
-
-
 def _switch_value(data) -> object:
     """The feature's value in a parsed `config.toml`; None when the file doesn't name it."""
-    table = (data or {}).get(codex_tty.TABLE)
-    return table.get(codex_tty.FEATURE) if isinstance(table, Mapping) else None
+    table = (data or {}).get(SWITCH_TABLE)
+    return table.get(SWITCH_FEATURE) if isinstance(table, Mapping) else None
 
 
 def _switch_standing(env: Mapping[str, str] | None, path: Path) -> tuple[object, bool]:
     """The feature's value in config file `path`, and whether the line is turns'. Drops a
-    record whose file, read again under the lock, doesn't say false."""
+    record whose file, read again under the lock, doesn't say false. Raises
+    `CodexConfigError` for a file that can't be read."""
     from moxi.files import lock
 
     value = _switch_value(_read_toml(path))
@@ -658,33 +700,11 @@ def _switch_standing(env: Mapping[str, str] | None, path: Path) -> tuple[object,
     return value, ours
 
 
-def _write_switch(env: Mapping[str, str] | None, path: Path) -> bool:
-    """Write turns' line into config file `path`, and its record, unless the file names the
-    feature by now. A record already there still says turns made the table if it did.
-    Returns whether it wrote."""
-
-    def change(doc) -> bool:
-        table = doc.get(codex_tty.TABLE)
-        if table is not None and (not isinstance(table, Mapping)
-                                  or codex_tty.FEATURE in table):
-            return False
-        made = table is None \
-            or bool(_switch_records(env).get(str(path), {}).get("made_table"))
-        # Recorded first: a record with no line is dropped at the next look, and a line
-        # with no record would be taken for the user's.
-        _record_switch(env, path, {"made_table": made})
-        if table is None:
-            doc[codex_tty.TABLE] = {}
-        doc[codex_tty.TABLE][codex_tty.FEATURE] = False
-        return True
-
-    return _edit_file(env, path, change)
-
-
 def _take_switch(env: Mapping[str, str] | None, path: Path) -> bool:
     """Take turns' line out of config file `path` and drop its record. The `[features]`
     table goes too when turns made it and it holds nothing else, a comment included.
-    Returns whether there was a line of turns' to take."""
+    Returns whether there was a line of turns' to take. Raises `CodexConfigError` for a
+    file that can't be read or written, and keeps the record then."""
     if str(path) not in _switch_records(env):
         return False
 
@@ -692,10 +712,10 @@ def _take_switch(env: Mapping[str, str] | None, path: Path) -> bool:
         record = _switch_records(env).get(str(path))
         if record is None or _switch_value(doc.unwrap()) is not False:
             return False
-        table = doc[codex_tty.TABLE]
-        del table[codex_tty.FEATURE]
+        table = doc[SWITCH_TABLE]
+        del table[SWITCH_FEATURE]
         if record.get("made_table") and not table and "#" not in table.as_string():
-            del doc[codex_tty.TABLE]
+            del doc[SWITCH_TABLE]
         return True
 
     took = _edit_file(env, path, change)
@@ -704,126 +724,82 @@ def _take_switch(env: Mapping[str, str] | None, path: Path) -> bool:
     return took
 
 
-def ask_switch(env: Mapping[str, str] | None = None) -> codex_tty.Answer | None:
-    """What the user's Codex says about terminal shells, asked with `env` and no flag in an
-    empty folder made for it, so no project's config decides it; None with no Codex here."""
-    try:
-        program = find_program(env)
-    except Exception as exc:  # noqa: BLE001 - a codex.program that fails
-        return codex_tty.Answer(codex_tty.UNKNOWN, str(exc).strip() or type(exc).__name__)
-    if program is None:
-        return None
-    with tempfile.TemporaryDirectory(prefix="moxi-turns-ask-",
-                                     ignore_cleanup_errors=True) as empty:
-        return codex_tty.terminal_shells(program, env=env, cwd=empty)
+def take_switches(env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """Take turns' line out of every config file on record, whether or not a guard is on
+    and whether or not Codex is installed. A record whose file is gone, or no longer says
+    false, is dropped and that file left as it is. Returns a line per file it took the line
+    out of, and a line per file it couldn't read or write, which keeps its record; every
+    other file on record is done all the same."""
+    took: list[str] = []
+    left: list[str] = []
+    for name in sorted(_switch_records(env)):
+        path = Path(name)
+        try:
+            if _take_switch(env, path):
+                took.append(f"took turns' line {SWITCH_LINE} under [{SWITCH_TABLE}] out of "
+                            f"{path}, so Codex agents there can open terminal shells again; "
+                            "if you wrote that line yourself, put it back")
+        except (CodexConfigError, OSError) as exc:
+            left.append(f"left turns' line {SWITCH_LINE} in {path} as it is: {exc}")
+    return took, left
 
 
-#: What is said wherever the answer isn't off, before why and what to do.
-UNJUDGED = "text an agent types into a running shell isn't judged in runs you start by hand"
-
-
-def _unjudged(answer: codex_tty.Answer, value: object, path: Path) -> str:
-    """The line for an answer that isn't off, the feature reading `value` in `path`."""
-    why, fix = codex_tty.why_unjudged(answer)
-    if answer.state == codex_tty.ON and value is True:
-        why, fix = f"{path} sets {codex_tty.KEY} to true", "take that line out"
-    elif answer.state == codex_tty.ON and value is None:
-        why = "Codex still has terminal shells on"
-        fix = f"see what sets {codex_tty.KEY}"
-    elif answer.state == codex_tty.ON:
-        why = f"something other than {path} turns terminal shells on"
-    return f"{UNJUDGED}: {why}. To have it judged, {fix}, then run {_FIX}"
-
-
-def follow_guard(env: Mapping[str, str] | None = None) -> list[str]:
-    """Bring the user's Codex config in line with the removal guard, as the module says.
-    Returns the lines to print: what it wrote or took out, and where text typed into a
-    running shell isn't judged though the guard is on. Called again it changes nothing.
-    Raises `CodexConfigError` for a config that can't be read or written, and
-    `LookupError` with no home folder."""
-    is_on, why = removal_guard(env)
-    if is_on is None:
-        return [f"left the Codex config as it is, since turns' config can't be read: {why}"] \
-            if _codex_here(env) else []
-    path = _config_file(env)
-    if not is_on:
-        return [f"the removal guard is off, so took {codex_tty.KEY} = false out of {path}; "
-                "agents can open terminal shells again"] if _take_switch(env, path) else []
-    # Read before Codex is asked, so its answer is never older than the value.
-    value, _ = _switch_standing(env, path)
-    answer = ask_switch(env)
-    if answer is None or answer.state == codex_tty.OFF:
-        return []
-    lines = []
-    if answer.state == codex_tty.ABSENT and _take_switch(env, path):
-        lines.append(f"took {codex_tty.KEY} = false out of {path}: this Codex doesn't have it")
-    elif answer.state == codex_tty.ON and value is None:
-        wrote = _write_switch(env, path)
-        answer = ask_switch(env) or answer
-        if answer.state == codex_tty.OFF and not wrote:
-            return []       # the file came to say false since the look
-        if answer.state == codex_tty.OFF:
-            return [f"the removal guard is on, so wrote {codex_tty.KEY} = false into {path}: "
-                    "agents in Codex runs you start by hand can't answer a prompt or use a "
-                    "terminal program from now on. To take it back, run moxi config set "
-                    f"turns guards.removal false, then {_FIX}"]
-        if wrote:
-            _take_switch(env, path)
-        value, _ = _switch_standing(env, path)
-    return [*lines, _unjudged(answer, value, path)]
-
-
-def take_switches(env: Mapping[str, str] | None = None) -> list[str]:
-    """Take turns' line out of every config file on record. Returns a line per removal.
-    Raises `CodexConfigError`."""
-    return [f"took {codex_tty.KEY} = false out of {path}"
-            for path in sorted(_switch_records(env)) if _take_switch(env, Path(path))]
-
-
-#: The name of the doctor's row for terminal shells.
+#: The name of the doctor's row for turns' terminal-shell line.
 SWITCH_ROW = "Codex terminal shells"
 
 
 def switch_row(env: Mapping[str, str] | None = None):
-    """The doctor's row for terminal shells in runs that use the user's own Codex config,
-    asked of Codex on every run, or None when there is nothing to say: Codex isn't here, or
-    the guard is off and no line of turns' is left. It writes nothing but the dropping of a
-    record whose line is gone."""
+    """The doctor's row for turns' terminal-shell line: a warning naming each file on
+    record that still holds the line, or can't be read, and `moxi install turns`; None when
+    there is none. It asks Codex nothing, and writes nothing but the dropping of a record
+    whose line is gone."""
     from moxi.doctor import Row
 
     from .config import MODULE
 
-    def warn(detail: str):
-        return Row(MODULE, SWITCH_ROW, "warn", detail, _FIX)
-
-    if not _codex_here(env):
-        return None
-    is_on, why = removal_guard(env)
-    if is_on is None:
-        return Row(MODULE, SWITCH_ROW, "warn", "whether the removal guard is on can't be "
-                   f"told, since turns' config can't be read: {why}")
+    held: list[str] = []
+    unread: list[str] = []
     try:
-        path = _config_file(env)
-        value, ours = _switch_standing(env, path)
-    except (CodexConfigError, LookupError, OSError) as exc:
-        return warn(str(exc)) if is_on else None
-    if not is_on:
-        return warn(f"the removal guard is off and turns' line {codex_tty.KEY} = false is "
-                    f"still in {path}") if ours else None
-    answer = ask_switch(env)
-    if answer is None:
+        records = sorted(_switch_records(env))
+    except LookupError:
         return None
-    if answer.state == codex_tty.OFF:
-        return Row(MODULE, SWITCH_ROW, "ok", "with your Codex config agents can't open a "
-                   "terminal shell, so typed text can't pass the guard; a project's own "
-                   "config, a profile or a launch flag can turn it back on")
-    if answer.state == codex_tty.ON and value is None:
-        return warn(UNJUDGED)
-    said = _unjudged(answer, value, path)
-    if answer.state == codex_tty.ABSENT and ours:
-        said += (f". turns' line in {path} does nothing for this Codex, and {_FIX} takes it "
-                 "out")
-    return warn(said)
+    for name in records:
+        try:
+            value, ours = _switch_standing(env, Path(name))
+        except (CodexConfigError, OSError) as exc:
+            unread.append(f"{name} ({exc})")
+            continue
+        if ours and value is False:
+            held.append(name)
+    if not held and not unread:
+        return None
+    said = []
+    if held:
+        said.append(f"turns' line {SWITCH_LINE} under [{SWITCH_TABLE}] is still in "
+                    f"{', '.join(held)}, so Codex agents that read it can't open a terminal "
+                    f"shell; {_FIX} takes it out")
+    if unread:
+        said.append(f"turns' line {SWITCH_LINE} is on record in a file that can't be read: "
+                    f"{', '.join(unread)}; fix that and run {_FIX}")
+    detail = ". ".join(said)
+    if unread and held:
+        return Row(MODULE, SWITCH_ROW, "warn", detail,
+                   problem="Turns still keeps Codex agents from opening a terminal "
+                   "shell, and could not check every config file",
+                   fix_words="Install turns again so it takes its line out of the "
+                   "files it can read, then fix the other and install again",
+                   fix_command=_INSTALL)
+    if unread:
+        return Row(MODULE, SWITCH_ROW, "warn", detail,
+                   problem="Turns could not check a Codex config file where it may "
+                   "still block terminal shells",
+                   fix_words="Fix the unreadable file, then install turns again so it "
+                   "takes its line out")
+    return Row(MODULE, SWITCH_ROW, "warn", detail,
+               problem="Turns still keeps Codex agents from opening a terminal shell",
+               fix_words="Install turns again so it takes the line that stops them "
+               "out of the Codex config",
+               fix_command=_INSTALL)
 
 
 # -- the doctor ----------------------------------------------------------------------------
@@ -848,49 +824,21 @@ def installed(env: Mapping[str, str] | None = None) -> bool:
         return True
 
 
-def _codex_here(env: Mapping[str, str] | None = None) -> bool:
-    """`installed`, but with a turns config that won't read, by `codex` on PATH alone, since
-    `codex.program` can't be known then."""
-    from moxi.config import ConfigError
-
-    from .codex_appserver import BINARY
-
-    try:
-        return find_program(env) is not None
-    except ConfigError:
-        path = (os.environ if env is None else env).get("PATH")
-        return shutil.which(BINARY, path=path) is not None
-    except Exception:  # noqa: BLE001 - a codex.program that fails: Codex may be here
-        return True
-
-
-#: Why the doctor can't ask Codex on a system whose Python has no Unix sockets.
-NO_UNIX_SOCKETS = ("turns reaches Codex's app-server by a Unix socket, which Python has "
-                   "none of on this system")
-
-
-def unix_sockets() -> bool:
-    """Whether this Python has Unix sockets, the way `ask` reaches Codex's app-server."""
-    return hasattr(socket, "AF_UNIX")
-
-
 def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOUT_S,
         env: Mapping[str, str] | None = None) -> dict:
     """Codex's own entry for turns' hook: `program` started as `codex app-server` on a
     private socket, `initialize`, then `hooks/list` for `cwd` (default this process's
     folder; a user hook is the same in every folder), all within `timeout_s`, and the
     app-server stopped again. Returns the listed hook, or {} when Codex doesn't list it.
-    Raises `CodexUnasked` with the reason when Codex can't be asked, without starting it
-    when this Python has no Unix sockets (Windows)."""
+    Raises `CodexUnasked` with the reason when Codex can't be asked."""
     from .codex_appserver import AppServer
+    from .doctor import _READS, _Late
 
-    if not unix_sockets():
-        raise CodexUnasked(NO_UNIX_SOCKETS)
-
+    reads = _READS.get()
     try:
         from .codex_ws import AppServerClient
     except ModuleNotFoundError as exc:
-        raise CodexUnasked("turns' codex extra is not installed") from exc
+        raise _CodexExtraMissing("turns' codex extra is not installed") from exc
     deadline = time.monotonic() + timeout_s
 
     def left() -> float:
@@ -903,15 +851,22 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     server = AppServer(server_dir / "app.sock", binary=program,
                        env=None if env is None else dict(env))
     ws = None
+    lifeline = None
     try:
+        if reads is not None and time.monotonic() >= reads.deadline:
+            raise _Late
         server.start()
+        if reads is not None and server.process is not None:
+            lifeline = getattr(server.process, "lifeline", None)
+            if lifeline is not None:
+                reads.hold(lifeline)
         if not server.wait_for_socket(timeout=left()):
             raise CodexUnasked(f"its app-server did not start (exit {server.returncode})")
         ws = AppServerClient(server.socket_path, timeout=left())
         ws.connect(open_timeout=left())
         ws.initialize()
         result = ws.call("hooks/list", {"cwds": [str(cwd or os.getcwd())]}, timeout=left())
-    except CodexUnasked:
+    except (CodexUnasked, _Late):
         raise
     except Exception as exc:  # noqa: BLE001 - any failure is a Codex that wasn't asked
         if time.monotonic() >= deadline:
@@ -922,8 +877,12 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     finally:
         if ws is not None:
             ws.close()
-        server.stop()
-        shutil.rmtree(server_dir, ignore_errors=True)
+        try:
+            server.stop()
+        finally:
+            if lifeline is not None:
+                reads.drop(lifeline)
+            shutil.rmtree(server_dir, ignore_errors=True)
     for entry in (result or {}).get("data") or [] if isinstance(result, Mapping) else []:
         for hook in (entry or {}).get("hooks") or []:
             if isinstance(hook, Mapping) and hook.get("key") == placed.key:
@@ -943,6 +902,9 @@ def _unnamed(matcher: str | None, env: Mapping[str, str] | None) -> list[str]:
 #: The doctor row's name.
 ROW = "Codex hook"
 _FIX = "moxi install turns"
+#: The same command as a list, so a row never splits the finished line.
+_INSTALL = ["moxi", "install", "turns"]
+_CHECK = ["moxi", "doctor", "turns"]
 #: The line setup says when it skips Codex's step.
 SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install turns "
            "again once Codex is installed to place it.")
@@ -959,25 +921,30 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     proves the shell parses the command, the program starts, its interpreter imports
     turns, and the ping answers as Codex's hook. This function never raises.
     """
+    outcome, detail = _run_check(env)
+    return outcome == "ok", detail
+
+
+def _run_check(env: Mapping[str, str] | None) -> tuple[str, str]:
+    """The hook run's outcome and the detail for setup and the doctor."""
     from . import guards_ping
 
     try:
         placed = find(env)
     except (CodexConfigError, LookupError) as exc:
-        return False, f"the Codex config can't be read: {exc}"
+        return "config", f"the Codex config can't be read: {exc}"
     if placed is None:
         try:
             config_dir = codex_dir(env)
         except LookupError as exc:
-            return False, f"the Codex config can't be read: {exc}"
-        return False, f"turns' guards hook is not in {config_dir}"
+            return "config", f"the Codex config can't be read: {exc}"
+        return "missing", f"turns' guards hook is not in {config_dir}"
     shell = codex_shell.hook_shell(env)
     command = placed.group["hooks"][0]["command"]
     run_env = dict(os.environ if env is None else env)
     run_env.pop(codex_hooks.HOST_ENV, None)
     try:
-        ran = codex_shell.run_command(command, shell, stdin="{}",
-                                      timeout_s=codex_shell.RUN_CHECK_S, env=run_env)
+        ran = _run_hook_check(command, shell, run_env)
         lines = [line.strip() for line in ran.stdout.splitlines() if line.strip()]
         last = lines[-1] if lines else ""
         expected = json.loads(guards_ping.codex_deny(guards_ping.CANNOT_CHECK))
@@ -986,23 +953,44 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
         except ValueError:
             answer = None
     except Exception as exc:  # noqa: BLE001 - a doctor check reports every failure
-        ran = None
-        last = ""
+        outcome = "failed"
         why = str(exc).strip() or type(exc).__name__
     else:
         if ran.error is None and ran.returncode == 0 and answer == expected:
-            return True, (f"Codex runs hooks through {shell.program}, and turns' hook "
+            return "ok", (f"Codex runs hooks through {shell.program}, and turns' hook "
                           "command starts the ping there")
         if ran.error is not None:
+            outcome = "timeout" if ran.error.startswith("no answer within ") else "shell"
             why = ran.error
         elif ran.returncode != 0:
+            outcome = "failed"
             stderr = next((line.strip() for line in ran.stderr.splitlines() if line.strip()), "")
             why = f"exit {ran.returncode}: {stderr}" if stderr else \
                 f"exit {ran.returncode} with nothing on standard error"
         else:
+            outcome = "other-output"
             why = f"exit 0 with other output: {last[:200] or 'nothing'}"
-    return False, (f"Codex runs hooks through {shell.program}, and turns' hook command in "
+    return outcome, (f"Codex runs hooks through {shell.program}, and turns' hook command in "
                    f"{placed.path} doesn't start the ping there: {why}")
+
+
+def _run_hook_check(command: str, shell: codex_shell.HookShell, env) -> codex_shell.Ran:
+    """Run the hook as Codex does, with a lifeline when the doctor owns the run."""
+    from .doctor import _READS, _probe_process
+
+    timeout_s = codex_shell.RUN_CHECK_S
+    if _READS.get() is None:
+        return codex_shell.run_command(command, shell, stdin="{}", timeout_s=timeout_s, env=env)
+    argv = [shell.program, *shell.args, command]
+    if os.name == "nt" and any(arg.lower() == "/c" for arg in shell.args):
+        argv = subprocess.list2cmdline([shell.program, *shell.args]) + f' "{command}"'
+    try:
+        ran = _probe_process(argv, timeout_s=timeout_s, env=env, stdin_data="{}")
+    except OSError as exc:
+        return codex_shell.Ran(None, "", "", f"{shell.program} did not start: {exc}")
+    except subprocess.TimeoutExpired:
+        return codex_shell.Ran(None, "", "", f"no answer within {timeout_s:g} s")
+    return codex_shell.Ran(ran.returncode, ran.stdout, ran.stderr, None)
 
 
 def run_row(env: Mapping[str, str] | None = None):
@@ -1013,6 +1001,11 @@ def run_row(env: Mapping[str, str] | None = None):
     from moxi.doctor import Row
 
     from .config import MODULE
+    from .doctor import _READS
+
+    reads = _READS.get()
+    if reads is not None and threading.current_thread() is reads.reader:
+        return reads.row(RUN_ROW, reads.codex[RUN_ROW])
 
     if not installed(env):
         return Row(MODULE, RUN_ROW, "off", f"{NOT_INSTALLED}, so no hook of turns' runs here")
@@ -1022,11 +1015,25 @@ def run_row(env: Mapping[str, str] | None = None):
         placed = None
     if placed is None:
         return Row(MODULE, RUN_ROW, "off", f'no hook of turns\' to run; the "{ROW}" row says why')
-    ok, said = run_check(env)
-    if ok:
+    outcome, said = _run_check(env)
+    if outcome == "ok":
         return Row(MODULE, RUN_ROW, "ok", said)
-    return Row(MODULE, RUN_ROW, "fail",
-               f"{said}. Codex reads a hook that fails as no answer and runs the call", _FIX)
+    detail = f"{said}. Codex reads a hook that fails as no answer and runs the call"
+    if outcome == "shell":
+        return Row(MODULE, RUN_ROW, "fail", detail,
+                   problem="The shell Codex runs hooks through did not start, so calls run unguarded",
+                   fix_words="Get that shell to start, then try the turns checks again",
+                   fix_command=_CHECK)
+    if outcome == "timeout":
+        return Row(MODULE, RUN_ROW, "fail", detail,
+                   problem="Turns' Codex hook did not answer within the doctor's wait, "
+                   "so calls may run unguarded",
+                   fix_words="Try the turns checks again",
+                   fix_command=_CHECK)
+    return Row(MODULE, RUN_ROW, "fail", detail,
+               problem=_run_problem(outcome),
+               fix_words="Install turns again so it rewrites the Codex hook command",
+               fix_command=_INSTALL)
 
 
 def row(env: Mapping[str, str] | None = None, *, cwd=None,
@@ -1041,14 +1048,19 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
     fails; one whose ping isn't there fails (Codex can't start it and runs
     the call); one Codex lists as missing, disabled, `untrusted` or `modified` fails. When
     Codex can't be asked (no Codex program, an app-server that doesn't start, a
-    `hooks/list` that errs or doesn't answer in time, or a system with no Unix sockets,
-    Windows among them), that is never read as trusted: the files are read by Codex's
+    `hooks/list` that errs or doesn't answer in time), that is never read as trusted:
+    the files are read by Codex's
     rule, and the row warns, saying why Codex wasn't asked, when they show the hook
     trusted, and fails naming what they show otherwise. A home folder nothing places
     fails, naming that."""
     from moxi.doctor import Row
 
     from .config import MODULE
+    from .doctor import _READS, _Late
+
+    reads = _READS.get()
+    if reads is not None and threading.current_thread() is reads.reader:
+        return reads.row(ROW, reads.codex[ROW])
 
     if not installed(env):
         return _not_installed_row(Row, MODULE, env)
@@ -1056,17 +1068,29 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         config_dir = codex_dir(env)
         placed, status = files_status(env)
     except LookupError as exc:
-        return Row(MODULE, ROW, "fail", f"Codex's config folder can't be found: {exc}")
+        return Row(MODULE, ROW, "fail", f"Codex's config folder can't be found: {exc}",
+                   problem="Codex's config folder cannot be found")
     except CodexConfigError as exc:
-        return Row(MODULE, ROW, "fail", str(exc), _FIX)
+        return Row(MODULE, ROW, "fail", str(exc),
+                   problem="Turns cannot read Codex's config, so it cannot check the "
+                   "hook",
+                   fix_words="Fix the unreadable Codex config file, then install turns again")
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
-                   "Codex runs every call unguarded", _FIX)
+                   "Codex runs every call unguarded",
+                   problem="Turns' Codex hook is missing, so Codex runs every call "
+                   "unguarded",
+                   fix_words="Install turns again so it places the Codex hook",
+                   fix_command=_INSTALL)
     if not ping_present(placed.group):
         words = command_words(placed.group)
         return Row(MODULE, ROW, "fail", f"turns' hook in {placed.path} names a ping that "
                    f"isn't there ({words[0] if words else '?'}): Codex can't start it and "
-                   "runs every call unguarded", _FIX)
+                   "runs every call unguarded",
+                   problem="Turns' Codex hook starts a program that is not there, "
+                   "so Codex runs every call unguarded",
+                   fix_words="Install turns again so its Codex hook starts the right program",
+                   fix_command=_INSTALL)
     try:
         unnamed = _unnamed(placed.matcher, env)
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
@@ -1076,32 +1100,113 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         missing_note = ""
     if unnamed:
         return Row(MODULE, ROW, "fail", f"its matcher in {placed.path} doesn't name "
-                   f"{', '.join(unnamed)}, which a guard on covers", _FIX)
+                   f"{', '.join(unnamed)}, which a guard on covers",
+                   problem="Turns' Codex hook leaves out a tool that a guard covers, "
+                   "so calls to that tool run unguarded",
+                   fix_words="Install turns again so its Codex hook covers every guarded tool",
+                   fix_command=_INSTALL)
     try:
         program = find_program(env)
         if program is None:
             raise CodexUnasked("there is no Codex program here")
         listed = ask(placed, program, cwd=cwd, timeout_s=timeout_s, env=env)
+    except _Late:
+        raise
     except Exception as exc:  # noqa: BLE001 - CodexUnasked, or codex.program that fails
         why = str(exc).strip() or type(exc).__name__
+        unread = bool(missing_note)
         if status == codex_hooks.TRUSTED:
+            if unread:
+                problem = ("Codex could not be asked, nor the guards read, though the "
+                           "files show the hook as trusted")
+            else:
+                problem = ("Codex could not be asked, though the files show the hook "
+                           "as trusted")
+            words, command = None, None
+            if isinstance(exc, _CodexExtraMissing):
+                words = "Install turns' Codex extra so turns can ask Codex"
+                command = ["moxi", "install", "turns", "--with", "codex"]
             return Row(MODULE, ROW, "warn",
                        f"could not ask Codex ({why}); {placed.path} and its trust in "
-                       f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}")
+                       f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}",
+                       problem=problem, fix_words=words, fix_command=command)
         return Row(MODULE, ROW, "fail", f"could not ask Codex ({why}); the files show "
-                   f"turns' hook {placed.key} as {status}: Codex skips it", _FIX)
+                   f"turns' hook {placed.key} as {status}: Codex skips it",
+                   problem=_unasked_problem(status, guards_unread=unread),
+                   fix_words="Install turns again so it writes the hook and records "
+                   "it as trusted",
+                   fix_command=_INSTALL)
     if not listed:
         return Row(MODULE, ROW, "fail", f"Codex does not list turns' hook {placed.key}: "
-                   "Codex skips it", _FIX)
+                   "Codex skips it",
+                   problem="Codex does not list turns' hook, so Codex skips it",
+                   fix_words="Install turns again so it writes the Codex hook again, "
+                   "and check that hooks are not switched off in Codex's config",
+                   fix_command=_INSTALL)
     if not listed.get("enabled", True):
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as disabled: "
-                   "Codex skips it, and moxi install turns turns it back on", _FIX)
+                   "Codex skips it, and moxi install turns turns it back on",
+                   problem="Codex has turns' hook switched off, so Codex skips it",
+                   fix_words="Install turns again so it turns the Codex hook back on",
+                   fix_command=_INSTALL)
     trust = listed.get("trustStatus")
     if trust != codex_hooks.TRUSTED:
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as "
-                   f"{trust!r}, not trusted: Codex skips it", _FIX)
+                   f"{trust!r}, not trusted: Codex skips it",
+                   problem=_trust_problem(trust),
+                   fix_words="Install turns again so it writes the hook and records "
+                   "it as trusted",
+                   fix_command=_INSTALL)
     return Row(MODULE, ROW, "ok", f"Codex lists turns' hook {placed.key} as trusted"
                f"{missing_note}")
+
+
+def _unasked_problem(status: str, *, guards_unread: bool) -> str:
+    """The sentence when Codex could not be asked and the files do not show the hook trusted."""
+    if guards_unread and status == UNTRUSTED:
+        return ("Codex could not be asked, the hook is not trusted and the guards on "
+                "could not be read")
+    if guards_unread and status == DISABLED:
+        return ("Codex could not be asked, the hook is switched off and the guards on "
+                "could not be read")
+    if guards_unread and status == MODIFIED:
+        return ("Codex could not be asked, the hook has changed and the guards on "
+                "could not be read")
+    if guards_unread:
+        return ("Codex could not be asked, Codex skips the hook and the guards on "
+                "could not be read")
+    if status == UNTRUSTED:
+        return ("Codex could not be asked and the files show the hook as not trusted, "
+                "so Codex skips it")
+    if status == DISABLED:
+        return ("Codex could not be asked and the files show the hook switched off, "
+                "so Codex skips it")
+    if status == MODIFIED:
+        return ("Codex could not be asked and the files show the hook changed since "
+                "it was trusted")
+    return "Codex could not be asked, and the files show Codex skipping the hook"
+
+
+def _trust_problem(trust: object) -> str:
+    """The sentence for a hook Codex lists with a trust other than trusted."""
+    if trust == UNTRUSTED:
+        return "Codex has not trusted turns' hook, so Codex skips it"
+    if trust == MODIFIED:
+        return ("Codex sees turns' hook as changed since it was trusted, so Codex "
+                "skips it")
+    return "Codex does not trust turns' hook, so Codex skips it"
+
+
+def _run_problem(outcome: str) -> str:
+    """The sentence for a hook command that did not answer as Codex's hook."""
+    if outcome == "config":
+        return "Turns cannot read Codex's config, so it cannot run the hook"
+    if outcome == "missing":
+        return "Turns' Codex hook is not in the config, so there is nothing to run"
+    if outcome == "other-output":
+        return ("Turns' Codex hook did not give the answer turns expects, so calls "
+                "may run unguarded")
+    return "Turns' Codex hook command failed, so Codex runs calls unguarded"
 
 
 def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
@@ -1120,11 +1225,10 @@ def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
            "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "RUN_ROW", "TIMEOUT_S",
            "ask", "codex_dir",
-           "NOT_INSTALLED", "NO_UNIX_SOCKETS", "command_line", "command_words",
+           "NOT_INSTALLED", "command_line", "command_words",
            "files_status", "find",
            "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",
            "ping_present", "place", "remove", "row", "run_check", "run_row", "SKIPPED",
-           "SWITCH_FILE", "SWITCH_ROW", "ask_switch", "follow_guard", "removal_guard",
+           "SWITCH_FEATURE", "SWITCH_FILE", "SWITCH_LINE", "SWITCH_ROW", "SWITCH_TABLE",
            "switch_row", "take_switches",
-           "trust_entry", "trust_key",
-           "unix_sockets", "wanted"]
+           "trust_entry", "trust_key", "wanted"]

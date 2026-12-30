@@ -25,12 +25,22 @@ directory, forks the session's adapter, and execs `claude`:
     turns asks (`moxi_comms.listener`). This wrapper writes no `--settings` file and
     no MCP config of its own: comms' tools reach the session through turns' additions.
   * **comms' tools.** Before it asks turns and before it forks the adapter, the wrapper
-    asks the daemon whether it serves comms' tools (`tools_endpoint`). When it does, the
-    wrapper mints the session's token and stamps it, `MOXI_COMMS_MCP_TOKEN`, with the
-    URL the daemon answered, `MOXI_COMMS_MCP_URL` (`stamp_tools`); comms' contribution
-    to turns' additions (`moxi_comms.mcp.additions`) then adds the server, which turns
-    renders naming the variable, never its value. When it doesn't, nothing is stamped,
-    the session starts without the tools, and the wrapper says so in one line.
+    asks the daemon whether it serves comms' tools (`tools_endpoint`), and keeps that,
+    served, apart from given: whether this agent gets them. They are given where they
+    are served and the launch passes `--comms-tools`, or its agent's shell can't be
+    shown to send (`shell_send.answer`, which reads the launch's own words before the
+    saved settings). Only given mints the session's token and stamps it,
+    `MOXI_COMMS_MCP_TOKEN`, with the URL the daemon answered, `MOXI_COMMS_MCP_URL`
+    (`stamp_tools`); comms' contribution to turns' additions (`moxi_comms.mcp.additions`)
+    then adds the server, which turns renders naming the variable, never its value, and
+    the start text is the tools form. Served and not given, no token is stamped, the
+    agent sends from its shell, and the launch print says so and how to give it the
+    tools; in `acceptEdits` the wrapper passes comms' allow rules for the shell verbs
+    (`shell_allow_rules`), also beside the tools where the agent gets them only because it
+    can't write a message file outside its project unasked. Not served, the session starts
+    without the tools, and the wrapper says so in one line. A launch that ends with
+    neither the tools nor a shell shown to send is stamped to keep its message files in
+    its working folder (`stamp_message_file_dir`).
   * **turns' launch additions.** The wrapper is the one caller of
     `moxi_turns.launch_additions("claude", ...)` on this launch path: a launcher that
     goes through it adds none itself. Their words (turns' plugins as `--plugin-dir DIR`,
@@ -92,6 +102,13 @@ here, after the launch's own (`directors.effective`), unless `--no-policy-direct
 opts this session out; `MOXI_COMMS_POLICY_DIRECTORS` and the claim carry which they are.
 Authority is the recipient's grant -- its launch and its machine's config, never a
 sender's -- it is invisible on the wire, and it dies with the session.
+
+`--steered-by anyone|director|nobody` says whose message, sent with `--steer`, goes into
+the session's running turn (`directors.may_steer`), and `--lead NAME` who leads a session
+whose launch declares no director. Without `--lead`, a wrapper typed in an agent's shell
+takes that agent (`lead_for`). Both go to the adapter and into the session's
+environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. The launch stamps
+`director` when `--steered-by` is absent.
 """
 
 from __future__ import annotations
@@ -102,13 +119,15 @@ import shutil
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
-from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
-                         PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
+from ..constants import (CLAIM_SOCKET_ENV, CLAUDE_READY_WAIT_S, COMMAND_ENV, GLOBAL_ENV,
+                         MESSAGE_FILE_CWD, MESSAGE_FILE_DIR_ENV,
+                         NAME_ENV, PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
 from ..paths import claim_socket, log_dir
@@ -126,7 +145,7 @@ SOCKET_ENV = SHIM_SOCKET_ENV
 #: How long the wrapper waits for the adapter's ready byte. The bind and listen take well
 #: under a second; a launch whose bind isn't answered in this time ends with
 #: `moxi.exit.TEMPFAIL` and never starts `claude`.
-READY_WAIT = 15.0
+READY_WAIT = CLAUDE_READY_WAIT_S
 #: The separator the native layer wears where the comms identity wears `@`.
 NATIVE_AT = "-at-"
 #: turns' Claude host, the console script a headless launch execs.
@@ -184,10 +203,15 @@ def sessions_dir(env=None) -> Path:
 #: comms' tools' stamps are among them: a wrapper run inside a session that mints nothing
 #: must never pass the outer session's token or URL on, or the inner session would send
 #: as the outer identity.
+#: The operator's stamp (`MOXI_COMMS_OPERATOR`) is typed in the operator's own terminal
+#: and never reaches a session: a wrapper started from that terminal passes it on to no
+#: agent.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
-                       *mcp_additions.STAMPS)
+                       directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
+                       MESSAGE_FILE_DIR_ENV,
+                       "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
 def stamped_env(base=None, **claim) -> dict:
@@ -218,18 +242,31 @@ def stamped_env(base=None, **claim) -> dict:
     return env
 
 
+def stamp_command(env: dict, comms: str | None, path_class: str | None) -> None:
+    """Stamp the comms command layer one names, `MOXI_COMMS_COMMAND`, and the class of the
+    agent shell's bare lookup beside it, `MOXI_COMMS_PATH_CLASS`, into `env`; nothing for
+    no command, and no class for none."""
+    if comms:
+        env[COMMAND_ENV] = comms
+        if path_class:
+            env[PATH_CLASS_ENV] = path_class
+
+
 def identity_env(*, name=None, scope=None, global_=False,
-                 project=None, directors=(), policy_directors=()) -> dict:
+                 project=None, directors=(), policy_directors=(),
+                 steered_by=None, lead=None) -> dict:
     """The claim, stamped where the CLI reads it.
 
     `MOXI_COMMS_DIRECTORS` rides beside it: the qualified, comma-separated list this
     session was launched with, its launch's own then the box's policy directors it
     takes, and `MOXI_COMMS_POLICY_DIRECTORS` the part of it only the policy gave. They
     are a declaration, not a credential -- nothing downstream authorizes on them; the
-    adapter renders with them.
+    adapter renders with them. Beside them stand who may steer the session and its lead
+    (`directors.steer_stamp`), when its launch says so.
     """
     env = {}
     env.update(directors_mod.stamp(directors, policy_directors))
+    env.update(directors_mod.steer_stamp(steered_by, lead))
     if name:
         env[NAME_ENV] = name
     if global_:
@@ -249,7 +286,8 @@ class Session:
                  global_=False, project=None, directors=(), native=None, comms=None,
                  path_class=None, policy_directors=(),
                  exit_rule: headless_mod.ExitRule | None = None,
-                 brief: str | None = None, harness: str = "claude"):
+                 brief: str | None = None, harness: str = "claude",
+                 steered_by: str | None = None, lead: str | None = None):
         self.id = session_id
         #: The harness this launch runs (`claude`, or `pi` for a Pi launch).
         self.harness = harness
@@ -282,6 +320,10 @@ class Session:
         self.directors = directors_mod.declare(directors)
         self.policy_directors = [name for name in directors_mod.validated(policy_directors)
                                  if name in self.directors]
+        #: Who may steer the session (`directors.STEERED_BY`), None for a launch that
+        #: doesn't say, and its lead, qualified (`lead_for`).
+        self.steered_by = steered_by
+        self.lead = lead
         self.dir = sessions_dir() / session_id
         #: The adapter's claim socket, keyed by the session id as its claim file is.
         self.claim_socket = claim_socket(session_id)
@@ -301,12 +343,10 @@ class Session:
         env = stamped_env(base, name=self.name, scope=self.scope,
                           global_=self.global_, project=self.project,
                           directors=self.directors,
-                          policy_directors=self.policy_directors)
+                          policy_directors=self.policy_directors,
+                          steered_by=self.steered_by, lead=self.lead)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
-        if self.comms:
-            env[COMMAND_ENV] = self.comms                # scrubbed above too
-            if self.path_class:
-                env[PATH_CLASS_ENV] = self.path_class
+        stamp_command(env, self.comms, self.path_class)  # scrubbed above too
         return env
 
     def write(self) -> Path:
@@ -546,23 +586,81 @@ def tools_endpoint(socket_path=None, timeout: float = ENDPOINT_WAIT
     except Exception:                                            # noqa: BLE001
         return None, "comms' daemon isn't running"
     try:
-        if "mcp" not in client.capabilities:
-            return None, "comms' daemon is a comms without them"
-        answer = client.call("mcp_endpoint")
+        answer = endpoint_answer(client)
+        return answer.url, answer.why
     except Exception as exc:                                       # noqa: BLE001
         return None, f"comms' daemon didn't say whether it serves them: {exc}"
     finally:
         client.close()
-    url = answer.get("url") if isinstance(answer, dict) else None
-    if isinstance(answer, dict) and answer.get("served") and isinstance(url, str) and url:
-        return url, ""
-    why = answer.get("why") if isinstance(answer, dict) else None
-    return None, _NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})")
+
+
+@dataclass(frozen=True)
+class EndpointAnswer:
+    """Where the tools are served, why they are off, and their description inputs."""
+
+    url: str | None = None
+    why: str = ""
+    description_inputs: tuple[str, bool] | None = None
+
+
+def endpoint_answer(client, *, timeout_s: float | None = None) -> EndpointAnswer:
+    """Read `mcp_endpoint` on a connected `DaemonClient`. `timeout_s` bounds the read
+    (None: the client's own). Raises what `DaemonClient.call` raises."""
+    if "mcp" not in client.capabilities:
+        return EndpointAnswer(why="comms' daemon is a comms without them")
+    answer = client.call("mcp_endpoint", timeout=timeout_s)
+    url = answer.get("url")
+    if answer.get("served") and isinstance(url, str) and url:
+        expiry, teaches_questions = answer.get("expiry"), answer.get("teaches_questions")
+        inputs = ((expiry, teaches_questions)
+                  if isinstance(expiry, str) and isinstance(teaches_questions, bool) else None)
+        return EndpointAnswer(url=url, description_inputs=inputs)
+    why = answer.get("why")
+    return EndpointAnswer(why=_NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})"))
 
 
 def tools_off(why: str) -> str:
     """The one line a launch says when its session gets no comms tools."""
     return f"comms' tools are off for this session: {why}; `moxi comms send` still works"
+
+
+def tools_given(url: str | None, *, asked: bool, answer) -> bool:
+    """Whether a launch gives its agent comms' tools: the daemon serves them (`url`), and
+    the launch asked for them (`--comms-tools`) or its agent's shell can't be shown to
+    send (`answer`, `shell_send.answer`'s; None where it wasn't asked)."""
+    return url is not None and (asked or answer is None or answer.needs_tools)
+
+
+def tools_note(*, asked: bool, answer) -> str:
+    """What a launch's tools line adds after the token: ` (asked for)`, or why the agent
+    gets them."""
+    if asked:
+        return " (asked for)"
+    return "" if answer is None else f" ({answer.why})"
+
+
+def tools_line(url: str, *, asked: bool, answer) -> str:
+    """A launch print's line for comms' tools given at `url`."""
+    return (f"  tools      {url} (token in {mcp_additions.TOKEN_ENV}, minted at launch)"
+            f"{tools_note(asked=asked, answer=answer)}")
+
+
+def shell_line(answer) -> str:
+    """A launch print's line for an agent the tools are served to and not given: it
+    sends from its shell, and the flag gives it the tools."""
+    return (f"  tools      none: the agent sends from its shell ({answer.why}); "
+            f"{COMMS_TOOLS_FLAG} gives it them")
+
+
+#: The flag that gives an agent comms' tools although its shell can send.
+COMMS_TOOLS_FLAG = "--comms-tools"
+
+
+def add_comms_tools_flag(ap: argparse.ArgumentParser) -> None:
+    """The flag every wrapper in `COMMS_TOOLS_WRAPPERS` takes."""
+    ap.add_argument(COMMS_TOOLS_FLAG, dest="comms_tools", action="store_true",
+                    help="give THIS agent comms' six message tools although its shell "
+                         "can send (where comms' daemon serves them)")
 
 
 def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool:
@@ -583,6 +681,16 @@ def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool
     env[mcp_additions.TOKEN_ENV] = token
     env[mcp_additions.URL_ENV] = url
     return True
+
+
+def stamp_message_file_dir(env: dict, *, given: bool, answer) -> None:
+    """Stamp `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` on a launch that carries no comms tools
+    (`given`) and isn't shown to write a words file unasked in the folder comms names for
+    them (`answer`, `shell_send.answer`'s; None where it wasn't asked): it keeps writing
+    them in its working folder. Nothing for any other launch; an inherited stamp was
+    scrubbed already (`stamped_env`)."""
+    if not given and (answer is None or answer.needs_tools):
+        env[MESSAGE_FILE_DIR_ENV] = MESSAGE_FILE_CWD
 
 
 def not_given(additions, passthrough) -> list[str]:
@@ -625,6 +733,21 @@ def not_given(additions, passthrough) -> list[str]:
     return out
 
 
+def shell_allow_rules(url: str | None, *, given: bool, answer, command: str | None
+                      ) -> list[str]:
+    """comms' allow rules for a Claude Code launch in `acceptEdits` the tools are served to
+    (`shell_send.allow_rules`, naming `command`), where they aren't given, or are only
+    because it can't write a words file in the folder for them: `moxi comms send` typed in
+    its shell runs unasked either way. None otherwise."""
+    from . import shell_send
+
+    if url is None or answer is None or not command \
+            or answer.mode != shell_send.ACCEPT_EDITS \
+            or (given and not answer.lacks_only_dir):
+        return []
+    return shell_send.allow_rules(command)
+
+
 def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | None:
     """A launch print's directors line (`directors.describe`), each policy name marked,
     and whether it holds a standing row now (`directory.provisioned`)."""
@@ -632,6 +755,72 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
 
     return directors_mod.describe(directors, policy, provisioned(policy),
                                   opted_out=opted_out)
+
+
+def add_steering_flags(ap: argparse.ArgumentParser) -> None:
+    """The two flags every wrapper in `STEERED_BY_WRAPPERS` takes."""
+    ap.add_argument("--steered-by", choices=directors_mod.STEERED_BY,
+                    help="whose message, sent with --steer, goes into THIS session's "
+                         "running turn: anyone (verified), director (its directors, or "
+                         "its lead when the launch declares none) or nobody. The operator "
+                         "may always steer. Messages that can't steer wait for the turn's end. "
+                         "Default: director.")
+    ap.add_argument("--lead", metavar="NAME",
+                    help="who leads THIS session when it declares no --director "
+                         "(bare -> the global identity, name@scope explicit; \"\" for "
+                         "nobody). Absent, it is the agent whose "
+                         "session this command runs in, if any.")
+
+
+def lead_for(steered_by: str | None, lead: str | None, directors=(),
+             policy=()) -> str | None:
+    """The launch's lead, qualified, or None: `lead` as `--lead` gave it, where it counts
+    (`directors.lead_beside`); an empty one is no lead. With none given, a launch that
+    says who may steer it and declares no director is led by the agent whose session runs
+    this process, which that session's claim holder proves
+    (`session_names.caller_identity`): a name in the environment proves nothing, and a
+    person's own terminal has none. Raises `BadDirector` for a name that can't be one."""
+    if lead is not None:
+        name = (directors_mod.qualify_director(lead, what="lead") if lead.strip()
+                else None)
+        return directors_mod.lead_beside(name, directors, policy)
+    if steered_by is None or directors_mod.launch_declared(directors, policy):
+        return None
+    from .. import session_names
+
+    return session_names.caller_identity()
+
+
+def harness_steers(harness: str) -> bool | None:
+    """Whether turns' adapter for `harness` takes a message in the middle of its turn
+    (`steer` among its capabilities), or None where this turns can't say."""
+    import moxi_turns
+
+    capabilities = getattr(moxi_turns, "adapter_capabilities", None)
+    if capabilities is None:
+        return None
+    return "steer" in capabilities(harness)
+
+
+def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
+                  steers: bool | None = None, headless: bool = False) -> str | None:
+    """A launch print's line on who may steer the session (`directors.describe_steering`),
+    None when the launch doesn't say. It adds what the session makes of such a message,
+    by the caller's answer `steers`: that it takes none mid-turn where `steers` is False
+    (None, a turns that can't say, adds nothing), or, for a `headless` Claude Code run,
+    that `claude -p` acts on it only once its turn is done. Each wrapper asks its own
+    host: `harness_steers` for a harness's own adapter."""
+    if not steered_by:
+        return None
+    from ..directory import provisioned
+
+    said = directors_mod.describe_steering(steered_by, directors, policy,
+                                           provisioned(policy), lead=lead)
+    if steers is False:
+        return f"{said}; takes no message mid-turn"
+    if headless_mod.reads_steer_at_next_turn(headless=headless):
+        return f"{said}; read at the next turn"
+    return said
 
 
 def _claude_comms(env=None, *, find_script=None, which=shutil.which):
@@ -671,6 +860,8 @@ def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session; --director still declares")
+    add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--native-name", dest="native",
                     help="the label Claude Code shows for this session (-n), verbatim: "
                          "for a caller that names its sessions. Absent, -n is the "
@@ -769,6 +960,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
         choice = _claude_comms()
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
@@ -776,7 +968,9 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           native=args.native,
                           comms=None if choice is None else choice.command,
                           path_class=None if choice is None else choice.path_class,
-                          exit_rule=exit_rule, brief=brief)
+                          exit_rule=exit_rule, brief=brief,
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -789,11 +983,23 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
               "its claim socket answers", file=sys.stderr)
         return 2
     env = session.env()
-    # comms' tools: the token is minted and stamped with the URL the daemon answered
-    # before turns is asked and before the adapter forks, so both see the pair. A dry
-    # run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # comms' tools: served is the daemon's answer; given, whether this agent gets them,
+    # by the flag or by whether its shell can send (`shell_send`). Only given mints and
+    # stamps the pair, before turns is asked and before the adapter forks, so both see
+    # it. A dry run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # The test is asked where the tools aren't served too: a launch left with neither them
+    # nor a yes keeps its words files in its working folder.
     tools_url, tools_why = tools_endpoint()
-    stamp_tools(env, tools_url, token=MINTED_AT_LAUNCH if args.dry_run else None)
+    answer = None
+    if tools_url is None or not args.comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("claude", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
+    given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
+    stamp_tools(env, tools_url if given else None,
+                token=MINTED_AT_LAUNCH if args.dry_run else None)
+    stamp_message_file_dir(env, given=given, answer=answer)
     import moxi_turns
     try:
         additions = additions_for(session, env)
@@ -804,6 +1010,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         return moxi_exit.ERROR
     if tools_url is None:
         print(f"{prog}: {tools_off(tools_why)}", file=sys.stderr)
+    # In `acceptEdits` a shell command that no rule allows is asked about: comms' allow
+    # rules for its verbs (`shell_allow_rules`).
+    added = [*additions.argv, *shell_allow_rules(tools_url, given=given, answer=answer,
+                                                 command=session.comms)]
     for note in additions.notes:
         print(f"{prog}: {note}", file=sys.stderr)
     env.update(additions.env)
@@ -818,7 +1028,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
             host = moxi_paths.script(HOST)
         except FileNotFoundError:
             host = None
-        cmd = session.host_argv(host or HOST, [*not_given(additions.argv, passthrough),
+        cmd = session.host_argv(host or HOST, [*not_given(added, passthrough),
                                                *passthrough],
                                 cwd=os.getcwd(), claude=args.claude)
         refusal = moxi_turns.claude_host_refusal(cmd[1:], env=env)
@@ -829,7 +1039,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     else:
         # The named id goes first, ahead of any `--` in the passthrough; turns' additions
         # follow the wrapper's own flags and come before the passthrough.
-        cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
+        cmd = session.claude_argv([*named_argv, *not_given(added, passthrough),
                                    *passthrough], claude=args.claude)
     session.write()
 
@@ -842,11 +1052,18 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("claude"), headless=session.headless)
+                if session.steered_by else None)
+    if steering:
+        print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
-    if tools_url is not None:
-        print(f"  tools      {tools_url} (token in {mcp_additions.TOKEN_ENV}, minted at "
-              "launch)")
+    if given:
+        print(tools_line(tools_url, asked=args.comms_tools, answer=answer))
+    elif tools_url is not None:
+        print(shell_line(answer))
     if session.headless:
         print(f"  headless   no window; ends on {', '.join(session.exit_rule.values)}, "
               "exit-session, or its host or adapter ending")
@@ -1028,7 +1245,7 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
         log_fd = _open_log(log_path)
         try:
             return moxi_proc.spawn(
-                [sys.executable, "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
+                [sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
                 lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
         finally:
             os.close(log_fd)
@@ -1084,9 +1301,14 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
                     # The host ends when its adapter does, by any death.
                     launched.lifeline.close()
                     break
-                adapter = keeper.lost(f"{time.time():.0f}")
+                adapter = keeper.lost(f"{time.time():.0f}", ended=adapter)
                 if adapter is not None:
                     adapters.append(adapter)
+            if keeper.take_ask():
+                if adapter is None:
+                    adapter = keeper.asked()
+                    if adapter is not None:
+                        adapters.append(adapter)
             time.sleep(WRAPPER_POLL_S)
         return launched.wait()
     finally:
@@ -1113,9 +1335,10 @@ class Keeper:
     goes.
 
     No new one is started when the adapter let its claim go (the claim file is gone,
-    or is another kind's). At most `RESPAWN_CAP` start in `RESPAWN_WINDOW_S`, counted
-    here; past that the wrapper leaves the note that mail has stopped and replaces it
-    no more."""
+    or is another kind's), or when its bind is refused. At most `RESPAWN_CAP` unattended
+    replacements start in `RESPAWN_WINDOW_S`; past that the wrapper replaces it no more
+    by itself. A start or prompt can ask for one more through `respawn.ASK`; that start is
+    outside the cap, and `asked` re-reads only the claim file and ignores `done`."""
 
     def __init__(self, key: str, start, *, log_path, note_dir, clock=time.monotonic,
                  word_wait_s: float | None = None):
@@ -1128,13 +1351,23 @@ class Keeper:
         self.clock = clock
         self.word_wait_s = WORD_WAIT_S if word_wait_s is None else word_wait_s
         self._times: list[float] = []
+        self._hearers: dict[int, threading.Thread] = {}
+        self._words: dict[int, tuple[str, str] | None] = {}
         self.done = False
 
-    def lost(self, stopped_at: str):
+    def lost(self, stopped_at: str, *, ended=None):
         """The adapter ended while the program runs, at `stopped_at` (epoch seconds): a
         new one, or None when none is started (then or ever again)."""
-        from .. import claimfile, listener
-        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S, write_note
+        from .. import claimfile
+        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S
+        from .word import REFUSED, TRY_AGAIN
+
+        ended_word = self.word_of(ended)
+        if ended_word is not None and ended_word[0] in (REFUSED, TRY_AGAIN):
+            self.say(f"the new comms adapter of claim {self.key} was refused its bind, "
+                     "so this wrapper starts none until the session's next start or "
+                     "prompt asks for one")
+            return None
 
         if self.done:
             return None
@@ -1150,7 +1383,8 @@ class Keeper:
         why = None
         if len(recent) >= RESPAWN_CAP:
             why = (f"it was replaced {RESPAWN_CAP} times in "
-                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper starts no more")
+                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper replaces it no "
+                   "more by itself")
         else:
             self._times = [*recent, now]
             self.say(f"the comms adapter of claim {self.key} is gone while the session "
@@ -1161,26 +1395,80 @@ class Keeper:
                 why = f"a new one can't be started: {exc}"
         if why is not None:
             self.done = True
-            line = listener.mail_stopped_line(
-                who, why, then="relaunch the session to get its mail back")
-            self.say(line)
-            from moxi import files as moxi_files
-
-            moxi_files.private_dir(self.note_dir)
-            write_note(self.note_dir, line)
+            self._stopped(who, why)
             return None
-        if getattr(new, "stdout", None) is not None:
-            threading.Thread(target=self._hear, args=(new,), daemon=True,
-                             name="comms-claude-respawn-word").start()
+        self._listen(new)
         return new
+
+    def take_ask(self) -> bool:
+        """Take one prompt or start's ask from the session directory."""
+        from ..listener import take_file
+        from .respawn import ASK
+
+        return take_file(self.note_dir, ASK) is not None
+
+    def asked(self):
+        """Start the one adapter a prompt or start asked for, outside the cap.
+
+        This re-reads only the claim file and ignores `done`: the cap and a failed start
+        stop unattended replacements, while every later prompt may ask once more.
+        """
+        from .. import claimfile
+        from .respawn import CLAUDE_KIND
+
+        record = claimfile.read(self.key)
+        if record is None or record.get("kind") != CLAUDE_KIND:
+            return None
+        who = (record.get("claim") or {}).get("qualified") or "this session"
+        self.say(f"the session asked for a new comms adapter of claim {self.key}; this "
+                 "wrapper starts one")
+        try:
+            new = self.start("-")
+        except OSError as exc:
+            self.done = True
+            self._stopped(who, f"a new one can't be started: {exc}")
+            return None
+        self._listen(new)
+        return new
+
+    def _listen(self, proc) -> None:
+        if getattr(proc, "stdout", None) is None:
+            return
+        hearer = threading.Thread(target=self._hear, args=(proc,), daemon=True,
+                                  name="comms-claude-respawn-word")
+        self._hearers[id(proc)] = hearer
+        hearer.start()
 
     def _hear(self, proc) -> None:
         try:
-            word = await_word(proc.stdout.fileno(), self.word_wait_s)
+            heard = await_word(proc.stdout.fileno(), self.word_wait_s)
         finally:
             proc.stdout.close()
-        self.say("the new comms adapter gave no word in time" if word is None else
-                 f"the new comms adapter says {word[0]!r} {word[1]}".rstrip())
+        self._words[id(proc)] = heard
+        self.say("the new comms adapter gave no word in time" if heard is None else
+                 f"the new comms adapter says {heard[0]!r} {heard[1]}".rstrip())
+
+    def word_of(self, proc):
+        """The kept word of `proc`, once; None for the launch's original adapter."""
+        if proc is None:
+            return None
+        hearer = self._hearers.pop(id(proc), None)
+        if hearer is None:
+            return None
+        hearer.join()
+        return self._words.pop(id(proc), None)
+
+    def _stopped(self, who: str, why: str) -> None:
+        """Leave the refusal note before logging the mail-stopped line."""
+        from moxi import files as moxi_files
+
+        from .. import listener
+        from .respawn import REFUSED_NOTE, write_note
+
+        line = listener.mail_stopped_line(who, why, then=listener.TRIES_AGAIN)
+        moxi_files.private_dir(self.note_dir)
+        write_note(self.note_dir, line, name=REFUSED_NOTE)
+        self.say(line)
 
     def say(self, text: str) -> None:
         """One line in the session's log, in the adapter's format."""
@@ -1323,14 +1611,15 @@ def _started(text: str):
 
 
 def adapter_shim(session: Session, harness_pid: int, **extra):
-    """The session's `ClaudeShim`: its claim (name, scope, both director lists) keyed by the
-    session id, its claim socket in the session's directory with the `claude` process as
-    the claim's root, and its supervisor on. The session id is the one the launch named
-    to `claude`, stated from the bind until the first look replaces it; an
-    unnamed resume states none. Never an inherited `CLAUDE_CODE_SESSION_ID` (a wrapper
-    run inside another session carries that session's). A name another session holds is
-    refused, not waited for: the wrapper ends that launch before `claude` starts. A
-    headless launch's claim records `headless` and its exit rule as `exit`."""
+    """The session's `ClaudeShim`: its claim (name, scope, both director lists) keyed by
+    the session id, who may steer it and its lead, its claim socket in the session's
+    directory with the `claude` process as the claim's root, and its supervisor on. The
+    session id is the one the launch named to `claude`, stated from the bind until the
+    first look replaces it; an unnamed resume states none. Never an inherited
+    `CLAUDE_CODE_SESSION_ID` (a wrapper run inside another session carries that
+    session's). A name another session holds is refused, not waited for: the wrapper
+    ends that launch before `claude` starts. A headless launch's claim records
+    `headless` and its exit rule as `exit`."""
     from ..membership import TREE, root_of
     from .claude_shim import ClaudeShim
 
@@ -1338,7 +1627,9 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
     shim = ClaudeShim(name=session.name, scope=None if session.global_ else session.scope,
                       global_=session.global_, project=session.project,
                       directors=session.directors,
-                      policy_directors=session.policy_directors, autoreconnect=True,
+                      policy_directors=session.policy_directors,
+                      steered_by=session.steered_by, lead=session.lead,
+                      autoreconnect=True,
                       session_id="", claim_key=session.id,
                       claim_socket=session.claim_socket,
                       claim_roots=[root] if root else [], listen_claims=True,

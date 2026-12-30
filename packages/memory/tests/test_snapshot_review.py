@@ -16,8 +16,6 @@ from moxi_sessions import api
 
 from moxi_memory import cli, index, ingest, links, recalls, settings, snapshot, snapshot_review, state
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 #: When the made-up transcripts start, a day before the test runs.
@@ -224,7 +222,7 @@ def test_a_marker_line_shorter_than_the_least_words_is_refused_naming_it(tmp_pat
 
 def test_a_marker_file_in_config_applies_and_a_name_a_marker_holds_is_refused(tmp_path):
     markers = text_file(tmp_path, "prompts.md", MARKER)
-    write_config(f'[snapshot]\nmarker_files = ["{markers}"]\n')
+    write_config(f"[snapshot]\nmarker_files = ['{markers}']\n")
     with pytest.raises(snapshot.Refused, match="marker"):
         snapshot.add(ask("quillocrat", at=time.time() + 100))
     assert nothing_cut()

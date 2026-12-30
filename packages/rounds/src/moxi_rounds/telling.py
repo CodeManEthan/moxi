@@ -5,18 +5,17 @@ a primary recipient and the recorded lead, live builder or director as de-duplic
 copies. Comms owns retry state under one derived key. A later lander or the rounds timer
 calls `retry_told`; rounds never starts a second timeout or retry machine.
 
-The repo queue keeps each resolved recipient's newest outcome under a stable local key,
-marks the configured owner, and retains earlier tries as history. With no comms it still
-records an unattempted owner obligation. `unresolved` reads failures from the full
+Red or oversized notices keep their full text in the repo queue's notice directory.
+When comms refuses the preview, the recipient gets one retry with just the file pointer.
+The repo queue keeps each resolved recipient's newest outcome under a stable local key
+and marks the configured owner. With no comms it still records an unattempted owner
+obligation. `unresolved` reads failures from the full
 append-only record until a later result or explicit dropped row closes the same key.
 `Teller.retry` reads those rows once and answers from the newest of each key while it
 runs. A result is written only after a second look under the queue file's lock, and after
 a dropped row only a result that reached someone is.
 `handover` gives each unresolved pre-owner source to the first configured owner once;
 the source remains unresolved until the drop command records a person's resolution.
-
-`undelivered` and `stale` remain compatibility views for old queue records. New queue
-display and resolution use `unresolved`.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from moxi import times
+from moxi import files, times
 
 from . import queue_file
 from .errors import UnfencedTest
@@ -58,6 +57,26 @@ LOAD = object()
 #: (`tell(heads_up=...)`) for an alert its recipient hasn't read.
 OWNER_INTERFACE = 5
 HEADS_UP_INTERFACE = 6
+#: The number of items named in a notice's list before counting the rest.
+PREVIEW_ITEMS = 5
+#: The characters one listed name takes in a preview.
+PREVIEW_ITEM_CHARS = 240
+#: A preview bound for older comms installations that do not expose the cap.
+LEGACY_PREVIEW_CHARS = 2000
+
+
+def preview(items: list, describe: Callable[[Any], str], *, separator: str = ", ") -> str:
+    """The first items in a notice's list, and a count of any more."""
+    shown = separator.join(_clip(describe(one), PREVIEW_ITEM_CHARS)
+                           for one in items[:PREVIEW_ITEMS])
+    remaining = len(items) - PREVIEW_ITEMS
+    return f"{shown}{separator}{remaining} more" if remaining > 0 else shown
+
+
+def _clip(text: str, limit_chars: int) -> str:
+    if len(text) <= limit_chars:
+        return text
+    return text[:max(0, limit_chars - 3)].rstrip() + "..."
 
 
 def comms_api() -> Any | None:
@@ -89,14 +108,6 @@ def _newest(queue: queue_file.Queue) -> list[dict]:
     return list(newest.values())
 
 
-def _indexed_newest(queue: queue_file.Queue) -> list[tuple[int, dict]]:
-    """The newest record of each send, with its position among the told records."""
-    newest: dict[str, tuple[int, dict]] = {}
-    for index, one in enumerate(queue.told):
-        newest[str(one.get("key"))] = (index, one)
-    return list(newest.values())
-
-
 def _newest_of(queue: queue_file.Queue, key: str) -> dict | None:
     """The newest record of the send `key`, None when there is none."""
     return next((one for one in reversed(queue.told) if one.get("key") == key), None)
@@ -107,50 +118,17 @@ def _reached(delivery: Any) -> bool:
     return delivery not in (*NOT_DELIVERED, *IGNORED)
 
 
-def _successful(one: dict) -> bool:
-    """Whether a told record is a successful send for the queue's stale boundary."""
-    return _reached(one.get("delivery"))
-
-
 def message_of(record: dict) -> tuple:
     """The message a `told` record is a send of: its `about`, `text` and `member`."""
     return (record.get("about"), record.get("text"), tuple(record.get("member") or ()))
 
 
-def undelivered(queue: queue_file.Queue) -> list[dict]:
-    """The newest record of each send of a message no name received, oldest first: a
-    message any of whose sends reached a name is left out. Refusals before the lander's
-    last successful send, and notices held for a cold session, are stale and left out."""
-    indexed = _indexed_newest(queue)
-    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
-                       default=-1)
-    reached = {message_of(one) for _index, one in indexed if _successful(one)}
-    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
-    return [one for index, one in indexed
-            if index > last_success and one.get("delivery") in NOT_DELIVERED
-            and message_of(one) not in reached and message_of(one) not in held]
-
-
-def stale(queue: queue_file.Queue) -> list[dict]:
-    """The newest final undelivered records before the last successful send, oldest
-    first. An offline send is still being tried and is never stale."""
-    indexed = _indexed_newest(queue)
-    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
-                       default=-1)
-    reached = {message_of(one) for _index, one in indexed if _successful(one)}
-    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
-    return [one for index, one in indexed
-            if index <= last_success and one.get("delivery") in NOT_DELIVERED
-            and one.get("delivery") != OFFLINE
-            and message_of(one) not in reached and message_of(one) not in held]
-
-
 def unresolved(queue: queue_file.Queue) -> list[dict]:
     """Every newest unresolved source row from the full append-only record.
 
-    Unlike `undelivered`, this view has no last-success boundary and does not let a
-    successful copy hide a failed recipient. A later result or explicit `dropped` row
-    under the same local key closes that source.
+    A later successful send of another message closes nothing, and a successful copy
+    does not hide a failed recipient. A later result or explicit `dropped` row under the
+    same local key closes that source.
     """
     resolved = {str(one.get("key")) for one in queue.told
                 if one.get("delivery") == DROPPED}
@@ -162,8 +140,12 @@ def unresolved(queue: queue_file.Queue) -> list[dict]:
             and (one.get("delivery") != OFFLINE or one.get("teller_key"))]
 
 
-def unresolved_rows(*, env=None) -> list[dict]:
-    """Every repo's unresolved queue notice as a page-safe row."""
+def unresolved_rows(*, env=None,
+                    read: Callable[[str], queue_file.Queue | None] | None = None
+                    ) -> list[dict]:
+    """Every repo's unresolved queue notice as a page-safe row. `read` gives each
+    repo's queue, by the repo's name, for a caller that read them already; a repo it
+    gives None for has no rows. Each queue is read whole when it is left out."""
     root = queue_file.queue_dir("placeholder", env).parent
     if not root.is_dir():
         return []
@@ -171,7 +153,9 @@ def unresolved_rows(*, env=None) -> list[dict]:
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if not entry.is_dir():
             continue
-        queue = queue_file.read(entry.name, env)
+        queue = queue_file.read(entry.name, env) if read is None else read(entry.name)
+        if queue is None:
+            continue
         for one in unresolved(queue):
             rows.append({
                 "repo": entry.name, "line": source_line(queue, one),
@@ -343,10 +327,25 @@ class Teller:
         return written[-1] if written else None
 
     def tell_many(self, to: list[str] | tuple[str, ...], about: str, key: str,
-                  text: str, *, why_nobody: str = "", **fields) -> list[dict]:
-        """Tell the queue owner and de-duplicated named copies once under `key`."""
+                  text: str, *, why_nobody: str = "", summary: str | None = None,
+                  **fields) -> list[dict]:
+        """Tell the owner and named copies under `key`. Keep a file for a supplied
+        `summary` or when the text needs shortening."""
         names = list(dict.fromkeys(name for name in to if name))
         teller_key = self.key(key)
+        cap_chars = getattr(self.comms, "MAX_CONTENT_LENGTH", LEGACY_PREVIEW_CHARS * 2)
+        # Each send has one recipient. Leave half the cap for the routing line and tags.
+        budget_chars = cap_chars // 2
+        if summary is not None or len(text) > budget_chars:
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+            path = queue_file.queue_dir(self.repo, self.env) / "notices" / f"{digest}.txt"
+            if not path.is_file():
+                files.atomic_write(path, text + "\n")
+            shortest = f"Full notice: {path}"
+            words = _clip(summary if summary is not None else text,
+                          budget_chars - len(shortest) - 1)
+            text = f"{words}\n{shortest}"
+            fields.update(notice_file=str(path), short_notice=shortest)
         if self.comms is None:
             local = f"{key}:owner"
             if self.record_of(local) is not None:
@@ -522,6 +521,12 @@ class Teller:
             for name in tuple(getattr(send, "to", ()) or ()):
                 name_delivery = str(deliveries.get(name) or delivery)
                 local = f"{key}:{name}"
+                shortest = fields.get("short_notice")
+                if shortest and name_delivery == REFUSED:
+                    written.extend(self.retry_short(
+                        local, name, about, key, shortest, why,
+                        owner=bool(owner and name == owner), fields=fields))
+                    continue
                 written.extend(self._record_owed(
                     _new_result(name_delivery, attempt, why), local, name, about, text,
                     name_delivery, owner=bool(owner and name == owner),
@@ -529,6 +534,35 @@ class Teller:
                     teller_key=list(getattr(told, "key", self.key(key))), why=why,
                     message_id=message_id, source_key=key, **fields))
         return written
+
+    def retry_short(self, local: str, name: str, about: str, key: str, text: str,
+                    why: str, *, owner: bool, fields: dict) -> list[dict]:
+        """Try a refused notice once with only its file pointer and record the result."""
+        retry_key = ("lander-short", *self.key(local)[1:])
+        newest = self.record_of(local) or {}
+        if newest.get("teller_key") == list(retry_key) or newest.get("delivery") == DROPPED:
+            return []
+        try:
+            told = self.comms.tell(
+                MODULE, SENDER, retry_key, [name], text, split=True,
+                expires="never" if owner else None)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # the short send's failure belongs in the queue
+            delivery, detail, message_id = REFUSED, str(exc) or type(exc).__name__, None
+        else:
+            send = next(iter(getattr(told, "sends", ()) or ()), None)
+            message_id = getattr(send, "message_id", None)
+            delivery = str((getattr(send, "deliveries", {}) or {}).get(name) or
+                           ("sent" if message_id else REFUSED))
+            detail = getattr(send, "why", "") or getattr(told, "why", "")
+        if not message_id:
+            delivery = REFUSED
+            detail = f"short notice failed ({detail or 'no delivery'}); first refusal: {why}"
+        return self._record_owed(
+            _new_result(delivery, 1, detail), local, name, about, text, delivery,
+            owner=owner, retryable=False, teller_try=1, teller_key=list(retry_key),
+            source_key=key, why=detail, message_id=message_id, **fields)
 
     def record(self, key: str, to: str | None, about: str, text: str, delivery: str,
                **fields) -> dict:
@@ -573,5 +607,5 @@ __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERRO
            "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
            "OWNER_INTERFACE", "HEADS_UP_INTERFACE",
            "comms_api", "comms_at", "handover", "legacy_sources", "message_of", "source_line",
-           "undelivered", "unresolved", "unresolved_rows", "stale", "sends_of",
+           "unresolved", "unresolved_rows", "sends_of",
            "trying", "Teller"]

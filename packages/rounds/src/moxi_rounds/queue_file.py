@@ -9,17 +9,27 @@ from the whole of it. Nothing else holds the queue's state: `read` folds the fil
 parsed and parses only what was appended since, and `read` folds those; a process that
 reads the file once opens nothing.
 
+**The short form** (`kept` and `read` with `short`) gives each `run` event without the
+fields `SHORT_LEFT_OUT` names, the bulk of a long file, which no reader of the page's
+board reads: a run's members, batches, notices and lines read as in the whole form, each
+event at its line. It is a kept file of its own: a reader that does not ask for it gets
+whole events, whichever form this process opened first.
+
 The kinds:
 
 - `join`: a build joined, at its tip `tip` (`T`) with the target's head `main` (`J`),
-  `urgent` or not, by `by`.
+  `urgent` or not, by `by`, and, for a build with a level on record, its `level`, the
+  `as_set` it was recorded with and its `rank`.
 - `left`: a member left (`reason`: "by hand", "moved", or the gate that failed), by
   `by`.
 - `urgent`: a member waiting at `tip` was made urgent, by `by`, after it joined: it is
-  taken from then on as if it had joined urgent.
+  taken from then on as if it had joined urgent, while it has no level.
+- `level`: a waiting member's level changed where it stands: its `level`, `as_set` and
+  `rank`, which replace its join's.
 - `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`B`),
   `branch` and `members`, `on`, the batch below it when stacked, and `source`,
-  `[batch id, index]`, when it is one of the groups an ended batch named) or ended
+  `[batch id, index]`, when it is one of the groups an ended batch named, and `alone`
+  when it was built of one member at a level that runs alone) or ended
   (`state` "ended", with why, and `regroups`, the
   groups of its members, each a list of `[round, stage, tip]`, to be built as batches of
   their own: the halves of a split, or a half rebuilt without a member or on a moved
@@ -47,16 +57,46 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `reach` run, and a carry's
+  follows. A `carry merge` is the batch's merge onto `onto`, made once and used again
+  while `onto` is where the batch goes: `onto`, `base`, `commit`, main's `paths`,
+  `shared`, `meeting`, `ignored` and `rebuilt`, as its `carry` holds them; the carry asks
+  its path rule again with the settings of the pass that uses it. A lander from before
+  the kind passes over it and merges again. A `local check` records the start of a
+  batch's local check, which runs in
+  the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
+  `head` for one at the batch's base; its `local` or `local wait` follows it, or a
+  `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it
+  made way for an older batch's run, it could not run, its result at the base went to
+  the target's head, an install update ended it, or the lander that started it ended),
+  `head` for one at the base, and `left`, the pids that could not be ended, which keep
+  every run of the lander out of the check line until a record without them follows.
+  A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
+  A batch's `read` carries the clock's time of the read (`at_s`, absent from reads
+  recorded before it was written). A `held` run is the critical hold's decision on a batch
+  built of others that ran when the hold started: its `decision` (`finish`, `land` or
+  `end`), its estimated CI time left (`left_s`), when it is ended if still running
+  (`until`, for `finish` and `land`), `at_s`, and the hold it belongs to (`hold`, the
+  line of that hold's `on` event).
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
   carried landing names `carried`: the head it was carried onto, the merge, and the
   candidate whose run was read.
 - `waiting`: the lander waits on something outside the queue (`reason`), with `on`
   when a red stacked batch waits on its lower batch.
+- `keyring wait`: GitHub CI waits for the desktop keyring (`reason` and `notice`),
+  or goes on again (`state` is `resumed`).
 - `lock wait`: a member's round lock was busy for a read or write; a later `ready`
   state ends that wait.
+- `merge failed`: a waiting member's merge failed at `head` (no conflict, no hook's
+  refusal) while another build's merge went through there, with git's `code` and
+  `output`, or its round couldn't be read (`unread`) while another's was. It folds as a
+  count on the member's newest join (`Member.merge_failures`), which a batch that takes
+  the member clears. An older lander passes over it.
+- `hold`: a member was set aside: by the presence rule (its batch, `failures`,
+  `comparison`), or with `cause` "merge" for a merge or a read of its round that kept
+  failing (`reason` with git's words). It waits, held, until it is finished again or
+  leaves.
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
   complete, or, with `refused`, given up for a cause other than a busy lock.
@@ -74,17 +114,26 @@ The kinds:
   batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
   that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
+- `critical hold`: the lander's critical hold started (`state` "on", with the build it
+  started for, named as a member's, and `at_s`) or lifted (`state` "off", with `at_s`).
+  It decides nothing about whether the hold is on, which `Queue.critical_hold` reads from
+  the rest of the file: it keeps a hold's place, so that its start and lift are told once and each
+  running batch is decided once per hold, its record (a `held` run) naming the hold by the
+  line of its `on` event.
 
 Several batches run at once while candidates stack, or while a red batch is split
 (`running_batches`); a group an ended batch named and no batch has been built from yet
 is `regrouped`.
 
-**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
-stacked batch, the batch its `on` names; its root is the first batch up that chain with
-neither. A root's tree is the root and every batch whose root it is. A batch belongs to
-a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
-with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+**Trees** (`Queue.trees`). A batch's parent is the batch its `on` names, the batch it
+stands on, else the batch its `source` names; its root is the first batch up that chain
+with neither. Only a survivors group outside a hunt, built on a running batch as a stack
+is, in a full pass or during a carry's check, has both, and it belongs to the tree of the
+batch it stands on. A file with no batch that has both reads the same whichever of the two
+is asked first. A root's tree is the root and every batch whose
+root it is. A batch belongs to a hunt when a batch of its root's tree ended `halved`
+(`HALVED`); a hunt is such a tree with a batch running. A batch built `beside`
+(`Batch.beside`) is an ordinary batch the lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
 stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
 hunt runs, the stack stands on the newest running batch of the one beside tree
 (`Trees.beside_tree`). The
@@ -98,8 +147,20 @@ it is in that batch, and a batch that ends without landing or ejecting it puts i
 to waiting in its place. An end at a tip other than the member's (a `landed` at the
 tip it had in a batch, after it joined again at a newer one) leaves it as it is. A
 member that left after its batch's candidate reached the target lands with that batch
-all the same: its `landed`, naming `left_late`, follows the `left`. Waiting members are taken urgent first, each group in join order
-(`waiting`).
+all the same: its `landed`, naming `left_late`, follows the `left`.
+
+**Levels.** A member's level, `as_set` and rank are its newest `level` event's, else its
+join's; a member with neither stands at the plain level, rank 0. It is **old urgent**
+when it is marked urgent (its join or an `urgent` event) and has no level: once a level
+is on record, an urgent mark moves nothing. Waiting members stand in four bands
+(`Member.band`): those at a level whose `as_set` runs alone; the old urgent ones, with
+those whose `as_set` keeps the urgent place; those at a batched level; those at the
+level that never runs.
+Within a band they go by level order (`levels.placed`, from rounds' config, read only
+when a member carries a level), then rank, higher first, then join line (`waiting`). So
+with no member at a level the order is as before levels: urgent first, each group in
+join order.
+Members at a never level stay in the queue and are never taken; `live` leaves them out.
 """
 
 from __future__ import annotations
@@ -114,8 +175,10 @@ from pathlib import Path
 from moxi import exit as exits
 from moxi import files
 
+from . import levels as level_table
 from . import log, paths, write
 from .errors import RoundsError
+from .settings import LEVEL_RUNS
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -129,10 +192,13 @@ RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
 CANCEL = "cancel"
+CRITICAL_HOLD = "critical hold"
 FLAKY = "flaky"
 FINISH_DONE = "finish done"
 FINISH_OWED = "finish owed"
+KEYRING_WAIT = "keyring wait"
 LOCK_WAIT = "lock wait"
+MERGE_FAILED = "merge failed"
 ROUND_WRITE = "round write"
 WAITING = "waiting"
 PAUSED = "paused"
@@ -143,10 +209,12 @@ TOLD = "told"
 HOLD = "hold"
 RELEASED = "released"
 URGENT = "urgent"
+LEVEL = "level"
 #: Every kind of event the file holds.
 KINDS = (
     BATCH,
     CANCEL,
+    CRITICAL_HOLD,
     EJECTED,
     FINISH_DONE,
     FINISH_OWED,
@@ -154,9 +222,12 @@ KINDS = (
     GREEN,
     HOLD,
     JOIN,
+    KEYRING_WAIT,
     LANDED,
     LEFT,
+    LEVEL,
     LOCK_WAIT,
+    MERGE_FAILED,
     PAUSED,
     RED,
     RELEASED,
@@ -178,14 +249,22 @@ HALVED = "halved"
 QUEUED = "queued"
 IN_BATCH = "in batch"
 HELD = "held"
+#: The `cause` of a hold for a merge or a round read that kept failing.
+MERGE_CAUSE = "merge"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
+#: The kind of a `run` event that lists a red batch's failures, once past its rerun.
+FAILURES_KIND = "failures"
 #: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
+#: What a level's `as_set` may say of how its members run.
+ALONE, BATCHED, NEVER = LEVEL_RUNS
+#: A waiting member's band (`Member.band`), in the order the bands are taken.
+ALONE_BAND, URGENT_BAND, BATCHED_BAND, NEVER_BAND = range(4)
 
 
 def queue_dir(repo: str, env=None) -> Path:
@@ -195,6 +274,29 @@ def queue_dir(repo: str, env=None) -> Path:
 
 def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
+
+
+#: The fields of a `run` event the short form leaves out: what a read found of the
+#: run's workflows, what a move waited on and the jobs before it, and the command lines
+#: (`argv`, also within its `check`).
+SHORT_LEFT_OUT = frozenset({"argv", "before_jobs", "waiting", "workflows"})
+
+
+def _short(event):
+    """`event` as the short form gives it: a `run` event without `SHORT_LEFT_OUT`;
+    every other event, and a line that is no object, as it is."""
+    if not isinstance(event, dict) or event.get("event") != RUN:
+        return event
+    made = {key: value for key, value in event.items() if key not in SHORT_LEFT_OUT}
+    check = made.get("check")
+    if isinstance(check, dict) and "argv" in check:
+        made["check"] = {key: value for key, value in check.items() if key != "argv"}
+    return made
+
+
+def _kept_key(path: Path, *, short: bool) -> str | tuple[str, str]:
+    """What the kept events of the file at `path` are held under, in the form asked."""
+    return (str(path), "short") if short else str(path)
 
 
 @dataclass
@@ -212,21 +314,23 @@ class _Kept:
         self.events, self.mark, self.stamp, self.partial = [], None, None, False
 
 
-#: The kept events of each open queue file, by its path, and how many `kept` blocks
-#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+#: The kept events of each open queue file, by its path (with "short" beside it for the
+#: short form, `_kept_key`), and how many `kept` blocks hold each; `_kept_lock` guards
+#: both, so two threads of one process can read.
 _kept_lock = threading.Lock()
-_kept_open: dict[str, _Kept] = {}
-_kept_depth: dict[str, int] = {}
+_kept_open: dict[str | tuple[str, str], _Kept] = {}
+_kept_depth: dict[str | tuple[str, str], int] = {}
 
 
 @contextmanager
-def kept(repo: str, env=None) -> Iterator[None]:
+def kept(repo: str, env=None, *, short: bool = False) -> Iterator[None]:
     """Keep the parsed events of the repo's queue file in this process for the block:
     while it is open, `read` and `appending` parse only what was appended since the
     last read, through the core's onward read, and each call still folds its own
     `Queue`. The events are shared between those queues, so nothing may change one.
-    Outside the block every read parses the whole file, as before."""
-    key = str(queue_file(repo, env))
+    Outside the block every read parses the whole file, as before. With `short` the
+    short form is kept, for `read` with `short` alone."""
+    key = _kept_key(queue_file(repo, env), short=short)
     with _kept_lock:
         if key not in _kept_open:
             _kept_open[key] = _Kept()
@@ -241,12 +345,13 @@ def kept(repo: str, env=None) -> Iterator[None]:
                 del _kept_open[key], _kept_depth[key]
 
 
-def _refresh(entry: _Kept, path: Path) -> None:
+def _refresh(entry: _Kept, path: Path, *, short: bool = False) -> None:
     """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
     what was appended since `entry`'s mark, or the whole file when the onward read's
     checks refuse the mark or the file kept its size with another time of change. A
     last line with no line end is left for the next read (`entry.partial`); a file
-    taken away reads as no events."""
+    taken away reads as no events. With `short` the events are kept in the short
+    form."""
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -259,7 +364,10 @@ def _refresh(entry: _Kept, path: Path) -> None:
     try:
         with files.open_onward(path, mark) as onward:
             whole = not onward.same
-            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            # Each event is shortened as it is parsed: the whole ones, several times the
+            # file's size in memory, are never all held at once.
+            parsed = (json.loads(raw) for _start, raw in onward.lines() if raw.strip())
+            new = [_short(one) if short else one for one in parsed]
             new_mark = onward.mark()
             new_stamp = (onward.end, onward.stat.st_mtime_ns)
             partial = onward.position < onward.end
@@ -304,6 +412,56 @@ def _ends_partly(path: Path) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class BadLine:
+    """A line of a queue file that `read` can't take: its number, from 1, and why
+    (`why`, in words)."""
+
+    line: int
+    why: str
+
+
+def bad_line(repo: str, env=None) -> BadLine | None:
+    """The first line of the repo's queue file that `read` can't take: bytes that are
+    not UTF-8, text that is not JSON, or JSON that is no object. None when every line is
+    one, or there is no file. Read without the file's lock and changing nothing, so the
+    doctor can name the line that `read` raises on; a cut-off last line is one too, which
+    `ends_partly` reads under the lock."""
+    found = _events_or_bad(repo, env)
+    return found if isinstance(found, BadLine) else None
+
+
+def read_or_bad(repo: str, env=None) -> Queue | BadLine:
+    """The repo's queue as `read` gives it from the whole file, or its `bad_line`, from
+    one parse of the file. Raises what `fold` does on a line whose fields can't be
+    folded."""
+    events = _events_or_bad(repo, env)
+    return events if isinstance(events, BadLine) else fold(repo, events)
+
+
+def _events_or_bad(repo: str, env=None) -> list[dict] | BadLine:
+    try:
+        data = queue_file(repo, env).read_bytes()
+    except FileNotFoundError:
+        return []
+    events = []
+    for number, raw in enumerate(data.split(b"\n"), start=1):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return BadLine(number, "not UTF-8")
+        if not text.strip():
+            continue
+        try:
+            event = json.loads(text)
+        except ValueError:
+            return BadLine(number, "not JSON")
+        if not isinstance(event, dict):
+            return BadLine(number, "JSON but no object")
+        events.append(event)
+    return events
+
+
 @dataclass
 class Member:
     """One build in the queue, from its newest `join`: the round `name`, the `stage`,
@@ -313,7 +471,12 @@ class Member:
     `state` is `QUEUED`, `IN_BATCH`, or the kind of its end (`LANDED`, `EJECTED`,
     `LEFT`); `batch` the batch it is in or ended in; `reason` why it left or was
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
-    conflicts with; `landing` where it landed."""
+    conflicts with; `landing` where it landed. `level`, `as_set` and `rank` are its
+    newest `level` event's, else its join's; `level` is None for a member with no
+    level on record. `batch_level` is the level it stood at when its newest batch was
+    built (None for no level), which that batch keeps until it ends.
+    `merge_failures` counts its `merge failed` events since its join or the newest
+    batch that took it; `cause` is its hold's, for a held member."""
 
     name: str
     stage: str
@@ -330,10 +493,54 @@ class Member:
     blocker: str | None = None
     ended_at: str | None = None
     urgent_by: str | None = None
+    level: str | None = None
+    as_set: dict = field(default_factory=dict)
+    rank: int = 0
+    batch_level: str | None = None
+    merge_failures: int = 0
+    cause: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
         return (self.name, self.stage)
+
+    @property
+    def old_urgent(self) -> bool:
+        """Whether it is marked urgent and has no level on record: an urgent mark from
+        before levels. Once a level is on record, the level is all that is read."""
+        return self.urgent and self.level is None
+
+    @property
+    def runs(self) -> str:
+        """How it runs, as its level's `as_set` says: `alone`, `batched` or `never`;
+        `batched` for a member with no level."""
+        if self.level is None:
+            return BATCHED
+        runs = self.as_set.get("runs")
+        return runs if runs in LEVEL_RUNS else BATCHED
+
+    @property
+    def lands_while_paused(self) -> bool:
+        """Whether its level's `as_set` lets it be taken while the queue is paused."""
+        return self.level is not None and self.as_set.get("lands_while_paused") is True
+
+    @property
+    def before_plain(self) -> bool:
+        """Whether its level's `as_set` stands it before the plain level."""
+        return self.level is not None and self.as_set.get("side") == level_table.BEFORE
+
+    @property
+    def band(self) -> int:
+        """Its band among the waiting: at a level that runs alone; old urgent, or at a
+        level whose `as_set` keeps the urgent place; at a batched level (or none); at the
+        level that never runs."""
+        runs = self.runs
+        if runs == ALONE:
+            return ALONE_BAND
+        if self.old_urgent or (self.level is not None
+                               and self.as_set.get("keeps_urgent_place") is True):
+            return URGENT_BAND
+        return NEVER_BAND if runs == NEVER else BATCHED_BAND
 
     @property
     def waiting(self) -> bool:
@@ -348,8 +555,9 @@ class Batch:
     event about it (a read, a reach, a carry, or what was done to its CI) and every
     one (`runs`), the group of an ended batch it was built
     from (`source`), the batch below it when stacked (`on`), the groups its end named
-    (`regroups`), the branch it lands on (`target`), and whether it was built beside a
-    hunt (`beside`, false for every batch whose `built` event does not say so)."""
+    (`regroups`), the branch it lands on (`target`), whether it was built beside a
+    hunt (`beside`, false for every batch whose `built` event does not say so), and
+    whether it was built of a member that runs alone (`alone`, likewise)."""
 
     id: str
     n: int
@@ -371,6 +579,29 @@ class Batch:
     group_id: str | None = None
     comparison: str | None = None
     beside: bool = False
+    alone: bool = False
+
+
+def deciding_jobs_run(batch: Batch) -> bool:
+    """Whether the jobs that decide `batch` may still run: false once its newest read is
+    green, or red or cancelled with its failures listed (past its rerun). A batch that
+    reads green may still hold runners for jobs that gate nothing."""
+    read = next((one for one in reversed(batch.runs) if one.get("kind") == READ_KIND),
+                None)
+    reading = None if read is None else read.get("reading")
+    if reading == GREEN:
+        return False
+    return not (reading in (RED, "cancelled")
+                and any(one.get("kind") == FAILURES_KIND for one in batch.runs))
+
+
+@dataclass(frozen=True)
+class CriticalHold:
+    """What `Queue.critical_hold` finds: the `member` the hold is for, and the running
+    batch it is in (`batch`), None while it waits."""
+
+    member: Member
+    batch: Batch | None = None
 
 
 @dataclass(frozen=True)
@@ -443,7 +674,8 @@ class Queue:
     join of each), the `batches` in order, the pause's reason (`paused`, None when not
     paused), the target's full runs read (`mains`, each a `red` or `green` event), what
     the lander did to them (`head_runs`, the `run` events with a `head`), the `told`
-    events, the newest `waiting` event (None once a batch moved past it), every event
+    events, the newest `waiting` event (None once a batch moved past it), the active
+    `keyring wait` event, every event
     in order (`events`), and the batch each run a batch's `read` event recorded was
     read for, by the run's id (`candidate_runs`)."""
 
@@ -455,8 +687,10 @@ class Queue:
     head_runs: list[dict] = field(default_factory=list)
     told: list[dict] = field(default_factory=list)
     waiting_on: dict | None = None
+    keyring_wait: dict | None = field(default=None, kw_only=True)
     events: list[dict] = field(default_factory=list)
     candidate_runs: dict[str, str] = field(default_factory=dict)
+    levels: tuple | None = field(default=None, repr=False, compare=False)
     _by_id: dict[str, list[Batch]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -468,10 +702,48 @@ class Queue:
         return self.members.get((name, stage))
 
     def waiting(self) -> list[Member]:
-        """The members that wait to be taken into a batch: urgent first, each group in
-        join order."""
+        """The members that wait to be taken into a batch, in the order they are taken:
+        by band (`Member.band`), then level order, then rank, higher first, then join
+        line. The levels are read from rounds' config (`levels`, when not given) only
+        when a waiting member carries a level; with none, the order is urgent first,
+        each group in join order."""
         found = [one for one in self.members.values() if one.state == QUEUED]
-        return sorted(found, key=lambda one: (not one.urgent, one.line))
+        return sorted(found, key=self.standing(found))
+
+    def standing(self, members: list[Member]) -> Callable[[Member], tuple]:
+        """The key that orders `members` as `waiting` does."""
+        order = self.level_order(members)
+        return lambda one: (one.band, 0 if one.band == URGENT_BAND else order(one),
+                            -one.rank, one.line)
+
+    def level_order(self, members: list[Member]) -> Callable[[Member], int]:
+        """The order of each of `members`' level: the plain level's for a member with no
+        level or in the old urgent band. Rounds' config is read only when one of
+        `members` carries a level; with none, every member reads 0."""
+        if not any(one.level is not None for one in members):
+            return lambda _one: 0
+        table = self.level_table()
+        plain = level_table.plain(table).order
+
+        def order(one: Member) -> int:
+            if one.band == URGENT_BAND or one.level is None:
+                return plain
+            return level_table.placed(table, {
+                "level": one.level, "as_set": one.as_set, "rank": one.rank})["order"]
+
+        return order
+
+    def level_table(self) -> tuple:
+        """The configured levels this queue orders its members by: `levels` when given,
+        else rounds' config, read once."""
+        if self.levels is None:
+            self.levels = level_table.configured()
+        return self.levels
+
+    def live(self) -> list[Member]:
+        """The members still in the queue (`queued`) that are not at the level that
+        never runs: what keeps a lander."""
+        return [one for one in self.queued() if one.runs != NEVER]
 
     def queued(self) -> list[Member]:
         """Every member still in the queue, in a batch or waiting: the running batches'
@@ -507,8 +779,11 @@ class Queue:
 
     def regrouped(self) -> list[tuple[tuple[str, int], list[Member]]]:
         """Each group an ended batch named that no batch has been built from, as its
-        source and its members that still wait at the tip the group names; a group none
-        of whose members waits is left out."""
+        source and the members it may build: those that still wait at the tip the group
+        names, less any at a level that runs alone or never, which wait at their own
+        join line; the one member of a group whose only waiting member runs alone is
+        kept, to be built alone as the group. A group with no such member is left out,
+        so it keeps back no take and no stack."""
         built = {one.source for one in self.batches if one.source is not None}
         found = []
         for batch in self.batches:
@@ -519,6 +794,9 @@ class Queue:
                            if (name, stage) in self.members
                            and self.members[(name, stage)].state == QUEUED
                            and self.members[(name, stage)].tip == tip]
+                if not (len(members) == 1 and members[0].band == ALONE_BAND):
+                    members = [one for one in members
+                               if one.band in (URGENT_BAND, BATCHED_BAND)]
                 if members:
                     found.append(((batch.id, index), members))
         return found
@@ -536,9 +814,38 @@ class Queue:
         return sorted((one for one in self.members.values() if one.state == HELD),
                       key=lambda one: one.line)
 
+    def critical_hold(self) -> CriticalHold | None:
+        """Whether the critical hold is on, and the member it is for: the member of a
+        running batch recorded `alone`; else the first member at a level that runs alone
+        that waits, in the line or in an unbuilt source group (`waiting`'s order); else
+        one at such a level in a running batch built of others. None when none of these
+        is in the file. A member set aside by a presence hold (`held`) does not count,
+        and no level's name is read."""
+        for batch in self.running_batches():
+            if batch.alone and batch.members:
+                name, stage, _tip = batch.members[0]
+                member = self.members.get((name, stage))
+                if member is not None:
+                    return CriticalHold(member, batch)
+        alone = [one for one in self.members.values()
+                 if one.state == QUEUED and one.band == ALONE_BAND]
+        if alone:
+            return CriticalHold(min(alone, key=self.standing(alone)))
+        for batch in self.running_batches():
+            for name, stage, _tip in batch.members:
+                member = self.members.get((name, stage))
+                if (member is not None and member.state == IN_BATCH
+                        and member.batch == batch.id and member.band == ALONE_BAND):
+                    return CriticalHold(member, batch)
+        return None
+
     def main_at(self, head: str) -> dict | None:
         """The newest `red` or `green` event of the target's full run at `head`."""
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
+
+    def is_target_red(self) -> bool:
+        """Whether the target is known red: the newest full run read on it is `red`."""
+        return bool(self.mains) and self.mains[-1].get("event") == RED
 
     def batch(self, batch_id: str) -> Batch | None:
         """The first batch of `batch_id`, as the file built it."""
@@ -549,7 +856,7 @@ class Queue:
         return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
-        """The batches as trees: each one's root (parents through `source`, then `on`),
+        """The batches as trees: each one's root (parents through `on`, then `source`),
         the roots whose tree holds a halving, and the running batches."""
         by_id = {one.id: one for one in self.batches}
         roots: dict[str, Batch] = {}
@@ -561,7 +868,8 @@ class Queue:
             while found.id not in roots:
                 chain.append(found)
                 seen.add(found.id)
-                parent_id = found.source[0] if found.source else found.on
+                parent_id = found.on if found.on is not None else (
+                    found.source[0] if found.source else None)
                 parent = by_id.get(str(parent_id)) if parent_id is not None else None
                 if parent is None or parent.id in seen:
                     roots[found.id] = found
@@ -580,27 +888,30 @@ class Queue:
                      running=tuple(one for one in self.batches if not one.ended))
 
 
-def read(repo: str, env=None) -> Queue:
+def read(repo: str, env=None, *, short: bool = False) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file. While
     `kept` is open for the repo, the kept events are brought up to date and folded;
     otherwise the whole file is parsed. A line ends at its line end only: a text may
-    hold another mark that `str.splitlines` would split at."""
+    hold another mark that `str.splitlines` would split at. With `short` the events
+    are the short form's, kept while `kept` with `short` is open."""
     path = queue_file(repo, env)
-    entry = _kept_open.get(str(path))
+    entry = _kept_open.get(_kept_key(path, short=short))
     if entry is not None:
         with _kept_lock:
-            _refresh(entry, path)
+            _refresh(entry, path, short=short)
             return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
+    events = [json.loads(line) for line in text.split("\n") if line.strip()]
+    return fold(repo, [_short(one) for one in events] if short else events)
 
 
-def fold(repo: str, events: list[dict]) -> Queue:
-    """The queue that `events`, oldest first, leave."""
-    queue = Queue(repo=repo, events=list(events))
+def fold(repo: str, events: list[dict], *, levels: tuple | None = None) -> Queue:
+    """The queue that `events`, oldest first, leave; `levels` are the configured levels
+    it orders its members by (rounds' config, read when needed, when left out)."""
+    queue = Queue(repo=repo, events=list(events), levels=levels)
     for line, event in enumerate(events, start=1):
         _apply(queue, event, line)
     return queue
@@ -615,10 +926,14 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             name=str(event.get("round")), stage=str(event.get("stage")),
             tip=str(event.get("tip")), main=event.get("main"),
             urgent=bool(event.get("urgent")), by=event.get("by"),
-            joined_at=event.get("at"), line=line)
+            joined_at=event.get("at"), line=line, **_level_fields(event))
     elif kind == URGENT and member is not None and member.waiting \
             and event.get("tip") == member.tip:
         member.urgent, member.urgent_by = True, event.get("by")
+    elif kind == LEVEL and member is not None and member.waiting:
+        fields = _level_fields(event)
+        member.level, member.as_set, member.rank = (
+            fields["level"], fields["as_set"], fields["rank"])
     elif kind in (LEFT, LANDED, EJECTED) and member is not None \
             and event.get("tip") in (None, member.tip) and (
                 member.waiting or _landed_late(member, event)):
@@ -638,14 +953,15 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       on=event.get("on"),
                       target=event.get("target"), role=event.get("role"),
                       group_id=event.get("group_id"), comparison=event.get("comparison"),
-                      beside=bool(event.get("beside")))
+                      beside=bool(event.get("beside")), alone=bool(event.get("alone")))
         queue.batches.append(batch)
         queue._by_id.setdefault(batch.id, []).append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
             if one is not None and one.state == QUEUED and one.tip == tip:
-                one.state, one.batch = IN_BATCH, batch.id
+                one.state, one.batch, one.batch_level = IN_BATCH, batch.id, one.level
+                one.merge_failures = 0
     elif kind == BATCH and event.get("state") == ENDED:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
@@ -691,14 +1007,20 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.paused = None
     elif kind == WAITING:
         queue.waiting_on = event
+    elif kind == KEYRING_WAIT:
+        queue.keyring_wait = None if event.get("state") == RESUMED else event
     elif kind in (RED, GREEN):
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == MERGE_FAILED and member is not None \
+            and member.state in (QUEUED, IN_BATCH) and event.get("tip") == member.tip:
+        member.merge_failures += 1
     elif kind == HOLD and member is not None and member.waiting:
         member.state = HELD
         member.batch = event.get("batch") or member.batch
         member.reason = event.get("reason")
+        member.cause = event.get("cause")
     elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
         member.state = QUEUED
         batch = queue.batch(str(event.get("batch")))
@@ -706,6 +1028,18 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             batch.regroups.append(((member.name, member.stage, member.tip),))
             batch.regroup_roles.append(event.get("role"))
             batch.regroup_ids.append(event.get("group_id"))
+
+
+def _level_fields(event: dict) -> dict:
+    """A join's or `level` event's level, `as_set` and rank, as a member keeps them: no
+    level when the event names none, and rank 0 when it gives no whole number."""
+    level = event.get("level")
+    if not isinstance(level, str) or not level:
+        return {"level": None, "as_set": {}, "rank": 0}
+    as_set = event.get("as_set")
+    rank = event.get("rank")
+    return {"level": level, "as_set": dict(as_set) if isinstance(as_set, dict) else {},
+            "rank": rank if isinstance(rank, int) and not isinstance(rank, bool) else 0}
 
 
 def _landed_late(member: Member, event: dict) -> bool:
@@ -749,12 +1083,19 @@ def append(repo: str, event: dict, env=None) -> dict:
 
 
 __all__ = [
+    "ALONE",
+    "ALONE_BAND",
     "BATCH",
+    "BATCHED",
+    "BATCHED_BAND",
     "BRANCH_PREFIX",
     "BUILT",
     "BY_HAND",
+    "BadLine",
     "Batch",
     "CANCEL",
+    "CRITICAL_HOLD",
+    "CriticalHold",
     "EJECTED",
     "ENDED",
     "EndsPartly",
@@ -767,11 +1108,17 @@ __all__ = [
     "HOLD",
     "IN_BATCH",
     "JOIN",
+    "KEYRING_WAIT",
     "KINDS",
     "LANDED",
     "LEFT",
+    "LEVEL",
     "LOCK_WAIT",
+    "MERGE_CAUSE",
+    "MERGE_FAILED",
     "MOVED",
+    "NEVER",
+    "NEVER_BAND",
     "Member",
     "PAUSED",
     "QUEUE_DIR",
@@ -784,12 +1131,15 @@ __all__ = [
     "RESUMED",
     "ROUND_WRITE",
     "RUN",
+    "SHORT_LEFT_OUT",
     "TOLD",
     "Trees",
     "URGENT",
+    "URGENT_BAND",
     "WAITING",
     "append",
     "appending",
+    "bad_line",
     "ends_partly",
     "fold",
     "kept",

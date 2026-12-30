@@ -495,9 +495,13 @@ def test_the_doctor_archives_row(home, own_config):
     configure(own_config, home, codex=[missing])
     row = doctor.archives_row()
     assert row.state == "warn" and missing in row.detail and row.fix == doctor.ARCHIVES_FIX
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An archive folder does not answer, so the older sessions in it cannot be read",
+        "Make each folder answer, for example by connecting its drive, or take it off "
+        "claude.archives or codex.archives in sessions' settings", None)
     configure(own_config, home, claude=[], codex=[])
     assert doctor.archives_row().state == "off"
-    assert [row.name for row in doctor.rows()][8] == "archives"
+    assert [row.name for row in doctor.rows()][9] == "archives"
 
 
 def test_retention_names_each_archive_and_touches_none(home, spawned, monkeypatch):

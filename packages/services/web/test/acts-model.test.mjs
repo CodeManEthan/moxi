@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actsOf, addAgain, inUse, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm, runningFact, SHELL_RESTART,
-  shellWord, slotsConfirm, transportSaid, UNREAD, usageConfirm, warned, WRAPPED_OFF_REMOVE, WRAPPED_REMOVE,
+  actsOf, addAgain, approvalActs, APPROVE_SHEET, inUse, jobSaid, phoneActs, phoneRoute, phoneSheet, PUT_BACK_SHEET,
+  putBackActs, removeConfirm,
+  runningFact, SHELL_RESTART, shellWord, slotsConfirm, transportSaid, UNREAD, usageConfirm, warned, WRAPPED_OFF_REMOVE,
+  WRAPPED_REMOVE,
 } from "../src/acts-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -193,4 +195,51 @@ test("a job's states and a press's transport words", () => {
   assert.deepEqual(transportSaid(409, "locked"), { text: "Another change holds the lock. Try again.", reread: false });
   assert.deepEqual(transportSaid(422, "Something is running in its slots now."),
                    { text: "Something is running in its slots now.", reread: false });
+});
+
+const WAITING = { state: "waiting", reason: null, request: "r-1", digest: "d".repeat(64) };
+const BLOCK = { block: ["services/backup runs:", "  /usr/bin/true"], code: "K7Q", request: "r-1",
+                digest: WAITING.digest, why: null };
+
+test("Approve and Decline send the request and digest drawn, on the desk and through the phone's routes", () => {
+  const waiting = timer({ approval: WAITING });
+  const [approve, decline] = approvalActs(waiting, BLOCK);
+  assert.deepEqual([approve.label, decline.label], ["Approve", "Decline"]);
+  assert.deepEqual(approve.body, { act: "approve", id: "services/backup", request: "r-1", digest: WAITING.digest });
+  assert.deepEqual(phoneRoute(decline), { path: "api/decline", body: { id: "services/backup", request: "r-1",
+                                                                       digest: WAITING.digest } });
+  // With no request waiting, the digest alone.
+  const [alone] = approvalActs(waiting, { ...BLOCK, request: null, code: null });
+  assert.deepEqual(phoneRoute(alone), { path: "api/approve", body: { id: "services/backup", digest: WAITING.digest } });
+  assert.deepEqual(phoneSheet(waiting, approve, null), ["Approve backup.", APPROVE_SHEET]);
+  // No block drawn, no act: no person mark, nothing to approve, a block not shown whole.
+  assert.deepEqual(approvalActs(waiting, { ...BLOCK, block: null, digest: null, why: "mark" }), []);
+  assert.deepEqual(approvalActs(waiting, null), []);
+  assert.deepEqual(approvalActs(timer(), BLOCK), []);
+  // A refused press is not offered again: the row is drawn again with its new block.
+  assert.deepEqual(jobSaid(approve, "refused"), { heavy: "Not approved.", again: null, reread: true });
+  assert.deepEqual(jobSaid(decline, "failed"), { heavy: "Not declined.", again: null, reread: true });
+  assert.equal(jobSaid(approve, "done"), null);
+  assert.deepEqual([runningFact(approve), runningFact(decline)], ["approving", "declining"]);
+});
+
+test("Put it back sends the digest drawn, on the desk and through the phone's route, and says how it went", () => {
+  const changed = moduleRow({ approval: { state: "changed since approved", reason: null, request: null, digest: "d".repeat(64) } });
+  const drawn = { digest: "e".repeat(64), notes: [], why: null,
+                  lines: [{ file: "/u/env.conf", text: "Environment=MODE=fast", goes: true, approved: false }] };
+  const [back] = putBackActs(changed, drawn);
+  assert.equal(back.label, "Put it back");
+  assert.deepEqual(back.body, { act: "put_back", id: changed.id, digest: drawn.digest });
+  assert.deepEqual(phoneRoute(back), { path: "api/put-back", body: { id: changed.id, digest: drawn.digest } });
+  assert.deepEqual(phoneSheet(changed, back, null), [`Put it back ${changed.name}.`, PUT_BACK_SHEET]);
+  // Nothing drawn, no button: no person mark, nothing to put back, a row with no approval.
+  assert.deepEqual(putBackActs(changed, { digest: null, lines: null, notes: [], why: "mark" }), []);
+  assert.deepEqual(putBackActs(changed, null), []);
+  assert.deepEqual(putBackActs(moduleRow(), drawn), []);
+  // Done stays on the row, for its answer names where each copy is kept.
+  assert.deepEqual(jobSaid(back, "done"), { heavy: "Put back.", again: null, reread: true });
+  assert.deepEqual(jobSaid(back, "refused"), { heavy: "Not put back.", again: null, reread: true });
+  assert.deepEqual(jobSaid(back, "failed"), { heavy: "Not all of it was put back.", again: null, reread: true });
+  assert.equal(jobSaid(back, "running"), null);
+  assert.equal(runningFact(back), "putting it back");
 });

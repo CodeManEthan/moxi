@@ -21,7 +21,9 @@ left alone, so either side may add one.
   on the command line and `api.send`, the folder the sender's session registered from on
   comms' tools;
 * `see`: present only on a send with `--see`: references for every new question it
-  asks, each a pointer, in order.
+  asks, each a pointer, in order;
+* `to`: every recipient the send resolved, each a qualified comms name, in order. A
+  provider that doesn't read it sends as before.
 
 It answers:
 
@@ -41,12 +43,32 @@ something (`ask` or `asks`) and found a target. It answers `lines` (what the sen
 output says, such as the id each new question was recorded as), and `failed`: None, or
 why nothing (or not everything) was recorded, with `commands`, the commands that record
 it by hand. A failure leaves the message sent: its output says `NOT recorded`, the
-reason and each command, and the send exits 1.
+reason and each command, and the send exits 1. `lines` has one line for each question
+recorded or marked as put, and nothing else: while it has any, the provider holds the
+message's ask and counts it as those questions, so comms marks the message as kept by the
+provider's entry name (`kept_asks.py`) and counts it no more itself.
 
-**`replied(reply)`**, after a person's reply posts. `reply`: `reply_id`, `referent_id`
-(the message it answers) and `by` (the person's comms name). It answers `lines`,
-`failed` and `commands` as `record` does; a failure says `not marked` with the reason and
-each command, and never changes the send's outcome.
+**`replied(reply)`**, after a reply posts whose sender is a person or that carries a
+words line (the operator's quotes, `words.py`), whoever sent it; an agent's reply with
+neither is not handed over. Whether the words count as the operator's is the provider's
+to ask (`api.operator_words`). `reply`: `reply_id`, `referent_id` (the message it
+answers), `by` (the sender's qualified comms name) and `cures`, which says what
+the sender has to act with: `cli` (command lines and flags; the comms page's send hands
+this one too), `tool` (comms' tools and their parameters) or `connector` (the chat's
+tools, which run no command), so the provider can word what it answers for that sender.
+It answers `lines`, `failed` and `commands` as `record` does. Every line is in the
+answer the sender gets: printed at the terminal, among the send's notes in comms'
+tools and the chat's, and on the comms page after the words of the delivery
+(`SendResult.reply_notes`). A failure says `not marked` with the reason. The terminal
+and comms' tools then list each command. The chat and the comms page follow the reason
+with "What was not marked is still open." A failure leaves the reply posted.
+
+**`completed(call)`**, optional, after each completed call of one of the connector's four
+tools, in a thread of the connector's process, while the answer goes out. `call`:
+`identity` (the name the call acted for), `tool`, `request` (the call's id in the chat's
+activity, `api.chat_activity`), `start`, `end` (Unix seconds) and `seq` (the record's
+number for the end). Its answer is ignored; an exception is logged, and the call's answer
+is as it was. A provider without it is never called, and nothing else changes.
 
 An exception from `prepare` refuses a send that names questions, and lets a send the
 gate only had to decide post with a NOTE. An exception from `record` or `replied` is
@@ -101,7 +123,7 @@ TAUGHT_TOOL = ("A message that wants the user's answer names its questions in as
                "a sentence) or asks (refs); they're kept in rounds.")
 
 _lock = threading.Lock()
-_found: list = []           # [provider or None], once read
+_found: list = []           # [(entry name, provider) or None], once read
 
 
 def _entries():
@@ -135,15 +157,26 @@ def _load():
         log.warning("%s's provider %s has no %s; comms uses none", GROUP, entry.name,
                     ", ".join(missing))
         return None
-    return target
+    return entry.name, target
 
 
-def provider():
-    """The one provider the group holds, or None. Read once per process."""
+def _loaded():
     with _lock:
         if not _found:
             _found.append(_load())
         return _found[0]
+
+
+def provider():
+    """The one provider the group holds, or None. Read once per process."""
+    found = _loaded()
+    return None if found is None else found[1]
+
+
+def provider_name() -> str | None:
+    """The entry name of the one provider the group holds, or None."""
+    found = _loaded()
+    return None if found is None else found[0]
 
 
 def forget() -> None:
@@ -174,6 +207,19 @@ def taught(env=None) -> bool:
         return active(env) is not None
     except Exception:  # noqa: BLE001 - a broken config teaches nothing
         return False
+
+
+def completed(call, env=None) -> None:
+    """Hand the active provider's optional `completed` one completed call of the
+    connector's tools, a dict (above). Never raises: a provider without it is skipped, and
+    a failure, its config's included, is logged."""
+    try:
+        found = active(env)
+        hook = getattr(found, "completed", None)
+        if callable(hook):
+            hook(dict(call))
+    except Exception:  # noqa: BLE001 - a provider's failure changes no answer
+        log.exception("the asks provider's completed failed")
 
 
 def _texts(value) -> list:

@@ -18,6 +18,13 @@ A repo marked left out (`moxi-publishing.left-out`, written by `moxi publishing
 project-add disable PATH` and removed by `project-add enable PATH`) never has either
 turned on here, by a preset or an answer: the answer leaves it off and says why.
 
+`mark_public(project, github)` is the link's one act outside a question: projects calls
+it for a project whose GitHub repo it has just made public, and shows the lines it gives
+back. It does what `moxi publishing enable PATH --github OWNER/REPO` does, by the same
+function. A repo marked left out is not marked public: the one line it gives back then
+says why and names that command. projects reads the function from interface 3 on, and a
+projects that knows no such function never calls it.
+
 `questions` does local reads only: whether the root, or a folder above it, holds `.git`,
 or the add's `--create` makes a git repo there. It never reads a repo's git config, so a
 repo that already keeps clean history, or is left out, is asked as any other; the answer
@@ -131,6 +138,21 @@ def answer(project, key, value):
             return "push approval left off: no branch was named"
         return approval.enable(project.root, patterns)[-1]
     return None
+
+
+def mark_public(project, github) -> list[str]:
+    """Mark `project`'s repo public, as `moxi publishing enable` does, with `github`
+    (`OWNER/REPO`, or None for the one the repo knows) as its GitHub repo. Returns the
+    lines to show: what `enable` prints, or, for a repo marked left out, one line that
+    says why nothing was turned on. Raises `moxi_publishing.flag.Failure` when the root
+    is in no git repo or the act fails."""
+    from moxi_publishing import flag
+
+    root = flag.resolve(project.root)
+    if flag.is_left_out(root):
+        named = f" --github {github}" if github else ""
+        return [_left_out("the public mark", root, "enable {}" + named)]
+    return flag.enable(project.root, github=github)
 
 
 def _left_out(what: str, root: str, command: str) -> str:

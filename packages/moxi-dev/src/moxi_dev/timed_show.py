@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import re
 import sys
 from pathlib import Path
 from collections.abc import Sequence
@@ -59,7 +59,7 @@ from typing import Any
 
 from moxi import times
 
-from . import check, timed, timed_record
+from . import check, gitcalls, timed, timed_record
 
 DAY_S = 86400
 
@@ -70,11 +70,10 @@ class ShowError(Exception):
 
 def walk(root: Path, rev: str, days: float) -> list[str]:
     """REV's first-parent commits back `days` from REV's own time, newest first."""
-    proc = subprocess.run(["git", "log", "--first-parent", "--format=%H %ct", rev, "--"],
-                          cwd=root, capture_output=True, encoding="utf-8", check=False)
-    if proc.returncode != 0:
-        raise ShowError(f"git log {rev}: {proc.stderr.strip()}")
-    rows = [line.split() for line in proc.stdout.splitlines() if line.strip()]
+    log = gitcalls.read(
+        root, "log", "--first-parent", "--format=%H %ct", rev, "--",
+        refusal=lambda answer: ShowError(f"git log {rev}: {gitcalls.words(answer)}"))
+    rows = [line.split() for line in log.text.splitlines() if line.strip()]
     if not rows:
         return []
     since = int(rows[0][1]) - days * DAY_S
@@ -156,8 +155,10 @@ def machine_report(name: str, machine_dir: Path, walk_shas: Sequence[str],
             continue
         index, sha, (factor, result) = newest
         row.update(outcome=result.get("outcome"), reading=result.get("reading"),
-                   budget=result.get("budget"), unit=result.get("unit"), commit=sha,
+                   budget=result.get("budget"), unit=result.get("unit"),
+                   failure=result.get("failure"), reason=result.get("reason"), commit=sha,
                    run=result.get("run"), slack=factor)
+        row["cause"] = _cause(row)
         if result.get("outcome") == "failed":
             verdict_failed = True
             first_fail, last_pass = sha, None
@@ -247,9 +248,41 @@ def _tick_lines(name: str, tick: dict[str, Any] | None) -> list[str]:
     return [text]
 
 
+#: The lines a traceback puts between two exceptions of a chain, as Python and pytest
+#: write them: `raise ... from ...`, and an error raised while handling another.
+_CHAIN_LINES = frozenset({
+    "The above exception was the direct cause of the following exception:",
+    "During handling of the above exception, another exception occurred:",
+})
+
+
+def _cause(row: dict[str, Any]) -> str | None:
+    """A row's cause, as `show` prints it after "no reading": a failure's error and its
+    location, both of the last exception of a chain, the one that failed the test; else
+    the failure's last line, or the skip's or xfail's reason."""
+    failure = row.get("failure")
+    if failure:
+        lines = [line.strip() for line in str(failure).splitlines() if line.strip()]
+        last = max((index for index, line in enumerate(lines) if line in _CHAIN_LINES),
+                   default=-1)
+        lines = lines[last + 1:] or lines
+        error = next((match.group(1) for line in lines
+                      if (match := re.match(r"^E\s+(.*)$", line))), None)
+        if error is not None:
+            location = next((match.group(1) for line in reversed(lines)
+                             if (match := re.match(r"^(.+\.py:\d+)(?:: .*)?$", line))),
+                            None)
+            return ", ".join(part for part in (error, location) if part)
+        if lines:
+            return lines[-1]
+    reason = row.get("reason")
+    return str(reason) if reason is not None else None
+
+
 def _reading(row: dict[str, Any]) -> str:
     if row.get("reading") is None:
-        return "no reading"
+        cause = row.get("cause")
+        return f"no reading ({cause})" if cause else "no reading"
     return f"{row['reading']:g} of {row['budget']:g} {row.get('unit') or ''}".rstrip()
 
 
@@ -358,7 +391,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", help="print the reports as JSON")
     args = parser.parse_args(argv)
     root = Path.cwd()
-    record_dir = Path(args.record_dir) if args.record_dir else timed.common_record_dir(root)
+    try:
+        record_dir = (Path(args.record_dir) if args.record_dir
+                      else timed.common_record_dir(root))
+    except timed.TimedError as exc:
+        print(f"moxi-dev timed show: {exc}", file=sys.stderr)
+        return 2
     if record_dir is None:
         print("moxi-dev timed show: not in a git checkout", file=sys.stderr)
         return 2

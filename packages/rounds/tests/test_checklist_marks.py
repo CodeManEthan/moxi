@@ -3,6 +3,7 @@ round's projects' checklists apply, and the config check of each mark."""
 
 from __future__ import annotations
 
+import design_kit
 import pytest
 
 from moxi_rounds import brake, checklist, freezing, log, opening, state
@@ -40,8 +41,8 @@ def round_dir_fixture(tmp_path, add_project, write_config, capsys):
 def design(round_dir, top: str | None, *, repo: str = "proj-a") -> None:
     head = "" if top is None else f"checklist = {top}\n\n"
     text = (f"# A design\n\n```toml rounds\n{head}[[stage]]\nid = \"B1\"\n"
-            f"repo = \"{repo}\"\nbranch = \"b1\"\nafter = []\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+            f"repo = \"{repo}\"\nbranch = \"b1\"\ndone_when = \"tests\"\nafter = []\n```\n")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
 
 def fold(**more):
@@ -109,8 +110,8 @@ def test_a_block_that_says_nothing_is_refused_while_only_a_stage_repo_has_a_chec
                        flow="full")
     other = round_dir.parent.parent.parent / "notes-c" / "rounds" / "a-round"
     text = ("# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\n"
-            "repo = \"proj-b\"\nbranch = \"b1\"\nafter = []\n```\n")
-    (other / "design.md").write_text(text, encoding="utf-8")
+            "repo = \"proj-b\"\nbranch = \"b1\"\ndone_when = \"tests\"\nafter = []\n```\n")
+    (other / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
     with pytest.raises(BadBlock) as caught:
         freezing.freeze("proj-c/a-round", by="scout")
@@ -124,9 +125,9 @@ def test_a_version_frozen_with_no_key_marks_none_not_the_opening_s(round_dir,
     open_fix(("public-surface",))
     fix_dir = round_dir.parent / "a-fix"
     write_config("")
-    (fix_dir / "design.md").write_text(
+    (fix_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\nrepo = \"proj-a\"\n"
-        "branch = \"b1\"\nafter = []\n```\n", encoding="utf-8")
+        "branch = \"b1\"\ndone_when = \"tests\"\nafter = []\n```\n")), encoding="utf-8")
     freezing.freeze(FIX, by="scout")
     events = log.read(log.round_log(fix_dir))
     for event in events:

@@ -3,7 +3,7 @@
 // the ask step at a permission request.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { ROOT_ARGV as ROOT, world } from './world'
+import { HELLO_MS, ROOT_ARGV, ROOT_COMMAND as ROOT, world } from './world'
 import type { World } from './world'
 import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
@@ -284,6 +284,53 @@ describe('a trip that fails or overruns', () => {
     const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
     expect(r.context).toEqual(["[turns] guard t.one could not check this call (turns' endpoint is not running); it ran unchecked."])
     expect((await $.tool.call({ tool: 'mcp__x_Calendar__list' })).deny).toBe('no calendar')
+  })
+
+  test('a failed trip gives no line for a log_only guard and logs its break', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { log_only: true }), entry('t.loud')])
+    w.answers['/ask/guard'] = 'fail'
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(ran(w)).toEqual(['Bash'])
+    expect(r.context).toEqual([expect.stringMatching(/^\[turns\] guard t\.loud could not check this call \(the trip failed: .+\); it ran unchecked\.$/)])
+    expect(w.logs.some(l => /^moxi-turns: guard t\.quiet could not check this call \(the trip failed: .+\); it ran unchecked$/.test(l))).toBe(true)
+  })
+
+  test('a late trip gives no line for a log_only guard and logs its break', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { deadline_ms: 300, log_only: true }), entry('t.loud', { deadline_ms: 300 })])
+    w.answers['/ask/guard'] = 'hang'
+    let r: E
+    const call = $.tool.call({ tool: 'Bash', command: 'ls' }).then((x: E) => { r = x })
+    await w.clock.advance(1300)
+    await call
+    expect(r.context).toEqual(['[turns] guard t.loud could not check this call (no answer within 1300 ms); it ran unchecked.'])
+    expect(w.logs).toContain('moxi-turns: guard t.quiet could not check this call (no answer within 1300 ms); it ran unchecked')
+  })
+
+  test('a log_only guard that declared on_error deny still refuses a failed trip', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { log_only: true, on_error: 'deny' })])
+    w.answers['/ask/guard'] = 'fail'
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(r.deny).toMatch(/^turns could not check this call with guard t\.quiet \(the trip failed: .+\)$/)
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a match that does not compile gives no line for a log_only guard', async ($: E, on) => {
+    const w = world(on)
+    const bad = { command: '(?P<w>rm)' }
+    await attached($, w, [entry('t.quiet', { match: bad, log_only: true }), entry('t.loud', { match: bad })])
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(ran(w)).toEqual(['Bash'])
+    expect(r.context).toEqual([expect.stringMatching(/^\[turns\] guard t\.loud could not check this call \(its match on command does not compile here: .*\); it ran unchecked\.$/)])
+    expect(w.logs.some(l => /^moxi-turns: guard t\.quiet could not check this call \(its match on command does not compile here: /.test(l))).toBe(true)
+    expect(asks(w)).toEqual([])
+  })
+
+  test('the table reads log_only only as true', () => {
+    const [yes, no, odd] = parseTable([entry('t.a', { log_only: true }), entry('t.b'), entry('t.c', { log_only: 'yes' })])!
+    expect([yes.logOnly, no.logOnly, odd.logOnly]).toEqual([true, false, false])
   })
 
   test('a match that JavaScript can\'t compile breaks each call the guard\'s patterns take', async ($: E, on) => {
@@ -917,7 +964,7 @@ describe('a headless session', () => {
     const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
     await headless($)
     expect(HEADLESS).toBe('--headless')
-    expect(w.spawned).toEqual([[...ROOT, HEADLESS]])
+    expect(w.spawned).toEqual([[...ROOT_ARGV, HEADLESS]])
     expect(w.reads).toContain(RECORD)
   })
 
@@ -950,12 +997,12 @@ describe('a headless session', () => {
     expect(ran(w)).toEqual(['AskUserQuestion'])
   })
 
-  test('an rm before the first line waits for it, and is judged when it comes within 2 s', async ($: E, on) => {
+  test('an rm before the first line waits for it, and is judged when it comes within the first line\'s wait (2 s, 12 s on Windows)', async ($: E, on) => {
     const w = world(on)
     await headless($)
     let r: E
     const call = bash($, 'rm -rf build').then((x: E) => { r = x })
-    await w.clock.advance(1_999)
+    await w.clock.advance(HELLO_MS - 1)
     expect(r).toBeUndefined()
     w.answers['/ask/guard'] = { ok: true, lines: [], broken: [] }
     await w.hello({ guards: [REMOVAL] })
@@ -965,12 +1012,12 @@ describe('a headless session', () => {
     expect(ran(w)).toEqual(['Bash'])
   })
 
-  test('with no line within 2 s the rm is refused with the table reason, and a call with no rm word passes at once', async ($: E, on) => {
+  test('with no line within the first line\'s wait the rm is refused with the table reason, and a call with no rm word passes at once', async ($: E, on) => {
     const w = world(on)
     await headless($)
     let r: E
     const call = bash($, 'rm -rf build').then((x: E) => { r = x })
-    await w.clock.advance(1_999)
+    await w.clock.advance(HELLO_MS - 1)
     expect(r).toBeUndefined()
     await w.clock.advance(1)
     await call

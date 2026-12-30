@@ -224,7 +224,7 @@ class Installs:
         real = proc.run
 
         def run(argv, **kwargs):
-            if list(argv[1:3]) == ["-m", "moxi_loadout"]:
+            if "moxi_loadout" in argv[1:4]:
                 self.calls.append({"argv": list(argv), **kwargs})
                 if isinstance(self.answer, BaseException):
                     raise self.answer
@@ -369,6 +369,12 @@ def test_the_clean_env_drops_gits_local_and_pathspec_variables(monkeypatch):
     assert env["SAMPLE_KEPT"] == "yes" and env["HOME"] == os.environ["HOME"]
 
 
+def test_the_clean_env_drops_the_variables_that_carry_git_settings(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.excludesFile'='/elsewhere'")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
+    assert not {"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} & set(gitpiece.clean_env())
+
+
 # -- the piece against real git ------------------------------------------------------------
 
 @pytest.fixture
@@ -396,7 +402,7 @@ def test_a_commit_that_changes_the_loadout_dir_runs_the_install_with_a_clean_env
     [call] = installs.calls
     from moxi import paths
 
-    assert call["argv"] == [os.fspath(paths.python()), "-m", "moxi_loadout", "install"]
+    assert call["argv"] == [os.fspath(paths.python()), "-P", "-m", "moxi_loadout", "install"]
     assert call["timeout_s"] == gitpiece.INSTALL_SECONDS == 180
     assert not {"GIT_DIR", "GIT_INDEX_FILE", "GIT_LITERAL_PATHSPECS"} & set(call["env"])
     assert records() == {}
@@ -600,7 +606,11 @@ def test_a_failed_install_prints_the_command_and_leaves_a_record_a_clean_install
     assert "git hook" in line and "exited 3 (loadout: 1 blocked)" in line
     assert line.endswith("run: moxi loadout install")
     record = records()["reinstall"]
-    assert record["fix"] == "moxi loadout install"
+    assert record["problem"] == ("The install that follows a change to the loadout folder "
+                                 "did not succeed")
+    assert record["fix_words"] == "Run the install by hand"
+    assert record["fix_command"] == ["moxi", "loadout", "install"]
+    assert record["fix"] == "Run the install by hand. Run: moxi loadout install"
     assert record["text"].startswith("post-commit git hook: moxi loadout install after a "
                                      "commit (")
     assert "exited 3" in record["text"]
@@ -750,7 +760,10 @@ def test_the_row_warns_while_the_setting_is_on_and_a_piece_is_unregistered(repo,
     kit.configure(in_git(loadout_dir))
     found = row(doctor.rows())
     assert found.state == "warn" and "loadout/reinstall-commit" in found.detail
-    assert found.fix == "moxi loadout install"
+    assert found.problem == ("A commit or a merge that changes the loadout folder does "
+                             "not reinstall it")
+    assert found.fix_words == "Register the git hook pieces"
+    assert found.fix_command == "moxi loadout install"
     install.install()
     assert row(doctor.rows()).state == "ok"
 
@@ -773,7 +786,12 @@ def test_the_row_warns_on_a_piece_disabled_in_repo(repo, loadout_dir):
     repo.state_file.write_text(json.dumps(state))
     found = row(doctor.rows())
     assert found.state == "warn" and "disabled" in found.detail
+    assert found.problem == ("A git hook piece that reinstalls the loadout folder is "
+                             "switched off")
+    assert found.fix_words.startswith("Turn that piece back on")
     assert "moxi repo git-hooks enable" in found.fix
+    assert os.fspath(loadout_dir) in found.fix_command
+    assert found.fix_command.endswith("loadout/reinstall-merge")
 
 
 def test_the_row_warns_when_repos_git_does_not_answer_in_its_time(repo, loadout_dir,
@@ -784,7 +802,68 @@ def test_the_row_warns_when_repos_git_does_not_answer_in_its_time(repo, loadout_
     found = row(doctor.rows())
     assert found.state == "warn"
     assert "git did not answer in 0.1 s" in found.detail
+    assert found.problem == ("Loadout cannot read the git work tree, so it cannot tell "
+                             "whether a change reinstalls")
+    assert found.fix_words == "List the git hook pieces to see why"
+    assert found.fix_command == "moxi repo git-hooks list"
 
 
 def test_the_doctors_git_budgets_leave_room_inside_its_ten_seconds():
     assert doctor.STATUS_SECONDS + doctor.GIT_BUDGET + doctor.PLACE_GIT_SECONDS < 10
+
+
+def test_the_row_warns_when_repo_is_installed_but_will_not_load(loadout_dir, monkeypatch):
+    kit.configure(in_git(loadout_dir))
+    monkeypatch.setattr(repo_link, "api", lambda: (None, "repo can't be loaded (boom)"))
+    found = repo_link.state(loadout_dir, enabled=True)
+    assert found.state == "warn"
+    assert found.problem == ("The repo module is installed but loadout cannot use it, "
+                             "so a change to the folder will not reinstall")
+    assert found.fix_words == "See why repo will not load"
+    assert found.fix_command == "moxi doctor"
+    assert "boom" in found.detail
+
+
+def test_the_row_warns_when_repo_cannot_read_the_work_tree(loadout_dir, monkeypatch):
+    class Link:
+        class Failure(Exception):
+            def __init__(self, text):
+                super().__init__(text)
+                self.text = text
+
+        def status(self, loadout_dir):
+            raise self.Failure("cannot read")
+
+    kit.configure(in_git(loadout_dir))
+    monkeypatch.setattr(repo_link, "api", lambda: (Link(), None))
+    found = repo_link.state(loadout_dir, enabled=True)
+    assert found.state == "warn"
+    assert found.problem == ("Loadout cannot read the git work tree, so it cannot tell "
+                             "whether a change reinstalls")
+    assert found.fix_command == "moxi repo git-hooks list"
+    assert "cannot read" in found.detail
+
+
+def test_an_enable_command_keeps_a_path_with_a_space_and_one_with_backslashes(monkeypatch):
+    from moxi.terminal import pasted_line
+
+    class Link:
+        def status(self, loadout_dir):
+            return [{"pieces": [
+                {"id": "loadout/reinstall-commit", "enabled": False},
+                {"id": "loadout/reinstall-merge", "enabled": True},
+            ]}]
+
+    monkeypatch.setattr(repo_link, "in_work_tree", lambda loadout_dir: True)
+    monkeypatch.setattr(repo_link, "api", lambda: (Link(), None))
+    for path in (r"C:\Users\Ann Smith\loadout", "/home/ann smith/loadout"):
+        found = repo_link.state(path, enabled=True)
+        words = ["moxi", "repo", "git-hooks", "enable", path,
+                 "loadout/reinstall-commit"]
+        assert found.fix_command == pasted_line(words)
+        assert found.problem == ("A git hook piece that reinstalls the loadout folder "
+                                 "is switched off")
+        for windows in (False, True):
+            line = pasted_line(words, windows=windows)
+            assert path in line
+            assert "usersann" not in line.casefold()

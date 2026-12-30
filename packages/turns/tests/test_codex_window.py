@@ -1,6 +1,9 @@
-"""The stable command and terminal pieces of the Codex window."""
+"""The stable command and terminal pieces of the Codex window. A test that names a system
+takes that system's branch by replacing `codex_window._windows`, so each runs on every
+system."""
 
 import os
+import signal
 import sys
 import threading
 import time
@@ -8,14 +11,16 @@ import time
 import pytest
 
 from conftest import write_config
-from moxi_turns import doctor
+from moxi_turns import codex_window, doctor
 from moxi_turns.codex_window import (
     ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     RESTORE_SCREEN,
     Terminal,
+    Window,
     WindowSession,
     ready_wait_s,
     window_argv,
+    window_refusal,
 )
 from moxi_turns.opencode_host import OpenCodeWindow
 
@@ -27,7 +32,13 @@ def test_window_attaches_to_the_hosts_socket_and_thread():
     ]
 
 
-def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch):
+@pytest.mark.parametrize("system", ["windows", "posix"])
+def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch, system):
+    """On Linux and macOS the window is given the terminal the host found, and a window on
+    another descriptor than 0 is started by an interpreter that opens it as stdin, so its
+    command line is rebuilt there. On Windows it is given no handle, so it has the
+    console's own, and the command line is passed whatever the descriptor."""
+    monkeypatch.setattr(codex_window, "_windows", lambda: system == "windows")
     prepared = ["cmd.exe", "/d", "/s", "/c", '"inner"']
     monkeypatch.setattr(
         "moxi_turns.codex_window.window_argv",
@@ -35,14 +46,24 @@ def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch
     )
     seen = []
 
+    handles = []
+
     def fake_spawn(argv, **kwargs):
         seen.append((list(argv), kwargs.get("windows_command")))
+        handles.append((kwargs["stdout"], kwargs["stderr"]))
         return type("Proc", (), {"pid": 4})()
 
     monkeypatch.setattr("moxi_turns.codex_window.moxi_proc.spawn", fake_spawn)
     monkeypatch.setattr("moxi_turns.codex_window.Terminal.save", lambda self: None)
-    monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", lambda fd: "/dev/pts/9",
-                        raising=False)
+    if system == "windows":
+        def refused(*args, **kwargs):
+            raise AssertionError("not on Windows")
+
+        monkeypatch.setattr("moxi_turns.codex_window.with_stdin", refused)
+        monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", refused, raising=False)
+    else:
+        monkeypatch.setattr("moxi_turns.codex_window.os.ttyname",
+                            lambda fd: "/dev/pts/9", raising=False)
     monkeypatch.setattr(
         "moxi_turns.procs.shutil.which",
         lambda cmd, mode=os.F_OK, path=None: r"C:\Windows\System32\cmd.exe"
@@ -61,8 +82,13 @@ def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch
 
     other = WindowSession(Host(), binary="custom.cmd", cwd="/", env={}, fd=7)
     other.spawn(Generation())
+    if system == "windows":
+        assert seen[1] == (prepared, " ".join(prepared))
+        assert handles == [(None, None), (None, None)]
+        return
     assert seen[1][1] is None
     assert seen[1][0][-len(prepared):] == prepared
+    assert handles == [(0, 0), (7, 7)]
 
 
 def test_terminal_restore_leaves_the_alternate_screen_and_shows_the_cursor():
@@ -245,9 +271,6 @@ def test_ready_wait_prints_once_and_gives_up_with_current_reason():
     assert host.failed == "resume settings differ"
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="Windows: the Codex window runs on a terminal (termios), which "
-                           "Windows lacks, and turns' Codex host doesn't run there")
 def test_exited_window_checks_generation_before_calling_it_operator_close():
     class Generation:
         ready = threading.Event()
@@ -330,3 +353,421 @@ def test_codex_ready_wait_s_bounds_the_wait_and_the_line_names_it(turns_env, wri
 
 def test_codex_ready_wait_s_defaults_to_180(turns_env):
     assert ready_wait_s() == (180, None)
+
+
+# -- the window on each system ----------------------------------------------------------
+
+def _as(monkeypatch, system: str) -> None:
+    monkeypatch.setattr(codex_window, "_windows", lambda: system == "windows")
+
+
+def _no_posix_calls(monkeypatch) -> None:
+    """Make each POSIX-only call the window could make fail the test."""
+    def refused(*args, **kwargs):
+        raise AssertionError("a POSIX call on Windows")
+
+    monkeypatch.setattr(codex_window.os, "waitpid", refused, raising=False)
+    monkeypatch.setattr(codex_window.os, "kill", refused)
+    monkeypatch.delattr(codex_window.signal, "SIGCONT", raising=False)
+
+
+class _Proc:
+    """A window process as Windows' `Popen` shows it: `poll()` gives its exit code once
+    it has ended; `terminate()` and its job's `close()` end it."""
+
+    def __init__(self, events, name, *, code=None, outlives_terminate=False):
+        self.events = events
+        self.name = name
+        self.code = code
+        self.pid = 4000 + len(events)
+        self.outlives_terminate = outlives_terminate
+        proc = self
+
+        class Job:
+            @staticmethod
+            def close():
+                events.append(("job", name))
+                if proc.code is None:
+                    proc.code = 1
+
+        self.lifeline = Job()
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.events.append(("terminate", self.name))
+        if not self.outlives_terminate:
+            self.code = 1
+
+
+@pytest.mark.parametrize("code", [None, 0, 1, 3221225786])
+def test_windows_poll_asks_popen_and_keeps_the_exit_code_as_it_is(monkeypatch, code):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    window = Window(_Proc([], "w", code=code), generation=None)
+    assert session.poll(window) is (code is not None)
+    assert window.exited is (code is not None)
+    assert window.code == window.exit_code == code
+    assert window.status is None
+
+
+def test_windows_poll_keeps_the_first_code_it_read(monkeypatch):
+    _as(monkeypatch, "windows")
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    proc = _Proc([], "w", code=3221225786)
+    window = Window(proc, generation=None)
+    assert session.poll(window)
+    proc.code = 1
+    session.end(window)
+    assert session.poll(window) and window.exit_code == 3221225786
+
+
+def test_windows_end_terminates_then_closes_the_job(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    window = Window(_Proc(events, "w"), generation=None)
+    session.end(window)
+    assert events == [("terminate", "w"), ("job", "w")]
+    assert window.exit_code == 1
+
+
+def test_windows_end_of_a_window_already_ended_only_reaps_it(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    window = Window(_Proc(events, "w", code=0), generation=None)
+    session.end(window)
+    assert events == [("job", "w")]
+    assert window.exit_code == 0
+
+
+def test_windows_a_window_that_outlives_its_terminate_is_ended_by_its_job(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    monkeypatch.setattr(codex_window, "TERM_GRACE", 0.05)
+    events = []
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    window = Window(_Proc(events, "w", outlives_terminate=True), generation=None)
+    session.end(window)
+    assert events == [("terminate", "w"), ("job", "w")]
+    assert window.exited
+
+
+def test_windows_end_from_two_threads_at_once_neither_raises_nor_changes_the_code(
+        monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    session = WindowSession(object(), binary="codex", cwd="/", env={}, fd=0)
+    window = Window(_Proc([], "w"), generation=None)
+    failed = []
+
+    def end():
+        try:
+            session.end(window)
+        except BaseException as exc:  # noqa: BLE001 - the test reports it
+            failed.append(exc)
+
+    threads = [threading.Thread(target=end) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert failed == [] and window.exit_code == 1
+
+
+class _Terminal:
+    def __init__(self, events):
+        self.events = events
+
+    def save(self):
+        self.events.append(("save",))
+
+    def take_back(self):
+        self.events.append(("take-back",))
+
+
+class _Generation:
+    def __init__(self, thread_id):
+        self.ready = threading.Event()
+        self.ended = threading.Event()
+        self.thread_id = thread_id
+        self.ready.set()
+
+
+class _Host:
+    app_socket = "/run/app.sock"
+
+    def __init__(self, generation=None):
+        self.generation = generation
+
+    def generation_answers(self, generation, timeout):
+        return True
+
+    def window_closed(self, status):
+        raise AssertionError("a stopped host is not an operator close")
+
+    def window_failed(self, reason):
+        raise AssertionError(reason)
+
+
+def _session(monkeypatch, host, events, *, spawn=None):
+    """A session whose windows are `_Proc`s named w1, w2, ... and whose terminal records
+    its saves and take-backs in `events`."""
+    session = WindowSession(host, binary="codex", cwd="/", env={}, ready_wait=60, fd=0,
+                            say=lambda message: None)
+    session.terminal = _Terminal(events)
+    made = []
+
+    def fake_spawn(argv, **kwargs):
+        made.append(_Proc(events, f"w{len(made) + 1}"))
+        events.append(("spawn", made[-1].name))
+        if spawn is not None:
+            spawn()
+        return made[-1]
+
+    monkeypatch.setattr(codex_window.moxi_proc, "spawn", fake_spawn)
+    monkeypatch.setattr(codex_window, "window_argv", lambda *args: ["codex"])
+    return session, made
+
+
+def _until(read, timeout_s=10.0):
+    deadline = time.monotonic() + timeout_s
+    while not read():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_windows_stop_while_waiting_for_the_thread_takes_nothing_back(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    session, made = _session(monkeypatch, _Host(), events)
+    session.start()
+    time.sleep(0.15)
+    session.stop()
+    assert not session._thread.is_alive()
+    assert events == [] and made == []
+
+
+def test_windows_stop_in_the_polls_wait_ends_the_window_then_takes_back_once(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    session, made = _session(monkeypatch, _Host(_Generation("thread-1")), events)
+    session.start()
+    _until(lambda: made)
+    time.sleep(0.15)                    # the thread is in the poll's wait
+    session.stop()
+    assert events == [("save",), ("spawn", "w1"), ("terminate", "w1"), ("job", "w1"),
+                      ("take-back",)]
+
+
+def test_windows_stop_inside_spawn_ends_the_window_it_opened(monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    entered = threading.Event()
+    holder = {}
+
+    def inside():
+        entered.set()
+        holder["session"]._stop.wait(10)      # the window opens as stop() goes on
+
+    session, made = _session(monkeypatch, _Host(_Generation("thread-1")), events,
+                             spawn=inside)
+    holder["session"] = session
+    session.start()
+    assert entered.wait(10)
+    session.stop()
+    assert events == [("save",), ("spawn", "w1"), ("terminate", "w1"), ("job", "w1"),
+                      ("take-back",)]
+    assert [window.exited for window in session.windows] == [True]
+
+
+def test_windows_a_window_on_the_next_generation_is_saved_and_taken_back_again(
+        monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    first, second = _Generation("thread-1"), _Generation("thread-2")
+    host = _Host(first)
+    session, made = _session(monkeypatch, host, events)
+    session.start()
+    _until(lambda: made)
+    host.generation = second
+    first.ended.set()
+    _until(lambda: len(made) == 2)
+    time.sleep(0.15)
+    session.stop()
+    assert events == [("save",), ("spawn", "w1"), ("terminate", "w1"), ("job", "w1"),
+                      ("take-back",),
+                      ("save",), ("spawn", "w2"), ("terminate", "w2"), ("job", "w2"),
+                      ("take-back",)]
+
+
+@pytest.mark.parametrize("code", [0, 1, 3221225786])
+def test_windows_window_closed_gets_the_code_as_it_is(monkeypatch, code):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    closed = []
+    host = _Host(_Generation("thread-1"))
+    host.window_closed = closed.append
+    holder = {}
+    session, made = _session(monkeypatch, host, [],
+                             spawn=lambda: setattr(holder["made"][-1], "code", code))
+    holder["made"] = made
+    session.run()
+    assert closed == [code]
+
+
+def test_windows_a_window_that_closes_is_taken_back_once_however_stop_follows(
+        monkeypatch):
+    _as(monkeypatch, "windows")
+    _no_posix_calls(monkeypatch)
+    events = []
+    closed = []
+    host = _Host(_Generation("thread-1"))
+    host.window_closed = closed.append
+    session, made = _session(monkeypatch, host, events)
+    session.start()
+    _until(lambda: made)
+    made[0].code = 0                    # the person closed it
+    _until(lambda: closed)
+    session.stop()
+    assert events == [("save",), ("spawn", "w1"), ("job", "w1"), ("take-back",)]
+    assert closed == [0]
+
+
+def test_posix_stop_and_run_make_the_calls_they_make_today(monkeypatch):
+    """SIGTERM and SIGCONT to the window from stop(), its lifeline closed, then the
+    thread joined; the thread, stopped in its wait, takes nothing back: the window puts
+    the terminal back itself."""
+    _as(monkeypatch, "posix")
+    events = []
+    session, made = _session(monkeypatch, _Host(_Generation("thread-1")), events)
+    monkeypatch.setattr(os, "WNOHANG", 1, raising=False)
+    monkeypatch.setattr(os, "WUNTRACED", 2, raising=False)
+    monkeypatch.setattr(os, "WIFSTOPPED", lambda status: False, raising=False)
+    monkeypatch.setattr(signal, "SIGCONT", 18, raising=False)
+    monkeypatch.setattr(os, "waitstatus_to_exitcode", lambda status: status >> 8)
+
+    def waitpid(pid, options):
+        assert options == os.WNOHANG | os.WUNTRACED
+        proc = next(p for p in made if p.pid == pid)
+        return (pid, 0) if proc.code is not None else (0, 0)
+
+    def kill(pid, sig):
+        proc = next(p for p in made if p.pid == pid)
+        events.append(("kill", proc.name, sig))
+        if sig == signal.SIGTERM:
+            proc.code = 0
+
+    monkeypatch.setattr(codex_window.os, "waitpid", waitpid, raising=False)
+    monkeypatch.setattr(codex_window.os, "kill", kill)
+    session.start()
+    _until(lambda: made)
+    time.sleep(0.15)
+    session.stop()
+    assert not session._thread.is_alive()
+    assert events == [("save",), ("spawn", "w1"), ("kill", "w1", signal.SIGTERM),
+                      ("kill", "w1", signal.SIGCONT), ("job", "w1")]
+    assert session.windows[0].status == 0
+
+
+def test_windows_terminal_fd_with_no_terminal_is_none_and_opens_nothing(monkeypatch):
+    _as(monkeypatch, "windows")
+    monkeypatch.setattr(codex_window.os, "isatty", lambda fd: False)
+
+    def refused(*args, **kwargs):
+        raise AssertionError("no /dev/tty on Windows")
+
+    monkeypatch.setattr(codex_window.os, "open", refused)
+    assert codex_window.terminal_fd() is None
+
+
+def test_posix_terminal_fd_with_no_terminal_still_tries_dev_tty(monkeypatch):
+    _as(monkeypatch, "posix")
+    monkeypatch.setattr(codex_window.os, "isatty", lambda fd: False)
+    monkeypatch.setattr(os, "O_NOCTTY", 0x100, raising=False)
+    opened = []
+    monkeypatch.setattr(codex_window.os, "open",
+                        lambda path, flags: opened.append((path, flags)) or 42)
+    assert codex_window.terminal_fd() == 42
+    assert opened == [("/dev/tty", os.O_RDWR | os.O_NOCTTY)]
+
+
+CONSOLE = 503
+NOT_ONE = None       # what the console's mode reads for a file, a pipe, NUL or a closed fd
+
+
+def _refusal(monkeypatch, system, modes) -> str | None:
+    _as(monkeypatch, system)
+    # isatty is true for NUL on Windows: the refusal must not ask it.
+    monkeypatch.setattr(codex_window.os, "isatty", lambda fd: True)
+    monkeypatch.setattr(codex_window, "_console_mode", lambda fd: modes[fd])
+    return window_refusal()
+
+
+@pytest.mark.parametrize("kind", ["a file", "a pipe", "NUL", "a closed descriptor"])
+def test_windows_a_host_with_no_console_on_input_or_output_refuses_a_window(
+        monkeypatch, kind):
+    words = ("a Codex window needs a console, and standard {} is not one: run the host in "
+             "a console window, or give --no-window")
+    assert _refusal(monkeypatch, "windows", {0: NOT_ONE, 1: CONSOLE, 2: CONSOLE}) == \
+        words.format("input")
+    assert _refusal(monkeypatch, "windows", {0: CONSOLE, 1: NOT_ONE, 2: CONSOLE}) == \
+        words.format("output")
+
+
+def test_windows_a_console_on_input_and_output_opens_a_window_whatever_error_is(
+        monkeypatch):
+    assert _refusal(monkeypatch, "windows", {0: CONSOLE, 1: 7, 2: NOT_ONE}) is None
+
+
+@pytest.mark.parametrize("modes", [{0: CONSOLE, 1: CONSOLE, 2: CONSOLE},
+                                   {0: NOT_ONE, 1: NOT_ONE, 2: NOT_ONE}])
+def test_posix_never_refuses_a_window_for_its_handles(monkeypatch, modes):
+    def refused(fd):
+        raise AssertionError("no console modes on Linux and macOS")
+
+    _as(monkeypatch, "posix")
+    monkeypatch.setattr(codex_window, "_console_mode", refused)
+    assert window_refusal() is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' console modes")
+def test_the_console_mode_is_none_for_a_file_a_pipe_nul_and_a_closed_descriptor(tmp_path):
+    from moxi_turns.codex_window import _console_mode
+
+    with open(tmp_path / "file.txt", "wb") as file_fh:
+        assert _console_mode(file_fh.fileno()) is None
+    read_end, write_end = os.pipe()
+    try:
+        assert _console_mode(read_end) is None
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    nul = os.open(os.devnull, os.O_RDWR)
+    try:
+        assert os.isatty(nul) and _console_mode(nul) is None
+    finally:
+        os.close(nul)
+    assert _console_mode(nul) is None
+
+
+def test_a_session_with_no_fd_given_raises_the_refusal(monkeypatch):
+    _as(monkeypatch, "windows")
+    monkeypatch.setattr(codex_window, "_console_mode",
+                        lambda fd: {0: NOT_ONE, 1: CONSOLE}[fd])
+    monkeypatch.setattr(codex_window, "terminal_fd",
+                        lambda: pytest.fail("no terminal is looked for"))
+    with pytest.raises(RuntimeError) as raised:
+        WindowSession(object(), binary="codex", cwd="/", env={})
+    assert str(raised.value) == ("a Codex window needs a console, and standard input is "
+                                 "not one: run the host in a console window, or give "
+                                 "--no-window")

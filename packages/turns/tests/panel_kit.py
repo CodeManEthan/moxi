@@ -62,9 +62,9 @@ TEST_S = 120
 #: raise waits on it with no end. A raise that lands in one of asyncio's callbacks is
 #: also caught there, and the test then waits on.
 MARKS = [pytest.mark.browser, pytest.mark.timeout(TEST_S, method="thread"),
-         pytest.mark.skipif(not sys.platform.startswith("linux"),
-                            reason="turns' panel is checked in a browser on Linux; the Windows "
-                                   "and macOS runs are owed")]
+         pytest.mark.skipif(sys.platform == "win32",
+                            reason="turns' panel is checked in a browser on Linux and macOS; "
+                                   "the Windows run is owed")]
 
 
 def others() -> list[str]:
@@ -261,6 +261,43 @@ def harness(cwd: str = "/srv/work/sample-project", **over) -> FakeHarness:
     return fake
 
 
+@contextlib.contextmanager
+def claude_asker(session_id: str) -> Iterator[tuple[Any, Any]]:
+    """A Claude Code endpoint in this process's runtime root (`on`), its stand-in runner
+    in session `session_id`: the endpoint and the runner, whose `R_ASKS` reports open
+    and close Claude Code's asks. The endpoint is ended when the block ends."""
+    from moxi_turns import protocol
+    from moxi_turns.claude_endpoint import ClaudeHarness
+    from moxi_turns.endpoint import Endpoint
+    from moxi_turns.listeners import Registry
+
+    from claude_runner import FakeRunner, pipe_pair
+    from conftest import end_endpoint
+
+    r, w = pipe_pair()
+    fake = ClaudeHarness(w, pid=os.getpid())
+    ep = Endpoint(fake, registry=Registry())
+    try:
+        ep.prepare()
+        fake.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(r)
+        fake.first_line()
+        runner.wait_first()
+        runner.session(session_id)
+        ep.open()
+        yield ep, runner
+    finally:
+        end_endpoint(ep)
+        w.close()
+
+
+def claude_ask(ask_id: str, command: str, opened_at: float) -> dict:
+    """One ask of an `R_ASKS` report: a permission prompt for the shell command `command`."""
+    return {"ask": ask_id, "kind": "permission", "title": command,
+            "detail": {"kind": "Bash", "rawInput": {"command": command}},
+            "agent_id": None, "opened_at": opened_at}
+
+
 def key_of(ep) -> str:
     """The row's key: the endpoint's directory name."""
     return ep.dir.name
@@ -425,12 +462,28 @@ def rows(root):
 
 
 def group(root, name: str):
-    return root.locator(f'section.grp[data-group="{name}"]')
+    """The rows of group `name` with its heading row: one rowgroup of the table."""
+    return root.locator(f'.grp[data-group="{name}"]')
+
+
+def count(root, name: str):
+    """The count on group `name`'s heading row."""
+    return group(root, name).locator('[data-line="count"]')
+
+
+def cell(one_row, column: str):
+    """The cell of a row in `column`: `session`, `where`, `state`, `news` or `harness`."""
+    return one_row.locator(f'[data-col="{column}"]')
+
+
+def chevron(one_row):
+    """A row's chevron, the one control that opens and closes it."""
+    return one_row.locator(".chev button")
 
 
 def line(opened, name: str):
     """The words of the opened row's line `name` (`now`, `agents`, `prompt-box`, `session`,
-    `details`), its label left out."""
+    `where`, `details`), its label left out."""
     return opened.locator(f'[data-line="{name}"] .f')
 
 

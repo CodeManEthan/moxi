@@ -4,14 +4,14 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
-  currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
+  addressRoute, ageWord, arrange, cellTimes, lineAge, markWord, stepCell, timesSection, failedWords, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
+  currentWorker, headingWorker, isShown, itemsOf, itemView, lineWorker, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
+  parseAddress, parseMarkKey, switchesOf, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  timeWord, waitingCounts, walkFoot, walkStep,
+  timeWord, usualWords, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -123,14 +123,6 @@ test("a part shows its code, and its words only where it has no code", () => {
   assert.equal(partCode({ text: "check owed (builder)", code: "", weight: "moves" }), "check owed (builder)");
 });
 
-test("the key lists every code with its words", () => {
-  assert.deepEqual(KEY_CODES.map((one) => one.code), [
-    "21Q", "2D", "9J", "design back", "design changed", "B2 CI red", "B2 back", "B2 check failed", "B2 waits",
-    "B7 start L", "3 start L", "check B", "B3 verify C", "3 check", "-",
-  ]);
-  assert.ok(KEY_CODES.every((one) => one.words.length > 0));
-});
-
 test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
   assert.deepEqual(lineBreak("billing-export"), ["billing-export"]);
   assert.deepEqual(lineBreak("a".repeat(40)), ["a".repeat(40)]);
@@ -232,12 +224,10 @@ test("the walk's order: rounds in the board's order, each its questions, decisio
     "question:kestrel/a:Q1", "question:kestrel/a:Q2", "decision:kestrel/a:B1.M1",
     "question:kestrel:Q9",
   ]);
-  assert.equal(items[5].round, null);
+  assert.deepEqual(items.map((one) => one.round), [
+    "kestrel/b", "kestrel/b", "kestrel/a", "kestrel/a", "kestrel/a", null,
+  ]);
   assert.deepEqual(itemsOf(waitingBoard(), ["kestrel/a", "kestrel/b"]).map((one) => one.id).slice(0, 2), ["Q1", "Q2"]);
-  assert.deepEqual(itemMarker(items[0]), { round: "kestrel/b", key: "docket" });
-  assert.deepEqual(itemMarker(items[4]), { round: "kestrel/a", key: "ratify" });
-  assert.deepEqual(itemMarker(items[1]), { round: "kestrel/b", key: "close" });
-  assert.equal(itemMarker(items[5]), null);
   assert.equal(walkFoot(0, 38), "1 of 38");
   assert.equal(walkStep(0, -1, 7), 0);
   assert.equal(walkStep(5, 1, 7), 6);
@@ -263,6 +253,8 @@ test("a decision not put to the operator is neither walked nor counted", () => {
 test("addresses both ways, each segment encoded", () => {
   const cases = [
     [{ kind: "round", round: "kestrel/billing-export" }, "round/kestrel/billing-export"],
+    [{ kind: "card", round: "kestrel/billing-export" }, "card/kestrel/billing-export"],
+    [{ kind: "switch", round: "kestrel/billing-export", switch: "N19" }, "switch/kestrel/billing-export/N19"],
     [{ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }, "step/kestrel/a/check/B1"],
     [{ kind: "step", round: "kestrel/a", column: "design", stage: null }, "step/kestrel/a/design"],
     [{ kind: "question", holder: "kestrel/a", id: "Q2" }, "question/kestrel/a/Q2"],
@@ -290,7 +282,9 @@ test("addresses both ways, each segment encoded", () => {
 test("an address's record query, and what the foot says when it is no longer open", () => {
   assert.equal(recordQuery({ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }),
                "api/record?what=step&round=kestrel%2Fa&column=check&stage=B1");
-  assert.equal(recordQuery({ kind: "round", round: "kestrel/a" }), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(recordQuery({ kind: "round", round: "kestrel/a" }), null);
+  assert.equal(recordQuery({ kind: "card", round: "kestrel/a" }), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(recordQuery({ kind: "switch", round: "kestrel/a", switch: "N1" }), "api/record?what=card&round=kestrel%2Fa");
   assert.equal(recordQuery({ kind: "question", holder: "kestrel", id: "Q9" }), "api/record?what=question&round=kestrel&id=Q9");
   assert.equal(recordQuery({ kind: "key" }), null);
   assert.equal(rulingQuery("kestrel/billing-export", "C3"), "api/record?what=ruling&round=kestrel%2Fbilling-export&id=C3");
@@ -302,6 +296,7 @@ test("an address's record query, and what the foot says when it is no longer ope
                "check of B1 on kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "question", holder: "kestrel/a", id: "Q2" }), "Question Q2 of kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "round", round: "kestrel/a" }), "kestrel/a is no longer open");
+  assert.equal(noLongerOpen({ kind: "card", round: "kestrel/a" }), "The card of kestrel/a is no longer open");
   const value = waitingBoard();
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q2" }, value), true);
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q7" }, value), false);
@@ -309,6 +304,13 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(isOpenNow({ kind: "walk", item: null }, board()), false);
   // A ruling is on no list of what waits: its address opens, and its record says if it is there.
   assert.equal(isOpenNow({ kind: "ruling", holder: "kestrel/a", id: "C9" }, board()), true);
+});
+
+test("a former Key address is closed and has a foot line", () => {
+  const address = parseAddress("key/");
+  assert.deepEqual(address, { kind: "key" });
+  assert.equal(isOpenNow(address, waitingBoard()), false);
+  assert.equal(noLongerOpen(address), "The key is no longer open");
 });
 
 test("a step record's sections in order, with CI red first and green folded", () => {
@@ -584,6 +586,17 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(board(), at, "no answer from the shell", "2026-11-21", UTC),
                    ["Read 11:40; the last read failed: no answer from the shell"]);
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
+  assert.deepEqual(footWords(board(), at, null, "2026-11-21", UTC, true), ["Read 11:40, reading again"]);
+});
+
+test("the one line while the first board is read", () => {
+  assert.equal(readingWords({ done: 120, of: 222 }), "Reading 120 of 222 rounds");
+  assert.equal(readingWords({ done: 0, of: 1 }), "Reading 0 of 1 round");
+  assert.equal(readingWords({ done: 216, of: 217 }), "Reading 216 of 217 rounds");
+  assert.equal(readingWords({ done: 217, of: 217 }), "Read 217 rounds, putting the page together");
+  assert.equal(readingWords({ done: 1, of: 1 }), "Read 1 round, putting the page together");
+  // Before the server has counted the rounds, nothing is read yet.
+  assert.equal(readingWords({ done: 0, of: 0 }), "Reading 0 of 0 rounds");
 });
 
 test("a question's or a decision's popover is wide, any other's is not", () => {
@@ -634,22 +647,22 @@ test("moving and stalled read only the owing role's known current worker", () =>
     workers: [worker()],
   });
   owed.cells[5] = cell("owed", { here: true, by: "builder" });
-  assert.equal(lineMotion(owed, COLUMNS, [session()]), "moving");
+  assert.equal(liveMotion(lineWorker(owed, COLUMNS), [session()]), "moving");
   const otherRole = line("build", "B1", stageCells(["done", "done", "owed", "todo", "todo"]), {
     workers: [worker({ role: "checker" })],
   });
   otherRole.cells[5] = cell("owed", { here: true, by: "builder" });
-  assert.equal(lineMotion(otherRole, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(otherRole, COLUMNS), [session()]), null);
   const notOwed = line("build", "B1", stageCells(["done", "done", "failed", "todo", "todo"]), {
     workers: [worker()],
   });
   notOwed.cells[5] = cell("failed", { here: true, by: "builder" });
-  assert.equal(lineMotion(notOwed, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(notOwed, COLUMNS), [session()]), null);
   const waiting = line("build", "B1", stageCells(["done", "done", "waiting", "todo", "todo"]), {
     workers: [worker()],
   });
   waiting.cells[5] = cell("waiting", { here: true, by: "builder" });
-  assert.equal(lineMotion(waiting, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(waiting, COLUMNS), [session()]), null);
 
   const recent = (more = {}) => ({ round: "k/a", project: "k", stage: "B1", build: 1, closed: false,
     act_at: null, act: "claimed", on: { step: "check", state: "ready" }, builder: null, branch: null,
@@ -894,7 +907,94 @@ test("the phone's sheet names each mark's state, so waiting, failed and owed ste
   assert.deepEqual(labels, ["design: waiting for 3h", "verify: failed for 1h", "docket: owed by builder for 14m"]);
 });
 
-test("the key says what the here mark's time and the age column mean", () => {
-  assert.match(KEY_HERE, /On an owed step it shows how long the line has been on it/);
-  assert.match(KEY_COLUMNS, /since its commission/);
+test("parked stages are said once for each thing that parks them, with its pointer", () => {
+  const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null,
+                                            said: `${whose === "stage" ? "own" : `${whose}'s`} mark, record ${record}` });
+  const level = { stage: "B4", whose: "level", record: "comms:7", by: "lead", at: null,
+                  said: "level parked, kind backlog, record comms:7" };
+  assert.deepEqual(holdLines([held("B1", "project", "comms:4"), held("B2", "stage", "comms:9"),
+                              held("B3", "project", "comms:4"), level]),
+    ["B1, B3 parked (project's mark, record comms:4)", "B2 parked (own mark, record comms:9)",
+     "B4 parked (level parked, kind backlog, record comms:7)"]);
+  assert.deepEqual(holdLines(undefined), []);
+});
+
+// --- how long building usually takes --------------------------------------------------------
+
+const ago = (minutes) => new Date((NOW - minutes * 60) * 1000).toISOString().replace(".000Z", "Z");
+const RANGE = { low_s: 600, high_s: 9000, builds: 40, needed: 20, guess: false };
+const GUESS = { low_s: 300, high_s: 2700, builds: 7, needed: 20, guess: true };
+const FEW = { low_s: null, high_s: null, builds: 7, needed: 20, guess: false };
+/** A build's line of B2 in `repo`, commissioned three hours ago, with `building`. */
+const building = (started, handed = null, repo = "Moxi") => {
+  const cells = stageCells(["done", "owed", "todo", "todo", "todo"]);
+  cells[3] = cell("done", { done_at: ago(180) });
+  return line("build", "B2", cells, {
+    repo, building: { started_at: started === null ? null : ago(started), handed_over_at: handed === null ? null : ago(handed) },
+  });
+};
+
+test("an open build's words follow what its records hold, in every row", () => {
+  const usual = { moxi: RANGE, wren: GUESS, osprey: FEW };
+  const words = (one) => usualWords(one, usual, COLUMNS, LENGTHS)?.text ?? null;
+  assert.equal(words(building(20)), "B2 started 20m ago, usually built in 10m to 2h 30m");
+  assert.equal(words(building(20, null, "wren")), "B2 started 20m ago, a guess: built in 5m to 45m");
+  assert.equal(words(building(20, null, "osprey")), "B2 started 20m ago, usual time not known yet");
+  // Past its range, and past its guess: the same words, no mark.
+  assert.equal(words(building(300)), "B2 started 5h ago, usually built in 10m to 2h 30m");
+  assert.equal(words(building(60, null, "wren")), "B2 started 1h ago, a guess: built in 5m to 45m");
+  assert.equal(words(building(180, 30)), "B2 started 3h ago");
+  assert.equal(words(building(null)), "B2 commissioned 3h ago, no start recorded");
+  assert.equal(words({ ...building(20), building: null }), null);
+  const { building: _left, ...older } = building(20);
+  assert.equal(words(older), null);
+});
+
+test("a line whose repo has no entry reads its usual time as not known, and equal ends as one length", () => {
+  assert.deepEqual(usualWords(building(20, null, "heron"), { moxi: RANGE }, COLUMNS, LENGTHS),
+                   { text: "B2 started 20m ago, usual time not known yet", title: "" });
+  assert.equal(usualWords(building(20), { moxi: { ...RANGE, low_s: 900, high_s: 900 } }, COLUMNS, LENGTHS).text,
+               "B2 started 20m ago, usually built in 15m");
+  assert.equal(usualWords(building(20), { moxi: RANGE }, COLUMNS, { now: null, duration }).text,
+               "B2 started, usually built in 10m to 2h 30m");
+});
+
+test("the words' title says what the range is, too few builds, and what a guess is", () => {
+  const title = (usual, repo = "moxi") => usualWords(building(20, null, repo), usual, COLUMNS, LENGTHS).title;
+  assert.equal(title({ moxi: RANGE }), "Building usually takes 10m to 2h 30m in moxi, from the builder's start to the "
+    + "hand-over for review, by its last 40 builds. Fixes, checks and landing come after.");
+  assert.equal(title({ moxi: FEW }), "moxi shows a usual time after 20 builds; it has 7.");
+  assert.equal(title({ moxi: GUESS }), "moxi shows a usual time after 20 builds; it has 7. Until then this is a guess "
+    + "for a project of its size, not from its own builds.");
+  assert.equal(usualWords(building(180, 30), { moxi: RANGE }, COLUMNS, LENGTHS).title, "");
+});
+
+test("a build claimed for its builder with no session gives no link and neither mark", () => {
+  const owed = building(20);
+  owed.cells[4] = cell("owed", { here: true, by: "builder" });
+  owed.workers = [{ role: "builder", harness: null, session: null, agent: null, known: false, at: ago(20), ended: null }];
+  const live = [{ harness: "codex", session_id: "host", facts: { turn_open: true }, agents: { complete: true, entries: [] } }];
+  assert.equal(sessionRoute(headingWorker(owed.workers)), null);
+  assert.equal(liveMotion(lineWorker(owed, COLUMNS), live), null);
+  assert.equal(usualWords(owed, { moxi: RANGE }, COLUMNS, LENGTHS).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
+});
+
+test("a switch's address opens its round's card and stays open while the switch waits", () => {
+  const value = board({ waiting: { questions: [], decisions: [], waits: [], parked: 0, switches: [
+    { round: "kestrel/a", id: "N19", key: "rounds:render", what: "Turn on the render step", how: "Set render.command",
+      once_done: "moxi rounds switch kestrel/a --done N19" },
+    { round: "kestrel/b", id: "N2", key: "ui:theme", what: null, how: null, once_done: null }] } });
+  const address = { kind: "switch", round: "kestrel/a", switch: "N19" };
+  assert.equal(recordQuery(address), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(isOpenNow(address, value), true);
+  assert.equal(isOpenNow({ ...address, switch: "N20" }, value), false);
+  assert.equal(isOpenNow(address, board()), false);
+  assert.equal(noLongerOpen(address), "Switch N19 of kestrel/a no longer waits on you");
+  assert.deepEqual(switchesOf(value, "kestrel/a"), [{ id: "N19", what: "Turn on the render step",
+    how: "Set render.command", command: "moxi rounds switch kestrel/a --done N19" }]);
+  assert.deepEqual(switchesOf(value, "kestrel/b").map((one) => one.what), ["ui:theme"]);
+  assert.deepEqual(switchesOf(board(), "kestrel/a"), []);
+  for (const bad of ["switch/kestrel/-/N1", "switch/kestrel/a", "switch/kestrel/a/N1/x"]) {
+    assert.equal(parseAddress(bad), null, bad);
+  }
 });

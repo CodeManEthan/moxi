@@ -3,6 +3,7 @@
 import os
 import stat
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,6 +154,54 @@ def test_version_4_keeps_every_row_and_marks_none_carried(tmp_path):
         assert [tuple(row) for row in conn.execute(
             "SELECT key, carried FROM requests")] == [(1, 0)]
         assert conn.execute("SELECT carried_read FROM files").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def without_carried(path, version):
+    """A store at `version` whose `files` lacks `carried_read`, as a build that numbered
+    its steps differently left it, and its bytes."""
+    conn = store.open_index(path=path)
+    try:
+        conn.execute("ALTER TABLE files DROP COLUMN carried_read")
+        conn.execute(f"PRAGMA user_version = {version}")
+    finally:
+        conn.close()
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("version", [store.CARRIED_STEP + 1, store.INDEX_VERSION])
+def test_a_refused_checkout_is_stopped_before_the_carried_repair(tmp_path, monkeypatch,
+                                                                  version):
+    path = tmp_path / "index.db"
+    before = without_carried(path, version)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    # The core's gate judges this process a checkout that doesn't own the index and isn't
+    # the test's own. Its seam is private, so it is named here, never imported.
+    gate = "moxi._store_claim"
+    monkeypatch.setattr(f"{gate}.source",
+                        lambda: SimpleNamespace(kind="checkout", root=str(checkout)))
+    monkeypatch.setattr(f"{gate}._test_owns", lambda path: False)
+    monkeypatch.setattr(f"{gate}._checkout_store_upgrade", False)
+    conn = store.connect(path=path)
+    try:
+        with pytest.raises(moxi.store.StoreUpgradeRefused) as caught:
+            store.migrate(conn)
+        assert caught.value.exit_code == 3
+        assert "Nothing was changed" in str(caught.value)
+        assert not conn.in_transaction
+        assert "carried_read" not in {row[1] for row in conn.execute(
+            "PRAGMA table_info(files)")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+    finally:
+        conn.close()
+    assert path.read_bytes() == before
+
+    monkeypatch.setattr(f"{gate}._checkout_store_upgrade", True)
+    conn = store.connect(path=path)
+    try:
+        assert store.repair_carried(conn) is True
     finally:
         conn.close()
 

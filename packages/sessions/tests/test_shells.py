@@ -22,6 +22,8 @@ from moxi_sessions.testing.claude import START as CLAUDE_START
 from moxi_sessions.testing.codex import START as CODEX_START
 from moxi_sessions.testing.cowork import CoworkAudit
 
+from test_find import conversation
+
 TASK = "ab33686742c5f21aa"
 PROCESS = "4242"
 
@@ -708,3 +710,10 @@ def test_compressed_codex_rollout_is_incomplete(tmp_path):
         Source(CODEX, str(path), "thread"))
     assert answer.entries == () and not answer.complete
 
+
+def test_an_antigravity_session_is_never_said_to_be_read_whole(tmp_path):
+    parent = conversation(tmp_path, "parent", "child")
+    conversation(tmp_path, "child")
+    read = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source("antigravity", str(parent), "parent"))
+    assert read.entries == () and read.complete is False

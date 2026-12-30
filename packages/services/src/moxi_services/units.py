@@ -20,7 +20,12 @@ unit. So a written row's unit changes only by changing the row and planning agai
     doc          the row's doc, when it has one
 
 No entry has a `switch`: a written timer's gate runs without one, and its on and off are
-the supervisor's own. The health command, project, `launches_session` and a recorded stop
+the supervisor's own.
+
+Beside the rows, `declared()` holds services' approval watch (`watch`) while any
+approval, mark or message not yet heard is on record: a timer under the store's watch
+name, running `moxi-services-approvals` every 15 minutes. It is services' own, never a
+user's row. The health command, project, `launches_session` and a recorded stop
 stay in the store.
 
 It reads without creating the store. A missing store file is the one failure-free way to
@@ -63,11 +68,15 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
     """services' run-time declarations: `{"daemons": {...}, "timers": {...}}`, each key
     present only when it has entries, so `{}` when there are none. Raises when the
     store can't be read (see the module's docstring)."""
+    from . import watch
+
     out: dict[str, dict[str, dict[str, object]]] = {}
     for row in store.read_rows(strict=True):
         if row.form != "written" or row.removing:
             continue
         out.setdefault(f"{row.kind}s", {})[row.name] = entry(row)
+    for name, found in watch.declared().items():
+        out.setdefault("timers", {})[name] = found
     return out
 
 

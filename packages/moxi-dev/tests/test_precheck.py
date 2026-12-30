@@ -15,9 +15,9 @@ from pathlib import Path
 import pytest
 
 from moxi import proc
-from moxi_dev import cap, check, durations, passes, precheck, scope, testing
+from moxi_dev import cap, check, durations, gitcalls, passes, precheck, scope, testing
 from test_check import (  # noqa: F401 -- the repo fixture
-    Runs, commit_file, git, program, repo, run_check)
+    LOG, Runs, commit_file, git, program, released_since, repo, run_check, silent)
 
 
 def identity(root: Path) -> tuple[str, str]:
@@ -148,6 +148,32 @@ def test_a_cut_shard_that_cannot_split_and_an_unsplittable_cut_run_detached(repo
     assert planned.owed[0] == precheck.Part("static:tags", "static", detached=True)
 
 
+@pytest.mark.parametrize("entry", [{"ok": True}, {"ok": False},
+                                   {"ok": False, "cut": True}])
+def test_a_recorded_part_for_a_step_the_check_has_not_still_reads_and_is_not_owed(
+        repo, capsys, entry):
+    assert "renames" not in check.STATIC_STEPS
+    given = handed(repo)
+    given.append(part(repo, "static:renames", {"kind": "static", "step": "renames", **entry}))
+    assert precheck.plan(repo, "main", given).owed == ()
+    assert precheck.show(repo, "main", given, json_output=True) == 0
+    assert json.loads(capsys.readouterr().out)["passed"] is True
+    owing = [one for one in given if one["part"] != "static:tags"]
+    with pytest.raises(precheck.PrecheckError, match="does not owe"):
+        precheck.run(repo, "main", owing, "static:renames", bound_s=None,
+                     json_output=False)
+
+
+def test_a_plan_with_a_step_the_record_has_no_part_for_owes_that_step(repo, monkeypatch):
+    """A record made by this plan, read by a plan whose step list holds one more step:
+    that step is owed, and the record's own parts still read as passed."""
+    given = handed(repo)
+    monkeypatch.setattr(check, "STATIC_STEPS", (*check.STATIC_STEPS[:4], "renames",
+                                                *check.STATIC_STEPS[4:]))
+    assert precheck.plan(repo, "main", given).owed == (
+        precheck.Part("static:renames", "static"),)
+
+
 # --- show ------------------------------------------------------------------------------
 
 
@@ -237,20 +263,20 @@ def test_settings_memory_follows_the_cap_figures(repo, monkeypatch):
     assert other["memory"] == {"high_mib": 4000, "max_mib": 6000}
 
 
-def test_settings_reads_the_suites_interpreter_and_the_tiers_the_check_sets(repo,
-                                                                            monkeypatch):
+def test_settings_hold_the_python_the_project_asks_for_and_the_tiers_the_check_sets(
+        repo, monkeypatch):
     commit_file(repo, "uv.lock", "lock\n")
     monkeypatch.setattr(precheck.cap, "memory_setting",
                         lambda env, workers: (None, "test"))
-    assert precheck.settings(repo, {})["python"] == {
-        "implementation": None, "request": check.PYTHON, "version": None}
+    before = precheck.settings(repo, {})
+    assert before["python"] == check.PYTHON
+    # The check's environment, once lint has made it, changes nothing.
     env_dir = repo / check.ENV_DIR
     env_dir.mkdir(parents=True)
     (env_dir / "pyvenv.cfg").write_text(
         "home = /x/bin\nimplementation = CPython\nuv = 0.13.7\nversion_info = 3.12.13\n"
         "include-system-site-packages = false\n")
-    assert precheck.settings(repo, {})["python"] == {
-        "implementation": "cpython", "request": check.PYTHON, "version": "3.12.13"}
+    assert precheck.settings(repo, {}) == before
     # The caller's tiers never reach a suite, so they don't change the settings.
     assert precheck.settings(repo, {testing.TIERS_ENV: "all"})["tiers"] == ""
     steps = check._Steps(repo, check.load_workspace(repo), ["-n", "1"], {}, Runs(),
@@ -354,6 +380,35 @@ def test_wait_refuses_a_part_that_wrote_nothing_or_whose_tip_moved(repo):
     precheck._write_json(precheck._result_path(repo, "static:tags"), {**body, "moved": True})
     with pytest.raises(precheck.PrecheckError, match="tip or worktree changed"):
         precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_a_detached_part_whose_tree_git_gave_no_answer_for_is_not_said_to_have_moved(
+        repo, monkeypatch):
+    start_detached(repo, "static:tags", "started", ended_holder())
+    write_result(repo, "static:tags", "started")
+    context = repo / "context.json"
+    precheck._write_json(context, {
+        "root": str(repo), "tip": identity(repo)[0], "base": identity(repo)[1], "run": "started",
+        "part": dataclasses.asdict(precheck.Part("static:tags", "static", "tags"))})
+    monkeypatch.setattr(precheck, "_run_capped", fake_part())
+    with monkeypatch.context() as patch:
+        patch.setattr(gitcalls, "TIMEOUT_S", 0)
+        precheck._detached(context)
+    context.unlink()
+    precheck._active_path(repo).unlink()
+    with pytest.raises(precheck.PrecheckError, match="isn't known .*gave no answer in 0 s"):
+        precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_show_json_tells_a_git_without_an_answer_from_a_wrong_place(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert precheck.main(["show", "--json"]) == 2
+    body = json.loads(capsys.readouterr().out)
+    assert "git gave no answer in 0 seconds" in body["why"]
+    assert "not in a git checkout" not in body["why"] and body["fix"] == precheck.FIX_AGAIN
+    with pytest.raises(check.GitError):
+        precheck._base(repo, "main")
 
 
 def test_a_hand_run_after_a_detached_part_ended_is_what_wait_prints(repo, monkeypatch,
@@ -515,6 +570,19 @@ def hanging_test_name(package: Path, n: int, beside: str) -> tuple[str, int, int
     raise AssertionError("no name found")
 
 
+def bound_for_stacks_after(start_s: float) -> float:
+    """The shortest part bound, 12 s at least, whose run writes its stacks twice
+    `start_s` after it starts: the part keeps back part of its bound to cut the run, and
+    the kit writes the stacks a lead or half the run's bound before that bound
+    (`_Steps.stacks_env` in check.py)."""
+    bound_s = 12.0
+    while True:
+        suite_s = bound_s - min(precheck.CUT_MARGIN_S, bound_s / 4)
+        if max(suite_s - check.STACKS_LEAD_S, suite_s / 2) >= 2 * start_s:
+            return bound_s
+        bound_s += 1
+
+
 def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, monkeypatch):
     """The real part: a pytest run of a shard holding one test that never ends."""
     package = repo / "packages/sessions"
@@ -544,17 +612,24 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
         deadline = None if bound_s is None else time.time() + bound_s
         return precheck._execute(context, deadline)
 
-    cut = execute(f"{k}/4", bound_s=12)
+    # The stacks show the hung test only once it runs, so they are written well after
+    # the time a run of this shard takes to start here: a run of the empty shard, which
+    # starts and collects the same, tells it.
+    nothing = execute(f"{empty}/4", bound_s=60)
+    assert nothing["ok"] is True and nothing["selected"] == 0 and nothing["cut"] is False
+    bound_s = bound_for_stacks_after(nothing["duration_s"])
+
+    cut = execute(f"{k}/4", bound_s=bound_s)
     assert cut["cut"] is True and cut["ok"] is False
-    assert cut["selected"] == 1 and cut["duration_s"] < 12
+    assert cut["selected"] == 1 and cut["duration_s"] < bound_s
     said = Path(cut["log"]).read_text()
     stacks = repo / precheck.RUN_DIR / f"tests.sessions.{k}of4.stacks"
     assert f"tests:sessions:{k}/4: its tests ran past their" in said
     assert str(stacks) in said
-    assert any(name in one.read_text() for one in stacks.iterdir())
-
-    nothing = execute(f"{empty}/4", bound_s=60)
-    assert nothing["ok"] is True and nothing["selected"] == 0 and nothing["cut"] is False
+    written = {one.name: one.read_text() for one in stacks.iterdir()}
+    assert any(name in text for text in written.values()), (
+        f"no stacks name {name}; the empty shard ran {nothing['duration_s']} s, the bound"
+        f" was {bound_s} s; the stacks: {written}")
 
     given = handed(repo, ("sessions",))
     given += [part(repo, f"tests:sessions:{k}/4", cut),
@@ -575,6 +650,57 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
     assert all(one.shard is None or one.shard.endswith("/4") for one in again)
     assert not precheck.passes.tests_passed(
         precheck.passes.at(given, tip, base), "sessions", base)
+
+
+# --- the release part --------------------------------------------------------------------
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """A part runs as its inner command does, in this process."""
+    def execute(context_path, root, selected):
+        context = precheck._read_json(context_path)
+        entry = precheck._execute(context)
+        return capped(0 if entry["ok"] else 1), {
+            "entry": entry, "part": selected.id, "run": context["run"], "tip": context["tip"]}
+
+    monkeypatch.setattr(precheck, "_run_capped", execute)
+
+
+def release_part(repo: Path, base: str, target: str | None) -> tuple[int, int]:
+    """The release part's code, and how many lines it says would land under a release."""
+    code = precheck.run(repo, base, [], "static:release", bound_s=None, json_output=True,
+                        target=target)
+    said = precheck._log_path(repo, "static:release").read_text(encoding="utf-8")
+    return code, said.count(" lands under ## 0.1.1 (2026-02-01) once merged")
+
+
+def test_the_release_part_reads_a_release_cut_on_the_target_since_the_fork(
+        repo, released_since, in_process):
+    entry = "- An entry of its own,\n  wrapped once,\n  and once more.\n"
+    entries = "".join(entry.replace("An", f"Number {n}, an") for n in range(7))
+    commit_file(repo, LOG, (repo / LOG).read_text().replace("- built\n", entries))
+    fork, _ = released_since
+    # The merge base shows no release cut since; the target it is given with does.
+    assert release_part(repo, fork, None) == (0, 0)
+    assert release_part(repo, fork, "main") == (1, 21)
+    # A branch as the base is the target too, though the plan keeps the merge base.
+    assert release_part(repo, "main", None) == (1, 21)
+
+
+def test_the_printed_commands_carry_the_target(repo, released_since):
+    fork, _ = released_since
+    assert precheck.plan(repo, fork, []).words() == f"--base {fork}"
+    for one in (precheck.plan(repo, fork, [], target="main"), precheck.plan(repo, "main", [])):
+        assert one.words() == f"--base {fork} --target main"
+
+
+def test_a_target_that_names_no_commit_is_said_and_the_part_runs(
+        repo, released_since, in_process, monkeypatch, capsys):
+    fork, _ = released_since
+    monkeypatch.chdir(repo)
+    assert precheck.main(["run", "--base", fork, "--target", "gone", "static:release"]) == 0
+    assert (f"moxi-dev precheck: --target gone names no commit here; the release step "
+            f"compares CHANGELOG lines with --base {fork} instead") in capsys.readouterr().err
 
 
 # --- the stamps part --------------------------------------------------------------------
@@ -699,6 +825,26 @@ def test_show_and_check_owe_the_same_on_a_pass_at_an_earlier_commit(listed, caps
                        "package": "sessions", "selected": 2, "shard": "1/1"}))
     assert "sessions" not in owed_tests(precheck.plan(listed, "main", given,
                                                       given=[earlier]))
+
+
+def test_a_pass_git_gives_no_answer_about_leaves_the_suite_owed_and_is_said(listed, silent,
+                                                                            capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    silent("merge-base", "--is-ancestor")
+    capsys.readouterr()
+    one = precheck.plan(listed, "main", handed(listed), given=[earlier])
+    assert one.standing == {} and owed_tests(one)["sessions"] == "whole"
+    out, err = capsys.readouterr()
+    assert out == "" and "moxi-dev precheck: sessions: git did not say whether" in err
+
+
+def test_the_shards_of_a_suite_are_not_guessed_from_a_silent_git(repo, silent):
+    assert precheck._shard_count(repo, "cache", 2, 10.0) == 1
+    silent("rev-parse", "--path-format=absolute")
+    with pytest.raises(precheck.PrecheckError, match="git gave no answer") as caught:
+        precheck._shard_count(repo, "cache", 2, 10.0)
+    assert caught.value.fix == precheck.FIX_AGAIN
 
 
 def test_show_and_check_owe_nothing_of_what_stands_at_the_tip(listed):

@@ -16,10 +16,10 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 
 | kind | fields |
 |---|---|
-| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key |
+| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key; `held` (true) on a key told `held` |
 | `resolved` | `sends`: a list of name lists, one per send; `owner_sends`: their owner-copy indexes |
-| `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them |
-| `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries` |
+| `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them, `text` when a recheck gave new text (`Fresh`) |
+| `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries`; `replies_until` when the message that posted takes replies |
 | `ended` | `send`, `state` (`unsent`), `why` |
 
 A key's lines from its newest `key` line on fold into one `Told`. A torn last line and a
@@ -54,6 +54,16 @@ the recipient itself, or to a name one of the alert's sends went to. `tell` send
 its key owes after its tries; `retry_told` sends what each key it selects owes, while
 that key is within its bound, so a heads-up a pass died before is sent by the next.
 
+**Held mail.** A key told `held` sends `[held]` mail (`send_as`'s `held`): it waits for its
+recipient's next turn and never steers. Before each of its tries the teller asks where
+this process stands (`reserved.session_place`): inside a live session, or where that
+can't be told, it tries nothing and leaves the send owed for a later `retry_told`. Its
+`recheck` runs before every one of its tries, the first included, not once a pass.
+
+**Fresh text.** A `recheck` may answer `Fresh(text)`: the send is still owed, and goes
+with `text`, which the try's line keeps; the key's later tries and its `Told` read the
+newest text. A `Fresh` whose text is blank ends the send `unsent`.
+
 **The write rule.** Every line written for a key that already has lines, except the
 outcome of the writer's own try, is written under the lock and only if the key's newest
 line is still the line the writer read (`_Held.write`); otherwise the writer writes
@@ -65,6 +75,7 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
 import os
 import re
 import threading
@@ -78,9 +89,10 @@ from pathlib import Path
 from moxi import files
 
 from . import paths
-from .scoping import NAME_RE
+from .scoping import NAME_RE, identity_of
+from .secrets import KEYRING_CODES, keyring_pass
 
-#: How long after a key's first line a send comms couldn't take is tried again, seconds.
+#: How long a send comms couldn't take is tried again, seconds.
 TELL_BOUND_S = 3600.0
 #: How long a key is remembered after its last line, in days.
 TELL_KEEP_DAYS = 30
@@ -126,6 +138,13 @@ _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 # The clock and the wait every call reads, here so a test can move them.
 _clock = time.time
 _sleep = time.sleep
+
+
+@dataclass(frozen=True)
+class Fresh:
+    """A `recheck`'s answer that the send is still owed, with the text it goes with now."""
+
+    text: str
 
 
 # --------------------------------------------------------------------------- keys
@@ -196,7 +215,8 @@ class Try:
 class Send:
     """One send of a told key: its names, its state (one of `SEND_STATES`), its tries,
     the message id and deliveries (name to comms' delivery word) of the try that posted,
-    the last try's refusal code (kept when the send ends `unsent`), and why."""
+    the last try's refusal code (kept when the send ends `unsent`), why, and until when
+    the posted message takes replies (`SendResult.replies_until`; None for not at all)."""
 
     to: tuple[str, ...]
     state: str
@@ -205,6 +225,7 @@ class Send:
     deliveries: dict = field(default_factory=dict)
     code: str | None = None
     why: str = ""
+    replies_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -364,6 +385,8 @@ class _Fold:
     sends: list | None = None                      # None before `resolved`
     owner_sends: set = field(default_factory=set)
     resolved: dict | None = None
+    text: str = ""                                 # the newest text a try kept, or the key's
+    held: bool = False
 
 
 def _fold_lines(gen: list) -> _Fold:
@@ -372,7 +395,8 @@ def _fold_lines(gen: list) -> _Fold:
     fold = _Fold(head=head, first=_epoch(head["at"]),
                  bound_s=_number(head.get("bound_s"), TELL_BOUND_S),
                  retry_reserved=head.get("retry_reserved") is True, fields=dict(fields),
-                 recipients_newest=head)
+                 recipients_newest=head, text=str(head.get("text") or ""),
+                 held=head.get("held") is True)
     for line in gen[1:]:
         kind, index = line["kind"], line.get("send")
         if kind == "resolved":
@@ -405,6 +429,8 @@ def _fold_lines(gen: list) -> _Fold:
         if kind == "try":
             if isinstance(line.get("fields"), dict):
                 fold.fields = dict(line["fields"])
+            if isinstance(line.get("text"), str) and line["text"].strip():
+                fold.text = line["text"]
             target_tries.append({"n": line.get("n"), "at": _epoch(line["at"]),
                                  "outcome": None})
         elif kind == "outcome":
@@ -417,6 +443,8 @@ def _fold_lines(gen: list) -> _Fold:
 
 def _retried(fold: _Fold, outcome: dict) -> bool:
     """Whether an outcome line is one the teller tries again after."""
+    if outcome.get("code") in KEYRING_CODES:
+        return True
     word = outcome.get("outcome")
     if word in RETRIED or word == "error":
         return True
@@ -424,8 +452,18 @@ def _retried(fold: _Fold, outcome: dict) -> bool:
             and outcome.get("code") == NAME_RESERVED)
 
 
-def _past_bound(fold: _Fold, now: float) -> bool:
-    return now >= fold.first + fold.bound_s
+def _bound_end(fold: _Fold, one: _SendFold | None = None) -> float:
+    """A send blocked by the keyring on its first try starts its bound when it can try."""
+    if one and one.tries and (one.tries[0]["outcome"] or {}).get("code") in KEYRING_CODES:
+        for attempt in one.tries[1:]:
+            if (attempt["outcome"] or {}).get("code") not in KEYRING_CODES:
+                return attempt["at"] + fold.bound_s
+        return math.inf
+    return fold.first + fold.bound_s
+
+
+def _past_bound(fold: _Fold, now: float, one: _SendFold | None = None) -> bool:
+    return now >= _bound_end(fold, one)
 
 
 def _try_record(each: dict) -> Try:
@@ -454,7 +492,7 @@ def _send_state(fold: _Fold, one: _SendFold, now: float) -> tuple[str, str, str 
     if word == "sent":
         return "sent", "", None
     if _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "unsent", f"not taken in {fold.bound_s:g} s: {why}", code
         return "trying", why, code
     if word == "unknown":
@@ -505,7 +543,8 @@ def _told(module: str, gen: list, now: float, *, already_told: bool = False,
                 tries=tuple(_try_record(each) for each in one.tries),
                 message_id=(posted or {}).get("message_id"),
                 deliveries=dict(deliveries) if isinstance(deliveries, dict) else {},
-                code=code, why=send_why))
+                code=code, why=send_why,
+                replies_until=(posted or {}).get("replies_until")))
         states = [one.state for one in sends]
         if not sends:
             state = "nobody"
@@ -524,7 +563,7 @@ def _told(module: str, gen: list, now: float, *, already_told: bool = False,
             reached.extend(name for name in (one.deliveries or dict.fromkeys(one.to))
                            if name not in reached)
     return Told(key=_line_key(head), module=module, name=str(head.get("name") or ""),
-                text=str(head.get("text") or ""),
+                text=fold.text,
                 first_at=datetime.fromtimestamp(fold.first, UTC), bound_s=fold.bound_s,
                 keep_days=_number(head.get("keep_days"), TELL_KEEP_DAYS),
                 fields=fold.fields, sends=tuple(sends), state=state, why=why,
@@ -589,7 +628,8 @@ def _summary(lines: list, *, offsets: tuple = (), kept_bytes: int = 0,
     last = _last_at(lines)
     return _Summary(offsets=offsets, kept_bytes=kept_bytes, last_at=last,
                     keep_end=last + _number(head.get("keep_days"), TELL_KEEP_DAYS) * _DAY_S,
-                    bound_end=fold.first + fold.bound_s, settled=_settled(fold),
+                    bound_end=max((_bound_end(fold, one) for one in fold.sends or ()),
+                                  default=_bound_end(fold)), settled=_settled(fold),
                     heads_up=isinstance(head.get("heads_up"), str),
                     of_heads_up=head.get("heads_up_of") is not None, serial=serial)
 
@@ -1038,11 +1078,27 @@ def _new_line(kind: str, key: tuple, **fields) -> dict:
 
 # --------------------------------------------------------------------------- comms' side
 
-def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
+             replies_until: float | None = None, held: bool = False):
     """One send under `module`'s reserved `name` (`api.send_as`)."""
     from . import api
 
-    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt)
+    return api.send_as(module, name, to, text, expires=expires, steer=interrupt,
+                       replies_until=replies_until, **({"held": True} if held else {}))
+
+
+def _session_place() -> str | None:
+    """Where this process stands against the live sessions (`reserved.session_place`)."""
+    from . import reserved
+
+    return reserved.session_place()
+
+
+def _marked(head) -> dict:
+    """The keywords that mark one send as taking replies: `replies_until` when the key's
+    `head` has one, else none."""
+    until = None if head is None else head.get("replies_until")
+    return {} if until is None else {"replies_until": until}
 
 
 def _live_agents() -> list:
@@ -1094,6 +1150,35 @@ def _recipients(head: dict) -> tuple[str, list]:
     return owner, out
 
 
+def barred_routes(routes, barred: set[str]) -> tuple[tuple[str, ...], ...]:
+    """Keep the names with a definite steering denial in each tell route."""
+    from .config import ConfigError
+
+    routes = tuple(routes)
+    directors = (_policy_directors() if any(route.get("to_directors") for route in routes)
+                 else ())
+    try:
+        owner = (_queue_owner() if any(route.get("to_queue_owner") for route in routes)
+                 else "")
+    except ConfigError:
+        owner = None
+    out = []
+    for route in routes:
+        if route.get("to_queue_owner") and owner is None:
+            out.append(())  # The teller can't resolve this route either.
+            continue
+        if route.get("to_live_agents"):
+            out.append(tuple(sorted(barred)))
+            continue
+        names = [identity_of(name) for name in route.get("to", ())]
+        if route.get("to_directors"):
+            names.extend(directors)
+        if route.get("to_queue_owner") and owner:
+            names.append(owner)
+        out.append(tuple(sorted(barred.intersection(names))))
+    return tuple(out)
+
+
 def _send_groups(head: dict, owner: str, names: list) -> tuple[list, list]:
     """Resolved send groups and the indexes that carry a non-expiring owner copy."""
     groups = [[owner]] if owner else []
@@ -1139,11 +1224,11 @@ def _decide_send(fold: _Fold, one: _SendFold, now: float, mine: list) -> str | N
             return "try"
         if now - _epoch(fold.resolved["at"]) < SENDING_S:
             return None
-        return "end" if _past_bound(fold, now) else "try"
+        return "end" if _past_bound(fold, now, one) else "try"
     outcome = one.tries[-1]["outcome"]
     if outcome is None or not _retried(fold, outcome):
         return None
-    return "end" if _past_bound(fold, now) else "try"
+    return "end" if _past_bound(fold, now, one) else "try"
 
 
 def _next_step(fold: _Fold, now: float, mine: list, done: set) -> tuple | None:
@@ -1200,31 +1285,35 @@ def _send_outcome(key: tuple, index: int, n: int, result) -> dict:
     recipients = getattr(result, "recipients", ()) or ()
     deliveries = {getattr(r, "qualified", ""): getattr(r, "delivery", None)
                   for r in recipients} if result.outcome == "sent" else None
+    until = getattr(result, "replies_until", None)
+    marked = {} if until is None else {"replies_until": until}
     return _new_line("outcome", key, send=index, n=n, outcome=str(result.outcome),
                      code=getattr(refusal, "code", None),
                      why=str(getattr(refusal, "text", "") or ""),
-                     message_id=getattr(result, "message_id", None), deliveries=deliveries)
+                     message_id=getattr(result, "message_id", None), deliveries=deliveries,
+                     **marked)
 
 
 def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
-          floor: float | None = None) -> bool:
+          floor: float | None = None) -> tuple[bool, bool]:
     """Decide every send of `key` once, and try or end each one owed, by the write rule.
     Lines this call writes that its own later decisions count as its own go in `mine`;
-    a post whose outcome line couldn't be written goes in `overlay`. Whether it wrote a
-    line; `floor` is the earliest time it decides as of. Raises `OSError` or
+    a post whose outcome line couldn't be written goes in `overlay`. Returns whether it
+    wrote a line and whether the keyring blocked any send. `floor` is the earliest time
+    it decides as of. Raises `OSError` or
     `moxi.files.LockTimeout` when the record fails it."""
     from .client import DaemonNoAnswer, DaemonOffline, DaemonTimeout
 
-    wrote, done, rechecked = False, set(), None
+    wrote, keyring_blocked, done, rechecked = False, False, set(), None
     while True:
         gen = _snapshot(module, key)
         if not gen:
-            return wrote
+            return wrote, keyring_blocked
         now = _clock() if floor is None else max(_clock(), floor)
         fold = _fold_lines(gen)
         step = _next_step(fold, now, mine, done)
         if step is None:
-            return wrote
+            return wrote, keyring_blocked
         index, act = step
         seen = _mark(gen)
         if act == "end":
@@ -1234,13 +1323,23 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                 wrote = True
                 done.add(index)
             continue
+        if fold.held and _session_place() is not None:
+            # Held mail is tried only from a process outside every session.
+            return wrote, keyring_blocked
         extra = {}
+        text = fold.text
         if recheck is not None:
-            if rechecked is None:
+            if rechecked is None or fold.held:
                 fields = dict(fold.fields)
                 why = recheck(_told(module, gen, now), fields)
-                rechecked = (why, fields if fields != fold.fields else None)
-            why, changed = rechecked
+                fresh = None
+                if isinstance(why, Fresh):
+                    fresh, why = str(why.text), None
+                    if not fresh.strip():
+                        why = "nothing is left to tell"
+                rechecked = (why, fields if fields != fold.fields else None,
+                             fresh if fresh != fold.text else None)
+            why, changed, fresh = rechecked
             if why:
                 ended = _new_line("ended", key, send=index, state="unsent", why=str(why))
                 if _write(module, key, seen, ended):
@@ -1249,6 +1348,8 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                 continue
             if changed is not None:
                 extra["fields"] = changed
+            if fresh is not None:
+                extra["text"] = text = fresh
         tries = fold.recipient_tries if index is None else fold.sends[index].tries
         n = len(tries) + 1
         attempt = _new_line("try", key, send=index, n=n, pid=os.getpid(), **extra)
@@ -1278,15 +1379,18 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
             continue
         try:
             sent = _send_as(module, str(head.get("name")), list(fold.sends[index].to),
-                            str(head.get("text")),
+                            text,
                             expires=("never" if index in fold.owner_sends
                                      else head.get("expires")),
-                            interrupt=head.get("interrupt") is True)
+                            interrupt=head.get("interrupt") is True,
+                            **_marked(None if index in fold.owner_sends else head),
+                            **({"held": True} if fold.held else {}))
         except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
             result = _new_line("outcome", key, send=index, n=n, outcome="error", code=None,
                                why=_words(exc), message_id=None, deliveries=None)
         else:
             result = _send_outcome(key, index, n, sent)
+        keyring_blocked |= result["code"] in KEYRING_CODES
         try:
             _append_own(module, result)
         except (OSError, files.LockTimeout):
@@ -1327,25 +1431,30 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
+         replies_until: float | None = None, held: bool = False, recheck=None) -> Told:
     """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`), and
-    the heads-up its key owes (`heads_up`)."""
+    the heads-up its key owes (`heads_up`). `held` sends held mail, and `recheck` runs
+    before this call's tries as `retry_told`'s does."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
                        to_directors=to_directors, to_queue_owner=to_queue_owner,
                        split=split, expires=expires,
                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                        retry_reserved=retry_reserved, keep_days=keep_days,
-                       fields=fields, why_nobody=why_nobody, heads_up=heads_up)
+                       fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                       replies_until=replies_until, held=held)
     key = as_key(key)
     if dry_run:
         return _dry_run(module, key, head)
-    told = _tell_key(module, key, head, hold_s=hold_s)
+    told = _tell_key(module, key, head, hold_s=hold_s, recheck=recheck)
     send_heads_ups(module, key)
     return told
 
 
-def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
-    """`tell`'s record and tries of `key`, whose `key` line holds `head`."""
+@keyring_pass(reuse_recent=True)
+def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float, recheck=None) -> Told:
+    """`tell`'s record and tries of `key`, whose `key` line holds `head`, each decided
+    after `recheck` when one is given."""
     first = _new_line("key", key, **head)
     with _held(module) as rec:
         gen = rec.generation(key, _clock())
@@ -1356,14 +1465,16 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     until = _epoch(first["at"]) + hold_s
     wait = HOLD_FIRST_WAIT_S
     try:
-        _pass(module, key, mine=mine, overlay=overlay)
+        _, keyring_blocked = _pass(module, key, mine=mine, overlay=overlay, recheck=recheck)
         last = hold_s <= 0
-        while not last and _owed(module, key):
+        while not last and not keyring_blocked and _owed(module, key):
             wait, last = _hold(until, wait)
             # The last wait ended at `until`: decide as of then at least, so a hold that
             # reaches the bound ends what is left (a clock read back a hair early would
             # otherwise try it again).
-            _pass(module, key, mine=mine, overlay=overlay, floor=until if last else None)
+            _, keyring_blocked = _pass(
+                module, key, mine=mine, overlay=overlay, recheck=recheck,
+                floor=until if last else None)
     except (OSError, files.LockTimeout):
         pass
     try:
@@ -1376,7 +1487,8 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
 
 def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
                 to_queue_owner, split, expires, interrupt, bound_s, hold_s,
-                retry_reserved, keep_days, fields, why_nobody, heads_up=None) -> dict:
+                retry_reserved, keep_days, fields, why_nobody, heads_up=None,
+                replies_until=None, held=False) -> dict:
     """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
     check_module(module)
     as_key(key)
@@ -1415,6 +1527,15 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
     except (TypeError, ValueError) as exc:
         raise ValueError(f"fields must be JSON: {exc}") from None
     extra = {}
+    if held:
+        if interrupt:
+            raise ValueError("held mail waits for its recipient's next turn; it can't steer")
+        extra["held"] = True
+    if replies_until is not None:
+        if (isinstance(replies_until, bool) or not isinstance(replies_until, (int, float))
+                or not math.isfinite(replies_until)):
+            raise ValueError(f"replies_until must be a Unix time, not {replies_until!r}")
+        extra["replies_until"] = float(replies_until)
     if heads_up is not None:
         extra["heads_up"] = _subject(heads_up)
         for each in named:
@@ -1451,7 +1572,8 @@ def heads_up_text(module: str, recipient: str, subject: str, delivery: str,
 
     if delivery == "unbound":
         why = f"no session holds {recipient}"
-    elif delivery == "waiting" and recipient == config.load().connector.identity:
+    elif delivery == "waiting" and isinstance(recipient, str) \
+            and recipient in config.load().connector.name_set:
         why = f"the {recipient} chat can't be woken"
     elif delivery == "waiting":
         why = f"{recipient}'s session has no endpoint yet"
@@ -1477,13 +1599,13 @@ def _owed_heads_ups(key: tuple, gen: list, gens, now: float) -> list:
     fold = _fold_lines(gen)
     if not isinstance(fold.head.get("heads_up"), str) or fold.sends is None:
         return []
-    if _past_bound(fold, now):
-        return []
     named = {}
     for name in fold.head.get("named") or ():
         named.setdefault(_as_comms_reads(str(name)), str(name))
     owed = []
     for one in fold.sends:
+        if _past_bound(fold, now, one):
+            continue
         posted = next((each for each in reversed(one.tries)
                        if (each["outcome"] or {}).get("outcome") == "sent"), None)
         deliveries = None if posted is None else posted["outcome"].get("deliveries")
@@ -1552,6 +1674,7 @@ def send_heads_ups(module: str, key) -> tuple[Told, ...]:
 
 # --------------------------------------------------------------------------- retry_told
 
+@keyring_pass()
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                ) -> tuple[Told, ...]:
     """Try again every send of `module` still owed a try, and end those past their
@@ -1577,12 +1700,14 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                         and _next_step(_fold_lines(view.lines(key)), now, [],
                                        set()) is not None):
                     owed.append((key, summary.of_heads_up))
+        keyring_blocked = False
         for key, of_heads_up in owed:
             own = None if of_heads_up else recheck
-            if _pass(module, key, mine=[], overlay={}, recheck=own) \
-                    and key not in touched:
+            wrote, blocked = _pass(module, key, mine=[], overlay={}, recheck=own)
+            keyring_blocked |= blocked
+            if wrote and key not in touched:
                 touched.append(key)
-        if hold_s <= 0 or not owed or last:
+        if hold_s <= 0 or not owed or last or keyring_blocked:
             break
         wait, last = _hold(until, wait)
     now = _clock()
@@ -1602,15 +1727,18 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
 
 # --------------------------------------------------------------------------- the dry run
 
-def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
+              replies_until: float | None = None, held: bool = False):
     """comms' own check of one send under `module`'s reserved `name`, stopping before the
     post (the path `moxi comms send --check` runs)."""
     from . import api
 
     return api._send_only("tell", module, name, to, text, expires=expires,
-                          interrupt=interrupt, timeout_s=30.0, check=True)
+                          interrupt=interrupt, timeout_s=30.0,
+                          replies_until=replies_until, check=True, held=held)
 
 
+@keyring_pass()
 def _dry_run(module: str, key: tuple, head: dict) -> Told:
     """What `tell` would do, with no lock and nothing written to the record: a kept key's
     record, or the recipients and comms' check of each send, in state `would-send`."""
@@ -1648,14 +1776,15 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
     try:
         result = _check_as(module, head["name"], group, head["text"],
                            expires="never" if owner else head["expires"],
-                           interrupt=head["interrupt"])
+                           interrupt=head["interrupt"], **_marked(None if owner else head),
+                           **({"held": True} if head.get("held") is True else {}))
     except Exception as exc:  # noqa: BLE001  (a check that raises is said)
         return Send(to=tuple(group), state="error", why=_words(exc))
     refusal = getattr(result, "refusal", None)
     word = str(result.outcome)
     if word == "would-send":
         state = "would-send"
-    elif word in RETRIED:
+    elif word in RETRIED or getattr(refusal, "code", None) in KEYRING_CODES:
         state = "trying"
     elif word in _REFUSED_OUTCOMES:
         state = "refused"
@@ -1715,12 +1844,13 @@ def _told_lines(told: Told) -> tuple[str, ...]:
 
 #: The window the doctor's `told` rows count over, in seconds.
 DOCTOR_WINDOW_S = 24 * 3600.0
-#: Each fix of a `told` row's waiting sends, by the newest outcome; `{module}` is the
-#: record's module.
+#: The words for a `told` row's waiting sends, by the newest outcome; `{module}` is
+#: the record's module.
 WAITING_FIXES = {
-    "cache-unread": "comms can't read the recipient's cache: see moxi doctor's cache rows",
-    NAME_RESERVED: "sent from inside a session: {module} tries again from outside one",
-    "no-try": "{module} stopped before its first try; its next call resumes it",
+    "cache-unread": "Check the cache rows in the doctor report for the recipient's "
+                    "cache error",
+    NAME_RESERVED: "Run {module} outside an agent session so it can retry",
+    "no-try": "Wait for {module}'s next call to resume sending",
 }
 
 
@@ -1728,8 +1858,9 @@ def doctor_rows(env=None, *, restart=None) -> list:
     """One `told: <module>` row per module with a record file, read from the record
     alone: `ok` (what was told in `DOCTOR_WINDOW_S`, all posted), `warn` (sends waiting,
     sends past their bound that no call ended, sends ended without a post in the window)
-    or `fail` (the file can't be read). `restart()` gives the fix of an `offline` wait
-    (`checks.restart`)."""
+    or `fail` (the file can't be read). An `offline` wait's remedy is the daemon
+    restart in parts (`checks.restart_parts`); a given `restart()`'s text stands in
+    for it as words."""
     told_dir = paths.told_dir(env)
     try:
         found = sorted(told_dir.glob("*.jsonl"))
@@ -1748,6 +1879,7 @@ def doctor_rows(env=None, *, restart=None) -> list:
 
 def _module_row(module: str, path: Path, env, restart):
     from moxi.doctor import Row
+    from moxi.terminal import pasted_line
 
     from .release import MODULE as COMMS
 
@@ -1756,7 +1888,8 @@ def _module_row(module: str, path: Path, env, restart):
         records = files.read_records(path)
     except OSError as exc:
         return Row(COMMS, name, "fail", f"{path} can't be read: {_words(exc)}",
-                   f"check that {path} is readable by this account")
+                   problem="Comms could not read a module's record of told messages",
+                   fix_words=f"Check that {path} is readable by this account")
     now = _clock()
     waiting: dict = {}          # reason -> [count, since]
     lapsed: list = []           # times since which nothing was tried
@@ -1786,18 +1919,25 @@ def _module_row(module: str, path: Path, env, restart):
                 ended.append((at, *detail, sender))
         if all_sent and now - fold.first < DOCTOR_WINDOW_S:
             posted += 1
-    details, fixes = [], []
+    problems, details, fixes = [], [], []
+    if waiting:
+        problems.append("messages are waiting")
     for reason, (count, since) in sorted(waiting.items()):
         details.append(f"{count} send(s) waiting since {_at_words(since)} ({reason})")
-        fix = (restart or _restart)() if reason == "offline" else WAITING_FIXES.get(
-            reason, "").format(module=module)
+        if reason == "offline":
+            fix = _restart_parts(restart)
+        else:
+            words = WAITING_FIXES.get(reason, "").format(module=module)
+            fix = (words, None) if words else None
         if fix and fix not in fixes:
             fixes.append(fix)
     if lapsed:
+        problems.append("the module let sends pass their deadline")
         details.append(f"{module} has not tried again since {_at_words(max(lapsed))}; "
                        f"{len(lapsed)} send(s) unsent")
-        fixes.append(f"check that {module}'s timer or service runs")
+        fixes.append((f"Check that {module}'s timer or service runs", None))
     if ended:
+        problems.append("sends ended with no post recorded")
         ended.sort()
         by_state = _counts(each[1] for each in ended)
         by_code = _counts(each[2] for each in ended if each[2])
@@ -1807,12 +1947,31 @@ def _module_row(module: str, path: Path, env, restart):
             said += f"; codes: {by_code}"
         details.append(f"{said}; newest: {newest[3] or newest[1]}")
         for _at, _state, code, _why, sender in ended:
-            fix = (f"moxi comms reserved renew {sender}" if code == "credential" else
-                   "reinstall the module that names it" if code == "not-reserved" else None)
+            fix = ((f"Renew the token for {sender}",
+                    ["moxi", "comms", "reserved", "renew", sender])
+                   if code == "credential" and sender else
+                   (f"Check the reservation for {sender} and reinstall {module} "
+                    "if the reservation is missing", None)
+                   if code == "not-reserved" and sender else None)
             if fix and fix not in fixes:
                 fixes.append(fix)
     if details:
-        return Row(COMMS, name, "warn", "; ".join(details), "; ".join(fixes) or None)
+        problem = problems[0]
+        if len(problems) > 1:
+            problem = f"{', '.join(problems[:-1])} and {problems[-1]}"
+        command = None
+        steps = []
+        for words, argv in fixes:
+            if argv is not None:
+                if command is None:
+                    command = argv
+                else:
+                    words = f"{words} by running {pasted_line(argv)}"
+            steps.append(words)
+        return Row(COMMS, name, "warn", "; ".join(details),
+                   problem=problem.capitalize(),
+                   fix_words=". ".join(steps) or "Review the send details",
+                   fix_command=command)
     if posted:
         return Row(COMMS, name, "ok", f"{posted} told in 24 h, all posted")
     return Row(COMMS, name, "ok", "nothing told in 24 h")
@@ -1829,7 +1988,7 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if not tries:
         if now - since < SENDING_S:
             return "busy", since, None
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", since, None
         return "waiting", since, ("no-try",)
     last = tries[-1]
@@ -1848,9 +2007,10 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if word == "sent":
         return "posted", at, None
     if (word in RETRIED) if one is None else _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", at, None
-        reason = NAME_RESERVED if word in _REFUSED_OUTCOMES else word
+        reason = (code if code in KEYRING_CODES else
+                  NAME_RESERVED if word in _REFUSED_OUTCOMES else word)
         return "waiting", at, (reason,)
     state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES
              else "error")
@@ -1868,7 +2028,13 @@ def _at_words(when: float) -> str:
     return _when(datetime.fromtimestamp(when, UTC))
 
 
-def _restart() -> str:
-    from . import checks
+def _restart_parts(restart) -> tuple[str, list[str] | None]:
+    """An `offline` wait's remedy in parts: `checks.restart_parts` by default, and a
+    given `restart()`'s text as words, since a caller that hands the text on can't say
+    which single command it names."""
+    if restart is None:
+        from . import checks
 
-    return checks.restart()
+        return checks.restart_parts()
+    text = restart()
+    return text[0].upper() + text[1:], None

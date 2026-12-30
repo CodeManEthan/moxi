@@ -1,0 +1,90 @@
+[accuracy_max_m]
+type = "int"
+default = 200
+doc = "Largest usable position error in metres."
+read = "use"
+
+[asleep_stale_after_s]
+type = "int"
+default = 43200
+doc = "Seconds after which sleep is last known."
+read = "use"
+
+[door.enabled]
+type = "bool"
+default = false
+doc = "The door's switch: on, a listener on this computer takes in reports sent with a key."
+read = "use"
+
+[door.port]
+type = "int"
+default = 48763
+doc = "Loopback port the door listens on."
+read = "start"
+
+[driving_end_s]
+type = "int"
+default = 180
+doc = "Seconds of slow readings required to end driving."
+read = "use"
+
+[driving_speed_mps]
+type = "float"
+default = 7.0
+doc = "Driving speed threshold in metres per second."
+read = "use"
+
+[driving_stale_after_s]
+type = "int"
+default = 1800
+doc = "Seconds after which driving is last known."
+read = "use"
+
+[keep_days]
+type = "int"
+default = 0
+doc = "Days to keep reports (0 keeps them indefinitely)."
+read = "use"
+
+[lookup.daily_max]
+type = "int"
+default = 500
+doc = "Most calls to the map service in one day. Every call counts, a failed one too."
+read = "use"
+
+[lookup.enabled]
+type = "bool"
+default = false
+doc = "Look up the address of a stop at a place with no name when a command asks with --address. The map service (Geoapify, or your Nominatim server, both built on OpenStreetMap data) then sees those coordinates, your key and your network address."
+read = "use"
+
+[lookup.provider]
+type = "enum"
+values = ["geoapify", "nominatim"]
+default = "geoapify"
+doc = "Map service for address lookups: geoapify (Powered by Geoapify, with your own free key) or nominatim (a server at lookup.url that answers as Nominatim does). Both credit OpenStreetMap contributors."
+read = "use"
+
+[lookup.stop_s]
+type = "int"
+default = 120
+doc = "Seconds between two fixes within 100 m that show a stop worth an address lookup."
+read = "use"
+
+[lookup.url]
+type = "string"
+default = ""
+doc = "Reverse lookup address of your Nominatim server or LocationIQ account, starting with https://. Used by the nominatim provider."
+read = "use"
+
+[notify.enabled]
+type = "bool"
+default = false
+doc = "Let a switched-on agent ask with moxi tracker notify add to be told once, through comms, when you leave or arrive at a place, start driving or wake up, and run the pass that ends and tells asks every 5 minutes."
+read = "use"
+
+[place_stale_after_s]
+type = "int"
+default = 1800
+doc = "Seconds after which a place is last known."
+read = "use"

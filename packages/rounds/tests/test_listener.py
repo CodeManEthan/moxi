@@ -1,18 +1,22 @@
-"""The sweep at a session's start: turns' `ready` starts it, detached, only when both
-sweep settings are on and the last removing run began more than ten minutes ago, and
-returns before it ends. The module turns reads at its start loads only the standard
+"""The sweep at a session's start: turns' `ready` starts it, detached, unless either
+sweep setting was switched off or the last removing run began less than ten minutes ago,
+and returns before it ends. A pass it starts with nothing set works in the test's own
+home. The module turns reads at its start loads only the standard
 library."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 import time
 from importlib.metadata import entry_points
+from pathlib import Path
 
+import psutil
 import pytest
-from moxi_dev.testing import console_script
+from moxi_dev.testing import PROC_WAIT_S, console_script
 
 from moxi_rounds import listener, listeners, sweeping
 
@@ -48,6 +52,56 @@ def test_ready_starts_the_sweep_only_when_both_settings_are_on_and_it_is_due(
     assert listener.ready(object()) is None
 
     assert spawned == ([True] if at_start and armed and ago != "five minutes" else [])
+
+
+@pytest.mark.parametrize("text", ["", "[sweep]\ngrace_hours = 3\n"])
+def test_with_neither_setting_in_the_file_ready_starts_the_sweep(write_config, spawned,
+                                                                 text):
+    write_config(text)
+
+    assert listener.ready(object()) is None
+
+    assert spawned == [True]
+
+
+@pytest.mark.parametrize("key", ["armed", "at_start"])
+def test_either_setting_false_in_the_file_starts_nothing(write_config, spawned, key):
+    write_config(f"[sweep]\n{key} = false\n")
+
+    assert listener.ready(object()) is None
+
+    assert spawned == []
+
+
+def test_a_pass_started_with_nothing_set_stays_inside_the_test_s_own_home(
+        write_config, fenced, tmp_path, monkeypatch):
+    # The real command, detached as a session's start runs it: it finds no round, takes
+    # its lock and writes its start time, all under the homes the fence gave this test.
+    import moxi.proc
+
+    write_config("")
+    started, real = [], moxi.proc.spawn
+
+    def spawn(argv, **given):
+        started.append((argv, given, real(argv, **given)))
+        return started[-1][2]
+
+    monkeypatch.setattr(moxi.proc, "spawn", spawn)
+
+    listener.ready(object())
+
+    [(argv, given, pid)] = started
+    with contextlib.suppress(psutil.NoSuchProcess):
+        psutil.Process(pid).wait(timeout=PROC_WAIT_S)
+    assert argv[1:] == list(listener.ARGV)
+    roots = [os.path.realpath(tmp_path), os.path.realpath(fenced.short)]
+    for written in (sweeping.started_file(), sweeping.lock_file()):
+        assert written.is_file()
+        assert any(Path(os.path.realpath(written)).is_relative_to(root) for root in roots)
+    for name in ("MOXI_ROUNDS_HOME", "MOXI_PROJECTS_HOME"):
+        assert any(Path(os.path.realpath(given["env"][name])).is_relative_to(root)
+                   for root in roots)
+    assert not sweeping.log_file().exists()
 
 
 def test_a_config_that_cant_be_read_starts_nothing(write_config, spawned):
@@ -97,4 +151,5 @@ def test_the_entry_point_names_a_module_of_the_standard_library_only():
                if name.partition(".")[0] not in sys.stdlib_module_names
                and name not in ("moxi_rounds", "moxi_rounds.listeners")]
     assert outside == []
-    assert listeners.LISTENERS == ((("ready",), "moxi_rounds.listener:ready"),)
+    assert listeners.LISTENERS == ((("ready",), "moxi_rounds.listener:ready"),
+                                   (("start",), "moxi_rounds.listener:start"))

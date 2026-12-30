@@ -168,7 +168,7 @@ def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, smal
         expect(said).to_have_text("Added wren-tools at ~/code/wren-tools.")
         # The panel is empty again, and the list behind it read again.
         expect(field).to_have_value("")
-        expect(row(small_page, "wren-tools")).to_have_attribute("where", "~/code/wren-tools")
+        expect(row(small_page, "wren-tools").locator('[data-line="folder"]')).to_have_text("~/code/wren-tools")
         assert saved(small_shell, "wren-tools") == {"key": "wren-tools", "root": str(where), "kind": "project",
                                                     "lead": None, "notes_root": None}
         aside.get_by_role("button", name="Cancel").click()
@@ -191,7 +191,7 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         create = aside.get_by_label("Create the folder and run git init")
         expect(create).not_to_be_checked()
         create.check()
-        # The tick reads the questions, which draw under Name and move More.
+        # Wait for the create preview to settle.
         ui_press(aside.get_by_role("button", name="More"))
 
         aside.get_by_label("Kind", exact=True).select_option("agent")
@@ -202,7 +202,7 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         # Typed in, the name is his: no line says it was filled.
         expect(aside.locator('[data-line="name"]')).to_have_count(0)
 
-        # The kind change reads the questions again, and they move Add.
+        # The kind and lead change refresh the question preview.
         ui_press(aside.get_by_role("button", name="Add project"))
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done", timeout=30_000)
@@ -210,7 +210,8 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         assert (where / ".git").is_dir()
         assert saved(small_shell, "wren-home") == {"key": "wren-home", "root": str(where), "kind": "agent",
                                                    "lead": "builder-3", "notes_root": None}
-        expect(row(small_page, "wren-home")).to_have_attribute("where", "~/agents/wren · agent's home")
+        expect(row(small_page, "wren-home").locator('[data-line="folder"]')).to_have_text("~/agents/wren")
+        expect(row(small_page, "wren-home").locator('[data-line="kind"]')).to_have_text("agent's home")
     finally:
         kit.seed(small_shell, with_notes=False)
         shutil.rmtree(where, ignore_errors=True)
@@ -432,3 +433,179 @@ def test_the_edit_panel_closes_back_to_its_project_open(small_page):
     small_page.keyboard.press("Escape")
     expect_path(small_page, "/m/projects/open/orbit-cli")
     expect(panel_of(small_page).locator("moxi-projects-panel")).to_have_count(0)
+
+
+# --- Questions for the typed lead --------------------------------------------------------------
+
+QUESTIONS = "**/m/projects/api/questions?*"
+
+
+def fill_panel_add(aside, *, root: str):
+    aside.get_by_label("Folder", exact=True).fill(root)
+    expect(said_under_field(aside)).to_have_text("The folder exists.")
+    aside.get_by_role("button", name="More").click()
+    return aside.get_by_label("Lead", exact=True)
+
+
+def submit_while_reading(page, lead, button, gesture: str, *, name: str):
+    """Submit while the first preview for this lead is held at the browser."""
+    held = []
+
+    def hold(route):
+        if f"lead={name}" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(QUESTIONS, hold)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and f"lead={name}" in req.url):
+        lead.fill(name)
+        if gesture == "enter":
+            lead.press("Enter")
+        else:
+            button.click()
+    return held[0]
+
+
+@pytest.mark.parametrize("mode", ["add", "edit"])
+@pytest.mark.parametrize("gesture", ["enter", "click"])
+def test_a_press_before_the_lead_questions_show_waits_for_the_next_press(
+        fixture_shell, fixture_page, mode, gesture):
+    kit.asks(fixture_shell)
+    page = fixture_page
+    posts = posts_to(page, "api/add", "api/set", "api/agents-remove")
+    where = kit.home(fixture_shell) / "code" / "fern-tools"
+    where.mkdir(exist_ok=True)
+    try:
+        if mode == "add":
+            aside = add_panel(page)
+            lead = fill_panel_add(aside, root="~/code/fern-tools")
+            button = aside.get_by_role("button", name="Add project")
+            key = "fern-tools"
+        else:
+            key = "atlas-api"
+            aside = edit_panel(page, key)
+            lead = aside.get_by_label("Lead", exact=True)
+            aside.get_by_role("button", name="Take off reviewer").click()
+            button = aside.get_by_role("button", name="Save")
+
+        pending = submit_while_reading(page, lead, button, gesture, name="fern-lead")
+        assert f"key={key}" in pending.request.url
+        assert ("changed=lead" in pending.request.url) == (mode == "edit")
+        assert posts == []
+        pending.continue_()
+        question = aside.get_by_label("Set up how fern-lead starts?")
+        expect(question).to_be_focused()
+        assert posts == []
+        assert kit.answers(fixture_shell) == []
+        warning = aside.get_by_label("When should fern-lead be warned about context?")
+        expect(warning).to_have_value("30%")
+        warning.select_option("40%")
+        button.click()
+
+        said = aside.locator('[data-line="said"]')
+        expect(said).to_have_attribute("data-outcome", "done")
+        expect(said).to_contain_text("fixture: kept warning = 40%")
+        assert saved(fixture_shell, key)["lead"] == "fern-lead"
+        write = sent(posts)[-1]
+        assert write[0] == ("add" if mode == "add" else "set")
+        assert write[1]["answers"][:3] == ["fixture.start=yes", "fixture.warning=40%", "fixture.relaunch=yes"]
+        if mode == "edit":
+            assert sent(posts)[0] == ("agents-remove", {"key": key, "name": "reviewer"})
+            expect(button).to_be_disabled()
+            expect(question).to_have_count(0)
+    finally:
+        kit.seed(fixture_shell)
+        where.rmdir()
+
+
+@pytest.mark.parametrize("mode", ["add", "edit", "default-folder"])
+def test_unavailable_questions_allow_the_write_and_show_what_went_unasked(
+        fixture_shell, fixture_page, mode):
+    kit.asks(fixture_shell)
+    key = "default-fern" if mode == "default-folder" else "fern-tools"
+    where = kit.home(fixture_shell) / "code" / key
+    where.mkdir(exist_ok=True)
+    try:
+        if mode == "edit":
+            key = "atlas-api"
+            aside = edit_panel(fixture_page, key)
+            lead = aside.get_by_label("Lead", exact=True)
+            button = aside.get_by_role("button", name="Save")
+        else:
+            aside = add_panel(fixture_page)
+            if mode == "add":
+                lead = fill_panel_add(aside, root=f"~/code/{key}")
+            else:
+                aside.get_by_label("Name", exact=True).fill(key)
+                aside.get_by_role("button", name="More").click()
+                lead = aside.get_by_label("Lead", exact=True)
+            button = aside.get_by_role("button", name="Add project")
+        if mode != "default-folder":
+            fixture_page.route(QUESTIONS, lambda route: route.fulfill(status=500, json={}))
+        lead.fill("fern-lead")
+        button.click()
+        said = aside.locator('[data-line="said"]')
+        expect(said).to_have_attribute("data-outcome", "done")
+        expect(said).to_contain_text("Not asked: fixture asks: Set up how fern-lead starts?")
+        assert saved(fixture_shell, key)["lead"] == "fern-lead"
+    finally:
+        kit.seed(fixture_shell)
+        where.rmdir()
+
+
+def test_a_new_lead_gets_its_suggestion_and_the_publishing_answer_stays(
+        ui_shells, tmp_path, ui_contexts):
+    shell = ui_shells(**kit.options(tmp_path / "site", with_fixture=True, extra=("publishing", "repo")))
+    kit.record_terminal(shell)
+    kit.seed(shell)
+    kit.asks(shell)
+    where = kit.home(shell) / "code" / "fern-tools"
+    (where / ".git").mkdir(parents=True)
+
+    page = ui_contexts(shell).pages[0]
+    aside = add_panel(page)
+    aside.get_by_label("Folder", exact=True).fill("~/code/fern-tools")
+    publishing = aside.get_by_label("Keep this repo's history publishable", exact=False)
+    expect(publishing).to_have_value("yes")
+    publishing.select_option("no")
+    aside.get_by_role("button", name="More").click()
+    lead = aside.get_by_label("Lead", exact=True)
+    lead.fill("fern-lead")
+    aside.get_by_label("When should fern-lead be warned about context?").select_option("40%")
+    lead.fill("birch-lead")
+    expect(aside.get_by_label("When should birch-lead be warned about context?")).to_have_value("30%")
+    expect(publishing).to_have_value("no")
+    expect(aside.get_by_label("Set up how fern-lead starts?")).to_have_count(0)
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("mode", ["add", "edit"])
+def test_panel_with_lead_questions_renders_at_phone_and_desktop_widths(
+        fixture_shell, fixture_page, ui_render, monkeypatch, mode):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
+    kit.asks(fixture_shell)
+    flip_band = browser._flip_band
+    route = "add" if mode == "add" else "edit/atlas-api"
+
+    def show(page):
+        if mode == "add":
+            lead = fill_panel_add(add_panel(page), root=f"~/{kit.LOOSE}")
+        else:
+            lead = edit_panel(page, "atlas-api").get_by_label("Lead", exact=True)
+        lead.fill("fern-lead")
+        expect(page.get_by_label("May fern-lead write a handoff and relaunch?")).to_have_value("yes")
+
+    def open_panel(page, _module, _route):
+        show(page)
+
+    def flip_band_beside_panel(page, *, show):
+        # The panel covers the band's button when it fills the screen.
+        if page.viewport_size["width"] > 400:
+            flip_band(page, show=show)
+
+    monkeypatch.setattr(browser, "_open_page", open_panel)
+    monkeypatch.setattr(browser, "_flip_band", flip_band_beside_panel)
+    show(fixture_page)
+    ui_render(fixture_page, module="projects", route=route)

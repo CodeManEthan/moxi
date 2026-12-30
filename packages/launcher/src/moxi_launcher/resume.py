@@ -95,7 +95,7 @@ from moxi import exit as codes
 from moxi import proc
 from moxi import times
 
-from . import catalog, first, parks, presets, relaunch, slots, store, target
+from . import catalog, first, names, parks, presets, relaunch, slots, store, target
 
 LOOK = relaunch.LOOK
 Refused = relaunch.Refused
@@ -116,7 +116,10 @@ class Past:
     `held_by` names a later launch that holds the same session id (a resume of it), which
     is the one a resume of that id acts on. `project_key` is the project the launch ran
     in, None for a launch in a folder alone, and `actor` who made it. `parked` is the
-    slot an open park entry keeps for the session, None when none does."""
+    slot an open park entry keeps for the session, None when none does. `name` is what
+    the launch is called wherever it is listed (`names.shown`), and `title` the title
+    the user gave its session, None when none was given. `scope` is the recorded
+    scope of its Comms identity."""
 
     request_id: str
     created_at: str
@@ -138,6 +141,9 @@ class Past:
     resume_of: str | None = None
     relaunch_of: str | None = None
     parked: int | None = None
+    name: str = ""
+    title: str | None = None
+    scope: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -147,15 +153,19 @@ class Past:
 
 
 def sessions(*, limit: int | None = None, before: str | datetime | None = None,
-             turns: Any = LOOK, conn: sqlite3.Connection | None = None) -> Result:
+             turns: Any = LOOK, conn: sqlite3.Connection | None = None,
+             by: str | None = None, with_session: bool = False) -> Result:
     """The past-sessions list, newest first: one line per launch, and `--json`'s
-    entries (`data["sessions"]`). `turns` stands in for turns' API (None: no turns)."""
+    entries (`data["sessions"]`). `turns` stands in for turns' API (None: no turns).
+    `by` and `with_session` keep the launches `store.log` keeps for them."""
     api = _turns(turns)
     codex_resume = cache(_codex_resume)
+    acp_resume = cache(_acp_resume)
     try:
         with relaunch._store(conn) as c:
-            entries = [entry(c, row, api, codex_resume=codex_resume)
-                       for row in store.log(c, limit=limit, before=before)]
+            entries = [entry(c, row, api, codex_resume=codex_resume, acp_resume=acp_resume)
+                       for row in store.log(c, limit=limit, before=before, by=by,
+                                                   with_session=with_session)]
     except target.NotLaunched:
         entries = []
     lines = tuple(session_line(e) for e in entries) or ("no sessions",)
@@ -163,9 +173,10 @@ def sessions(*, limit: int | None = None, before: str | datetime | None = None,
 
 
 def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
-          codex_resume: Callable[[], bool] | None = None) -> Past:
-    """`row`'s entry in the list, its liveness read now. `codex_resume` is as
-    `static_refusal`'s."""
+          codex_resume: Callable[[], bool] | None = None,
+          acp_resume: Callable[[], bool] | None = None) -> Past:
+    """`row`'s entry in the list, its liveness read now. `codex_resume` and `acp_resume`
+    are as `static_refusal`'s."""
     known = store.session_ids(conn, row.request_id)
     newest = known[-1][0] if known else row.session_id
     holder = store.resolve(conn, newest) if newest else None
@@ -173,7 +184,7 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
                and holder.request_id != row.request_id else None)
     # A later launch's session is not this launch's to read: only its own process is.
     live, unread = liveness(row, None if held_by else newest, turns)
-    refused = static_refusal(row, newest, codex_resume=codex_resume)
+    refused = static_refusal(row, newest, codex_resume=codex_resume, acp_resume=acp_resume)
     if refused is None and held_by:
         refused = Refused("held-by", f"launch {held_by} resumed session {newest} since",
                           f"resume it as that launch's: moxi launcher resume {newest}")
@@ -189,7 +200,8 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
         why=None if refused is None else refused.problem,
         hint=None if refused is None else refused.hint, unread=unread, held_by=held_by,
         resume_of=row.resume_of, relaunch_of=row.relaunch_of,
-        parked=parked[0].slot if parked else None)
+        parked=parked[0].slot if parked else None, name=names.shown(row), title=row.title,
+        scope=row.scope)
 
 
 def session_line(past: Past) -> str:
@@ -233,14 +245,17 @@ def liveness(row: store.LaunchRow, session_id: str | None,
 
 
 def static_refusal(row: store.LaunchRow, session_id: str | None, *,
-                   codex_resume: Callable[[], bool] | None = None
+                   codex_resume: Callable[[], bool] | None = None,
+                   acp_resume: Callable[[], bool] | None = None
                    ) -> catalog.Refused | None:
     """The refusal a resume of `row` meets whatever its session's state, or None.
 
     `codex_resume` answers whether comms' Codex wrapper resumes a thread, asked only for
-    a launch with a comms name on a harness that binds its name through comms' wrapper;
-    the list passes one that reads comms once for all
-    its entries. None reads it now (`presets.comms_codex_resume`)."""
+    a launch with a comms name off the `acp` target on a harness that binds its name
+    through comms' wrapper; `acp_resume` whether comms' ACP wrapper hands `--resume` on
+    to turns' ACP host, asked only for a launch with a comms name on the `acp` target,
+    whatever its harness. The list passes ones that read comms once for all its entries.
+    None reads it now (`presets.comms_codex_resume`, `presets.comms_acp_flags`)."""
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"resume it with {row.harness} itself")
@@ -260,7 +275,13 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                         "resume",
                        f"a {row.harness} launch made without turns' host never "
                        f"learned its session id: use {command}")
-    if (catalog.traits(row.harness).identity == "wrapper" and row.identity
+    if row.target == catalog.ACP_TARGET:
+        if row.identity and slots.links("comms") and not (acp_resume or _acp_resume)():
+            return Refused("not-yet", f"launch {row.request_id} runs {row.harness} on "
+                                      f"turns' ACP host as comms name {row.identity}, and "
+                                      "comms' ACP wrapper here can't resume a session",
+                           "upgrade moxi-comms")
+    elif (catalog.names_by(row.harness, row.target) == "wrapper" and row.identity
             and slots.links("comms")
             and not _wrapper_resumes(row.harness, codex_resume or _codex_resume)):
         label = "Codex" if row.harness == "codex" else row.harness
@@ -314,7 +335,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
            turns: Any = LOOK, slots_api: Any = LOOK,
            launch: Callable[..., Any] | None = None,
            warn: Callable[[str], None] | None = None,
-           conn: sqlite3.Connection | None = None, hold: str | None = None) -> Result:
+           conn: sqlite3.Connection | None = None, hold: str | None = None,
+           from_page: bool = False, from_cli: bool = False) -> Result:
     """Launch the session `session_id` again, resumed. Raises a refusal with nothing
     written (`store.RunOpen` while a run on the launch is open and its job runs); returns the new launch's outcome. A launch in this terminal does not return
     on Linux and macOS.
@@ -323,8 +345,11 @@ def resume(session_id: str, *, slot: int | str | None = None,
     brief sent as the resumed session's first turn (`checked_brief` checks them, with
     `plain`, which lets a `go` launch resume with neither); `request_id` the new launch's
     (minted when None), its idempotency key. `hold` is the slot hold the resume has, which
-    lets it into the slot it holds and ends with the start. `turns`, `slots_api` and
-    `launch` stand in for turns' and slots' APIs (None: not installed) and `api.launch`."""
+    lets it into the slot it holds and ends with the start. `from_page` and `from_cli`
+    mark the resume the launcher page or `moxi launcher resume` asks for
+    (`api.ReplayRequest`); a caller that sets neither makes a resume nobody is shown to
+    have started. `turns`, `slots_api` and `launch` stand in for turns' and slots' APIs
+    (None: not installed) and `api.launch`."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         row = store.resolve(c, session_id)
@@ -371,7 +396,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
     request = api.ReplayRequest(row, resume_of=row.request_id,
                                 request_id=request_id or str(uuid.uuid4()),
                                 session_id=newest, actor=first.actor(env), slot=chosen,
-                                hold=hold, brief=brief, brief_file=brief_file)
+                                hold=hold, brief=brief, brief_file=brief_file,
+                                from_page=from_page, from_cli=from_cli)
     try:
         if launch is None:
             result = api.launch(request, env=caller_env, warn=warn)
@@ -500,6 +526,13 @@ def _running(api: Any) -> bool:
 
 def _codex_resume() -> bool:
     return presets.comms_codex_resume()
+
+
+def _acp_resume() -> bool:
+    """Whether comms' ACP wrapper hands `--resume` on to turns' ACP host: it is in the
+    wrapper's `ACP_WRAPPER_FLAGS` (`presets.comms_acp_flags`). False with no comms, or one
+    with no such set."""
+    return "--resume" in (presets.comms_acp_flags(presets.comms_api()) or frozenset())
 
 
 def _turns(given: Any) -> Any | None:

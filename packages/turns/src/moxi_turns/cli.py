@@ -1,4 +1,5 @@
-"""`moxi turns`: a child session's report, and the outcomes of a session's children.
+"""`moxi turns`: a child session's report, the outcomes of a session's children, and the
+guards' hook in a Claude Code cloud session.
 
     moxi turns report TEXT
     moxi turns report --file PATH
@@ -6,6 +7,8 @@
     moxi turns report --topics "TOPIC, TOPIC[, TOPIC]"
     moxi turns report --topic TOPIC --done
     moxi turns reports [SESSION] [--json]
+    moxi turns cloud-hook enable --expect -
+    moxi turns cloud-hook disable
 
 `report` hands the text to this session's own endpoint, found by this process as turns
 finds any session, which keeps it for the check at the session's Stop: it prints
@@ -21,6 +24,12 @@ outcomes of SESSION's children (default: this session's, or every session's outs
 one), oldest first; `--json` prints them as a list of objects with `at`, `parent`,
 `child`, `session`, `invocation`, `outcome`, `tries`, `reason`, `by` and `check_ms`.
 Exit 1 when no session's endpoint can be reached, 2 for usage.
+
+`cloud-hook enable` is a step of a cloud setup script, never typed. It reads on stdin what
+the script expects to find (`moxi_turns.cloud_guards`), places the guards' hook in Claude
+Code's user settings, and lets the guards decide there only when everything matches; else
+it says what differs, one line each, and exits 1, and the hook allows nothing.
+`cloud-hook disable` takes the hook out. Both exit 1 when a file can't be changed.
 """
 
 from __future__ import annotations
@@ -43,7 +52,8 @@ PROG = "moxi turns"
 
 def _parser(prog: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Drive a coding-agent "
-                                     "session's turns: a child session's report.")
+                                     "session's turns: a child session's report, and the "
+                                     "guards' hook in a cloud session.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     p = verbs.add_parser("report", help="send this session's report for its check")
@@ -61,6 +71,14 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p = verbs.add_parser("reports", help="list the outcomes of a session's children")
     p.add_argument("session", nargs="?", help="the parent session's id")
     p.add_argument("--json", action="store_true", help="print JSON")
+    p = verbs.add_parser("cloud-hook", help="let the guards decide in this Claude Code "
+                                            "cloud session, or stop it")
+    acts = p.add_subparsers(dest="act", metavar="ACT")
+    acts.required = True
+    p = acts.add_parser("enable", help="place the hook, a cloud setup script's step")
+    p.add_argument("--expect", choices=("-",), required=True,
+                   help="read what the script expects to find on stdin")
+    acts.add_parser("disable", help="take the hook out")
     return parser
 
 
@@ -158,7 +176,31 @@ def _reports(args, out) -> int:
     return codes.OK
 
 
-_VERBS = {"report": _report, "reports": _reports}
+def _cloud_hook(args, out) -> int:
+    from . import claude_cloud
+
+    where = f"{PROG} cloud-hook {args.act}"
+    try:
+        if args.act == "disable":
+            for line in claude_cloud.disable() or ["the cloud hook isn't placed"]:
+                print(line, file=out)
+            return codes.OK
+        # Bytes that aren't UTF-8 match nothing, so they are refused as any other text.
+        differs = claude_cloud.enable(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    except (claude_cloud.CloudHookError, LookupError) as exc:
+        print(f"{where}: {exc}", file=sys.stderr)
+        return codes.ERROR
+    if differs:
+        for line in differs:
+            print(f"{where}: {line}", file=sys.stderr)
+        print(f"{where}: the guards allow nothing here; where their hook is placed, "
+              "what they refuse stays refused", file=sys.stderr)
+        return codes.ERROR
+    print("the guards decide in this cloud session", file=out)
+    return codes.OK
+
+
+_VERBS = {"cloud-hook": _cloud_hook, "report": _report, "reports": _reports}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:

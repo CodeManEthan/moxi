@@ -17,7 +17,17 @@ from moxi import modules
 
 import asgi_kit
 import moxi_ui.loopback
-from moxi_ui.loopback import api, check, headers, routes, runtime, serve, server, transport
+from moxi_ui.loopback import (
+    api,
+    check,
+    headers,
+    jobs,
+    routes,
+    runtime,
+    serve,
+    server,
+    transport,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +51,8 @@ SURFACE = {
     serve: {"serve"},
     headers: {"complete", "response_headers"},
 }
+# Modules the API reaches whole, under their own name: `api.jobs.Jobs`.
+WHOLE = {"jobs": jobs}
 
 
 # --- how a page module reaches it ---------------------------------------------------
@@ -54,12 +66,45 @@ def test_ui_at_interface_3_reaches_the_api():
     modules.reset()
 
 
-def test_ui_offers_interface_3_and_names_loopback_in_its_api():
+def test_ui_offers_interface_4_and_names_its_new_api():
     from moxi_ui import api as ui_api
     from moxi_ui import module as ui_module
 
-    assert ui_module.INTERFACES == frozenset({1, 2, 3})
-    assert "loopback" in ui_api.__all__
+    assert ui_module.INTERFACES == frozenset({1, 2, 3, 4, 5})
+    assert {"PERSON_ENV", "PERSON_HEADER", "loopback", "person"} <= set(ui_api.__all__)
+    assert ui_api.PERSON_ENV == "MOXI_UI_PERSON"
+    assert ui_api.PERSON_HEADER == "X-Moxi-Person"
+    assert ui_api.person() is False
+
+
+def test_ui_api_all_is_sorted_one_entry_per_line():
+    import ast
+    from moxi_ui import api as ui_api
+
+    assert ui_api.__all__ == sorted(ui_api.__all__)
+    source = (ROOT / "src" / "moxi_ui" / "api.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    all_node = next(
+        node.value for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets)
+    )
+    assert isinstance(all_node, ast.List)
+    lines = [elt.lineno for elt in all_node.elts]
+    assert len(lines) == len(set(lines))
+    assert lines[0] > all_node.lineno
+
+
+def test_person_reads_the_shells_authenticated_session_when_no_proxy_header_exists():
+    from moxi_ui import api as ui_api
+    from moxi_ui.session import person_mark
+
+    token = person_mark.set(True)
+    try:
+        assert ui_api.person() is True
+    finally:
+        person_mark.reset(token)
 
 
 def test_loading_ui_imports_the_base_only_when_loopback_is_read():
@@ -90,7 +135,7 @@ def test_ui_requires_the_server_libraries_and_not_the_old_distribution():
 
 
 def test_the_api_holds_exactly_its_names():
-    expected = set().union(*SURFACE.values()) | {"gate_matrix"}
+    expected = set().union(*SURFACE.values()) | {"gate_matrix"} | set(WHOLE)
     assert set(api.__all__) == expected
     assert len(api.__all__) == len(expected)
 
@@ -102,9 +147,18 @@ def test_every_name_is_the_defining_files_own_object():
             assert name in home.__all__, f"{home.__name__} does not list {name}"
 
 
+def test_a_module_reached_whole_is_the_module_itself():
+    for name, home in WHOLE.items():
+        assert getattr(api, name) is home
+        assert home.__all__ == sorted(home.__all__)
+        assert all(hasattr(home, public) for public in home.__all__)
+
+
 def test_every_public_name_of_the_package_is_reachable_from_the_api():
     for info in pkgutil.iter_modules(moxi_ui.loopback.__path__):
         home = importlib.import_module(f"moxi_ui.loopback.{info.name}")
+        if home in WHOLE.values():
+            continue
         for name in getattr(home, "__all__", ()):
             assert name in api.__all__ and getattr(api, name) is getattr(home, name), \
                 f"{home.__name__} lists {name}, which the api does not reach"

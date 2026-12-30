@@ -55,6 +55,7 @@ def test_pi_is_the_last_harness_a_guard_may_name():
 
 def test_the_shipped_guards_name_pis_tools():
     assert BY_NAME["removal"].patterns("pi") == ("bash", "powershell")
+    assert BY_NAME["kill"].patterns("pi") == ("bash", "powershell")
     assert BY_NAME["tool-list"].patterns("pi") == ("*",)
     assert BY_NAME["run-limit"].patterns("pi") == ("*",)
     # Pi has no subagent tool and no question tool, so these name nothing there.

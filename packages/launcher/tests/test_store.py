@@ -9,6 +9,7 @@ import os
 import sqlite3
 import stat
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from moxi import store as core_store
@@ -17,6 +18,7 @@ from moxi.paths import Layout
 from moxi_launcher import store
 
 CLAUDE_ID = "0b6f4a52-6a1d-4d0e-9a51-0c7f6a3d2e11"
+OWNER_TABLE = "_moxi_store_owner"
 
 
 @pytest.fixture
@@ -36,6 +38,74 @@ def claude(conn, request_id="r1", session_id=CLAUDE_ID, **overrides):
     return store.insert(conn, **args)
 
 
+def test_ended_counts_own_ids_once_and_excludes_sessions_that_run_again(conn, monkeypatch):
+    from moxi_launcher import live
+
+    monkeypatch.setattr(live, "alive_now", lambda: lambda row: row.pid == 42)
+    midnight = store.parse_time("2026-01-02T00:00:00-06:00")
+    before = store.stamp(midnight - timedelta(microseconds=1))
+
+    def after(seconds):
+        return store.stamp(midnight + timedelta(seconds=seconds))
+
+    def end(request, *, seconds=0, kind="ended", session=None):
+        at = after(seconds)
+        store.set_state(conn, request, "started", at=at)
+        store.add_event(conn, kind, request_id=request, session_id=session, at=at)
+        return at
+
+    claude(conn, "overnight", "past-midnight", at=before)
+    exact = end("overnight")
+    claude(conn, "original-run", "resumed", at=before)
+    end("original-run", seconds=1)
+    claude(conn, "first-resume", "resumed", resume_of="original-run", at=after(2))
+    end("first-resume", seconds=60)
+    claude(conn, "second-resume", "resumed", resume_of="first-resume", at=after(61))
+    latest = end("second-resume", seconds=120)
+
+    claude(conn, "cleared", "original", at=before)
+    store.learn_session(conn, "cleared", "cleared-id", "clear")
+    end("cleared", seconds=20, session="original")
+    cleared = end("cleared", seconds=30, session="cleared-id")
+
+    claude(conn, "no-session", None, harness="codex", at=before)
+    end("no-session", seconds=40, session="event-only")
+    claude(conn, "lost", "found-gone", at=before)
+    gone = end("lost", seconds=10, kind="gone")
+
+    claude(conn, "earlier", "came-back", at=before)
+    end("earlier", seconds=50)
+    # A resumed launch can hold a session as an alias rather than its own id.
+    claude(conn, "running", "another-id", resume_of="earlier", at=after(121))
+    assert store.learn_session(conn, "running", "came-back", "resume", at=after(121))
+    store.set_state(conn, "running", "started", pid=42, at=after(121))
+
+    claude(conn, "yesterday", "outside", at=before)
+    store.add_event(conn, "ended", request_id="yesterday", at=before)
+
+    count, items = store.ended_sessions(conn, since=midnight)
+    assert count == 4
+    assert [(row.request_id, row.session_id, at) for row, at in items] == [
+        ("second-resume", "resumed", latest),
+        ("cleared", "original", cleared),
+        ("lost", "found-gone", gone),
+        ("overnight", "past-midnight", exact),
+    ]
+    _, items = store.ended_sessions(conn, since=store.parse_time(before))
+    assert items[-1][0].session_id == "outside"
+
+
+def test_ended_counts_beyond_the_item_limit(conn):
+    midnight = store.parse_time("2026-01-02T00:00:00Z")
+    for n in range(105):
+        at = store.stamp(midnight + timedelta(seconds=n))
+        claude(conn, f"request-{n}", f"session-{n}", at=at)
+        store.add_event(conn, "ended", request_id=f"request-{n}", at=at)
+    count, items = store.ended_sessions(conn, since=midnight)
+    assert count == 105
+    assert [row.session_id for row, _ in items] == [f"session-{n}" for n in range(104, 4, -1)]
+
+
 def codex(conn, request_id="c1", **overrides):
     args = {"request_id": request_id, "by": "someone", "harness": "codex",
             "target": "terminal", "cwd": "/work", "values": {"sandbox": "workspace-write"},
@@ -45,6 +115,16 @@ def codex(conn, request_id="c1", **overrides):
     return store.insert(conn, **args)
 
 
+def old_store(patched, version):
+    """Make `store` the launcher of schema `version`: its steps, and its launch columns
+    from the title's step back."""
+    patched.setattr(store, "STEPS", store.STEPS[:version])
+    if version < 18:
+        columns = tuple(c for c in store.COLUMNS if c != "title")
+        patched.setattr(store, "COLUMNS", columns)
+        patched.setattr(store, "_SELECT", "SELECT " + ", ".join(columns) + " FROM launches")
+
+
 def count(conn, table):
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
@@ -52,18 +132,19 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_twelve_in_wal_and_private(tmp_path):
+def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"launches", "session_ids", "events", "picks", "runs", "run_events",
-                          "pending_compacts", "warm_holds", "exits", "park_entries",
-                          "declarations", "queue_jobs", "queue_events", "queue_bases",
-                          "queue_base_demand", "sqlite_sequence"}
+        assert tables - {OWNER_TABLE} == {
+            "launches", "session_ids", "events", "picks", "runs", "run_events",
+            "pending_compacts", "warm_holds", "exits", "park_entries", "declarations",
+            "queue_jobs", "queue_events", "queue_bases", "queue_base_demand",
+            "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
         assert len(indexes) == 27
@@ -76,8 +157,8 @@ def test_a_new_store_is_version_twelve_in_wal_and_private(tmp_path):
 def test_the_launches_columns_are_the_ones_part_two_reads(conn):
     columns = [row[1] for row in conn.execute("PRAGMA table_info(launches)")]
     assert columns == list(store.COLUMNS)
-    assert columns[0] == "request_id" and columns[-6:] == [
-        "base_env_json", "fork_of", "declaration", "child_of", "child", "lifetime"]
+    assert columns[0] == "request_id" and columns[-7:] == [
+        "base_env_json", "fork_of", "declaration", "child_of", "child", "lifetime", "title"]
 
 
 def test_opening_again_runs_no_step(tmp_path):
@@ -85,7 +166,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
     finally:
         conn.close()
 
@@ -99,6 +180,49 @@ def test_a_store_from_a_newer_launcher_is_refused(tmp_path):
     with pytest.raises(core_store.StoreTooNew) as caught:
         store.connect(db)
     assert caught.value.exit_code == 3
+
+
+def test_a_log_at_its_version_is_given_to_the_cores_claim_at_each_open(tmp_path,
+                                                                     monkeypatch):
+    # The core's `migrate` at the current version is its claim: an installed launcher
+    # takes the log, and writes it once (the core's own tests hold that).
+    db = tmp_path / "launcher.db"
+    store.connect(db).close()
+    seen = []
+    real = core_store.migrate
+
+    def migrate(conn, steps):
+        seen.append((conn.execute("PRAGMA user_version").fetchone()[0], tuple(steps)))
+        return real(conn, steps)
+    monkeypatch.setattr(core_store, "migrate", migrate)
+    for create in (True, False):
+        store.connect(db, create=create).close()
+    assert seen == [(len(store.STEPS), store.STEPS)] * 2
+
+
+def test_a_log_this_code_may_not_upgrade_is_refused_and_left_as_it_was(tmp_path,
+                                                                       monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:-1])
+        store.connect(db).close()
+    refused = core_store.StoreUpgradeRefused(str(db), len(store.STEPS) - 1,
+                                             len(store.STEPS), SimpleNamespace(kind="loose"),
+                                             None)
+
+    def refusing(conn, steps):
+        raise refused
+    monkeypatch.setattr(core_store, "migrate", refusing)
+    for create in (True, False):
+        with pytest.raises(core_store.StoreUpgradeRefused) as caught:
+            store.connect(db, create=create)
+        assert caught.value is refused and caught.value.exit_code == 3
+    check_conn = sqlite3.connect(db)
+    try:
+        assert check_conn.execute("PRAGMA user_version").fetchone()[0] == \
+            len(store.STEPS) - 1
+    finally:
+        check_conn.close()
 
 
 def test_an_empty_file_is_not_a_store_to_a_connect_that_may_not_create(tmp_path):
@@ -121,7 +245,7 @@ def test_an_older_store_is_still_moved_forward_by_a_connect_that_may_not_create(
         tmp_path, monkeypatch):
     db = tmp_path / "launcher.db"
     with monkeypatch.context() as patched:
-        patched.setattr(store, "STEPS", store.STEPS[:1])
+        old_store(patched, 1)
         store.connect(db).close()
     conn = store.connect(db, create=False)
     try:
@@ -660,3 +784,230 @@ def test_a_place_older_than_the_rows_read_is_not_given(conn, monkeypatch):
     placed(conn, "new", 11, cwd="/work/new")
     monkeypatch.setattr(store, "PLACES_SCAN", 2)
     assert [p.cwd for p in store.places(conn, "operator")] == ["/work/new"]
+
+
+def test_a_version_14_log_moves_to_15_keeping_every_declaration_and_its_answer(tmp_path,
+                                                                             monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        old_store(patched, 14)
+        old_conn = store.connect(db)
+        try:
+            assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 14
+            columns = [r[1] for r in old_conn.execute("PRAGMA table_info(declarations)")]
+            assert "allow_module" not in columns and "allow_change" in columns
+            rows = [("d-lead", "lead", None, None), ("d-asked", "one-off", "asked", None),
+                    ("d-change", "change", "allowed", '[["on"]]'),
+                    ("d-used", "one-off", "allowed", None)]
+            for n, (rid, kind, state, steps) in enumerate(rows):
+                values = {"declaration_id": rid, "actor": "someone",
+                          "created_at": store.stamp(datetime(2026, 12, 1, 10, n,
+                                                             tzinfo=timezone.utc)),
+                          "name": f"seat-{n}", "seat": 1, "new": 0, "owner": "none",
+                          "kind": kind, "allow": state, "allow_words": "yes, fine",
+                          "allow_change": steps}
+                old_conn.execute(f"INSERT INTO declarations ({', '.join(values)}) "
+                                 f"VALUES ({', '.join('?' * len(values))})",
+                                 list(values.values()))
+            old_conn.commit()
+            with pytest.raises(sqlite3.IntegrityError):
+                old_conn.execute("UPDATE declarations SET kind = 'request' "
+                                 "WHERE declaration_id = 'd-lead'")
+            assert store.use_declaration(old_conn, "d-used", "r-away")
+            before = old_conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid"
+                                      ).fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18 == len(store.STEPS)
+        after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        width = len(before[0])
+        assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
+        assert all(set(row[width:]) == {None} for row in after)
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(declarations)")]
+        assert columns[-7:] == ["allow_module", "allow_digest", "allow_question",
+                                "allow_command", "allow_asker", "allow_shown",
+                                "allow_parts"]
+        assert store.get_declaration(conn, "d-change").allow_change == '[["on"]]'
+        assert store.get_declaration(conn, "d-used").request_id == "r-away"
+        assert not store.use_declaration(conn, "d-used", "r-again")
+        assert store.use_declaration(conn, "d-asked", "r-new")
+        made = store.add_declaration(
+            conn, name="<browsers>", by="agent-a", owner="none", kind=store.REQUEST_KIND,
+            seat=False, new=False, allow={"allow": "asked", "allow_module": "browsers",
+                                          "allow_digest": "abc", "allow_question": "Open it?",
+                                          "allow_command": '["moxi", "browsers", "open"]'})
+        assert store.get_declaration(conn, made.declaration_id) == made
+        assert {r[1] for r in conn.execute("PRAGMA index_list(declarations)")} >= \
+            {"declarations_created_at"}
+    finally:
+        conn.close()
+
+
+def test_a_version_13_log_moves_to_14_keeping_its_declarations_in_order(tmp_path,
+                                                                        monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        old_store(patched, 13)
+        old_conn = store.connect(db)
+        try:
+            assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 13
+            columns = [r[1] for r in old_conn.execute("PRAGMA table_info(declarations)")]
+            assert "allow" not in columns
+            made = [SimpleNamespace(declaration_id=f"d{n:011d}") for n in range(4)]
+            for n, row in enumerate(made):
+                values = {"declaration_id": row.declaration_id, "actor": "someone",
+                          "created_at": store.stamp(datetime(2026, 12, 1, 10, n,
+                                                             tzinfo=timezone.utc)),
+                          "name": f"seat-{n}", "seat": 1, "new": 0, "owner": "none",
+                          "kind": "one-off" if n % 2 else "lead"}
+                old_conn.execute(f"INSERT INTO declarations ({', '.join(values)}) "
+                            f"VALUES ({', '.join('?' * len(values))})", list(values.values()))
+            old_conn.commit()
+            claude(old_conn, request_id="r-used", declaration=made[1].declaration_id)
+            assert store.use_declaration(old_conn, made[3].declaration_id, "r-away")
+            before = old_conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+        after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        width = len(before[0])
+        assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
+        assert all(set(row[width:]) == {None} for row in after)
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(declarations)")]
+        assert columns[-len(store.ALLOW_FIELDS):] == list(store.ALLOW_FIELDS)
+        assert [d.declaration_id for d in store.declarations_log(conn)] == \
+            [d.declaration_id for d in reversed(made)]
+        used = store.get_declaration(conn, made[1].declaration_id)
+        assert used.request_id == "r-used" and used.allow is None
+        assert conn.execute("SELECT declaration FROM launches WHERE request_id = 'r-used'"
+                            ).fetchone()[0] == made[1].declaration_id
+        assert not store.use_declaration(conn, made[1].declaration_id, "r-again")
+        assert not store.use_declaration(conn, made[3].declaration_id, "r-again")
+        assert store.use_declaration(conn, made[0].declaration_id, "r-new")
+        assert store.use_declaration(conn, made[2].declaration_id, "r-new-2")
+        assert {r[1] for r in conn.execute("PRAGMA index_list(declarations)")} >= \
+            {"declarations_created_at"}
+    finally:
+        conn.close()
+
+
+def test_a_change_row_and_its_answer_are_kept(conn):
+    row = store.add_declaration(conn, name="<allow list>", by="someone", owner="none",
+                                kind=store.CHANGE_KIND, seat=False, new=False,
+                                allow={"allow": "asked", "allow_change": '[["on"]]'})
+    assert store.set_allow(conn, row.declaration_id, states=("asked",), allow="allowed",
+                           allow_words="yes")
+    assert not store.set_allow(conn, row.declaration_id, states=("asked",), allow="refused")
+    found = store.get_declaration(conn, row.declaration_id)
+    assert (found.kind, found.allow, found.allow_words, found.allow_change) == (
+        "change", "allowed", "yes", '[["on"]]')
+    assert store.DECLARE_KINDS == ("lead", "one-off")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE declarations SET allow = 'maybe' WHERE declaration_id = ?",
+                     (row.declaration_id,))
+    with pytest.raises(ValueError):
+        store.add_declaration(conn, name="x", by="someone", owner="none", kind="one-off",
+                              seat=False, new=False, allow={"not_allow": "x"})
+
+
+def test_a_note_is_written_once_and_can_be_dropped(conn):
+    assert store.note_once(conn, "allow-unread", "d1:7")
+    assert not store.note_once(conn, "allow-unread", "d1:7")
+    assert store.note_once(conn, "allow-unread", "d1:8")
+    store.drop_note(conn, "allow-unread", "d1:7")
+    assert store.note_once(conn, "allow-unread", "d1:7")
+
+
+# -- titles --------------------------------------------------------------------------------
+
+
+def test_a_version_17_log_moves_to_18_with_every_launch_kept_and_no_title(tmp_path,
+                                                                        monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        old_store(patched, 17)
+        old_conn = store.connect(db)
+        try:
+            claude(old_conn)
+            codex(old_conn)
+            before = old_conn.execute("SELECT rowid, * FROM launches ORDER BY rowid"
+                                      ).fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+        after = conn.execute("SELECT rowid, * FROM launches ORDER BY rowid").fetchall()
+        assert [tuple(row[:-1]) for row in after] == [tuple(row) for row in before]
+        assert [store.get(conn, rid).title for rid in ("r1", "c1")] == [None, None]
+    finally:
+        conn.close()
+
+
+def test_a_title_is_kept_cleared_and_leaves_the_rest_of_the_row(conn):
+    made = codex(conn).row
+    kept = store.set_title(conn, "c1", "Fix the login page")
+    assert kept.title == "Fix the login page"
+    assert dataclass_without_title(kept) == dataclass_without_title(made)
+    assert store.get(conn, "c1").title == "Fix the login page"
+    assert store.set_title(conn, "c1", "").title is None
+    store.set_title(conn, "c1", "again")
+    assert store.set_title(conn, "c1", None).title is None
+
+
+def test_a_title_for_no_launch_writes_nothing(conn):
+    codex(conn)
+    assert store.set_title(conn, "nope", "a title") is None
+    assert store.get(conn, "c1").title is None
+
+
+def dataclass_without_title(row):
+    out = row.as_json()
+    out.pop("title")
+    return out
+
+
+@pytest.mark.parametrize("how", ["resume_of", "relaunch_of"])
+def test_a_resume_or_relaunch_of_the_same_session_keeps_its_title(conn, how):
+    codex(conn)
+    store.set_title(conn, "c1", "Fix the login page")
+    assert codex(conn, "c2", **{how: "c1"}).row.title == "Fix the login page"
+    assert store.get(conn, "c2").title == "Fix the login page"
+    assert codex(conn, "c3", **{how: "c2"}).row.title == "Fix the login page"
+
+
+def test_a_resume_of_a_fork_keeps_the_forks_title(conn):
+    codex(conn, "f1", fork_of="s-copied")
+    store.set_title(conn, "f1", "Try the other fix")
+    assert codex(conn, "f2", resume_of="f1", fork_of="s-copied").row.title \
+        == "Try the other fix"
+
+
+@pytest.mark.parametrize("how", ["resume_of", "relaunch_of"])
+def test_a_replay_with_a_different_fork_mark_starts_without_a_title(conn, how):
+    codex(conn, "f1", fork_of="s-copied")
+    store.set_title(conn, "f1", "Try the other fix")
+    new = codex(conn, "f2", fork_of="s-other", **{how: "f1"}).row
+    assert new.title is None
+
+
+def test_a_relaunched_child_keeps_its_title(conn):
+    codex(conn, "k1", child_of="s-parent", child="reviewer", lifetime="until-report")
+    store.set_title(conn, "k1", "Review")
+    assert codex(conn, "k2", relaunch_of="k1").row.title == "Review"
+    assert codex(conn, "k3", resume_of="k1", child_of="s-parent",
+                 child="reviewer").row.title == "Review"
+
+
+def test_a_fresh_launch_fork_or_child_takes_no_title(conn):
+    codex(conn)
+    store.set_title(conn, "c1", "Fix the login page")
+    assert codex(conn, "n1").row.title is None
+    assert codex(conn, "n2", fork_of="s-of-c1").row.title is None
+    assert codex(conn, "n3", resume_of="c1", child_of="s-of-c1",
+                 child="helper").row.title is None
+    assert store.get(conn, "n3").title is None

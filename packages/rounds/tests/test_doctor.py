@@ -9,16 +9,19 @@ import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from moxi_dev.testing import console_script, toml_string
 from moxi import cli, config, modules, units
+from moxi import git as core_git
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
 
 from moxi_rounds import asking, check_line, checking, doctor, index, log, opening, paths
 from moxi_rounds.cli import main
+from moxi_rounds.errors import RoundsError
 
 A = "proj-a/a-round"
 B = "proj-a/b-round"
@@ -112,6 +115,10 @@ def test_with_no_project_every_row_is_fine():
     assert all(row.state == "ok" for row in found.values()), found
 
 
+def assert_remedy(row, problem, words=None, command=None):
+    assert (row.problem, row.fix_words, row.fix_command) == (problem, words, command)
+
+
 # -- git -------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line", [
@@ -136,7 +143,8 @@ def test_a_git_older_than_the_floor_fails_and_says_what_it_lacks(git_says, line)
     assert row.state == "fail"
     assert row.detail.startswith(f"{line}, which is older than 2.17")
     assert "git worktree remove" in row.detail
-    assert row.fix == "install git 2.17 or later, and put it first on PATH"
+    assert_remedy(row, "This version of Git is too old for Rounds to remove build worktrees",
+                  "Install Git 2.17 or later and put it first on PATH")
 
 
 def test_no_git_on_path_fails(git_says):
@@ -145,7 +153,21 @@ def test_no_git_on_path_fails(git_says):
     row = by_name()["git"]
     assert row.state == "fail"
     assert row.detail == "no git is on PATH; rounds needs git 2.17 or later"
-    assert row.fix == "install git 2.17 or later, and put it first on PATH"
+    assert_remedy(row, "Rounds cannot find Git on PATH",
+                  "Install Git 2.17 or later and put it first on PATH")
+
+
+def test_git_that_cannot_start_fails(monkeypatch):
+    answer = core_git.Answer(("git", "version"), core_git.NOT_RUN, None, b"", b"",
+                             doctor.GIT_TIMEOUT_S, error=PermissionError("access denied"))
+    monkeypatch.setattr(core_git, "run", Mock(return_value=answer))
+
+    row = doctor._git()
+
+    assert row.state == "fail"
+    assert "access denied" in row.detail
+    assert_remedy(row, "Rounds could not start the Git it found on PATH",
+                  "Install Git 2.17 or later and put it first on PATH")
 
 
 @pytest.mark.parametrize("line, code", [("no version here", 0),
@@ -154,7 +176,9 @@ def test_a_git_that_gives_no_version_fails(git_says, line, code):
     git_says(line, code)
 
     row = by_name()["git"]
-    assert row.state == "fail" and "2.17" in row.fix
+    assert row.state == "fail"
+    assert_remedy(row, "Git did not return a usable version",
+                  "Install Git 2.17 or later and put it first on PATH")
     assert f"`git version` exited {code} and gave no version" in row.detail
 
 
@@ -166,6 +190,10 @@ def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
     row = by_name()["git"]
     assert row.state == "fail"
     assert row.detail.startswith("`git version` gave no answer in 0.2 seconds")
+    assert_remedy(row, "Git took too long to report its version",
+                  "Try the rounds checks again. If Git still takes too long, "
+                  "check the Git executable on PATH",
+                  "moxi doctor rounds")
 
 
 def test_the_git_that_is_asked_sees_no_git_variable(git_says, tmp_path, monkeypatch):
@@ -196,6 +224,7 @@ def test_a_project_whose_rounds_dir_cant_be_worked_out_is_named_with_the_fix(
     assert "the rounds folder of the project 'proj-b' can't be worked out" in row.detail
     assert "[projects.proj-b]" in row.fix
     assert "moxi projects set proj-b --notes-root DIR" in row.fix
+    assert_remedy(row, "Rounds could not determine which folder holds the project's rounds")
     # The projects that do have one are still looked at.
     assert found["logs"].state == "ok" and found["index"].state == "ok"
 
@@ -222,6 +251,38 @@ def test_settings_that_cant_be_read_are_one_failing_row(rounds, write_config):
     assert list(found) == ["git", "rounds folders"]
     row = found["rounds folders"]
     assert row.state == "fail" and "no_such_key" in row.detail and row.fix
+    assert_remedy(row, "Rounds could not read its settings or the project list")
+
+
+def test_a_project_list_error_gives_one_rounds_dir_failure(monkeypatch):
+    error = RoundsError("the projects list can't be read", "Restore the projects list")
+    monkeypatch.setattr(doctor.folders, "homes", Mock(side_effect=error))
+
+    found = by_name()
+
+    assert list(found) == ["git", "rounds folders"]
+    row = found["rounds folders"]
+    assert row.state == "fail"
+    assert row.fix == "Restore the projects list"
+    assert_remedy(row, "Rounds could not get the project list to find its folders")
+
+
+def test_two_projects_sharing_a_rounds_dir_each_get_a_warning(
+        rounds, add_project, write_config):
+    add_project("proj-b")
+    write_config(f"[projects.proj-b]\ndir = {toml_string(rounds)}\n")
+    homes, unresolved = doctor.folders.homes()
+
+    assert not homes
+    first, second = doctor._round_dirs(len(homes), unresolved)
+    assert (first.name, second.name) == ("rounds folder proj-a", "rounds folder proj-b")
+    for row, project, other in ((first, "proj-a", "proj-b"), (second, "proj-b", "proj-a")):
+        assert row.state == "warn"
+        assert row.fix == (
+            'give one of the two a folder of its own: set dir = "/an/absolute/folder" '
+            f"under [projects.{project}] or [projects.{other}] in rounds' config, or "
+            f"give one another notes folder with `moxi projects set {project} --notes-root DIR`")
+        assert_remedy(row, "Two projects share a rounds folder, so Rounds cannot use it")
 
 
 # -- the logs ----------------------------------------------------------------------------------
@@ -229,6 +290,33 @@ def test_settings_that_cant_be_read_are_one_failing_row(rounds, write_config):
 def test_logs_that_can_be_read_are_fine(rounds):
     row = by_name()["logs"]
     assert (row.state, row.detail) == ("ok", "every log of 1 project can be read")
+
+
+def test_logs_that_cannot_be_opened_give_a_project_failure(rounds, monkeypatch):
+    homes, _ = doctor.folders.homes()
+    monkeypatch.setattr(index, "rounds", Mock(side_effect=PermissionError("access denied")))
+
+    (row,) = doctor._logs(homes, {})
+
+    assert (row.name, row.state) == ("log proj-a", "fail")
+    assert "access denied" in row.detail
+    assert_remedy(row, "Rounds could not open a project's logs",
+                  "Give your account read access to the rounds folder and its files")
+
+
+def test_a_log_in_a_newer_format_gives_the_upgrade_remedy(rounds):
+    path = log.round_log(rounds / "a-round")
+    first, *rest = path.read_bytes().splitlines(keepends=True)
+    event = json.loads(first)
+    event["v"] += 1
+    path.write_bytes(json.dumps(event).encode() + b"\n" + b"".join(rest))
+    paths.index_file().unlink()
+
+    row = by_name()[f"log {A}"]
+
+    assert row.state == "fail"
+    assert row.fix == "upgrade moxi-rounds on this machine to the version that wrote it"
+    assert_remedy(row, "This log uses a format this version of Rounds cannot read")
 
 
 def test_a_round_log_that_does_not_parse_is_named_with_its_file_and_line(rounds):
@@ -241,6 +329,7 @@ def test_a_round_log_that_does_not_parse_is_named_with_its_file_and_line(rounds)
     assert row.state == "fail"
     assert row.detail.startswith(f"{path} line 3 ")
     assert "restore one machine's copy of this file whole from git" in row.fix
+    assert_remedy(row, "Rounds cannot read this log to tell where the work stands")
 
 
 def test_a_log_whose_numbers_skip_one_is_named(rounds):
@@ -250,6 +339,7 @@ def test_a_log_whose_numbers_skip_one_is_named(rounds):
 
     row = by_name()[f"log {B}"]
     assert row.state == "fail" and row.detail.startswith(f"{path} line 2 ")
+    assert_remedy(row, "Rounds cannot read this log to tell where the work stands")
 
 
 def test_a_projects_own_log_that_does_not_parse_is_named(rounds):
@@ -259,6 +349,7 @@ def test_a_projects_own_log_that_does_not_parse_is_named(rounds):
 
     row = by_name()["log proj-a"]
     assert row.state == "fail" and row.detail.startswith(f"{path} line 2 ")
+    assert_remedy(row, "Rounds cannot read this log to tell where the work stands")
 
 
 def test_every_log_that_cant_be_read_has_a_row_of_its_own(rounds):
@@ -266,7 +357,10 @@ def test_every_log_that_cant_be_read_has_a_row_of_its_own(rounds):
     spoil(log.round_log(rounds / "b-round"))
 
     found = by_name()
-    assert found[f"log {A}"].state == found[f"log {B}"].state == "fail"
+    for name in (A, B):
+        row = found[f"log {name}"]
+        assert row.state == "fail"
+        assert_remedy(row, "Rounds cannot read this log to tell where the work stands")
 
 
 @pytest.mark.parametrize("content", [b"", b'{"v":1,"n":1,"at":"2026-01-02T03:04:05Z",'
@@ -278,12 +372,14 @@ def test_a_log_that_opened_no_round_has_a_failing_row_with_the_way_out(rounds, c
 
     row = by_name()["log proj-a/c-round"]
     assert row.state == "fail" and row.detail.startswith(f"{file} line 1 ")
+    assert_remedy(row, "Rounds cannot read this log to tell where the work stands")
     assert "remove the file" in row.fix and "restore this file" in row.fix
 
 
 def test_a_log_is_named_the_same_with_no_index(rounds):
     spoil(log.round_log(rounds / "a-round"))
     with_index = by_name()[f"log {A}"]
+    assert_remedy(with_index, "Rounds cannot read this log to tell where the work stands")
     paths.index_file().unlink()
 
     assert by_name()[f"log {A}"] == with_index
@@ -297,6 +393,18 @@ def test_an_index_the_writes_made_agrees_with_the_logs(rounds):
     assert row.detail == f"{paths.index_file()} says what the logs say"
 
 
+def test_an_index_comparison_error_gives_the_refresh_remedy(rounds, monkeypatch):
+    monkeypatch.setattr(index, "compared", Mock(side_effect=sqlite3.Error("read failed")))
+
+    row = doctor._index([])
+
+    assert row.state == "warn"
+    assert "read failed" in row.detail
+    assert_remedy(row, "Rounds could not compare the index with the logs",
+                  "Address the reported error, then refresh the index from the logs",
+                  "moxi rounds list")
+
+
 def test_a_line_appended_elsewhere_makes_the_index_differ_until_a_listing(
         rounds, capsys):
     elsewhere(rounds)
@@ -305,7 +413,8 @@ def test_a_line_appended_elsewhere_makes_the_index_differ_until_a_listing(
     assert row.state == "warn"
     assert row.detail == ("the index differs from the logs on 1 log: "
                           f"{A} has a log that changed since the index last read it")
-    assert row.fix.startswith("`moxi rounds list` brings the index up to the logs")
+    assert_remedy(row, "The index disagrees with the logs",
+                  "Refresh the index from the logs", "moxi rounds list")
 
     assert main(["list"]) == 0
     capsys.readouterr()
@@ -325,7 +434,10 @@ def test_an_index_with_retired_rows_is_rebuilt_and_the_doctor_reads_it_clean(
 
     assert index.DERIVED > 29
     assert index.read("proj-a", rounds, "a-round").of("read-back") == ()
-    assert by_name()["index"].state == "warn"
+    row = by_name()["index"]
+    assert row.state == "warn"
+    assert_remedy(row, "The index disagrees with the logs",
+                  "Refresh the index from the logs", "moxi rounds list")
     assert main(["list"]) == 0
     capsys.readouterr()
     assert by_name()["index"].state == "ok"
@@ -343,6 +455,8 @@ def test_every_log_the_index_differs_on_is_named(rounds, capsys):
     assert row.state == "warn"
     assert row.detail.startswith("the index differs from the logs on 3 logs: ")
     assert "proj-a/c-round has a log and no row in the index" in row.detail
+    assert_remedy(row, "The index disagrees with the logs",
+                  "Refresh the index from the logs", "moxi rounds list")
 
 
 def test_a_row_whose_log_is_gone_makes_the_index_differ(rounds):
@@ -351,6 +465,8 @@ def test_a_row_whose_log_is_gone_makes_the_index_differ(rounds):
     row = by_name()["index"]
     assert row.state == "warn"
     assert f"{B} has a row in the index and no log" in row.detail
+    assert_remedy(row, "The index disagrees with the logs",
+                  "Refresh the index from the logs", "moxi rounds list")
 
 
 def test_no_index_yet_is_fine(rounds):
@@ -371,6 +487,9 @@ def test_an_index_of_another_schema_is_named_and_the_logs_still_answer(rounds):
     found = by_name()
     assert found["index"].state == "warn"
     assert "is not an index this version of moxi-rounds reads" in found["index"].detail
+    assert_remedy(found["index"], "Rounds cannot use the index and is reading from the logs",
+                  "Refresh the index from the logs. If a newer version wrote the index, upgrade moxi-rounds",
+                  "moxi rounds list")
     assert found["logs"].state == "ok"
 
 
@@ -431,6 +550,22 @@ def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
     assert detail.endswith("; the first in line waits for memory: 3.0G available, 3.5G "
                            "needed (its pick's estimate 2.0G, 1.0G reserve and 0.5G for the "
                            "rest of the machine)")
+
+
+def test_the_doctors_memory_words_name_the_first_in_lines_declared_figure(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+                 "reserve_mib = 1024\ngrowth_mib = 512\n")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=2048)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 3072)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; the first in line waits for memory: 3.0G available, 3.5G "
+                           "needed (declared 2.0G, 1.0G reserve and 0.5G for the rest of "
+                           "the machine)")
 
 
 def with_fields(k: int, **fields) -> None:
@@ -664,9 +799,47 @@ def test_the_doctor_warns_of_a_quiet_holder(tmp_path):
 
     assert row.state == "warn" and row.detail.endswith("; 0 waiting; it may be hung")
     assert "last written 31 min ago" in row.detail
-    assert row.fix == (f"look at pid {os.getpid()} (its output: {output}); if it is hung, "
-                       "end it: the lock frees with the process and the next in line "
-                       "takes it")
+    assert_remedy(row, "A running check has gone quiet and may be stuck",
+                  f"Inspect process {os.getpid()} and its output ({output}). "
+                  "If it is stuck, end it to free the place for the next check")
+
+
+def hold_by_hand(**more) -> None:
+    """A command held a place by hand for longer than a quiet output is given."""
+    import time
+
+    path = checking.lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_line.holder_file(path).write_text(json.dumps({
+        **check_line.me(), "step": "hold", "name": "static", "repo": "proj-a",
+        "since": log.stamp(time.time() - check_line.QUIET_S - 60), **more}),
+        encoding="utf-8")
+
+
+def test_the_doctor_names_a_held_command_and_never_calls_it_hung_from_its_start_alone():
+    hold_by_hand()
+    ticket = check_line.take(checking.lock_file(), {
+        **check_line.me(), "step": "hold", "name": "other", "repo": "proj-a"})
+
+    row = by_name()["check lock"]
+    check_line.remove(ticket)
+
+    pid = os.getpid()
+    assert (row.state, row.detail) == (
+        "ok", f"held by pid {pid} (hold static, repo proj-a) for 31 min; its output is its "
+        f"caller's own; 1 waiting: 1. pid {pid} hold other for 0 min")
+
+
+def test_the_doctor_names_a_held_command_whose_holder_is_gone(monkeypatch):
+    hold_by_hand(pid=-1, run_tag="gone-check")
+    monkeypatch.setattr(check_line, "run_alive", lambda record: True)
+
+    row = by_name()["check lock"]
+
+    assert row.state == "warn" and "pid -1 (hold static), is gone" in row.detail
+    assert_remedy(row, "A check is still running and holding its place after its owner exited",
+                  "Inspect the processes carrying its tag gone-check (hold static). "
+                  "If the check is stuck, end all its processes to free the place")
 
 
 def test_the_doctor_counts_an_empty_output_from_when_the_lock_was_taken(tmp_path):
@@ -679,7 +852,11 @@ def test_the_doctor_counts_an_empty_output_from_when_the_lock_was_taken(tmp_path
     record["since"] = log.stamp(time.time() - check_line.QUIET_S - 60)
     check_line.holder_file(checking.lock_file()).write_text(json.dumps(record))
 
-    assert by_name()["check lock"].state == "warn"
+    row = by_name()["check lock"]
+    assert row.state == "warn"
+    assert_remedy(row, "A running check has gone quiet and may be stuck",
+                  f"Inspect process {os.getpid()} and its output ({output}). "
+                  "If it is stuck, end it to free the place for the next check")
 
 
 def test_the_doctor_warns_of_a_stale_ticket():
@@ -695,8 +872,8 @@ def test_the_doctor_warns_of_a_stale_ticket():
     assert row.state == "warn", row
     assert row.detail.startswith(f"free; 1 waiting: 1. pid {pid} proj-a/y B2 for 0 min; "
                                  f"the ticket of pid {pid} has not been touched for ")
-    assert row.fix == (f"pid {pid} waits but does not run (stopped or suspended): resume "
-                       "it to take its place back, or end it")
+    assert_remedy(row, "The check queue is skipping a ticket that stopped updating",
+                  f"Resume process {pid} to restore its place in line, or end it")
 
 
 def test_the_doctor_warns_of_a_lock_held_with_no_holder_record(holder):
@@ -708,6 +885,21 @@ def test_the_doctor_warns_of_a_lock_held_with_no_holder_record(holder):
     assert (row.state, row.detail) == ("warn", f"held by pid {held.own_pid}, which wrote no "
                                        "holder record; 0 waiting; a check that keeps no "
                                        "holder record holds it")
+    assert_remedy(row, "A process holds a place in the check queue without identifying its run",
+                  f"Inspect process {held.own_pid}. The lock is released when that process exits")
+
+
+def test_the_doctor_combines_distinct_check_lock_warnings(holder):
+    held = holder(checking.lock_file())
+    stale_ticket(wait_in_line("proj-a/y", "B2"))
+
+    row = doctor._check_lock()
+    held.stdin.close()
+
+    assert row.state == "warn"
+    assert_remedy(row, "Several problems affect running or waiting checks",
+                  f"Inspect process {held.own_pid}. The lock is released when that process exits. "
+                  f"Resume process {os.getpid()} to restore its place in line, or end it")
 
 
 def test_the_doctor_names_each_place_of_two_and_their_holders(holder, write_config):
@@ -736,6 +928,8 @@ def test_the_doctor_reads_a_held_place_above_at_once(holder):
                                  "wrote no holder record; 0 waiting; ")
     assert row.detail.endswith("check lock 2, above check_lock.at_once: a check that "
                                "keeps no holder record holds it")
+    assert_remedy(row, "A process holds a place in the check queue without identifying its run",
+                  f"Inspect process {held.own_pid}. The lock is released when that process exits")
 
 
 def test_the_doctor_gives_the_reading_and_need_the_first_in_line_waits_on(
@@ -781,7 +975,9 @@ def test_the_doctor_warns_of_an_orphans_run_naming_its_pid(started):
     assert row.detail == (f"its holder, pid {dead.pid} (proj-a/gone B1), is gone, but its "
                           "run still runs, so it stays taken; 0 waiting; the run of a "
                           f"gone holder still runs: pid {run.pid}")
-    assert row.fix.startswith(f"look at pid {run.pid} (proj-a/gone B1): ")
+    assert_remedy(row, "A check is still running and holding its place after its owner exited",
+                  f"Inspect pid {run.pid} (proj-a/gone B1). "
+                  "If the check is stuck, end all its processes to free the place")
 
 
 # -- looking changes nothing -------------------------------------------------------------------
@@ -800,7 +996,12 @@ def test_the_doctor_changes_no_byte_or_time_of_any_file(rounds, tmp_path, capsys
     before = everything(tmp_path)
     assert any(path.endswith(".jsonl") for path in before)
 
-    states = {name: row.state for name, row in by_name().items()}
+    found = by_name()
+    states = {name: row.state for name, row in found.items()}
+    assert_remedy(found[f"log {B}"], "Rounds cannot read this log to tell where the work stands")
+    if index == "stale":
+        assert_remedy(found["index"], "The index disagrees with the logs",
+                      "Refresh the index from the logs", "moxi rounds list")
 
     assert everything(tmp_path) == before
     assert states == {"git": "ok", "rounds folders": "ok", f"log {B}": "fail",
@@ -813,7 +1014,8 @@ def test_a_legacy_drift_ignore_has_a_warn_row_with_its_fix(write_config):
     write_config('[projects.proj-a]\ndrift_ignore = ["docs/ledger.tsv"]\n')
     row = by_name()["bookkeeping proj-a"]
     assert row.state == "warn" and "docs/ledger.tsv" in row.detail
-    assert row.fix == "move its globs to bookkeeping.paths and remove drift_ignore"
+    assert_remedy(row, "The project still uses the old setting for bookkeeping file patterns",
+                  "Move its patterns to bookkeeping.paths and remove drift_ignore")
     write_config('[projects.proj-a]\nbookkeeping = { paths = ["docs/ledger.tsv"] }\n')
     assert not any(name.startswith("bookkeeping") for name in by_name())
 
@@ -829,4 +1031,290 @@ def test_the_doctor_names_a_queue_file_that_ends_in_a_line_with_no_line_end(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(tail)
     (row,) = doctor._queues()
-    assert "no line end" in repr(row) and str(path) in row.fix
+    assert "no line end" in row.detail
+    assert_remedy(row, "The merge queue ends with an incomplete line, so builds cannot join or land",
+                  f"Repair or remove the last line of {path}")
+
+
+def test_the_index_row_says_when_only_the_newest_logs_were_compared_whole(monkeypatch):
+    monkeypatch.setattr(doctor.index, "usable", lambda: True)
+    monkeypatch.setattr(doctor.os.path, "getsize", lambda _path: 1)
+    monkeypatch.setattr(doctor.index, "compared", lambda homes, *, newest:
+                        doctor.index.Compared([], 70, newest))
+    row = doctor._index([])
+    assert row.state == "ok"
+    assert row.detail == (f"{paths.index_file()} was made from the 70 logs as they are now, "
+                          f"and says what the {doctor.WHOLE_LOGS} written last say")
+
+
+@pytest.mark.parametrize("bad, why", [
+    (b"not json", "not JSON"),
+    (b'["a", "list"]', "JSON but no object"),
+    (b'{"event": "run", "note": "\xff\xfe"}', "not UTF-8"),
+], ids=["not-json", "no-object", "not-utf8"])
+def test_the_doctor_names_a_queue_file_it_cant_read_and_goes_on(monkeypatch, bad, why):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a", "proj-b"])
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"event": "run"}\n' + bad + b'\n{"event": "run"}\n')
+    with pytest.raises((ValueError, AttributeError)):
+        queue_file.read("proj-a")   # the lander still stops at the line
+
+    found = by_name()
+
+    row = found["queue proj-a"]
+    assert row.state == "warn", row
+    assert f"line 2 of the queue file can't be read ({why})" in row.detail
+    assert_remedy(row, "The merge queue cannot advance because it cannot read an entry",
+                  f"Repair or remove line 2 of {path}")
+    assert found["queue proj-b"].state == "ok"
+    assert {"check lock", "private files", "leftovers"} <= set(found)
+
+
+def test_the_doctor_names_a_queue_file_whose_fields_dont_fold(monkeypatch):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"event": "batch", "state": "built", "members": 5}\n')
+
+    (row,) = doctor._queues()
+
+    assert row.state == "warn" and "the queue file can't be read (TypeError" in row.detail
+    assert_remedy(row, "An entry has invalid fields, so the merge queue cannot advance",
+                  f"Find the entry with invalid fields in {path} and repair or remove it")
+
+
+
+def test_with_the_timer_off_a_queue_with_no_lander_says_nobody_is_told(
+        monkeypatch, write_config):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    monkeypatch.setattr(lander, "seen_running", lambda repo, env=None: False)
+    queue_file.append("proj-a", {"event": queue_file.JOIN, "round": "proj-a/r",
+                                 "stage": "B1", "tip": "a" * 40, "main": "b" * 40,
+                                 "urgent": False, "by": "coder"})
+    (row,) = doctor._queues()
+    assert row.state == "warn" and "notices.timer is off, so nobody is told" in row.detail
+    assert_remedy(row, "Builds are waiting in the merge queue and no lander is running",
+                  "Start the lander for this merge queue", "moxi rounds queue --repo proj-a")
+    write_config("[notices]\ntimer = true\n")
+    (row,) = doctor._queues()
+    assert row.detail == "1 member(s) wait and no lander runs"
+    assert_remedy(row, "Builds are waiting in the merge queue and no lander is running",
+                  "Start the lander for this merge queue", "moxi rounds queue --repo proj-a")
+
+
+def timer_failed(count: int) -> None:
+    from moxi_rounds import pass_record
+
+    for _ in range(count):
+        pass_record.begin("notices")
+        pass_record.end("notices", failed=("small fixes", "KeyError: x"))
+
+
+def test_the_notice_timer_row_shows_its_failed_passes_and_with_the_timer_off_no_warning(
+        write_config):
+    timer_failed(2)
+    (row,) = doctor._notice_timer()
+    assert row.state == "ok" and "notices.timer is off, so no pass runs" in row.detail
+    assert "2 failed pass(es) in a row (the newest at the step small fixes)" in row.detail
+    write_config("[notices]\ntimer = true\n")
+    (row,) = doctor._notice_timer()
+    assert row.state == "warn" and row.detail.startswith("the timer's 2 pass(es) in a row")
+    assert "KeyError: x" in row.detail
+    assert_remedy(row, "The notice timer has failed",
+                  "Read the notice timer log and fix the reported error. "
+                  "The timer tries again every 15 minutes")
+    assert "notice timer" in by_name()
+
+
+@pytest.mark.parametrize("timer_on", [False, True], ids=["driver", "timer-and-driver"])
+def test_the_notice_timer_row_names_the_rounds_due_with_an_error(write_config, timer_on):
+    from moxi_rounds import driving
+
+    if timer_on:
+        write_config("[notices]\ntimer = true\n")
+        timer_failed(2)
+
+    def seed(found):
+        found["rounds"]["proj-a/one"] = 1.0
+        found.setdefault("failed", {})["proj-a/one"] = {
+            "count": 4, "since": "2026-12-01T10:00:00Z", "id": "a1", "told": [],
+            "words": "OSError: the log can't be written"}
+        return found
+
+    driving._update_due(seed)
+    (row,) = doctor._notice_timer()
+    assert row.state == "warn"
+    assert ("1 round(s) stay due for the driver with an error: proj-a/one, 4 in a row: "
+            "OSError: the log can't be written, and nobody is named to hear of it") in (
+        row.detail)
+    drive_words = ("Fix the reported error for each round, then retry it with "
+                   "moxi rounds drive ROUND using its round name in place of ROUND")
+    if timer_on:
+        assert_remedy(row, "The notice timer has failed and some rounds could not advance",
+                      "Read the notice timer log and fix the reported error. "
+                      f"The timer tries again every 15 minutes. {drive_words}")
+    else:
+        assert_remedy(row, "Some rounds could not advance when the driver tried them", drive_words)
+
+# -- the first in line, read as the line reads it ------------------------------------------
+
+def stale_ticket(path: Path) -> None:
+    """Make the ticket at `path` read as untouched for longer than a ticket stays fresh."""
+    import time
+
+    then = time.time() - check_line.TICKET_STALE_S - 30
+    os.utime(path, (then, then))
+
+
+def test_a_lander_first_beside_a_pre_check_parts_place_is_not_said_to_wait_on_it(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 2048\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=1024)
+    with_fields(1, step=check_line.PRECHECK_STEP, part="lint", alone=True)
+    lander = wait_in_line("queue/proj-a", "b3", memory_mib=1024, first=True)
+    by_lander = by_name()["check lock"].detail
+    check_line.remove(lander)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    by_check = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert "the first in line waits" not in by_lander
+    assert by_check.endswith("; the first in line waits: proj-a/other B1 runs alone")
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["none-held", "beside"])
+@pytest.mark.parametrize("gate, words", [
+    ("start_free_mib = 4096",
+     "waiting for free memory: 2.0G available, any start needs 4.0G"),
+    ('start_spacing_s = { "2" = 30 }',
+     "waiting for the machine's load: 5.0, a start needs it under 2"),
+], ids=["floor", "load"])
+def test_the_doctor_names_the_gate_that_holds_the_first_in_line(
+        write_config, holder, monkeypatch, gate, words, beside):
+    write_config(f"[check_lock]\nat_once = 2\n{gate}\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 2048)
+    monkeypatch.setattr(check_line, "load_now", lambda: 5.0)
+    held = hold(holder, 1, memory_mib=100) if beside else None
+    wait_in_line("proj-a/w", "B1", memory_mib=100)
+
+    detail = by_name()["check lock"].detail
+    if held is not None:
+        held.stdin.close()
+
+    assert detail.endswith(
+        f"; the first in line is held by the gate before any start: {words}")
+
+
+def test_the_doctor_names_the_spacing_while_the_last_start_holds_its_place(
+        write_config, holder, monkeypatch):
+    import time
+
+    write_config('[check_lock]\nat_once = 2\nstart_spacing_s = { "8" = 600 }\n')
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "load_now", lambda: 1.0)
+    path = checking.lock_file()
+    tag = a_tag()
+    wait_in_line("proj-a/w", "B1", memory_mib=100)
+    check_line.last_start_file(path).write_text(
+        json.dumps({"at_s": time.time() - 5, "k": 1, "run_tag": tag}), encoding="utf-8")
+    gone = by_name()["check lock"].detail
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, run_tag=tag)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert "held by the gate" not in gone   # the run started last holds no place
+    assert ("; the first in line is held by the gate before any start: waiting between "
+            "starts: 600 s apart at load 1.0, the last ") in detail
+
+
+def test_a_stale_ticket_at_the_head_is_not_the_first_in_line_described(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nworkers_max = 16\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, workers=12)
+    stale_ticket(wait_in_line("proj-a/s", "B1", memory_mib=100, workers=2))
+    wait_in_line("proj-a/w", "B1", memory_mib=100, workers=8)
+
+    row = by_name()["check lock"]
+    held.stdin.close()
+
+    assert ("; the first in line waits for test workers: 12 of 16 in use, its 8; "
+            in row.detail)
+    assert_remedy(row, "The check queue is skipping a ticket that stopped updating",
+                  f"Resume process {os.getpid()} to restore its place in line, or end it")
+
+
+def test_the_doctor_says_the_window_after_a_whole_check_holds_the_first_in_line(
+        write_config):
+    import time
+
+    write_config("[check_lock]\nat_once = 2\nbetween_checks_s = 600\n")
+    wait_in_line("proj-a/w", "B1")
+    check_line.window_file(checking.lock_file()).write_text(
+        json.dumps({"at_s": time.time()}), encoding="utf-8")
+    held_back = by_name()["check lock"].detail
+    wait_in_line("proj-a/p", "B2", step=check_line.PRECHECK_STEP, part="lint")
+
+    detail = by_name()["check lock"].detail
+
+    assert ("; the first in line is a whole check waiting for the window after a whole "
+            "check (check_lock.between_checks_s): runs that are not whole checks may "
+            "start first for ") in held_back
+    assert detail.index("proj-a/p B2") < detail.index("proj-a/w B1")
+    assert "waiting for the window" not in detail
+
+
+def test_a_poll_of_the_line_and_the_doctor_find_the_same_first_and_reason(
+        write_config, holder, monkeypatch):
+    from test_check_slots import fields
+
+    from moxi_rounds import settings as own
+
+    write_config("[check_lock]\nat_once = 2\nworkers_max = 16\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, workers=12)
+    stale_ticket(wait_in_line("proj-a/s", "B1", memory_mib=100, workers=2))
+    fronts: list = []
+    if hasattr(check_line, "front"):
+        reading = check_line.front
+        monkeypatch.setattr(check_line, "front",
+                            lambda *args, **kwargs: fronts.append(
+                                reading(*args, **kwargs)) or fronts[-1])
+    seen: dict = {}
+
+    class Polled(Exception):
+        pass
+
+    def on_poll(ticket: Path) -> None:
+        row = by_name()["check lock"]
+        assert_remedy(row, "The check queue is skipping a ticket that stopped updating",
+                      f"Resume process {os.getpid()} to restore its place in line, or end it")
+        seen.update(ticket=ticket, detail=row.detail,
+                    reason=check_line.ticket_at(ticket).fields[check_line.WAITING_ON])
+        raise Polled
+
+    with pytest.raises(Polled), check_line.slot(
+            checking.lock_file(), fields("proj-a/w"), memory_mib=100, workers=8,
+            limits=lambda: checking.lock_limits(own.load()), available=lambda: 8192,
+            on_poll=on_poll):
+        pass
+    held.stdin.close()
+
+    assert seen["reason"] == "workers"
+    assert ("; the first in line waits for test workers: 12 of 16 in use, its 8; "
+            in seen["detail"])
+    (found,) = fronts
+    assert found.ticket.path == seen["ticket"]
+    assert found.decision.reason == seen["reason"]

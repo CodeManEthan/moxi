@@ -1,6 +1,6 @@
 """comms' page's `/api/mail-state` over a rig's record and books.
 
-What waits for the operator's reply (`owed`) and the open asks between agents (`asks`)
+What waits for the operator's reply (`owed`) and the open asks to each recipient (`asks`)
 are decided by `replies`, the daemon's own rule, applied over the record with no daemon
 call. The kit (the local-backend rig, the pinned date, `post`, the strict app) is
 `test_page_messages.py`'s.
@@ -16,7 +16,8 @@ import pytest
 from conftest import wait_until
 
 from moxi.store import transaction
-from moxi_comms import client as client_mod, constants, machine_line, page, pagereads, store
+from moxi_comms import (client as client_mod, constants, kept_asks, machine_line, page,
+                        pagereads, store)
 from moxi_comms.paths import comms_db
 
 from test_page import run
@@ -73,12 +74,13 @@ def rename_operator(name: str) -> None:
 
 # --- the shape -----------------------------------------------------------------------------
 
-def test_the_route_is_a_read_with_no_query_and_marks_only_the_text():
+def test_the_route_is_a_read_with_no_query_and_marks_the_body_fields():
     route = next(r for r in page.PAGE.routes if r.path == "/api/mail-state")
     assert route.kind == "read" and route.gateway is False and not route.query
     assert list(route.returns) == KEYS
     owed = page.MAIL_STATE["owed"].items.items
-    assert {key for key, out in owed.items() if out.mark} == {"text"}
+    assert {key: out.mark for key, out in owed.items() if out.mark} == {
+        "text": "redact", "said": "redact", "asked": "redact"}
     for key in ("queued", "asks", "last"):
         assert not any(out.mark for out in page.MAIL_STATE[key].items.items.values())
 
@@ -98,8 +100,19 @@ def test_a_verified_once_ask_to_him_is_owed(rig, today):
     assert list(body) == KEYS and body["state"] == "up"
     (owed,) = body["owed"]
     assert {**owed, "at": 0} == {"message_id": asked.id, "author": OTHER, "at": 0,
-                                 "text": "which way, left or right?"}
+                                 "text": "which way, left or right?", "said": None,
+                                 "asked": None, "kept_by": None}
     assert abs(owed["at"] - (time.time() - 60)) < 2
+    (item,) = body["asks"]
+    assert {**item, "read": None} == {
+        "message_id": asked.id, "asker": OTHER, "awaited": "operator", "at": owed["at"], "read": None}
+
+
+def test_an_ask_marked_as_kept_says_who_keeps_its_questions(rig, today):
+    kept, alone = ask(rig, ago_s=120), ask(rig, by="planner@proj-a", ago_s=60)
+    assert kept_asks.keep(kept.id, "rounds")
+    assert [(o["message_id"], o["kept_by"]) for o in read()["owed"]] == [
+        (kept.id, "rounds"), (alone.id, None)]
 
 
 def test_owed_is_oldest_first(rig, today):
@@ -111,7 +124,8 @@ def test_owed_is_oldest_first(rig, today):
 def test_his_threaded_reply_answers_whatever_its_posture(rig, today):
     asked = ask(rig, ago_s=60)
     his(rig, [OTHER], "left", reply_to=asked.id, posture="none")
-    assert read()["owed"] == []
+    body = read()
+    assert body["owed"] == body["asks"] == []
 
 
 def test_his_unthreaded_open_message_to_the_asker_answers(rig, today):
@@ -209,9 +223,38 @@ def test_an_ask_back_answers_the_ask_it_names(rig, today):
     assert pairs == [(MAIN, OTHER, back.id)]
 
 
-def test_an_ask_to_him_or_to_itself_is_not_an_ask_between_agents(rig, today):
-    ask(rig, to=("operator", OTHER))
-    assert read()["asks"] == []
+def test_an_ask_to_the_operator_and_itself_has_one_recipient(rig, today):
+    posted = ask(rig, to=("operator", OTHER))
+    assert [(a["awaited"], a["message_id"]) for a in read()["asks"]] == [("operator", posted.id)]
+
+
+@pytest.mark.parametrize("to", [("desk-one",), ("desk-one", "operator")])
+def test_a_reply_under_another_operator_name_answers_every_operator_tag(rig, today, to):
+    rename_operator("desk-two")
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.execute("INSERT INTO operators (user_id, name, created_at) VALUES (?, ?, ?)",
+                         ("another-operator-id", "desk-one", today.isoformat()))
+    finally:
+        conn.close()
+
+    asked = ask(rig, to=to, ago_s=30)
+    expected = dict.fromkeys(to, asked.id)
+    before = read()
+    assert before["operator_names"] == ["desk-one", "desk-two", "operator"]
+    assert {item["awaited"]: item["message_id"] for item in before["asks"]} == expected
+    assert owed_ids(before) == ([asked.id] if "operator" in to else [])
+
+    post(rig, "someone else's answer", to=(OTHER,), by=MAIN, reply_to=asked.id, posture="none")
+    after_agent = read()
+    assert {item["awaited"]: item["message_id"] for item in after_agent["asks"]} == expected
+    assert after_agent["owed"] == before["owed"]
+
+    his(rig, [OTHER], "answered", reply_to=asked.id, posture="none")
+    after_operator = read()
+    assert after_operator["owed"] == []
+    assert after_operator["asks"] == []
 
 
 def test_an_ask_tags_its_awaited_name_by_the_one_rule(rig, today):

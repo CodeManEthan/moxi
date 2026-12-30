@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+- Notes doctor says to check whether Git runs when it cannot read the notes folder's
+  registrations. Its exports warning names every kind of problem it finds.
+- The doctor now explains every Notes problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Notes' short line and says which page its snapshot shows on, and the snapshot
+  timer's entry names what it is for.
+- An export row takes `max_file_mib`: a file larger than that many MiB is left out as
+  `notes/over-limit`, with a line and in the marker's count. The new setting
+  `export.max_file_mib` is the limit for every row that doesn't say; `0`, its default,
+  sets none.
+- An export of a folder with more paths than repo's committer takes in one commit now
+  commits until nothing is left and only then pushes, so one `moxi notes export` gives
+  the whole copy and a push never publishes a part of it under a marker that counts the
+  whole.
+- The start line's listener no longer imports the whole notes API before its first line,
+  so a session's start loads the resolver and the settings alone and takes less time.
+- The push gate reads whole files, commit messages and new names through repo's shared
+  scanner.
+- Notes asks before taking over an occupied notes folder on the first interactive
+  install. If you decline or install unattended, the folder is left alone until you
+  run `moxi notes setup` and agree. Updates honor disabled secret gates. The home-paths
+  guard starts on for new installs, and the install list shows how to change it.
+- Both gates keep the reason alone when a history line repeats a refused value or its
+  fragment using a different Unicode spelling, such as separate accents or full-width letters.
+- Both gates record the reason alone when the history line shares part of a refused
+  value, even across differences in case or punctuation.
+- Both gates clear history filenames with every set in use. A finding that spans the
+  whole file can name the rule, a multi-file push can show the first finding's line,
+  and an incomplete scan is recorded as `unreadable`.
+- Both gates name a declared reason for each refusal, which repo's git hooks' history
+  keeps; a secret in one file's content also keeps the file and the rule's name, and
+  nothing kept holds a secret, a private name or a file's text.
+- notes answers turns' start count (the `moxi.turns.start_previews` group) with its
+  start line for a launch's folder and environment, built by the function its start
+  row uses (`start_line`), before the launch and changing nothing. A folder not made
+  yet gets the notes directory it will have.
+
+## 0.1.3 (2026-12-24)
+
+- The push gate asks the push address which branches and tags it has, and judges every
+  commit it lacks, 200 at a time, saying how far it is on a long push. The question may ask
+  you to sign in a second time. An address that doesn't answer within 90 s refuses the push,
+  unless every ref pushed moves on from a tip this repo holds.
+- Inside notes, `connector.pathrules.redaction_changes` and
+  `connector.chathandoffs.heading_items`, which nothing used, are gone. What notes does
+  is unchanged; `chathandoffs.heading_lists` still gives a handoff's lists.
+- notes' guards file names, in `SETTING_KEYS` beside `GUARDS`, the settings the
+  home-paths guard's verdict depends on: `guard.home_paths` and `prefix`.
+- The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes
+  your notes on its own` (or `commits your notes on its own` with no push remote; none
+  while neither a session's end nor the timer starts a snapshot), and the timer
+  `notes/snapshot` while `snapshot.timer` is on. notes answers for the spec in repo's
+  `moxi.repo.specs` group (repo's interface 4), so the page reads both from notes' live
+  config, and switching the triggers off clears the words at the next read.
+- Landing. Branches a cloud session pushed to an export's repo (`notes-cloud/<id>`) land
+  into the row's notes folder on the snapshot cycle, a row at most once every five
+  minutes, with the new `export.auto_land` setting (true). A file changed here since the
+  export is never overwritten: the session's copy goes beside it as
+  `<stem>.cloud-<id>.<ext>`, a path landing won't write in place goes under
+  `cloud-<id>/`, and a deletion of a file changed here is left; each is a waiting item.
+  Unchanged means git would stage the export's blob for the file, and under `redact` that
+  the redaction gives it back as it is. `moxi notes export land NAME [BRANCH] [--apply]
+  [--json]` lands by hand, a dry run unless `--apply`; `moxi notes export waiting
+  [NAME]... [--done PATH] [--json]` lists and clears the waiting items. The snapshot's
+  prepare step leaves out landing's temporary files. A session path with an empty, `.`,
+  `..` or `.git` part is left out (`notes/unsafe-path`), nothing is written outside the
+  row's folder, and git checks each object landing fetches. A failed fetch leaves the
+  doctor record `land.<name>`; the `exports` doctor row warns while items wait and when
+  `export.auto_land` is on with the snapshot timer off.
+- Filing a handoff no longer gives up its lock wait a few ms early on Windows under
+  Python 3.13 and later.
+
 ## 0.1.2 (2026-12-18)
 
 - Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood

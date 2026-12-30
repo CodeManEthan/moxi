@@ -27,7 +27,7 @@ a short list, and the same logs give the same hits.
 - `search(project, query, ...)`, the verb's: it brings the index up to the project's
   logs first and reads the rulings that stand from it (`since.standing`); where the
   index can't be brought up, the logs answer. With `every`, or with `full` for the
-  fields the index doesn't keep (`said`, `record`), it folds the logs.
+  fields the index doesn't keep (`said`, `said_from`, `record`), it folds the logs.
 - `search_logs(project, rounds_dir, query, every=False)`: the logs as they stand, each
   read and folded, and nothing written, the index included.
 - `hits(logs, query, every=False)`: the search over logs already read (`Log`).
@@ -129,7 +129,8 @@ class Entry:
     """One ruling as the search reads it: its `id` in its log, its `kind`, what it is
     matched by (`text`, `tags`, `asked`), when it was recorded, the question it answers,
     what replaced or took it back, and `replaced`, what each ruling replaced on the way
-    to it is matched by. `record` and `said` are None where the index answered."""
+    to it is matched by. `record`, `said` and `said_from` are None where the index
+    answered."""
 
     id: str
     kind: str | None
@@ -140,6 +141,7 @@ class Entry:
     question: str | None = None
     record: str | None = None
     said: str | None = None
+    said_from: str | None = None
     replaced_by: str | None = None
     revoked_by: str | None = None
     replaced: tuple[_Said, ...] = ()
@@ -163,7 +165,8 @@ def _entries_of_state(state: states.State, *, every: bool) -> tuple[Entry, ...]:
             continue
         found.append(Entry(
             one.id, one.kind, since.sentence(one), one.tags, since.asked(state, one),
-            one.at, one.question, one.record, one.said, one.replaced_by, one.revoked_by,
+            one.at, one.question, one.record, one.said, one.said_from, one.replaced_by,
+            one.revoked_by,
             tuple(_Said(since.sentence(earlier), earlier.tags, since.asked(state, earlier))
                   for earlier in chains.get(one.id, ()))))
     return tuple(found)
@@ -225,7 +228,8 @@ class Hit:
     """A ruling found: its `id` as a hit names it (`S<n>` or `<project>/<slug>:C<n>`),
     the `log` that holds it, that round's `status` (`REGISTER` for the register), its
     tags, sentence, when it was recorded, the pointer to the operator's word and the
-    words kept with it (None where the index answered), the question it answers and
+    words kept with it and where they came from (`said_from`, as the ruling's event
+    says; each None where the index answered), the question it answers and
     that question's sentence, and, for one that no longer stands, the hit id of what
     replaced or took it back."""
 
@@ -237,6 +241,7 @@ class Hit:
     at: str
     record: str | None = None
     said: str | None = None
+    said_from: str | None = None
     question: str | None = None
     asked: str | None = None
     replaced_by: str | None = None
@@ -245,7 +250,7 @@ class Hit:
     def data(self) -> dict:
         return {"id": self.id, "log": self.log, "status": self.status,
                 "tags": list(self.tags), "text": self.text, "at": self.at,
-                "record": self.record, "said": self.said,
+                "record": self.record, "said": self.said, "said_from": self.said_from,
                 "question": (None if self.question is None
                              else {"id": self.question, "text": self.asked}),
                 "replaced_by": self.replaced_by, "revoked_by": self.revoked_by}
@@ -274,7 +279,8 @@ def _found(entry: Entry, wanted: Query) -> bool:
 
 def _hit(held: Log, entry: Entry) -> Hit:
     return Hit(held.hit_id(entry.id), held.name, held.status, entry.tags, entry.text,
-               entry.at, entry.record, entry.said, entry.question, entry.asked,
+               entry.at, entry.record, entry.said, entry.said_from, entry.question,
+               entry.asked,
                None if entry.replaced_by is None else held.hit_id(entry.replaced_by),
                None if entry.revoked_by is None else held.hit_id(entry.revoked_by))
 

@@ -66,32 +66,70 @@ from . import _path
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, enabled_by_socket,
     listen_address, socket_name, socket_place, socket_state)
-from ._fence import Fence, Ran
+from ._fence import JOURNAL_MAX, Fence, Ran
 from ._home import unit_env, home_tag
+from ._logs import journal_lines
 from ._types import (
-    Acted, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    Acted, ArmedTimers, Definition, DiffFile, Difference, PathSource, Program, PutBack,
+    SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
 WRAP_MARK = "# moxi wrap: "
+HOLD_MARK = "# moxi hold: "
+#: The line of a hold drop-in whose `.d` directory the hold made.
+HOLD_MADE_DIR = "# moxi: made this directory"
 _WRAP_LINE = re.compile(r"# moxi: timer = (?P<ref>\S+), if = (?P<switch>\S+)")
 _DROPIN = re.compile(r"50-moxi-(?P<module>[^/]+)\.conf")
+HOLD_DROPIN = "80-moxi-hold.conf"
 _SUFFIXES = (".service", ".timer", ".socket")
 _DAY_NAMES = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri",
               "sat": "Sat", "sun": "Sun"}
-#: The oldest systemd whose services take `ExecCondition=`, which a wrap needs.
+#: The oldest systemd whose services take `ExecCondition=`, which a wrap and hold need.
 WRAP_VERSION = 243
 #: The service types a wrap takes: one main process, whose exit `$EXIT_STATUS` gives.
 WRAP_TYPES = ("oneshot", "simple", "exec")
 #: The properties `status` reads, in one `show`.
 STATUS_PROPERTIES = ("Id,LoadState,ActiveState,SubState,MainPID,"
-                     "ActiveEnterTimestampMonotonic,Result,ExecMainStatus,NRestarts,"
-                     "ControlGroup,UnitFileState,Triggers,DropInPaths,InvocationID")
+                     "ActiveEnterTimestamp,InactiveEnterTimestamp,Result,ExecMainCode,"
+                     "ExecMainStatus,NRestarts,ControlGroup,UnitFileState,Triggers,"
+                     "DropInPaths,InvocationID,NextElapseUSecRealtime,"
+                     "NextElapseUSecMonotonic")
+#: The exit statuses systemd uses for the manager's setup errors: a process it
+#: forked failed to set up before the unit's command ran (203 EXEC, 200 CHDIR, ...).
+SYSTEMD_EXIT_CODES = frozenset(
+    (*range(200, 223), *range(224, 234), *range(235, 244), *range(245, 248)))
+#: `ExecMainCode`'s values: the main process exited, was killed, or dumped core.
+_EXITED, _KILLED, _DUMPED = "1", "2", "3"
+#: The seconds of each unit a systemd length prints (`1w 4d 1h 23min 2.9s`).
+_SPAN_UNITS = {"y": 31_557_600.0, "month": 2_629_800.0, "w": 604_800.0, "d": 86_400.0,
+               "h": 3_600.0, "min": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
+_SPAN_PART = re.compile(r"([0-9]+(?:\.[0-9]+)?)([a-z]+)")
+_WALL = re.compile(r"(?:[A-Za-z]{3} )?([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})"
+                   r"(\.[0-9]+)? UTC")
+_CALENDAR = re.compile(r"\{ OnCalendar=(.*?) ; next_elapse=.*\}|\{ OnCalendar=(.*?) \}")
+_MONOTONIC = re.compile(r"\{ (On[A-Za-z]+USec)=(.*?) ; next_elapse=.*\}|"
+                        r"\{ (On[A-Za-z]+USec)=(.*?) \}")
+_DAILY_SPEC = re.compile(r"(?:(?P<days>[A-Z][a-z]{2}(?:(?:,|\.\.)[A-Z][a-z]{2})*) )?\*-\*-\* "
+                         r"(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00")
+_MINUTES = re.compile(r"(?:(?P<h>[0-9]+)h ?)?(?:(?P<m>[0-9]+)min)?")
 
 #: A timer's properties `definition` keeps: what it triggers and when.
 TIMER_FIELDS = ("Triggers", "TimersCalendar", "TimersMonotonic", "OnClockChange",
                 "OnTimezoneChange", "Persistent", "AccuracyUSec", "RandomizedDelayUSec",
                 "FixedRandomDelay", "WakeSystem", "NeedDaemonReload")
+#: Timing modifiers and their values for timers rendered from a declaration.
+_TIMER_MODIFIERS = (
+    ("AccuracyUSec", "1s"),
+    ("DeferReactivation", "no"),
+    ("FixedRandomDelay", "no"),
+    ("Persistent", "no"),
+    ("RandomizedDelayUSec", "0"),
+    ("RandomizedOffsetUSec", "0"),
+    ("WakeSystem", "no"),
+)
+#: Newer timer properties used only by the schedule read.
+_SCHEDULE_FIELDS = (*TIMER_FIELDS, "DeferReactivation", "RandomizedOffsetUSec")
 #: A service's command properties `definition` keeps, each read in its `Ex` form (with
 #: the command's prefix flags) where the manager has one.
 EXEC_FIELDS = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop",
@@ -120,6 +158,21 @@ def unit_dir(env: Mapping[str, str] | None = None) -> Path:
     effective_env = os.environ if env is None else env
     base = effective_env.get("XDG_CONFIG_HOME") or os.path.join(
         effective_env.get("HOME") or os.path.expanduser("~"), ".config")
+    return Path(base) / "systemd" / "user"
+
+
+def user_control_dir(env: Mapping[str, str] | None = None) -> Path:
+    """`systemd/user.control` beside the user unit directory, where
+    `systemctl --user set-property` keeps its drop-ins."""
+    return unit_dir(env).parent / "user.control"
+
+
+def user_data_unit_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The user unit directory of the data folder: `$XDG_DATA_HOME/systemd/user`, else
+    `~/.local/share/systemd/user`."""
+    effective_env = os.environ if env is None else env
+    base = effective_env.get("XDG_DATA_HOME") or os.path.join(
+        effective_env.get("HOME") or os.path.expanduser("~"), ".local", "share")
     return Path(base) / "systemd" / "user"
 
 
@@ -589,6 +642,24 @@ def command_line(argv: Sequence[str]) -> str:
     return " ".join(quote(a) for a in argv)
 
 
+def _unit_argv(value: str) -> tuple[str, ...] | None:
+    """An ``ExecStart=`` value from a unit file, split as the writer quoted it."""
+    import shlex
+
+    try:
+        return tuple(word.replace("$$", "$").replace("%%", "%")
+                     for word in shlex.split(value))
+    except ValueError:
+        return None
+
+
+def _exec_argv(value: str) -> tuple[str, ...] | None:
+    """The ``argv[]=`` part of one ``systemctl show ExecStart`` value."""
+    found = re.search(r"(?:^|[;{]\s*)argv\[\]=(.*?)(?:\s+;\s+[A-Za-z_]+\s*=|\s*})",
+                      value)
+    return _unit_argv(found.group(1)) if found else None
+
+
 def _value(text: str) -> str:
     """A free-text value (a description): one line, `%` doubled, no trailing `\\` (which
     would join the next line to it)."""
@@ -704,14 +775,34 @@ class SystemdBackend:
     #: The fence's runner when a call passes none: the real supervisor.
     runner = None
 
-    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None):
+    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None,
+                 control_dir: Path | None = None, data_dir: Path | None = None):
         self._root = None if root is None else Path(root)
         self._env_d_dir = None if env_d_dir is None else Path(env_d_dir)
+        self._control_dir = None if control_dir is None else Path(control_dir)
+        self._data_dir = None if data_dir is None else Path(data_dir)
 
     @property
     def root(self) -> Path:
         """The unit directory, read from the environment at each call unless fixed."""
         return self._root if self._root is not None else unit_dir()
+
+    def person_dirs(self) -> tuple[Path, ...]:
+        """The person's own folders whose `NAME.service.d` and `NAME.socket.d` drop-ins a
+        whole put-back removes: the unit directory, `systemd/user.control` beside it
+        (where `systemctl --user set-property` writes), and `systemd/user` in the data
+        folder (`$XDG_DATA_HOME`, else `~/.local/share`). A backend with a fixed root
+        has only the folders it was given."""
+        if self._root is not None:
+            dirs = [self._root, self._control_dir, self._data_dir]
+        else:
+            dirs = [unit_dir(), self._control_dir or user_control_dir(),
+                    self._data_dir or user_data_unit_dir()]
+        out: list[Path] = []
+        for found in dirs:
+            if found is not None and found not in out:
+                out.append(found)
+        return tuple(out)
 
     def path_source(self) -> PathSource | None:
         """The person's environment.d source for PATH, read at each call."""
@@ -1307,19 +1398,28 @@ class SystemdBackend:
             detail += f", restarted {restarts} times"
         pid = _int(_one(service, "MainPID")) if unit.kind != "socket" else None
         since = _since(head) if state == "active" else None
+        ended = code = next_run = None
+        if unit.kind == "daemon" and state != "active":
+            ended, code = _ended(head)
+        elif unit.kind == "timer" and state == "active":
+            next_run = _next_run(head)
         last = None
         if unit.kind == "timer" and service and service is not head:
             last = {"result": _one(service, "Result"),
                     "status": _one(service, "ExecMainStatus")}
         wrapped = None
+        held = None
         if unit.kind == "timer" and not unit.marked and service is not head:
             wrapped = self._wrapped(unit.ids[0], _one(service, "DropInPaths").split())
+        elif unit.kind == "daemon" and not unit.marked:
+            held = self._held(unit.name, _one(head, "DropInPaths").split())
         # The unit the `.timer` names, from its own block: a timer names one.
         named = _one(head, "Triggers").split() if unit.kind == "timer" else []
         return UnitState(unit.module, unit.name, unit.kind, self.name, state, pid=pid,
                          since=since, last=last, detail=detail, log=self.log(unit),
-                         enabled=enabled, wrapped=wrapped,
-                         triggers=named[0] if named else None)
+                         enabled=enabled, held=held, wrapped=wrapped,
+                         triggers=named[0] if named else None, ended=ended, exit=code,
+                         next_run=next_run)
 
     def log(self, unit: UnitRef) -> str | None:
         """`journalctl --user -u <unit>`: a timer's service, where its runs write; a
@@ -1367,17 +1467,361 @@ class SystemdBackend:
             if _one(block, "LoadState") != "loaded":
                 return no(f"{service} is not loaded "
                           f"({_one(block, 'LoadState') or 'not found'})")
-            wrapped = (self._wrapped(ref, _one(block, "DropInPaths").split())
-                       if ref.endswith(".timer") else None)
+            paths = _one(block, "DropInPaths").split()
+            wrapped = self._wrapped(ref, paths) if ref.endswith(".timer") else None
+            held = self._held(ref, paths) if ref.endswith(".service") else False
             for name in SERVICE_FIELDS:
                 if name not in EXEC_FIELDS:
                     fields += [(service, name, value) for value in block.get(name, [])]
                     continue
+                skipped_hold = False
                 for value in block.get(f"{name}Ex", block.get(name, [])):
                     value = _unrun(value)
-                    if not (wrapped and _wrap_form(name, value, wrapped)):
+                    if held and not skipped_hold and _hold_form(name, value):
+                        skipped_hold = True
+                    elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """Whole lines from the end of the unit's journal, with earlier entries read
+        up to the fence's limit to establish line boundaries for each stream."""
+        target = self._journal_unit(unit)
+        if target is None:
+            return (), f"{unit.name}: its service could not be identified"
+        ran = fence.run("journal", target, str(JOURNAL_MAX))
+        if not ran.ok:
+            return (), ran.failure()
+        return journal_lines(ran.stdout, count), None
+
+    @staticmethod
+    def _journal_unit(unit: UnitRef) -> str | None:
+        """A timer's service, when identified, or a daemon's own journal."""
+        if unit.kind == "timer":
+            services = [name for name in unit.ids[1:] if name.endswith(".service")]
+            return services[0] if len(services) == 1 else None
+        services = [i for i in unit.ids if i.endswith(".service")]
+        return services[-1] if services else unit.ids[0]
+
+    def schedule(self, ref: str, fence: Fence):
+        """`ref`'s schedule as the manager has it loaded, from one `show` of its
+        triggers and timing modifiers."""
+        from ._types import TimerSchedule
+
+        if not ref.endswith(".timer"):
+            return TimerSchedule(ref, self.name, problem=f"{ref} is not a .timer")
+        ran = fence.run("show", "--property=Id,LoadState," + ",".join(_SCHEDULE_FIELDS), ref)
+        if not ran.ok:
+            return TimerSchedule(ref, self.name, problem=ran.failure())
+        timer = _by_id(ran, [ref]).get(ref, {})
+        if _one(timer, "LoadState") != "loaded":
+            return TimerSchedule(ref, self.name, problem=f"{ref} is not loaded "
+                                 f"({_one(timer, 'LoadState') or 'not found'})")
+        return _read_schedule(ref, timer, self.name)
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        """Active timers whose file or enable link is in the user unit directory, plus
+        transient timers made in the user manager."""
+        listed = fence.run("timers")
+        if not listed.ok:
+            return ArmedTimers(self.name, problem=listed.failure())
+        refs = sorted({line.split(None, 1)[0] for line in listed.stdout.splitlines()
+                       if line.strip() and line.split(None, 1)[0].endswith(".timer")})
+        if not refs:
+            return ArmedTimers(self.name)
+        shown = fence.run("show", "--property=Id,FragmentPath,Transient", *refs)
+        if not shown.ok:
+            return ArmedTimers(self.name, problem=shown.failure())
+        blocks = _by_id(shown, refs)
+        own = []
+        for ref in refs:
+            block = blocks.get(ref, {})
+            fragment = _one(block, "FragmentPath")
+            if (_one(block, "Transient") == "yes" or self._user_timer_path(ref)
+                    or (fragment and Path(fragment).is_file()
+                        and Path(fragment).is_relative_to(self.root))):
+                own.append(ref)
+        return ArmedTimers(self.name, tuple(own))
+
+    def _user_timer_path(self, ref: str) -> bool:
+        try:
+            return any(path.name == ref for path in self.root.rglob(ref))
+        except OSError:
+            return False
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The loaded service's one ``ExecStart``, with Moxi's recorded gate removed."""
+        from ._written import past_gate
+
+        def no(problem: str) -> Program:
+            return Program(ref, self.name, problem=problem)
+
+        service = ref
+        if ref.endswith(".timer"):
+            ran = fence.run("show", "--property=Id,LoadState,Triggers", ref)
+            if not ran.ok:
+                return no(ran.failure())
+            timer = _by_id(ran, [ref]).get(ref, {})
+            if _one(timer, "LoadState") != "loaded":
+                return no(f"{ref} is not loaded ({_one(timer, 'LoadState') or 'not found'})")
+            services = [unit for unit in _one(timer, "Triggers").split()
+                        if unit.endswith(".service")]
+            if len(services) != 1:
+                return no(f"{ref} triggers {len(services)} services, not one")
+            service = services[0]
+        elif not ref.endswith(".service"):
+            return no(f"{ref} is not a .timer or a .service")
+        ran = fence.run("show", "--property=Id,LoadState,ExecStart", service)
+        if not ran.ok:
+            return no(ran.failure())
+        block = _by_id(ran, [service]).get(service, {})
+        if _one(block, "LoadState") != "loaded":
+            return no(f"{service} is not loaded ({_one(block, 'LoadState') or 'not found'})")
+        starts = [value for value in block.get("ExecStart", ()) if value.strip()]
+        if len(starts) != 1:
+            return no(f"{service} has {len(starts)} ExecStart lines, not one")
+        argv = _exec_argv(starts[0])
+        if argv is None:
+            return no(f"{service}'s ExecStart could not be read")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".service":
+                    line = re.search(r"(?m)^ExecStart=(.*)$", text)
+                    recorded = _unit_argv(line.group(1)) if line else None
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
+
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """What differs between the recorded unit and its files now; see `_differs`."""
+        return self._differs(written, fence)
+
+    def _differs(self, written: Written, fence: Fence) -> Difference:
+        """Each recorded file (the service, a timer's `.timer`, a daemon's sockets) whose
+        bytes are not the recorded text, and each `*.conf` drop-in in a folder named for
+        one of them exactly (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of
+        `person_dirs`, unless it carries one of Moxi's marks. One `show` of the units
+        gives `NeedDaemonReload` and the `DropInPaths` the manager has loaded: each one
+        outside those folders that sets `ExecStart=` is `left`, and each other one
+        `beside`. A file it can't read is the `problem`."""
+        def no(problem: str, left=()) -> Difference:
+            return Difference(written.module, written.name, self.name, left=tuple(left),
+                              problem=problem)
+
+        recorded = [(path, text) for path, text in written.files
+                    if path.suffix in _SUFFIXES]
+        if not any(path.suffix == ".service" for path, _ in recorded):
+            return no("the write record has no systemd service file")
+        names = [path.name for path, _ in recorded]
+        ran = fence.run("show", "--property=Id,LoadState,DropInPaths,NeedDaemonReload",
+                        *names)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, names)
+        files: list[DiffFile] = []
+        problems: list[str] = []
+        for path, text in recorded:
+            try:
+                now = path.read_bytes()
+            except FileNotFoundError:
+                files.append(DiffFile(path, None, _lines(text)))
+                continue
+            except OSError as exc:
+                problems.append(f"could not read {path}: {exc}")
+                continue
+            if now != text.encode("utf-8"):
+                files.append(DiffFile(path, _lines(now.decode("utf-8", "replace")),
+                                      _lines(text)))
+        own = self.person_dirs()
+        for place in own:
+            for unit in names:
+                dropin_dir = place / f"{unit}.d"
+                try:
+                    entries = sorted(os.listdir(dropin_dir))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    problems.append(f"could not list {dropin_dir}: {exc}")
+                    continue
+                for entry in entries:
+                    if not entry.endswith(".conf"):
+                        continue
+                    dropin = dropin_dir / entry
+                    try:
+                        data = dropin.read_bytes()
+                    except OSError as exc:
+                        problems.append(f"could not read the drop-in {dropin}: {exc}")
+                        continue
+                    text = data.decode("utf-8", "replace")
+                    if _moxi_marked(text):
+                        continue
+                    files.append(DiffFile(dropin, _lines(text), None))
+        left: list[Path] = []
+        beside: list[Path] = []
+        for unit in names:
+            for value in _one(shown.get(unit, {}), "DropInPaths").split():
+                dropin = Path(value)
+                if dropin.parent.name == f"{unit}.d" and dropin.parent.parent in own:
+                    continue
+                if dropin in left or dropin in beside:
+                    continue
+                try:
+                    text = dropin.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    left.append(dropin)
+                    problems.append(f"could not read the drop-in {dropin}, which may "
+                                    f"still set the program: {exc}")
+                    continue
+                if any(line.lstrip().startswith("ExecStart=")
+                       for line in text.splitlines()):
+                    left.append(dropin)
+                else:
+                    beside.append(dropin)
+        reload = any(_one(shown.get(unit, {}), "NeedDaemonReload") == "yes"
+                     for unit in names)
+        return Difference(written.module, written.name, self.name, tuple(files),
+                          tuple(left), tuple(beside), reload=reload,
+                          problem="; ".join(problems) or None)
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
+        """Restore the recorded service and sockets and remove effective ``ExecStart``
+        overrides. A drop-in it can't read, or a service, socket or drop-in that is not
+        UTF-8 text, is left, named, and the result is not ok.
+
+        With ``whole``, what `differs` names is put back and nothing else: each file it
+        names is copied first, then each recorded file is written as recorded and each
+        drop-in it names is removed whole, then one `daemon-reload`, also when only
+        `reload` was set. Nothing differing changes nothing; a reading with a problem
+        changes nothing either.
+
+        Either way, a drop-in folder that a deleted drop-in leaves empty is removed with it
+        (`_remove_empty_dropin_dirs`)."""
+        from ._fence import FenceError
+        from ._written import copy_before, restore
+
+        def back(copies=(), restored=(), left=(), problem=None, copied=()) -> PutBack:
+            return PutBack(written.module, written.name, self.name, tuple(copies),
+                           tuple(restored), tuple(left), problem, tuple(copied))
+
+        if whole:
+            return self._put_back_whole(written, keep, fence, back)
+
+        saved = next(((path, text) for path, text in written.files
+                      if path.suffix == ".service"), None)
+        if saved is None:
+            return back(problem="the write record has no systemd service file")
+        service_path, saved_text = saved
+        service = service_path.name
+        ran = fence.run("show", "--property=Id,LoadState,DropInPaths", service)
+        if not ran.ok:
+            return back(problem=ran.failure())
+        block = _by_id(ran, [service]).get(service, {})
+        dropins = [Path(value) for value in _one(block, "DropInPaths").split()]
+        restores: list[tuple[Path, str | None]] = []
+        left: list[Path] = []
+        problems: list[str] = []
+        sockets = [(path, text) for path, text in written.files if path.suffix == ".socket"]
+        for path, text in [saved, *sockets]:
+            try:
+                if path.read_text(encoding="utf-8") != text:
+                    restores.append((path, text))
+            except UnicodeDecodeError as exc:
+                left.append(path)
+                problems.append(f"{path} is not UTF-8 text, so it was not compared or "
+                                f"restored: {exc}")
+            except OSError as exc:
+                return back(problem=f"could not read {path}: {exc}")
+        for path in dropins:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                left.append(path)
+                problems.append(f"could not read the drop-in {path}, which may still set "
+                                f"the program: {exc}")
+                continue
+            if not any(line.lstrip().startswith("ExecStart=") for line in text.splitlines()):
+                continue
+            inside = path.parent.name == f"{service}.d" and path.parent.parent == self.root
+            if not inside:
+                left.append(path)
+                continue
+            lines = [line for line in text.splitlines()
+                     if not line.lstrip().startswith("ExecStart=")]
+            setting = any("=" in line and not line.lstrip().startswith(("#", ";"))
+                          and not line.strip().startswith("[") for line in lines)
+            restores.append((path, "\n".join(lines).rstrip() + "\n" if setting else None))
+        copies, problem = copy_before(tuple((path, None) for path, _ in restores), keep)
+        copied = tuple(zip((path for path, _ in restores), copies))
+        if problem is not None:
+            return back(copies, (), left, "; ".join([problem, *problems]), copied)
+        changed, unreached, problem = restore(
+            [(path, None if text is None else text.encode("utf-8"))
+             for path, text in restores], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [path for path, text in restores if text is None and path in changed], [service])
+        left += unreached
+        if problem is not None:
+            problems.insert(0, problem)
+        if changed:
+            try:
+                ran = fence.run("daemon-reload")
+            except FenceError as exc:
+                problems.insert(0, f"daemon-reload: {exc}")
+            else:
+                if not ran.ok:
+                    problems.insert(0, ran.failure())
+        return back(copies, changed, left, "; ".join(problems) or None, copied)
+
+    def _put_back_whole(self, written: Written, keep: Path, fence: Fence, back) -> PutBack:
+        from ._fence import FenceError
+        from ._written import copy_before, restore
+
+        diff = self._differs(written, fence)
+        if diff.problem is not None:
+            return back(left=diff.left, problem=diff.problem)
+        if not diff.changed:
+            return back(left=diff.left)
+        sources = [item.path for item in diff.files if item.now is not None]
+        copies, problem = copy_before(tuple((path, None) for path in sources), keep)
+        copied = tuple(zip(sources, copies))
+        if problem is not None:
+            return back(copies, (), diff.left, problem, copied)
+        changed, unreached, problem = restore(
+            [(item.path, None if item.recorded is None
+              else _recorded_text(written, item.path).encode("utf-8"))
+             for item in diff.files], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [item.path for item in diff.files if item.recorded is None
+             and item.path in changed],
+            [path.name for path, _ in written.files if path.suffix in _SUFFIXES])
+        left = [*diff.left, *unreached]
+        problems = [problem] if problem is not None else []
+        if changed or diff.reload:
+            try:
+                ran = fence.run("daemon-reload")
+            except FenceError as exc:
+                problems.insert(0, f"daemon-reload: {exc}")
+            else:
+                if not ran.ok:
+                    problems.insert(0, ran.failure())
+        return back(copies, changed, left, "; ".join(problems) or None, copied)
+
+    def _remove_empty_dropin_dirs(self, deleted: Sequence[Path],
+                                  names: Sequence[str]) -> None:
+        """After a put-back deleted the drop-ins `deleted`: remove each one's folder when
+        it is empty and is the drop-in folder of one of the units `names`
+        (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of `person_dirs`. A
+        folder that isn't empty, or can't be removed, is left, and is no failure."""
+        own = self.person_dirs()
+        dropin_dir_names = {f"{name}.d" for name in names}
+        for dropin_dir in dict.fromkeys(path.parent for path in deleted):
+            if dropin_dir.name not in dropin_dir_names or dropin_dir.parent not in own:
+                continue
+            try:
+                os.rmdir(dropin_dir)
+            except OSError:
+                pass
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)
@@ -1391,6 +1835,76 @@ class SystemdBackend:
                 module, _, key, name = mark
                 return Wrapped(module, key, name)
         return None
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def _hold_dropin(self, ref: str) -> Path:
+        return self.root / f"{ref}.d" / hold_dropin_name()
+
+    @staticmethod
+    def _held(ref: str, paths: Sequence[str]) -> bool:
+        return any(_read_hold(Path(path)) == ref for path in paths)
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Write a failing `ExecCondition` in its own marked drop-in, then reload. The
+        drop-in says whether its `.d` directory was made for it."""
+        from .. import files
+
+        def no(line: str) -> Acted:
+            return Acted(None, ref, "hold", ok=False, lines=(line,))
+
+        if self.own(ref) or not ref.endswith(".service"):
+            return no(f"{ref} is not a foreign .service daemon; not held")
+        ran = fence.run("show", "--property=Version")
+        if not ran.ok:
+            return no(ran.failure())
+        version = _version(_one(next(iter(_blocks(ran.stdout)), {}), "Version"))
+        if version is None:
+            return no(f"the systemd version could not be read ({ran.stdout.strip()!r}); "
+                      "not held")
+        if version < WRAP_VERSION:
+            return no(f"systemd {version} has no ExecCondition= (it needs {WRAP_VERSION}); "
+                      "not held")
+        ran = fence.run("show", "--property=Id,LoadState", ref)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, [ref]).get(ref, {})
+        if _one(shown, "LoadState") != "loaded":
+            return no(f"{ref} is not loaded ({_one(shown, 'LoadState') or 'not found'}); "
+                      "not held")
+        path = self._hold_dropin(ref)
+        if path.exists() or path.is_symlink():
+            marked = _read_hold(path)
+            if marked != ref:
+                return no(f"{path} exists and was not written as {ref}'s moxi hold; "
+                          "not changed")
+        made_dir = _hold_made_dir(path) or not path.parent.exists()
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        files.atomic_write(path, _text([
+            f"{HOLD_MARK}{ref}", *([HOLD_MADE_DIR] if made_dir else []), "[Service]",
+            "ExecCondition=false"]), mode=0o644)
+        ran = fence.run("daemon-reload")
+        if not ran.ok:
+            return no(ran.failure() + f"; {path} is written, and applies at the next "
+                      "daemon-reload")
+        return Acted(None, ref, "hold", ok=True,
+                     lines=(f"{ref}: its next start is held",))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove this backend's hold drop-in, and its `.d` directory when the hold made it
+        and nothing else is in it, then reload, without starting the unit."""
+        path = self._hold_dropin(ref)
+        if not (path.exists() or path.is_symlink()):
+            return Acted(None, ref, "release", ok=True,
+                         lines=(f"{ref} is not held",))
+        if _read_hold(path) != ref:
+            return Acted(None, ref, "release", ok=False, lines=(
+                f"{path} was not written as {ref}'s moxi hold; not removed",))
+        _delete(path, remove_dir=_hold_made_dir(path))
+        ran = fence.run("daemon-reload")
+        lines = () if ran.ok else (ran.failure() + f"; {path} is removed, and applies at "
+                                   "the next daemon-reload",)
+        return Acted(None, ref, "release", ran.ok, lines)
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
         """Put the foreign timer `ref`'s runs behind `module`'s switch `key`, recorded as
@@ -1571,11 +2085,27 @@ def _wrap_form(name: str, value: str, wrapped: Wrapped) -> bool:
     return rest == tail
 
 
+def _hold_form(name: str, value: str) -> bool:
+    """Whether `value` is the failing condition the hold drop-in adds."""
+    match = _COMMAND.fullmatch(value)
+    if name != "ExecCondition" or match is None:
+        return False
+    words = match[2].split(" ")
+    return len(words) == 1 and os.path.basename(match[1]) == "false" \
+        and os.path.basename(words[0]) == "false"
+
+
 def dropin_name(module: str) -> str:
     """The file name of `module`'s wrap drop-in: `50-moxi-<module>.conf`, or
     `50-moxi-<tag>-<module>.conf` for a tagged home."""
     tag = home_tag()
     return f"50-moxi-{module}.conf" if tag is None else f"50-moxi-{tag}-{module}.conf"
+
+
+def hold_dropin_name() -> str:
+    """This home's hold drop-in name, distinct from every wrap's name."""
+    tag = home_tag()
+    return HOLD_DROPIN if tag is None else f"80-moxi-{tag}-hold.conf"
 
 
 def _env(spec: Spec) -> list[str]:
@@ -1598,6 +2128,26 @@ def _read_wrap(path: Path) -> tuple[str, str, str, str] | None:
     if not sep or not match or not match["switch"].startswith(module + "."):
         return None
     return module, match["ref"], match["switch"][len(module) + 1:], name
+
+
+def _read_hold(path: Path) -> str | None:
+    """The daemon ref in this backend's hold mark, or None."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().rstrip("\n")
+    except OSError:
+        return None
+    ref = first.removeprefix(HOLD_MARK)
+    return ref if first.startswith(HOLD_MARK) and ref.endswith(".service") else None
+
+
+def _hold_made_dir(path: Path) -> bool:
+    """Whether the hold drop-in at `path` says its `.d` directory was made for it."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return HOLD_MADE_DIR in text.splitlines()
 
 
 class SocketStarts:
@@ -1926,12 +2476,15 @@ def _keeps(change: UnitChange) -> bool:
     return change.kind == "daemon" and change.entry.get("upgrade") == "keep"
 
 
-def _delete(path: Path) -> None:
-    """Delete a drop-in, and its `.d` folder when that leaves it empty."""
+def _delete(path: Path, *, remove_dir: bool = True) -> None:
+    """Delete a drop-in, and, with `remove_dir`, its `.d` folder when that leaves it
+    empty."""
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    if not remove_dir:
+        return
     try:
         path.parent.rmdir()
     except OSError:
@@ -1949,9 +2502,144 @@ def _version(text: str) -> int | None:
 
 
 def _since(block: Mapping[str, list[str]]) -> float | None:
-    """The wall time of a unit's `ActiveEnterTimestampMonotonic`, or None."""
-    mono = _int(_one(block, "ActiveEnterTimestampMonotonic"))
-    return time.time() - (time.monotonic() - mono / 1e6) if mono else None
+    """A unit's `ActiveEnterTimestamp`, the wall time systemd kept, or None."""
+    return _wall(_one(block, "ActiveEnterTimestamp"))
+
+
+def _wall(text: str) -> float | None:
+    """A time `systemctl show` printed under `TZ=UTC` (`Sat 2026-12-26 08:16:36 UTC`) as
+    seconds since 1970; None for an empty one, or one in another form or zone."""
+    from datetime import datetime, timezone
+
+    found = _WALL.fullmatch(text.strip())
+    if found is None:
+        return None
+    try:
+        at = datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return at.timestamp() + (float(found[2]) if found[2] else 0.0)
+
+
+def _timespan(text: str) -> float | None:
+    """A length `systemctl show` printed (`1w 4d 1h 23min 2.959879s`) in seconds; None for
+    an empty one, `0`, `infinity`, or one with a unit this doesn't know."""
+    parts = text.split()
+    if not parts:
+        return None
+    total = 0.0
+    for part in parts:
+        found = _SPAN_PART.fullmatch(part)
+        if found is None or found[2] not in _SPAN_UNITS:
+            return None
+        total += float(found[1]) * _SPAN_UNITS[found[2]]
+    return total or None
+
+
+def _ended(block: Mapping[str, list[str]]) -> tuple[float | None, int | None]:
+    """When a service that is not active stopped, and its main process's exit: from
+    `InactiveEnterTimestamp`, `ExecMainCode` and `ExecMainStatus`. Both None when
+    `ExecMainCode` is 0 or missing: no process ran. The exit is 128 + the signal for one
+    killed or dumped, and None for one of systemd's own codes (`SYSTEMD_EXIT_CODES`)."""
+    how = _one(block, "ExecMainCode")
+    if how not in (_EXITED, _KILLED, _DUMPED):
+        return None, None
+    status = _one(block, "ExecMainStatus")
+    code = int(status) if status.isdigit() else None
+    if code is not None and how != _EXITED:
+        code += 128
+    elif code in SYSTEMD_EXIT_CODES:
+        code = None
+    return _wall(_one(block, "InactiveEnterTimestamp")), code
+
+
+def _next_run(block: Mapping[str, list[str]]) -> float | None:
+    """When an armed timer fires next: the earlier of `NextElapseUSecRealtime` and
+    `NextElapseUSecMonotonic`, the second, a length since the machine's start, as now plus
+    what is left of it by `time.monotonic()`. None when neither is set."""
+    found = []
+    real = _wall(_one(block, "NextElapseUSecRealtime"))
+    if real is not None:
+        found.append(real)
+    mono = _timespan(_one(block, "NextElapseUSecMonotonic"))
+    if mono is not None:
+        found.append(time.time() + (mono - time.monotonic()))
+    return min(found) if found else None
+
+
+def _read_schedule(ref: str, block: Mapping[str, list[str]], backend: str):
+    """A loaded `.timer`'s schedule in declaration form when its triggers and timing
+    modifiers match a rendered declaration, else in systemd's own words."""
+    from ._types import TimerSchedule
+
+    calendar = [(m[1] or m[2]) if (m := _CALENDAR.fullmatch(v))
+                else f"TimersCalendar={_unscheduled(v)}"
+                for v in block.get("TimersCalendar", []) if v]
+    monotonic = [(m[1] or m[3], m[2] if m[1] else m[4]) if (m := _MONOTONIC.fullmatch(v))
+                 else ("TimersMonotonic", _unscheduled(v))
+                 for v in block.get("TimersMonotonic", []) if v]
+    events = [f"{name}=yes" for name in ("OnClockChange", "OnTimezoneChange")
+              if _one(block, name) == "yes"]
+    if not (calendar or monotonic or events):
+        return TimerSchedule(ref, backend)
+    modifiers = [f"{name}={value}" for name, plain in _TIMER_MODIFIERS
+                 if (value := _one(block, name)) not in ("", plain)]
+    text = ", ".join([*calendar, *(f"{name}={value}" for name, value in monotonic),
+                      *events, *modifiers])
+    if events or modifiers:
+        return TimerSchedule(ref, backend, text=text)
+    if calendar and not monotonic:
+        times, day_sets = set(), set()
+        for spec in calendar:
+            found = _DAILY_SPEC.fullmatch(spec)
+            if found is None:
+                return TimerSchedule(ref, backend, text=text)
+            times.add(f"{found['h']}:{found['m']}")
+            day_sets.add(found["days"] or "")
+        if len(day_sets) == 1:
+            days = _days_of(day_sets.pop())
+            if days is not None:
+                return TimerSchedule(ref, backend, at=tuple(sorted(times)), days=days)
+    elif monotonic and not calendar:
+        lengths = {value for _, value in monotonic}
+        names = {name for name, _ in monotonic}
+        if len(lengths) == 1 and names == {"OnActiveUSec", "OnUnitActiveUSec"}:
+            every = _every(lengths.pop())
+            if every is not None:
+                return TimerSchedule(ref, backend, every=every)
+    return TimerSchedule(ref, backend, text=text)
+
+
+def _days_of(text: str) -> tuple[str, ...] | None:
+    """Weekday names as systemd prints them (`Mon..Wed,Fri`) as a declaration's `days`, in
+    week order; empty for every day (no names, or all seven). None for a name repeated or
+    out of week order, which a declaration doesn't write."""
+    if not text:
+        return ()
+    by_name = {v: k for k, v in _DAY_NAMES.items()}
+    order = list(_DAY_NAMES)
+    days: list[str] = []
+    for part in text.split(","):
+        first, _, last = part.partition("..")
+        start, end = by_name.get(first), by_name.get(last or first)
+        if start is None or end is None or order.index(end) < order.index(start):
+            return None
+        days += order[order.index(start):order.index(end) + 1]
+    if days != sorted(set(days), key=order.index):
+        return None
+    return () if len(days) == 7 else tuple(days)
+
+
+def _every(text: str) -> str | None:
+    """A length systemd prints (`15min`, `2h`, `1h 30min`) as a declaration's `every`
+    (`15m`, `2h`, `90m`), or None when it is not whole minutes from 1 to 1440."""
+    found = _MINUTES.fullmatch(text.strip())
+    if found is None or not (found["h"] or found["m"]):
+        return None
+    minutes = int(found["h"] or 0) * 60 + int(found["m"] or 0)
+    if not 1 <= minutes <= 1440:
+        return None
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
 
 
 def _socket_read(unit: str, block: Mapping[str, list[str]]
@@ -1982,6 +2670,19 @@ def _differs(path: Path, text: str) -> str:
     except FileNotFoundError:
         return "new"
     return "same" if old == text.encode("utf-8") else "changed"
+
+
+def _lines(text: str) -> tuple[str, ...]:
+    return tuple(text.splitlines())
+
+
+def _recorded_text(written: Written, path: Path) -> str:
+    return next(text for saved, text in written.files if saved == path)
+
+
+def _moxi_marked(text: str) -> bool:
+    """Whether a drop-in carries one of Moxi's marks: a unit's, a wrap's or a hold's."""
+    return any(line.startswith((MARK, WRAP_MARK, HOLD_MARK)) for line in text.splitlines())
 
 
 def _text(lines: list[str]) -> str:

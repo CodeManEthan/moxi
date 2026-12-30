@@ -9,13 +9,14 @@ import os
 import queue
 import threading
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import job, relaunch, store
+from moxi_launcher import job, notices, relaunch, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 LONG_AGO = "2026-01-01T00:00:00.000000Z"
@@ -312,6 +313,16 @@ class Rig:
         assert self.session.number == 5 and self.session.open is not None
         return run_id
 
+    def gave_up(self):
+        """A relaunch asked for in turn 4 that gave up waiting while turn 4 is still open:
+        the clock the job and the store read moves past `relaunch.wait_s`."""
+        self.session.start(by=object())
+        run_id = self.ask()
+        self.later_s = SETTINGS["relaunch.wait_s"] + 1.0
+        assert self.ended(run_id) == ("expired", "turn")
+        assert self.session.number == 4 and self.session.open is not None
+        return run_id
+
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
@@ -330,6 +341,9 @@ def rig(tmp_path, monkeypatch):
                  (f"{ident.pid}@{ident.started:.6f}",))
     conn.execute("UPDATE session_ids SET seen_at = ? WHERE request_id = 'r1'", (LONG_AGO,))
     found = Rig(tmp_path, conn)
+    # The store stamps its times by the rig's clock too, so a run's end moves with it.
+    monkeypatch.setattr(store, "now", lambda: store.stamp(
+        datetime.fromtimestamp(time.time() + found.later_s, timezone.utc)))
     yield found
     found.session.go_away()
     for run_id in list(found.jobs):
@@ -347,6 +361,33 @@ def test_asked_again_in_the_turn_that_called_it_off_the_relaunch_goes_through(ri
     note = rig.note(first)
     assert note["verdict"] == "not-sent" and second in note["why"]
     assert rig.comms.sent == []
+
+
+def test_asked_again_in_the_turn_a_run_gave_up_waiting_in_the_relaunch_goes_through(rig):
+    first = rig.gave_up()
+    second = rig.ask()
+    assert rig.run(second).turn_number == 4
+    rig.session.end()
+    assert rig.ended(second) == ("relaunched", None)
+    assert rig.session.exits == [4] and rig.session.notes == []
+    note = rig.note(first)
+    assert note["verdict"] == "not-sent" and second in note["why"]
+    assert rig.comms.sent == []
+
+
+def test_the_note_of_a_run_that_gave_up_waiting_goes_once_no_turn_is_open(rig):
+    run_id = rig.gave_up()
+    assert rig.job_lives(run_id) and rig.slots.holder is None
+    assert rig.session.asked == []
+    rig.session.end()
+    assert rig.note(run_id)["verdict"] == "taken"
+    [note] = rig.session.notes
+    ended = rig.run(run_id)
+    assert note.text == notices.NOTE.format(run=run_id, word="turn", detail=ended.detail)
+    assert note.asked == {"ref": f"launcher-note:{run_id}", "only_if_idle": True,
+                          "if_turn_number": 4}
+    rig.session.end()
+    assert rig.session.number == 5 and rig.comms.sent == []
 
 
 def test_asked_again_in_the_turn_the_note_opened_the_relaunch_goes_through(rig):

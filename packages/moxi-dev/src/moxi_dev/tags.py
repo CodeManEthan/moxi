@@ -28,12 +28,12 @@ module's own, is read like the rest.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi_publishing.rules import ROUND_POINTER, RULING_TAG
 
+from . import gitcalls
 from .contract import CORE
 from .contract import VENDORED as _CORE_VENDORED
 
@@ -100,18 +100,12 @@ def tags_in(text: str) -> list[tuple[int, str]]:
     return found
 
 
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard"], cwd=root, capture_output=True, check=True)
-    return sorted({p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
-
-
 def scan(root: Path) -> list[Hit]:
     """Every tag in the repository at `root` that `.residue-allow` does not let stand."""
     root = Path(root)
     allow = allowed(root)
     hits = []
-    for path in _files(root):
+    for path in gitcalls.files(root):
         if (path in SKIPPED or path.startswith(VENDORED)
                 or not (root / path).is_file()):
             continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import subprocess
 import time
 import types
 
@@ -137,7 +138,7 @@ def _module(name, rows):
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
     assert listeners.default_order() == ("launcher", "comms", "notes", "directories",
-                                         "memory", "machines", "fleet")
+                                         "memory", "machines", "fleet", "tracker")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
@@ -145,19 +146,22 @@ def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped()
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
                                   "directories": "not installed",
                                   "memory": "not installed", "machines": "not installed",
-                                  "fleet": "not installed"}
+                                  "fleet": "not installed", "tracker": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
-def test_an_off_list_start_row_adds_nothing_and_ready_rows_are_still_told():
+def test_an_off_list_start_row_is_asked_after_the_list_and_ready_rows_are_still_told():
     reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
                    Entry("other", [("start", "listener_targets:cache")]),
                    Entry("watcher", [("ready", "listener_targets:comms")]), order=("comms",))
-    assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
+    assert listeners.ask(reg, event("ready", source="startup"), 2.0) == (
+        "comms at start\n\ncache context")
     time.sleep(0.1)
     assert ("comms", "ready", "s-1", "startup") in listener_targets.CALLS
-    assert not any(c[0] == "cache" for c in listener_targets.CALLS)
-    assert listeners.plan(reg).off_list == ("other",)
+    assert any(c[0] == "cache" for c in listener_targets.CALLS)
+    the_plan = listeners.plan(reg)
+    assert the_plan.off_list == ("other",)
+    assert [e.entry for e in the_plan.unlisted] == ["other"]
 
 
 def test_a_claude_fork_start_tells_ready_rows_and_asks_no_start_entry(tmp_path):
@@ -327,6 +331,46 @@ def test_kept_texts_are_cut_only_when_together_they_pass_the_total(caplog):
                               kept={"a": second, "b": first})
     assert out.startswith("m 000") and "[turns: a cut at " in out and len(out) <= 100
     assert "k 000" not in out
+
+
+SHARES = [
+    ([("a", "short"), ("b", _lines("p", 100)), ("c", None)], 300, {}),
+    ([("a", _lines("p", 100)), ("b", _lines("q", 100))], 400, {"b": _lines("k", 4)}),
+    ([("a", "plain a"), ("b", "plain b")], 50, {"a": _lines("k", 5), "b": _lines("m", 20)}),
+    ([("a", None), ("b", None)], 100, {"a": _lines("m", 20), "b": _lines("k", 5)}),
+    ([("a", None), ("b", "")], 300, {}),
+    ([("a", "p" * 199)], 300, {"a": "k" * 100}),
+]
+
+
+@pytest.mark.parametrize(("answers", "total", "kept"), SHARES)
+def test_share_out_joins_its_pieces_and_says_their_cut_lines_kept_first(
+        caplog, answers, total, kept):
+    caplog.set_level("DEBUG")
+    pieces = listeners.share_pieces(answers, total, kept=kept)
+    assert caplog.records == []
+    joined = listeners.JOIN.join(t for p in pieces for t in (p.kept, p.plain) if t)
+    assert listeners.share_out(answers, total, kept=kept) == (joined or None)
+    said = [*(p.kept_said for p in pieces if p.kept_said),
+            *(p.plain_said for p in pieces if p.plain_said)]
+    assert [r.getMessage() for r in caplog.records] == [s[0] % s[1:] for s in said]
+    # Each piece holds its entry's lengths before the share.
+    for piece in pieces:
+        plain = dict(answers).get(piece.entry) or ""
+        assert (piece.kept_chars, piece.plain_chars) == (len(kept.get(piece.entry, "")),
+                                                         len(plain))
+    assert "p 000" not in repr(pieces) and "k 000" not in repr(pieces)
+
+
+def test_cut_says_what_its_quiet_part_works_out(caplog):
+    long = _lines("p", 50)
+    for holds in (10, 200, len(long)):
+        caplog.clear()
+        fitted, said = listeners._fit(long, holds, "a")
+        assert caplog.records == []
+        assert listeners.cut(long, holds, "a") == fitted
+        assert [r.getMessage() for r in caplog.records] == (
+            [] if said is None else [said[0] % said[1:]])
 
 
 def test_a_start_row_may_answer_kept_text_or_a_list_of_kept_and_plain_text():
@@ -1192,3 +1236,47 @@ def test_the_start_plan_lists_a_run_entry_and_runs_none(installed, turns_env, tm
     assert dict(got.skipped) == {f"run:{tmp_path / 'gone'}": "does not exist"}
     time.sleep(0.2)
     assert not marker.exists()
+
+
+def _seen_env(monkeypatch):
+    """The env each `Popen` in this process is given, in call order."""
+    seen = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        seen.append(kwargs.get("env", None))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return seen
+
+
+def test_a_run_entry_with_an_empty_env_is_given_a_copy_of_this_env(tmp_path, monkeypatch):
+    """An event with an empty env starts its program with a copy of this process's env."""
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    seen = _seen_env(monkeypatch)
+    prog = _program(tmp_path, "show",
+                    "print(os.environ.get('MOXI_START_MARK', 'absent'))")
+    reg = registry(order=(f"run:{prog}",))
+    ev = dataclasses.replace(event("start", source="startup"), env={})
+    assert listeners.ask(reg, ev, 5.0) == "from-this-process\n"
+    assert len(seen) == 1
+    got = seen[0]
+    assert isinstance(got, dict) and got is not os.environ
+    assert got == dict(os.environ)
+    assert got["MOXI_START_MARK"] == "from-this-process"
+
+
+def test_a_run_entry_with_an_env_is_given_that_env_alone(tmp_path, monkeypatch):
+    """An event that names an env starts its program with that env and nothing else."""
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    seen = _seen_env(monkeypatch)
+    prog = _program(tmp_path, "show",
+                    "print(os.environ.get('ONLY', ''), "
+                    "os.environ.get('MOXI_START_MARK', 'absent'))")
+    reg = registry(order=(f"run:{prog}",))
+    given = {"HOME": "/h", "ONLY": "this"}
+    ev = dataclasses.replace(event("start", source="startup"), env=given)
+    assert listeners.ask(reg, ev, 5.0) == "this absent\n"
+    assert seen == [dict(given)]
+    assert "MOXI_START_MARK" not in seen[0]

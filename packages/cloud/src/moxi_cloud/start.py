@@ -5,7 +5,7 @@ machine, then make the session's link.
 git, for a `how` other than `link` or `cli`, and unless exactly one of `key` and `root`
 is given. The project is the top of the git work tree `root` is in, or the projects
 key's root (with projects installed); its `origin` must name a GitHub `owner/name`
-(`moxi_cloud.github`). That `owner/name` picks its repos row, whose `problem` refuses.
+(`moxi.github`). That `owner/name` picks its repos row, whose `problem` refuses.
 The data repos are the loadout repo (the row's override, else the module key) and the
 row's `memory_repo`, each when set.
 
@@ -25,9 +25,9 @@ Then, in order, each step's lines:
    with the fix: `moxi loadout push` when loadout's push is on, else the git push,
    which no secrets scan checks. A fetch that fails is `not-checked` with git's line.
    Nothing is pushed.
-2. `memory export`: with memory installed, on a system memory runs on, and a
-   `memory_repo` set, memory's export of the project's root (interface 3's `export`);
-   memory's lines, a `warning` when it failed, and the start goes on.
+2. `memory export`: with memory installed and a `memory_repo` set, and not on Windows,
+   where the start leaves this step out, memory's export of the project's root
+   (interface 3's `export`); memory's lines, a `warning` when it failed, and the start goes on.
 3. `notes`: the session gets no notes.
 
 With `how="link"` the result's `link` is `https://claude.ai/code?repositories=<project>,
@@ -50,7 +50,14 @@ then `claude --cloud <task>` runs in the project's root:
   `LAST_LINES` lines of output, and the session link when one already printed. `session`
   is the first `SESSION_URL` in the output and `output` the output as plain lines;
   `ok` when `claude` exited 0, with a `warning` when it printed no session link; any
-  other exit is `claude`'s code.
+  other exit is `claude`'s code. A session link found in the output, whatever the end,
+  is handed to sessions' list of cloud sessions (`record_with_sessions`): sessions'
+  `cloud_add(link, source="cloud-cli")`, through `moxi.modules.load("sessions",
+  interface=SESSIONS_INTERFACE)`, which records it only while sessions' `cloud.enabled`
+  is on. Without sessions, or with one that lacks that interface, nothing happens and
+  nothing is said; a refusal or failure is one `warning` line, and never changes the
+  result otherwise. On the person's own terminal `claude`'s output isn't seen, so no link
+  is known and nothing is handed over.
 """
 
 from __future__ import annotations
@@ -62,7 +69,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from urllib.parse import quote, urlencode
 
-from . import clones, git, github, noteslink, repos, session
+from moxi import github
+
+from . import clones, git, noteslink, repos, session
 from .api import (CLI, DONE, HOWS, LINK, NOT_CHECKED, SKIPPED, WARNING, Line,
                   NotesChoice, NotesChoices, NotesGiven, Started)
 from .settings import Cloud
@@ -72,8 +81,8 @@ from .setup import NOTES_LINE
 CODE_URL = "https://claude.ai/code"
 #: The remote forms the project's origin may take, for the refusal.
 REMOTE_FORMS = ("https://github.com/<owner>/<name>, git@github.com:<owner>/<name>, "
-                "ssh://git@github.com/<owner>/<name>, or an SSH host alias whose hostname "
-                "is github.com")
+                "ssh://git@github.com/<owner>/<name>, either SSH form with ssh.github.com, "
+                "or an SSH host alias whose hostname is github.com or ssh.github.com")
 #: The command `how="cli"` runs, `claude --cloud <task>`.
 CLAUDE = "claude"
 #: Claude Code's option on its folder trust question.
@@ -82,6 +91,8 @@ TRUST_OPTION = "Yes, I trust this folder"
 SESSION_URL = re.compile(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+")
 #: How many of the output's last lines the bound's refusal shows.
 LAST_LINES = 10
+#: sessions' interface whose `cloud_add` takes a session `start(how="cli")` started.
+SESSIONS_INTERFACE = 18
 #: The terminal type the private terminal's `claude` gets when the caller's `env` names
 #: none.
 TERM = "xterm-256color"
@@ -158,7 +169,11 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
     top, why = _top(key, root)
     if top is None:
         return _refused(why, how=how)
-    url = git.origin(top)
+    origin = git.ask_origin(top)
+    if origin.unread:
+        return _refused(f"git can't say what the origin of {top} is: {origin.unread}",
+                        how=how)
+    url = origin.value
     if url is None:
         return _refused(f"{top} has no origin remote; start needs one that names a GitHub "
                         f"repo: {REMOTE_FORMS}", how=how)
@@ -241,10 +256,12 @@ def _top(key: str | None, root: str | os.PathLike | None) -> tuple[str | None, s
         base = os.fspath(root)
     if not os.path.isdir(base):
         return None, f"{base} is not a folder"
-    top = git.top(base)
-    if top is None:
+    top = git.ask_top(base)
+    if top.unread:
+        return None, f"git gives no work tree for {base}: {top.unread}"
+    if top.value is None:
         return None, f"{base} is in no git work tree"
-    return top, ""
+    return top.value, ""
 
 
 def link(repos_in_order: tuple[str, ...], *, environment: str = "",  # noqa: MX3 -- the cloud environment's name
@@ -482,12 +499,20 @@ def check_loadout(loadout_repo: str) -> list[Line]:
     if not source:
         return [Line(piece, WARNING, "loadout: not checked (loadout's source is not set: "
                                      "moxi config set loadout source <folder>)")]
-    top = git.top(source) if os.path.isdir(source) else None
+    told = git.ask_top(source) if os.path.isdir(source) else git.Told(None)
+    if told.unread:
+        return [Line(piece, NOT_CHECKED, f"loadout: not checked: git gives no work tree "
+                                         f"for {source}: {told.unread}")]
+    top = told.value
     if top is None:
         return [Line(piece, WARNING, f"loadout: {source} is in no git work tree, so the "
                                      f"session can't get it from {loadout_repo}; fix: make "
                                      f"it a clone of {loadout_repo}")]
-    remote = next((name for name, url in git.remotes(top)
+    remotes = git.ask_remotes(top)
+    if remotes.unread:
+        return [Line(piece, NOT_CHECKED, f"loadout: not checked: git can't list the "
+                                         f"remotes of {top}: {remotes.unread}")]
+    remote = next((name for name, url in remotes.value or ()
                    if (github.repo_of_remote(url, resolve_alias=True) or "").lower()
                    == loadout_repo.lower()), None)
     if remote is None:
@@ -543,8 +568,8 @@ def export_memory(found: Found) -> list[Line]:
         return [Line(piece, SKIPPED, f"memory export: skipped (no repos row for "
                                      f"{found.repo} sets a memory_repo)")]
     if os.name == "nt":
-        return [Line(piece, SKIPPED, "memory export: skipped (memory runs on Linux and "
-                                     "macOS only)")]
+        return [Line(piece, SKIPPED, "memory export: skipped (moxi cloud start leaves "
+                                     "this step out on Windows)")]
     if not modules.available("memory"):
         return [Line(piece, SKIPPED, "memory export: skipped (memory is not installed)")]
     loaded = modules.load("memory", interface=3)
@@ -672,7 +697,9 @@ def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
     output = _output_lines(ran.output)
     first = SESSION_URL.search(ran.output)
     session_url = first.group(0) if first else None
-    done = replace(done, output=output, session=session_url)
+    if session_url is not None:
+        lines.extend(record_with_sessions(session_url))
+    done = replace(done, output=output, session=session_url, lines=tuple(lines))
     if ran.ended == proc.ENDED_WATCH:
         return replace(done, refused=(
             f"cli: Claude Code hasn't trusted {found.root} yet, and trusting a folder is "
@@ -695,11 +722,30 @@ def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
     return replace(done, ok=True, lines=tuple(lines), code=0)
 
 
+def record_with_sessions(session_url: str) -> list[Line]:
+    """Hand the session `start(how="cli")` started to sessions' list of cloud sessions
+    (see the module's docs): no line, or one `warning` line when it couldn't be done."""
+    from moxi import modules
+
+    if not modules.available("sessions"):
+        return []
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    if not found.ok or found.api is None:
+        return []
+    try:
+        found.api.cloud_add(session_url, source="cloud-cli")
+    except Exception as exc:  # noqa: BLE001 -- sessions' failure never fails the start
+        return [Line("sessions", WARNING, f"sessions: the session wasn't recorded for "
+                                          f"copying ({str(exc) or type(exc).__name__})")]
+    return []
+
+
 def _exit_code(code: int) -> int:
     """`claude`'s exit code as the CLI's: itself from 0 to 255, else 1."""
     return code if 0 <= code <= 255 else 1
 
 
 __all__ = ["CLAUDE", "CODE_URL", "Found", "LAST_LINES", "NO_TASK", "REMOTE_FORMS",
-           "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout", "cost_lines",
-           "export_memory", "link", "start", "steps", "trust_shown", "under_agent"]
+           "SESSIONS_INTERFACE", "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout",
+           "cost_lines", "export_memory", "link", "record_with_sessions", "start", "steps",
+           "trust_shown", "under_agent"]

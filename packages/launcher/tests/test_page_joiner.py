@@ -640,3 +640,31 @@ def test_an_opencode_activity_read_searches_the_database_the_host_reports(monkey
                            call=lambda fn, *a, **k: fn(*a, **k))
     assert joiner.read_activity(each, launch) == {"activity": None}
     assert asked == [("opencode", "ses_1", "/data/opencode.db")]
+
+
+def test_a_pass_reads_its_codex_launches_with_one_read_only_drift_store():
+    opened, reads = [], []
+
+    def open_store(*, learn):
+        opened.append(learn)
+        return SimpleNamespace(learn=learn)
+
+    def read(harness, session_id, **options):
+        reads.append((harness, session_id, options))
+        return clocked("warm", age_s=10.0, ttl_s=5400.0)
+
+    cache = SimpleNamespace(open_store=open_store, read=read)
+    join = joiner.Joiner()
+    each = joiner.Pass(join, deadline=join.clock() + 60.0, cache=cache, sessions=None,
+                       env={"CODEX_HOME": "/home/you/.codex"})
+
+    def launch(request_id, harness, session_id):
+        row = SimpleNamespace(harness=harness, request_id=request_id, base_env={}, env={},
+                              values={})
+        return SimpleNamespace(row=row, request_id=request_id, session_id=session_id)
+
+    for got in (launch("c1", "codex", "t1"), launch("c2", "codex", "t2")):
+        assert joiner.read_cache(each, got)["cache"]["state"] == "warm"
+    assert opened == [False]
+    assert [r[2]["store"] for r in reads] == [each.shared("drift", lambda: None)] * 2
+    assert reads[0][2]["store"].learn is False

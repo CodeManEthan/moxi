@@ -9,16 +9,19 @@ root could not be read: an absent or unmounted root is this, never a miss) or `r
 the record is absent. A Claude root holds one transcript per session; a Codex root can hold
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
-asked for the session's row. With no root it asks every non-archive root in order (for
-Claude, the reading process's account and then `claude.account_dirs`), unless the caller
-asks for archives by name: `include_archives=True` asks those roots, then each archive
+asked for the session's row. With no root it asks every non-archive root in order: the
+reading process's root, then every configured account in the core `accounts` list, then
+for Claude each Cowork root and the store of pulled cloud sessions (`cloud.store_root()`),
+then the upload store. Unless the caller
+asks for archives by name, `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
 first, once, only when no non-archive root holds the session. A folder that doesn't
 answer is `unreadable: <why>`, never `miss`, and `Found.unknown` says the session may be
 there.
 
 **`corpus(harness, *, since=None, heads=True)`** lists every folder of a harness, its live
-roots and then its archive folders in order, one `Listing` each. A later folder's listing
+roots, for Claude its Cowork roots and the cloud store, and then its archive folders in
+order, one `Listing` each. A later folder's listing
 leaves out every source whose session id an earlier folder holds, whatever its time, and
 counts them in `shadowed`. See `corpus`.
 
@@ -33,16 +36,27 @@ reason, never an empty listing; a directory or file under it that cannot be read
 **`subagents(source)`** lists the subagents of one session, in one of four states:
 `listed`, `none` (the place was read and holds none), `unreadable` (the place could not be
 read, with the reason; never read as none) and `unsupported` (sessions cannot find this
-harness's subagents, with the reason; no harness sessions reads answers it today). A
+harness's subagents, with the reason: Pi). A
 listing says nothing about whether a subagent is still running.
+
+**A Copilot helper** has no file of its own: its lines are in its session's file, so its
+source is that file with its `agentId` as `agent_id`. `sources`, `find` and `corpus` give
+a Copilot session's main source only; `subagents` lists its helpers.
 
 A listing entry from `sources` or `subagents` carries the file's size when it was listed;
 a read of the entry stops there, so the listing and the records read under it agree.
 
+**A pull's copy.** In every Claude Code folder, a transcript whose head names the cloud
+pull folder as its `cwd` (`cloud.is_pull_cwd`) is a pull's copy of a cloud session and no
+session at all: no probe finds it and no listing lists it or its subagents' files. A
+listing that reads heads tests the `cwd` its header read; one that reads none opens the
+head of a transcript only in a project folder whose name can be the pull folder's.
+
 Each root is the one the caller hands in, else the harness's configured or default root
-(`source.root`), and with `include_archives` or `corpus` the archive folders sessions'
-config names. No search reaches a root its caller did not give or configure. Nothing here
-writes in any root; an archive folder is opened read only, as a live root is.
+(`source.root`) followed by every configured root from the core `accounts` list, and with
+`include_archives` or `corpus` the archive folders sessions' config names. No search
+reaches a root its caller did not give or configure. Nothing here writes in any root; an
+archive folder is opened read only, as a live root is.
 
 **Through a cut list.** While sessions' config names a cut list (`cut_list`), `find`,
 `sources`, `corpus` and `subagents` answer from it alone, and walk no folder: their roots
@@ -60,7 +74,7 @@ from __future__ import annotations
 import os
 import re
 import stat as stat_mod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -68,13 +82,14 @@ from typing import Any
 from moxi.archives import WAIT_S, first_holding
 from moxi.config import ConfigError
 
-from . import archives, claude, codex, cowork, pi
+from . import antigravity, archives, claude, cloud, codex, copilot, cowork, grok, muse, pi
 from .errors import Unreadable
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
-                    UNKNOWN)
-from .source import (ARCHIVE, COWORK, CUT, LIVE, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+                    PI, UNKNOWN)
+from .source import (ARCHIVE, CLOUD, COWORK, CUT, LIVE, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
                      Header, Source, check_cut, claude_header, codex_head, codex_header,
-                     configured_cut, grok_header, muse_header, opencode_header, pi_header,
+                     configured_cut, copilot_header, grok_header, muse_header,
+                     opencode_header, pi_header,
                      plain_unpack, root as default_root, root_kind,
                      roots as harness_roots, sessions_root_of, sidecar_labels,
                      simple_header)
@@ -327,9 +342,21 @@ def _probe_pi(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     return Probe(str(root), HIT if hits else MISS, hits, held_in=held_in)
 
 
+def _probe_copilot(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
+    """Copilot's `<session id>/events.jsonl` under the root; a session folder with no such
+    file yet (Copilot writes it at its first flush) is a miss."""
+    path = root / session_id / copilot.EVENTS_FILE
+    try:
+        found = path.is_file()
+    except OSError as exc:
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
+    hits = (Hit(Source(COPILOT, str(path), session_id)),) if found else ()
+    return Probe(str(root), HIT if found else MISS, hits, held_in=held_in)
+
+
 _PROBES = {CLAUDE: _probe_claude, CODEX: _probe_codex, OPENCODE: _probe_opencode,
            MUSE: _probe_muse, GROK: _probe_grok, ANTIGRAVITY: _probe_antigravity,
-           PI: _probe_pi}
+           PI: _probe_pi, COPILOT: _probe_copilot}
 
 
 def _probe_one(harness: str, target: HarnessRoot, session_id: str) -> Probe:
@@ -406,7 +433,8 @@ def _cut_targets(cut: ConfiguredCut, harness: str, root: Any) -> list[HarnessRoo
 
 def _cut_refusal(cut: ConfiguredCut, harness: str, root: HarnessRoot) -> str:
     if harness in cut.left_out:
-        return f"the cut list {cut.path} (cut_list) leaves {harness} out"
+        return (f"no {harness} session is among those shown here: only the sessions "
+                f"listed in {cut.path} are read, and it lists none of {harness}")
     return cut.not_held(f"the folder {root.path}")
 
 
@@ -452,7 +480,8 @@ class Listed:
 
     * `source`: the `Source` to read. A read of this entry stops at `size`.
     * `kind`: `main` or `subagent` for Claude Code (a workflow agent is a `subagent` with
-      a `workflow_id`), `rollout` for Codex, `session` for OpenCode.
+      a `workflow_id`) and for Antigravity, `rollout` for Codex, `session` for OpenCode,
+      `main` for the rest.
     * `rel_path`: the file's path under the root, with `/` between parts; None for an
       OpenCode session.
     * `size`, `mtime_ns`, `dev`, `ino`: the file's reuse keys, from the one stat the
@@ -460,6 +489,9 @@ class Listed:
     * `compressed`: a compressed Codex rollout (`.jsonl.zst`), which sessions does not
       read.
     * `workflow_id`: a Claude workflow agent's `wf_<id>` directory, else None.
+    * `parent_id`: for an Antigravity `subagent`, the conversation whose tracking file
+      names it; for a Grok Build `subagent`, the session whose `subagents` folder ties
+      it; for a Muse Code `subagent`, the session whose file binds it; else None.
     * `header`: the source's `Header` when the listing read heads and the source could be
       read, else None.
     """
@@ -475,6 +507,8 @@ class Listed:
     workflow_id: str | None = None
     header: Header | None = None
     sidecar_stat: tuple[int, int, int, int] | None = None
+    parent_id: str | None = None
+    not_downloaded: bool = False
 
 
 @dataclass(frozen=True)
@@ -541,7 +575,9 @@ class _Walk:
     in `shadow` is counted in `shadowed` and left out without a stat."""
 
     def __init__(self, root: Path, modified_since: float | None, *,
-                 gone_is_error: bool = False, shadow: frozenset[str] = frozenset()):
+                 gone_is_error: bool = False, shadow: frozenset[str] = frozenset(),
+                 file_is_offline: Callable[[os.stat_result], bool] | None = None,
+                 on_progress: Callable[[], None] | None = None):
         self.root = root
         self.since_ns = (None if modified_since is None
                          else int(modified_since * 1_000_000_000))
@@ -551,6 +587,9 @@ class _Walk:
         self.held: set[str] = set()
         self.shadowed_ids: set[str] = set()
         self.shadowed = 0
+        self.pull_cwds: dict[str, bool] = {}
+        self.file_is_offline = file_is_offline
+        self.on_progress = on_progress
 
     def rel(self, path: str | Path) -> str:
         return Path(path).relative_to(self.root).as_posix()
@@ -563,6 +602,8 @@ class _Walk:
         """`target_dir`'s entries by name, or none when it cannot be listed (noted). A
         directory that isn't there is noted only when it was `listed` (an entry of a
         listing, not a place looked in by name) and gone counts as an error."""
+        if self.on_progress is not None:
+            self.on_progress()
         try:
             with os.scandir(target_dir) as it:
                 return sorted(it, key=lambda e: e.name)
@@ -586,7 +627,10 @@ class _Walk:
         try:
             # On Windows a listing's stat leaves `st_dev` and `st_ino` at 0, so the file's
             # identity would never match the one a read takes from its handle.
-            st = os.stat(entry.path) if os.name == "nt" else entry.stat()
+            # The index uses directory-entry metadata on Windows too, so a cloud file
+            # can be classified without opening a handle to it.
+            st = (os.stat(entry.path) if os.name == "nt" and self.file_is_offline is None
+                  else entry.stat())
         except FileNotFoundError:
             self._gone(entry.path)
             return None
@@ -596,6 +640,41 @@ class _Walk:
         if self.since_ns is not None and st.st_mtime_ns < self.since_ns:
             return None
         return st
+
+    def is_dir(self, entry: os.DirEntry) -> bool:
+        if self.file_is_offline is None:
+            return _is_dir(entry)
+        try:
+            return entry.is_dir()
+        except OSError as exc:
+            self.unreadable.append((self.rel(entry.path), exc.strerror or str(exc)))
+            return False
+
+    def file_stat(self, entry: os.DirEntry, session_id: str) -> os.stat_result | None:
+        if self.file_is_offline is None:
+            return self.stat(entry, session_id) if _is_file(entry) else None
+        if self.on_progress is not None:
+            self.on_progress()
+        st = self.stat(entry, session_id)
+        return st if st is not None and stat_mod.S_ISREG(st.st_mode) else None
+
+    def pulled(self, source: Source, header: Header | None, *, may_hold: bool) -> bool:
+        """Whether the main transcript `source` is a pull's copy: the first `cwd` its head
+        names is the pull folder (`cloud.is_pull_cwd`). The cwd comes from `header` when
+        the listing read it; else, only in a project folder that `may_hold` a copy, from
+        the file's head read now (`cloud.head_cwd`). Each cwd is compared once a walk."""
+        if header is not None:
+            cwd = header.cwd
+        elif may_hold:
+            cwd = cloud.head_cwd(source.path)
+        else:
+            return False
+        if not isinstance(cwd, str):
+            return False
+        known = self.pull_cwds.get(cwd)
+        if known is None:
+            known = self.pull_cwds[cwd] = cloud.is_pull_cwd(cwd)
+        return known
 
     def header(self, source: Source, size: int, read) -> Header | None:
         """`read(source, handle, size)` over the file, or None when it cannot be opened
@@ -629,17 +708,25 @@ def _listed(source: Source, kind: str, walk: _Walk, st: os.stat_result, *,
             header: Header | None = None, **more: Any) -> Listed:
     return Listed(source=source, kind=kind, rel_path=walk.rel(source.path),
                   size=st.st_size, mtime_ns=st.st_mtime_ns, dev=st.st_dev, ino=st.st_ino,
-                  header=header, **more)
+                  header=header, not_downloaded=(walk.file_is_offline(st)
+                                                 if walk.file_is_offline else False),
+                  **more)
 
 
 def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                    workflow_id: str | None, *, heads: bool,
                    listed: bool = False) -> Iterator[Listed]:
-    for entry in walk.entries(agents_dir, listed=listed):
+    yield from _claude_agent_entries(walk, walk.entries(agents_dir, listed=listed),
+                                     session_id, workflow_id, heads=heads)
+
+
+def _claude_agent_entries(walk: _Walk, entries: list[os.DirEntry], session_id: str,
+                          workflow_id: str | None, *, heads: bool) -> Iterator[Listed]:
+    for entry in entries:
         matched = AGENT_FILE.match(entry.name)
-        if not matched or not _is_file(entry):
+        if not matched:
             continue
-        st = walk.stat(entry, session_id)
+        st = walk.file_stat(entry, session_id)
         if st is None:
             continue
         source = Source(CLAUDE, entry.path, session_id, matched.group(1))
@@ -648,31 +735,60 @@ def _claude_agents(walk: _Walk, agents_dir: Path, session_id: str,
                       workflow_id=workflow_id)
 
 
-def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
-    out: list[Listed] = []
-    for project in walk.entries(root):
-        if not _is_dir(project):
+def _indexed_claude_agents(walk: _Walk, session_dir: os.DirEntry) -> Iterator[Listed]:
+    """List a session's subagents and workflows, remembering any listed part that goes away."""
+    entries = walk.entries(Path(session_dir.path), listed=True)
+    for agents in entries:
+        if agents.name != "subagents" or not walk.is_dir(agents):
             continue
+        parts = walk.entries(Path(agents.path), listed=True)
+        yield from _claude_agent_entries(walk, parts, session_dir.name, None, heads=False)
+        for workflows in parts:
+            if workflows.name != "workflows" or not walk.is_dir(workflows):
+                continue
+            for run in walk.entries(Path(workflows.path), listed=True):
+                if WORKFLOW_DIR.match(run.name) and walk.is_dir(run):
+                    yield from _claude_agents(walk, Path(run.path), session_dir.name,
+                                              run.name, heads=False, listed=True)
+
+
+def _claude_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Every main transcript and subagent file under a projects root, but a pull's copy of
+    a cloud session and its subagents' files. The index classifies copies after listing,
+    using the head it reads or already has."""
+    out: list[Listed] = []
+    indexing = walk.file_is_offline is not None
+    for project in walk.entries(root, listed=indexing):
+        if not walk.is_dir(project):
+            continue
+        may_hold = cloud.may_hold_pull_copies(project.name)
+        found: list[Listed] = []
+        copies: set[str] = set()
         for entry in walk.entries(Path(project.path), listed=True):
             matched = SESSION_FILE.match(entry.name)
             if matched:
-                if not _is_file(entry):
-                    continue
-                st = walk.stat(entry, matched.group(1))
+                st = walk.file_stat(entry, matched.group(1))
                 if st is None:
                     continue
                 source = Source(CLAUDE, entry.path, matched.group(1))
                 header = walk.header(source, st.st_size, claude_header) if heads else None
-                out.append(_listed(source, "main", walk, st, header=header))
+                if not indexing and walk.pulled(source, header, may_hold=may_hold):
+                    copies.add(matched.group(1))
+                    continue
+                found.append(_listed(source, "main", walk, st, header=header))
                 continue
-            if not (SESSION_DIR.match(entry.name) and _is_dir(entry)):
+            if not (SESSION_DIR.match(entry.name) and walk.is_dir(entry)):
+                continue
+            if indexing:
+                found.extend(_indexed_claude_agents(walk, entry))
                 continue
             subagents = Path(entry.path) / "subagents"
-            out.extend(_claude_agents(walk, subagents, entry.name, None, heads=heads))
+            found.extend(_claude_agents(walk, subagents, entry.name, None, heads=heads))
             for run in walk.entries(subagents / "workflows"):
                 if WORKFLOW_DIR.match(run.name) and _is_dir(run):
-                    out.extend(_claude_agents(walk, Path(run.path), entry.name, run.name,
-                                              heads=heads, listed=True))
+                    found.extend(_claude_agents(walk, Path(run.path), entry.name, run.name,
+                                                heads=heads, listed=True))
+        out.extend(listed for listed in found if listed.source.session_id not in copies)
     return out
 
 
@@ -683,20 +799,20 @@ def _codex_sources(root: Path, walk: _Walk, *, heads: bool,
     def read(source: Source, handle, size: int) -> Header:
         return codex_header(source, codex_head(handle, size), imports)
 
-    for year in walk.entries(root):
-        if not _is_dir(year):
+    for year in walk.entries(root, listed=walk.file_is_offline is not None):
+        if not walk.is_dir(year):
             continue
         for month in walk.entries(Path(year.path), listed=True):
-            if not _is_dir(month):
+            if not walk.is_dir(month):
                 continue
             for day in walk.entries(Path(month.path), listed=True):
-                if not _is_dir(day):
+                if not walk.is_dir(day):
                     continue
                 for entry in walk.entries(Path(day.path), listed=True):
                     matched = codex.NAME_RE.match(entry.name)
-                    if not matched or not _is_file(entry):
+                    if not matched:
                         continue
-                    st = walk.stat(entry, matched.group("thread").lower())
+                    st = walk.file_stat(entry, matched.group("thread").lower())
                     if st is None:
                         continue
                     compressed = matched.group("zst") is not None
@@ -729,7 +845,14 @@ def _opencode_sources(database: Path, modified_since: float | None) -> Listing:
 
 
 def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
-    out = []
+    """Each session's `updates.jsonl`: a `subagent` when a session this walk found (its
+    own `updates.jsonl` could be stat'd, so it is in `found`) ties it
+    (`grok.helper_links`), with that session as its parent, else `main`. A parent that
+    is found but older than `modified_since`, or in `shadow`, still counts, so the time
+    filter changes no session's kind. A tie that can't be read is named in `unreadable`,
+    and its child is then listed as `main`."""
+    found: list[tuple[str, Path, os.stat_result, tuple | None]] = []
+    parents: dict[str, str] = {}
     for group in walk.entries(root):
         if not _is_dir(group):
             continue
@@ -744,12 +867,6 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
             except OSError as exc:
                 walk.unreadable.append((walk.rel(updates), exc.strerror or str(exc)))
                 continue
-            if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
-                continue
-            if session_dir.name in walk.shadow:
-                walk.shadowed += 1
-                continue
-            walk.held.add(session_dir.name)
             summary = updates.with_name("summary.json")
             try:
                 side = summary.stat()
@@ -759,14 +876,41 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
             except OSError as exc:
                 walk.unreadable.append((walk.rel(summary), exc.strerror or str(exc)))
                 sidecar_stat = None
-            source = Source(GROK, str(updates), session_dir.name)
-            header = walk.header(source, st.st_size, grok_header) if heads else None
-            out.append(_listed(source, "main", walk, st, header=header,
-                               sidecar_stat=sidecar_stat))
+            links, parts, unlisted = grok.helper_links(Path(session_dir.path))
+            if unlisted is not None:
+                walk.unreadable.append((walk.rel(Path(session_dir.path) / grok.HELPERS_DIR),
+                                        unlisted))
+            walk.unreadable.extend((walk.rel(path), why) for path, why in parts)
+            for child, _meta in links:
+                if child != session_dir.name:
+                    parents.setdefault(child, session_dir.name)
+            found.append((session_dir.name, updates, st, sidecar_stat))
+    out = []
+    for session_id, updates, st, sidecar_stat in found:
+        if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+            continue
+        if session_id in walk.shadow:
+            walk.shadowed += 1
+            continue
+        walk.held.add(session_id)
+        parent_id = parents.get(session_id)
+        source = Source(GROK, str(updates), session_id,
+                        None if parent_id is None else session_id)
+        header = walk.header(source, st.st_size, grok_header) if heads else None
+        out.append(_listed(source, "main" if parent_id is None else "subagent", walk, st,
+                           header=header, sidecar_stat=sidecar_stat, parent_id=parent_id))
     return out
 
 
 def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Every Muse session file (`YYYY/MM/DD/<id>/session.jsonl`) as `main`, and each
+    helper file its session binds (`_muse_helpers`) as `subagent`. Under
+    `modified_since` a helper file is kept by its own mtime, never its parent's, so a
+    newer helper of an older parent is listed and an older helper of a newer parent is
+    not. The parent's file is read for its bindings only when a helper file passes that
+    filter. A session in `shadow` keeps its helpers out, whatever their time. A parent
+    the filter leaves out is held when a helper of it is listed, so a later root does
+    not list that helper again."""
     out = []
     for year in walk.entries(root):
         if not _is_dir(year):
@@ -788,20 +932,159 @@ def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                     except OSError as exc:
                         walk.unreadable.append((walk.rel(path), exc.strerror or str(exc)))
                         continue
-                    if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+                    session_id = session_dir.name
+                    parent_fresh = (walk.since_ns is None
+                                    or st.st_mtime_ns >= walk.since_ns)
+                    if session_id in walk.shadow:
+                        if parent_fresh or _muse_helper_passes(walk, Path(session_dir.path)):
+                            walk.shadowed += 1
                         continue
-                    if session_dir.name in walk.shadow:
-                        walk.shadowed += 1
-                        continue
-                    walk.held.add(session_dir.name)
-                    source = Source(MUSE, str(path), session_dir.name)
-                    header = walk.header(source, st.st_size, muse_header) if heads else None
-                    out.append(_listed(source, "main", walk, st, header=header))
+                    if parent_fresh:
+                        walk.held.add(session_id)
+                        source = Source(MUSE, str(path), session_id)
+                        header = (walk.header(source, st.st_size, muse_header)
+                                  if heads else None)
+                        out.append(_listed(source, "main", walk, st, header=header))
+                    helpers = _muse_helpers(walk, Path(session_dir.path), path, session_id,
+                                            heads=heads)
+                    if helpers:
+                        walk.held.add(session_id)
+                    out.extend(helpers)
     return out
 
 
-def _antigravity_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+def _muse_helper_passes(walk: _Walk, session_dir: Path) -> bool:
+    """Whether a helper file under `session_dir` is new enough for `modified_since`."""
+    helpers = session_dir / muse.HELPERS_DIR
+    try:
+        children = [entry for entry in os.scandir(helpers) if _is_dir(entry)]
+    except OSError:
+        return False
+    for child in children:
+        try:
+            st = (Path(child.path) / "session.jsonl").stat()
+        except OSError:
+            continue
+        if walk.since_ns is None or st.st_mtime_ns >= walk.since_ns:
+            return True
+    return False
+
+
+def _muse_helpers(walk: _Walk, session_dir: Path, path: Path, session_id: str, *,
+                  heads: bool) -> list[Listed]:
+    """A Muse session's helpers' files, each a `subagent` under its session: one
+    `subagent/<child>/session.jsonl` per child the session's file binds
+    (`muse.bound_helpers`), its `agent_id` the bound `subagent_id`. Under
+    `modified_since` each helper file is kept by its own mtime, the session's file is
+    read for those bindings only when a helper file passes the filter, and a folder no
+    line binds is named in `unreadable` only then. With no `modified_since`, a folder
+    no line binds is named even when it holds no file. The session's file is read only
+    when it has a `subagent` folder."""
+    helpers = session_dir / muse.HELPERS_DIR
+    try:
+        children = [entry for entry in os.scandir(helpers) if _is_dir(entry)]
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+        return []
+    if not children:
+        return []
+    ordered = sorted(children, key=lambda entry: entry.name)
+    if walk.since_ns is None:
+        try:
+            bound = muse.bound_helpers(path)
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+            return []
+        out = []
+        for child in ordered:
+            agent_id = bound.get(child.name)
+            child_path = Path(child.path) / "session.jsonl"
+            if agent_id is None:
+                walk.unreadable.append((walk.rel(child.path),
+                                        "no line of the session binds it"))
+                continue
+            try:
+                st = child_path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                walk.unreadable.append((walk.rel(child_path), exc.strerror or str(exc)))
+                continue
+            out.append(_muse_helper_listed(walk, child_path, session_id, agent_id, st,
+                                           heads=heads))
+        return out
+    passing: list[tuple[os.DirEntry, Path, os.stat_result]] = []
+    for child in ordered:
+        child_path = Path(child.path) / "session.jsonl"
+        try:
+            st = child_path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(child_path), exc.strerror or str(exc)))
+            continue
+        if st.st_mtime_ns < walk.since_ns:
+            continue
+        passing.append((child, child_path, st))
+    if not passing:
+        return []
+    try:
+        bound = muse.bound_helpers(path)
+    except OSError as exc:
+        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+        return []
     out = []
+    for child, child_path, st in passing:
+        agent_id = bound.get(child.name)
+        if agent_id is None:
+            walk.unreadable.append((walk.rel(child.path), "no line of the session binds it"))
+            continue
+        out.append(_muse_helper_listed(walk, child_path, session_id, agent_id, st,
+                                       heads=heads))
+    return out
+
+
+def _muse_helper_listed(walk: _Walk, child_path: Path, session_id: str, agent_id: str,
+                        st: os.stat_result, *, heads: bool) -> Listed:
+    """One helper file as a `subagent` under `session_id`."""
+    source = Source(MUSE, str(child_path), session_id, agent_id)
+    header = walk.header(source, st.st_size, muse_header) if heads else None
+    return _listed(source, "subagent", walk, st, header=header, parent_id=session_id)
+
+
+def _antigravity_parents(links: Mapping[str, list[str]]) -> dict[str, str]:
+    """Each subagent's parent, from the conversations listed and the children each one's
+    tracking files name. A child that isn't listed has none. Following the links from the
+    conversations no other names reaches each subagent once; a conversation that is
+    reached only through a loop of links is taken as a main one, the first by name, so a
+    loop leaves no conversation without a place."""
+    named = {child for parent, children in links.items()
+             for child in children if child != parent}
+    parents: dict[str, str] = {}
+    placed: set[str] = set()
+    for start in sorted(links, key=lambda name: (name in named, name)):
+        if start in placed:
+            continue
+        placed.add(start)
+        pending = [start]
+        while pending:
+            parent = pending.pop(0)
+            for child in links[parent]:
+                if child in links and child not in placed:
+                    placed.add(child)
+                    parents[child] = parent
+                    pending.append(child)
+    return parents
+
+
+def _antigravity_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Each conversation's transcript: a `subagent` when a listed conversation's tracking
+    files name it (`antigravity.tracking_links`), else `main`. The links are read for every
+    conversation, whatever its time, so `modified_since` changes no conversation's kind."""
+    found: list[tuple[str, Path, os.stat_result]] = []
+    links: dict[str, list[str]] = {}
     for session_dir in walk.entries(root / "brain"):
         if not _is_dir(session_dir):
             continue
@@ -813,15 +1096,28 @@ def _antigravity_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed
         except OSError as exc:
             walk.unreadable.append((walk.rel(path), exc.strerror or str(exc)))
             continue
+        tracking = antigravity.tracking_links(Path(session_dir.path))
+        if tracking.unreadable is not None:
+            walk.unreadable.append((walk.rel(path.parents[1] / "subagents"),
+                                    tracking.unreadable))
+        links[session_dir.name] = [link.child_id for link in tracking.links
+                                   if link.child_id is not None]
+        found.append((session_dir.name, path, st))
+    parents = _antigravity_parents(links)
+    out = []
+    for session_id, path, st in found:
         if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
             continue
-        if session_dir.name in walk.shadow:
+        if session_id in walk.shadow:
             walk.shadowed += 1
             continue
-        walk.held.add(session_dir.name)
-        source = Source(ANTIGRAVITY, str(path), session_dir.name)
+        walk.held.add(session_id)
+        parent_id = parents.get(session_id)
+        source = Source(ANTIGRAVITY, str(path), session_id,
+                        None if parent_id is None else session_id)
         header = walk.header(source, st.st_size, simple_header) if heads else None
-        out.append(_listed(source, "main", walk, st, header=header))
+        out.append(_listed(source, "main" if parent_id is None else "subagent", walk, st,
+                           header=header, parent_id=parent_id))
     return out
 
 
@@ -856,12 +1152,55 @@ def _pi_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     return out
 
 
+def _copilot_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Each session's `<session id>/events.jsonl` under the root as `main`, the source of
+    its main agent; a session folder with no such file yet gives nothing. Its helpers'
+    lines are in the same file, and `subagents` lists them. The stat of `workspace.yaml`,
+    which holds the session's title, is the entry's `sidecar_stat`."""
+    out = []
+    for session_dir in walk.entries(root):
+        if not (_is_dir(session_dir) and claude.SAFE_ID_RE.match(session_dir.name)):
+            continue
+        events = Path(session_dir.path) / copilot.EVENTS_FILE
+        try:
+            st = events.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(events), exc.strerror or str(exc)))
+            continue
+        if not stat_mod.S_ISREG(st.st_mode):
+            continue
+        session_id = session_dir.name
+        if session_id in walk.shadow:
+            walk.shadowed += 1
+            walk.shadowed_ids.add(session_id)
+            continue
+        walk.held.add(session_id)
+        if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+            continue
+        workspace = events.with_name("workspace.yaml")
+        try:
+            side = workspace.stat()
+            sidecar_stat = (side.st_dev, side.st_ino, side.st_size, side.st_mtime_ns)
+        except FileNotFoundError:
+            sidecar_stat = None
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(workspace), exc.strerror or str(exc)))
+            sidecar_stat = None
+        source = Source(COPILOT, str(events), session_id)
+        header = walk.header(source, st.st_size, copilot_header) if heads else None
+        out.append(_listed(source, "main", walk, st, header=header,
+                           sidecar_stat=sidecar_stat))
+    return out
+
+
 #: The source reader each harness uses; the public function owns their different call
 #: signatures.
 SOURCE_READERS = {CLAUDE: _claude_sources, CODEX: _codex_sources,
                   OPENCODE: _opencode_sources, MUSE: _muse_sources,
                   GROK: _grok_sources, ANTIGRAVITY: _antigravity_sources,
-                  PI: _pi_sources}
+                  PI: _pi_sources, COPILOT: _copilot_sources}
 
 
 def _cowork_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
@@ -934,8 +1273,12 @@ def sources(harness: str, *, root: str | Path | None = None,
       included and marked), by path, with the imports file read once for the listing.
     * OpenCode: one source per session row in the database, child sessions included,
       oldest change first.
+    * Antigravity: each conversation's transcript
+      (`brain/<id>/.system_generated/logs/transcript.jsonl`), by path, one another
+      conversation's tracking files name marked `subagent` with its `parent_id`.
     * Pi: each session file (`<time>_<id>.jsonl`), under a `--<cwd>--` folder or flat in
       the root, by path.
+    * Copilot: each session's `<session id>/events.jsonl`, as its main agent's source.
 
     `root` is the projects root, Cowork root, sessions root or database; a path matching
     one of `roots(harness)` is read by that root's kind, and any other path as a plain
@@ -962,7 +1305,8 @@ def sources(harness: str, *, root: str | Path | None = None,
                 return Listing(harness, str(cut.path), ok=False, held_in=CUT,
                                reason=(_cut_refusal(cut, harness, HarnessRoot(cut.path, CUT))
                                        if harness in cut.left_out else
-                                       f"the cut list {cut.path} holds no {harness} session"))
+                                       f"no {harness} session is among those shown here: "
+                                       f"{cut.path} lists none"))
             root = first[0].path
         return _cut_listing(cut, harness, _cut_targets(cut, harness, root)[0],
                             modified_since=modified_since, heads=heads)
@@ -980,6 +1324,7 @@ def sources(harness: str, *, root: str | Path | None = None,
         return Listing(listing.harness, listing.root, listing.ok, reason=listing.reason,
                        entries=listing.entries, held_in=held_in)
     what = ("Cowork root" if held_in == COWORK else
+            "cloud store" if held_in == CLOUD else
             "projects root" if harness == CLAUDE else "sessions root")
     why = _root_unlistable(path, what)
     if why is not None:
@@ -992,7 +1337,8 @@ def sources(harness: str, *, root: str | Path | None = None,
     elif reader is _codex_sources:
         imports = codex.read_imports(codex.imports_path(path))
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
-    elif reader in (_muse_sources, _grok_sources, _antigravity_sources, _pi_sources):
+    elif reader in (_muse_sources, _grok_sources, _antigravity_sources, _pi_sources,
+                    _copilot_sources):
         entries = reader(path, walk, heads=heads)
     else:  # held by the table walk test
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1106,10 +1452,12 @@ def _top(path: Path) -> tuple[bool | None, str | None]:
 
 def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
               imports: Any, shadow: frozenset[str],
-              held_in: str) -> tuple[Listing, set[str]]:
+              held_in: str, file_is_offline: Callable[[os.stat_result], bool] | None = None,
+              on_progress: Callable[[], None] | None = None) -> tuple[Listing, set[str]]:
     """One folder of a corpus, listed in this process, and the sessions it holds."""
     what = ("archive folder" if held_in == ARCHIVE else
             "Cowork root" if held_in == COWORK else
+            "cloud store" if held_in == CLOUD else
             "projects root" if harness == CLAUDE else "sessions root")
     empty, why = _top(path)
     if why is not None:
@@ -1118,13 +1466,14 @@ def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
     if empty is None:
         return Listing(harness, str(path), ok=False, reason=f"{what} does not exist",
                        held_in=held_in, absent=True), set()
-    walk = _Walk(path, since, gone_is_error=True, shadow=shadow)
+    walk = _Walk(path, since, gone_is_error=True, shadow=shadow,
+                 file_is_offline=file_is_offline, on_progress=on_progress)
     if harness == CLAUDE:
         entries = (_cowork_sources(path, walk, heads=heads) if held_in == COWORK
                    else _claude_sources(path, walk, heads=heads))
     elif harness == CODEX:
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
-    elif harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    elif harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
         entries = SOURCE_READERS[harness](path, walk, heads=heads)
     else:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1158,7 +1507,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
       entry at all.
     * Every Codex folder is read with the live root's imports file, Codex's own record of
       the threads it imported.
-    * OpenCode has its live database (`sources("opencode")`'s).
+    * OpenCode has its live database (`sources("opencode")`'s), then the upload store's
+      database once an upload made it; a session the live database holds is left out of
+      the store's listing and counted in its `shadowed`.
 
     While a cut list is configured, one listing per folder of the list for `harness`, as
     `sources` lists it, with every entry checked at once; a harness the list leaves out
@@ -1173,9 +1524,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
         return _cut_corpus(cut, harness, since, heads=heads)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
-    if harness == OPENCODE:
-        return (_opencode_sources(live, _since_of(since, str(live))),)
     later = all_roots[1:]
+    if harness == OPENCODE:
+        return _opencode_corpus(live, later, since)
     imports = codex.read_imports(codex.imports_path(live)) if harness == CODEX else None
     first, held = _list_dir(harness, live, since=_since_of(since, str(live)),
                             heads=heads, imports=imports, shadow=frozenset(),
@@ -1209,6 +1560,47 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     return tuple(out)
 
 
+def _opencode_corpus(live: Path, later: Sequence[HarnessRoot],
+                     since: Any) -> tuple[Listing, ...]:
+    """OpenCode's corpus: its live database, then each later database (the upload
+    store's), each leaving out the sessions an earlier one holds."""
+    first_since = _since_of(since, str(live))
+    first = _opencode_sources(live, first_since)
+    out = [first]
+    if not later:
+        return tuple(out)
+    held = _opencode_ids(first, live, whole=first_since is None)
+    for hr in later:
+        root_since = _since_of(since, str(hr.path))
+        listing = _opencode_sources(hr.path, root_since)
+        if listing.ok:
+            kept = tuple(e for e in listing if e.source.session_id not in held)
+            held |= _opencode_ids(listing, hr.path, whole=root_since is None)
+            listing = Listing(OPENCODE, listing.root, ok=True, entries=kept,
+                              shadowed=len(listing) - len(kept), held_in=hr.held_in)
+        else:
+            listing = Listing(OPENCODE, listing.root, ok=False, reason=listing.reason,
+                              held_in=hr.held_in)
+        out.append(listing)
+    return tuple(out)
+
+
+def _opencode_ids(listing: Listing, database: Path, *, whole: bool) -> set[str]:
+    """Every session id a database holds: from its listing when that was whole, else
+    read again (a listing since a time leaves the older sessions out)."""
+    if not listing.ok:
+        return set()
+    if whole:
+        return {e.source.session_id for e in listing}
+    from .opencode import Snapshot
+
+    try:
+        with Snapshot(database) as snap:
+            return {row.id for row in snap.sessions()}
+    except Unreadable:
+        return {e.source.session_id for e in listing}
+
+
 # --- subagents ------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -1218,9 +1610,18 @@ class Subagent:
     `source` is what to read, and a read of this entry stops at `size` (None for an
     OpenCode child session). The labels: `agent_type`, `description`, `tool_use_id` (the
     parent's call that spawned it), `spawn_depth`, `parent_agent_id` (the subagent that
-    spawned it, None under the main session) and `workflow_id` (a Claude workflow's
-    `wf_<id>`). A Claude or OpenCode label is None where the harness did not say; a Codex
-    label is `UNKNOWN` where Codex wrote nothing for it, and None where it wrote a null.
+    spawned it, None under the main session), `workflow_id` (a Claude workflow's
+    `wf_<id>`) and `plugin_steered`. A Claude or OpenCode label is None where the
+    harness did not say; a Codex label is `UNKNOWN` where Codex wrote nothing for it, and
+    None where it wrote a null. An Antigravity label is `UNKNOWN`, since its tracking
+    files are not read, but for `parent_agent_id` when the parent is itself a subagent's
+    entry. A Copilot label is `UNKNOWN` where its `subagent.started` line says nothing,
+    and its `spawn_depth` is `UNKNOWN`: Copilot writes none.
+
+    `plugin_steered` is Claude Code's alone: True for a subagent a plugin started, as its
+    sidecar's `pluginSteered` says, False where the sidecar says `false`. An entry where
+    it is None or False is one the session's own agent started, as far as anybody knows.
+    Every other harness's entry, and a Cowork audit log's, has None.
     """
 
     agent_id: str
@@ -1232,6 +1633,7 @@ class Subagent:
     spawn_depth: Any = None
     parent_agent_id: Any = None
     workflow_id: Any = None
+    plugin_steered: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         """The entry as JSON-ready data: an unknown label left out and named in
@@ -1240,7 +1642,7 @@ class Subagent:
                                "session_id": self.source.session_id, "size": self.size}
         unknown = []
         for name in ("agent_type", "description", "tool_use_id", "spawn_depth",
-                     "parent_agent_id", "workflow_id"):
+                     "parent_agent_id", "workflow_id", "plugin_steered"):
             value = getattr(self, name)
             if value is UNKNOWN:
                 unknown.append(name)
@@ -1259,10 +1661,13 @@ class SubagentListing:
     `unreadable` (the place could not be read; `reason` says why, and it is never read as
     none) or `unsupported` (sessions cannot find this harness's subagents; `reason` says
     why). `unreadable_parts` holds `(path, reason)` for a part of the place that could not
-    be read while the rest was: a Claude directory that could not be listed, or a Codex
+    be read while the rest was: a Claude directory that could not be listed, a Codex
     child thread the parent names whose rollout could not be found or read (its thread id
-    in place of a path). `header` is the parent's OpenCode header, read in the same
-    snapshot as the listing, else None. Iterating gives the entries.
+    in place of a path), an Antigravity child whose transcript could not be (its
+    conversation id) or a tracking entry that names none, or a Copilot helper whose parent
+    can't be told (its agent id) or a start line that can't be read (`line <n>`). `header` is the parent's
+    OpenCode header, read in the same snapshot as the listing, else None. Iterating gives
+    the entries.
     """
 
     source: Source
@@ -1472,6 +1877,184 @@ def _codex_subagents(source: Source, bound: int | None,
                            unreadable_parts=tuple(parts))
 
 
+def _antigravity_subagents(source: Source) -> SubagentListing:
+    path = Path(source.path)
+    session_dir = antigravity.conversation_dir(path)
+    if session_dir is None:
+        return SubagentListing(source, UNREADABLE,
+                               "the transcript sits in no conversation folder")
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the transcript cannot be read: {exc.strerror or exc}")
+    tracking = antigravity.tracking_links(session_dir)
+    if tracking.unreadable is not None:
+        return SubagentListing(source, UNREADABLE,
+                               f"the subagents folder cannot be listed: {tracking.unreadable}")
+    own_id = source.session_id or session_dir.name
+    entries = []
+    parts = [(entry.linked, "is not a tracking file that names a conversation")
+             for entry in tracking.holds]
+    children = dict.fromkeys(link.child_id for link in tracking.links
+                             if link.child_id is not None)
+    for child_id in children:
+        if child_id == own_id:
+            parts.append((child_id, "its tracking file names its own conversation"))
+            continue
+        child_path = (session_dir.parent / child_id / ".system_generated" / "logs"
+                      / "transcript.jsonl")
+        try:
+            size = os.stat(child_path).st_size
+        except OSError as exc:
+            parts.append((child_id, f"its transcript cannot be read: {exc.strerror or exc}"))
+            continue
+        entries.append(Subagent(
+            agent_id=child_id, source=Source(ANTIGRAVITY, str(child_path), child_id, child_id),
+            size=size, agent_type=UNKNOWN, description=UNKNOWN, tool_use_id=UNKNOWN,
+            spawn_depth=UNKNOWN,
+            parent_agent_id=UNKNOWN if source.agent_id is None else source.agent_id))
+    if entries:
+        return SubagentListing(source, LISTED, entries=tuple(entries),
+                               unreadable_parts=tuple(parts))
+    if parts:
+        return SubagentListing(source, UNREADABLE,
+                               "; ".join(f"{where}: {why}" for where, why in parts),
+                               unreadable_parts=tuple(parts))
+    return SubagentListing(source, NONE)
+
+
+def _grok_subagents(source: Source) -> SubagentListing:
+    path = Path(source.path)
+    session_dir = path.parent
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the updates file cannot be read: {exc.strerror or exc}")
+    links, parts, unlisted = grok.helper_links(session_dir)
+    if unlisted is not None:
+        return SubagentListing(source, UNREADABLE,
+                               f"the subagents folder cannot be listed: {unlisted}")
+    root = session_dir.parent.parent
+    entries = []
+    for child, meta in links:
+        if child == session_dir.name:
+            parts.append((child, "its meta.json names its own session"))
+            continue
+        near = session_dir.parent / child / "updates.jsonl"
+        paths = [near] if near.is_file() else sorted(
+            found for group in _groups(root)
+            if (found := group / child / "updates.jsonl").is_file())
+        if not paths:
+            parts.append((child, "its updates file is not there"))
+            continue
+        try:
+            size = os.stat(paths[0]).st_size
+        except OSError as exc:
+            parts.append((child, f"its updates file cannot be read: {exc.strerror or exc}"))
+            continue
+        entries.append(Subagent(
+            agent_id=child, source=Source(GROK, str(paths[0]), child, child), size=size,
+            agent_type=meta.get("subagent_type", UNKNOWN),
+            description=meta.get("description", UNKNOWN), tool_use_id=UNKNOWN,
+            spawn_depth=UNKNOWN, parent_agent_id=UNKNOWN))
+    return _listing_of(source, entries, parts)
+
+
+def _groups(root: Path) -> list[Path]:
+    """The working-directory folders of a Grok sessions root; none when it can't be
+    listed."""
+    try:
+        return [Path(entry.path) for entry in os.scandir(root) if _is_dir(entry)]
+    except OSError:
+        return []
+
+
+def _muse_subagents(source: Source, bound: int | None) -> SubagentListing:
+    path = Path(source.path)
+    if source.agent_id is not None:
+        # Muse 1.5.5 gives a helper no tool that starts one.
+        return SubagentListing(source, NONE)
+    helpers = path.parent / muse.HELPERS_DIR
+    try:
+        size = os.stat(path).st_size
+        named = muse.bound_helpers(path, None if bound is None else min(size, bound))
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the session file cannot be read: {exc.strerror or exc}")
+    try:
+        helper_names = sorted(entry.name for entry in os.scandir(helpers) if _is_dir(entry))
+    except FileNotFoundError:
+        helper_names = []
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the subagent folder cannot be listed: {exc.strerror or exc}")
+    entries = []
+    parts = [(str(helpers / name), "no line of the session binds it")
+             for name in helper_names if name not in named]
+    for child, agent_id in named.items():
+        child_path = helpers / child / "session.jsonl"
+        try:
+            child_size = os.stat(child_path).st_size
+        except OSError as exc:
+            parts.append((agent_id, f"its session file cannot be read: {exc.strerror or exc}"))
+            continue
+        entries.append(Subagent(
+            agent_id=agent_id, source=Source(MUSE, str(child_path), source.session_id,
+                                             agent_id),
+            size=child_size, agent_type=UNKNOWN, description=UNKNOWN, tool_use_id=UNKNOWN,
+            spawn_depth=UNKNOWN, parent_agent_id=None))
+    return _listing_of(source, entries, parts)
+
+
+def _copilot_subagents(source: Source, bound: int | None) -> SubagentListing:
+    """The helpers the agent `source` names started, from the `subagent.started` lines of
+    its session's file up to `bound`: each one whose start's `toolCallId` is a call of
+    that agent. A helper whose parent can't be told, and a start line that can't be read
+    or names no helper, is named in `unreadable_parts` of every listing of the file."""
+    path = Path(source.path)
+    try:
+        size = os.stat(path).st_size
+        end = size if bound is None else min(size, bound)
+        helpers = copilot.helper_starts(path, end)
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the session file cannot be read: {exc.strerror or exc}")
+    session_id = source.session_id or path.parent.name
+    entries = []
+    parts: list[tuple[str, str]] = [(f"line {line}", why) for line, why in helpers.unread]
+    for start in helpers.started:
+        known_parent, parent = helpers.parent(start)
+        if not known_parent:
+            why = ("its subagent.started line names no toolCallId" if start.call_id is None
+                   else f"no agent's tool.execution_start has its toolCallId "
+                        f"{start.call_id}")
+            parts.append((start.agent_id, f"its parent can't be told: {why}"))
+            continue
+        if parent != source.agent_id or start.agent_id == source.agent_id:
+            continue
+        entries.append(Subagent(
+            agent_id=start.agent_id,
+            source=Source(COPILOT, str(path), session_id, start.agent_id), size=end,
+            agent_type=start.agent_type if start.agent_type is not None else UNKNOWN,
+            description=start.description if start.description is not None else UNKNOWN,
+            tool_use_id=start.call_id, spawn_depth=UNKNOWN, parent_agent_id=parent))
+    return _listing_of(source, entries, parts)
+
+
+def _listing_of(source: Source, entries: list[Subagent],
+                parts: list[tuple[str, str]]) -> SubagentListing:
+    if entries:
+        return SubagentListing(source, LISTED, entries=tuple(entries),
+                               unreadable_parts=tuple(parts))
+    if parts:
+        return SubagentListing(source, UNREADABLE,
+                               "; ".join(f"{where}: {why}" for where, why in parts),
+                               unreadable_parts=tuple(parts))
+    return SubagentListing(source, NONE)
+
+
 def _no_subagents(source: Source) -> SubagentListing:
     from moxi.harnesses import display_name
 
@@ -1497,10 +2080,36 @@ def subagents(source: Any) -> SubagentListing:
       not `none`. For a spawned thread's own rollout, the listing holds the threads it
       spawned.
     * OpenCode: the session's child sessions, read in one snapshot with its row.
+    * Antigravity: the conversations its tracking files name
+      (`antigravity.tracking_links`), each looked for beside it under the same `brain`
+      folder; no tracking file's content is read. A child whose transcript is not there,
+      and an entry that names no child, is named in `unreadable_parts`.
+    * Grok Build: the child sessions its `subagents/<id>/meta.json` files name
+      (`grok.helper_links`), each found beside it, else in another working-directory
+      folder of the same root, and labelled from its meta.json. A meta.json that can't
+      be read, or whose child's updates file isn't found, is named in
+      `unreadable_parts`; no `subagents` folder is `none`. Grok ties a helper's own
+      helper in the top session's folder, so a top session's listing holds its whole
+      tree, as Claude Code's does, and a helper's own listing is `none`.
+    * Muse Code: the helpers the session's file binds
+      (`subagent.control.child_session_bound` with layout `nested_session_v1`), each
+      read from `subagent/<child session id>/session.jsonl`, its `agent_id` the bound
+      `subagent_id`. A bound child whose file is missing, and a folder there that no
+      line binds, is named in `unreadable_parts`. Muse's own reminder observers are not
+      helpers and are not listed. A helper's own listing is `none`: Muse gives a
+      helper no tool that starts one.
+    * Copilot: the helpers the session's file starts (`copilot.helper_starts`), each one
+      whose `subagent.started` names a call of the agent the source names: its source is
+      the same file with the helper's `agentId`, labelled from that line (`agentType`,
+      `agentDescription`, its `toolCallId` as `tool_use_id`, its parent as
+      `parent_agent_id`, None under the main agent). A helper whose parent can't be told
+      (no agent's `tool.execution_start` has its `toolCallId`), and a start line that
+      can't be read or names no helper, is named in `unreadable_parts` of every listing
+      of the file. A file with no helper is `none`.
 
     How deep a listing goes differs by harness. Claude Code's listing of a session holds
     every agent of the session, one a subagent spawned included. A Codex listing, like
-    OpenCode's, holds the direct children only; a nested spawn is listed by calling
+    OpenCode's, Antigravity's and Copilot's, holds the direct children only; a nested spawn is listed by calling
     `subagents()` on the child's entry, so a caller that wants the whole tree recurses.
 
     While a cut list is configured, the session's file is read only as its entry holds
@@ -1521,7 +2130,8 @@ def subagents(source: Any) -> SubagentListing:
         return _cut_subagents(cut, source)
     source, bound = plain_unpack(source)
     reader = SUBAGENT_READERS[source.harness]
-    if reader in (_codex_subagents, _claude_subagents):
+    if reader in (_codex_subagents, _claude_subagents, _muse_subagents,
+                  _copilot_subagents):
         return reader(source, bound)
     return reader(source)
 
@@ -1580,8 +2190,9 @@ def _cut_subagents(cut: ConfiguredCut, item: Any) -> SubagentListing:
 
 #: The subagent reader each harness uses.
 SUBAGENT_READERS = {CLAUDE: _claude_subagents, CODEX: _codex_subagents,
-                    OPENCODE: _opencode_subagents, MUSE: _no_subagents,
-                    GROK: _no_subagents, ANTIGRAVITY: _no_subagents, PI: _no_subagents}
+                    OPENCODE: _opencode_subagents, MUSE: _muse_subagents,
+                    GROK: _grok_subagents, ANTIGRAVITY: _antigravity_subagents,
+                    PI: _no_subagents, COPILOT: _copilot_subagents}
 
 
 # --- session_of ----------------------------------------------------------------------------
@@ -1643,6 +2254,8 @@ def session_of(harness: str, root: str | os.PathLike,
         return match.group(1).lower() if match else None
     if harness == PI:
         return pi.session_id_of(parts[-1]) if len(parts) <= 2 else None
+    if harness == COPILOT:
+        return parts[0] if claude.SAFE_ID_RE.match(parts[0]) else None
     if harness == MUSE:
         return _muse_session(parts)
     held_in = root_kind(harness, root_path)

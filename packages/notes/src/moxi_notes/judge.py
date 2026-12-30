@@ -19,7 +19,7 @@ Standard library only at import; secrets and the config are imported where they'
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: The sets every judge scans with.
 SETS = ("credentials", "private-names")
@@ -35,11 +35,13 @@ MIB = 1024 * 1024
 @dataclass(frozen=True)
 class Finding:
     """One reason a file holds a secret: `rule` is `<set>/<rule id>`, `line` is 1-based
-    (None for a whole-file finding)."""
+    (None for a whole-file finding). The gates can keep `matched` in memory to check
+    history details. It is excluded from the words, repr and equality."""
 
     rule: str
     line: int | None = None
     note: str = ""
+    matched: str = field(default="", compare=False, repr=False)
 
     def words(self) -> str:
         """`credentials/github-pat line 12`, or the rule and its note."""
@@ -54,8 +56,13 @@ def too_large(size: int, max_bytes: int) -> Finding:
     return Finding(TOO_LARGE, None, f"{mb} MiB, over max_mib {cap}; raise max_mib to judge it")
 
 
-def of_hit(hit) -> Finding:
-    return Finding(f"{hit.set}/{hit.rule}", hit.line)
+def of_hit(hit, *, matched: str = "") -> Finding:
+    """The finding of a secrets hit."""
+    return Finding(f"{hit.set}/{hit.rule}", hit.line, matched=matched)
+
+
+def _matched(text: str, hit) -> str:
+    return text[hit.start:hit.end] if hit.rule != "unscanned" else ""
 
 
 def words(findings) -> str:
@@ -128,15 +135,29 @@ def common_dir(git) -> str:
     return found
 
 
-def scan(text: str, path: str, allow, sets=SETS) -> list[Finding]:
+def scan(text: str, path: str, allow, sets=SETS, *, keep_matches=False) -> list[Finding]:
     """The findings in one text at `path` that `allow` doesn't keep, with `sets`.
+    `keep_matches` retains the matched text so the gates can check for fragments in
+    history details, even when the whole value could never fit.
     Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
-    return [of_hit(h) for h in moxi_secrets.scan(text, sets, path=path, allow=allow)]
+    return [of_hit(hit, matched=_matched(text, hit) if keep_matches else "")
+            for hit in moxi_secrets.scan(text, sets, path=path, allow=allow)]
 
 
-def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding]]:
+def push_matches(text: str, path: str, allow, sets):
+    """Adapt notes' secrets scan to repo's push reader."""
+    import moxi_secrets
+    from moxi_repo.api import ScanMatch
+
+    hits = moxi_secrets.scan(text, sets, path=path, allow=allow)
+    return ([ScanMatch(hit, hit.line, matched=_matched(text, hit)) for hit in hits],
+            any(hit.rule == "unscanned" for hit in hits))
+
+
+def judge(entries, git, *, cap: int, allow, sets=SETS, keep_matches=False
+          ) -> dict[str, list[Finding]]:
     """The findings of each `(path, blob id)` pair, by path; a path with none is left
     out. Raises `blobs.GitError` and `moxi_secrets.SetUnavailable`."""
     from . import blobs
@@ -150,7 +171,7 @@ def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding
             continue
         if blob not in found:
             continue
-        hits = scan(blobs.text(found[blob]), path, allow, sets=sets)
+        hits = scan(blobs.text(found[blob]), path, allow, sets=sets, keep_matches=keep_matches)
         if hits:
             out.setdefault(path, []).extend(hits)
     return out
@@ -169,4 +190,4 @@ def scan_names(text: str, allow, sets=SETS) -> list[Finding]:
 
 __all__ = ["SETS", "PUBLIC", "PRIVATE", "TOO_LARGE", "Finding", "too_large", "words",
            "config", "configured_sets", "max_bytes", "allowlist", "private_place_ok",
-           "common_dir", "scan", "judge", "scan_names"]
+           "common_dir", "push_matches", "scan", "judge", "scan_names"]

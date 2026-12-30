@@ -167,6 +167,38 @@ def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
     assert wait_until(lambda: IDENTITY not in rig.daemon.bindings, LIVE_S)
 
 
+def test_a_launch_without_comms_start_text_starts_its_session_and_takes_mail(
+        rig, tmp_path, monkeypatch, spawn):  # noqa: F811
+    """The launch leaves comms' start text out: turns' host starts with no instructions,
+    the session's record loses an earlier launch's mark of them, and a message arrives as
+    it does on any launch."""
+    clock_reads_warm(monkeypatch, "opencode")
+    monkeypatch.setenv("MOXI_TURNS_START_TEXT_OFF", '["comms"]')
+    path = opencode_roster.session_path(IDENTITY)
+    opencode_record.update_record(path, session_id="ses-old", layer_one="an-old-hash")
+    name, scope = IDENTITY.split("@")
+    proc, records = run_wrapper(spawn, tmp_path, "--name", name, "--scope", scope,
+                                "--no-window")
+    try:
+        assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
+            proc.stdout.read() if proc.poll() is not None else "no binding"
+        session = wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
+        assert session
+        record = opencode_record.read_record(path)
+        assert record["session_id"] == session and "layer_one" not in record
+        serve = [e for e in _events(records) if e["event"] == "serve"][0]
+        assert not serve["config"].get("instructions")
+        code, out = rig.cli(["send", "--posture", "none", IDENTITY, "still arrives"],
+                            name="main", scope="proj-a")
+        assert code == 0, out
+        mid = out.split()[1]
+        assert wait_until(lambda: cursor_of(IDENTITY) == mid, LIVE_S)
+        assert any("still arrives" in post for post in user_posts(records, session))
+    finally:
+        output = stop(proc)
+    assert proc.returncode == 0, output
+
+
 @pytest.mark.parametrize("operator_name", ["operator", "chief"], indirect=True)
 @pytest.mark.parametrize("backend", ["local"], indirect=True)
 def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
@@ -275,6 +307,54 @@ def test_a_report_with_no_session_or_no_host_read_carries_neither_fact(rig, tmp_
     adapter.thread_id = session.session_id
     report = adapter.session_report(register=True)
     assert "cache_source" not in report and report["agent_model"] is None
+
+
+def test_register_carries_the_store_the_host_names(rig, tmp_path):
+    from opencode_host_kit import OpenCodeSession, hosted_adapter
+
+    session = OpenCodeSession("ses-1", cache_source=None, cache_store="opencode-2")
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session)
+    assert "cache_store" not in adapter.session_report(register=True), \
+        "before the session is found nothing is named"
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert report["cache_store"] == "opencode-2" and "cache_source" not in report
+
+
+def test_a_host_that_names_no_store_reports_none(rig, tmp_path):
+    # OpenCode 1's host, and a host from before the store's name: no such key.
+    from opencode_host_kit import hosted_adapter
+
+    adapter, session = hosted_adapter(rig, tmp_path, db_path="host.db")
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert report["cache_source"] == "host.db" and report["cache_store"] is None
+
+
+def test_a_failed_call_keeps_the_hosts_last_answer_and_the_next_replaces_it(rig, tmp_path):
+    from opencode_host_kit import OpenCodeSession, hosted_adapter
+
+    session = OpenCodeSession("ses-1", cache_source="a.db", cache_store="opencode-2")
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session)
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2")
+    session._staged.pop("cache_source")
+    asked = session.refresh
+
+    def fails():
+        raise OSError("the endpoint went away")
+
+    session.refresh = fails
+    report = adapter.session_report(register=True)
+    assert (report["cache_source"], report["cache_store"]) == ("a.db", "opencode-2"), \
+        "the call failed: the same host's last answer stands"
+    session.refresh = asked
+    report = adapter.session_report(register=True)
+    assert "cache_source" not in report and report["cache_store"] == "opencode-2"
 
 
 def test_default_agent_model_is_turns_function():

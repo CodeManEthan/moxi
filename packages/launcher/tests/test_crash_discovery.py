@@ -341,7 +341,7 @@ def test_the_launcher_places_into_slots_at_one_site_only():
     # set; a second call of slots' start or respawn would need its own.
     found = []
     for path in sorted(Path(targets.__file__).parent.glob("*.py")):
-        for number, text in enumerate(path.read_text().splitlines(), 1):
+        for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"\.(start|respawn)\(named\b|api\.(start|respawn)\(", text):
                 found.append((path.name, text.strip().split("(")[0]))
     assert found == [("targets.py", "placed = api.respawn"),

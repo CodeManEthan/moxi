@@ -22,6 +22,11 @@ history](#clean-history), so `enable` turns that on too: the clean flag, and the
 keys commit-rules refuses. Each piece reads its flag first: a piece registered in a repo
 without it refuses, since whoever registered it meant the repo to be guarded.
 
+A refusal of these three pieces, or of [push approval](#push-approval)'s, is kept in
+repo's git hooks' history with the key of the reason it names (`credential`, `rewrite`,
+`no-word` and the like), and nothing else of it: no file, no line, no word of a message,
+no name of a file, branch or remote, never a credential or a private name.
+
 `disable` removes the push piece, then the public flag. Where `enable` turned clean
 history on, or the repo was enabled before clean history existed, `disable` turns it off
 too; a repo that kept a clean history before it was made public keeps it, and `disable`
@@ -128,6 +133,18 @@ With `push_approval = "yes"` and no branches listed, a terminal add asks for the
 other add turns nothing on and says so. The questions read no repo's git config, so a repo
 that already keeps a clean history is asked again; a yes then changes nothing.
 
+### A repo projects makes public
+
+publishing's link with projects also offers one act, `mark_public(project, github)`, for
+a projects that makes a project a public GitHub repo. It does what `moxi publishing
+enable PATH --github OWNER/REPO` does on the project's repo, by the same function, and
+gives back the lines that command prints, a note or a warning among them, for projects
+to show. It talks to no network and pushes nothing. In a repo
+[left out of project add](#leaving-a-repo-out) it marks nothing, and its one line says
+why and names the command. Where the project's root is in no git repo, or the mark can't
+be set, it raises, and the repo stays as it was made. A projects that knows no such act
+never calls it.
+
 ### Leaving a repo out
 
 A repo you never want a project add to change, say one that holds many projects' notes,
@@ -143,6 +160,7 @@ that, a project add whose root is in that repo turns neither clean history nor p
 approval on there, whatever you answer and whatever the `project_add.*` settings preset,
 and its output says so: `publishing: clean history left off: <repo> is left out of
 project add (moxi-publishing.left-out); ...`, with the command that turns it on by hand.
+The public mark projects asks for stays off there in the same way.
 The questions are still put, since they read no git config. `enable` removes the mark.
 Neither step turns clean history or push approval on or off, and `moxi publishing
 clean-history enable` and `approval enable` still act on a left-out repo. `moxi publishing
@@ -288,9 +306,15 @@ creates more than three.) Moving or deleting a `free-ref` tag, or pushing a bran
 the one tag, is not counted.
 
 Everything the push makes public for the first time is judged as a commit would have
-been. Already public means reachable from the remote's tracking refs or a ref's remote
-tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent, read through repo's shared reader as the content
+been. Already public means reachable from a branch or tag that the address the push goes
+to lists, asked at each push, or from a ref's remote tip. An address that doesn't answer
+refuses the push, unless every ref pushed moves on from a tip this repo holds. The question
+may ask you to sign in a second time (a passphrase, a touch key, a name and password), with
+at most 90 s to answer. A long first push can take minutes and says how far it is; if you
+end it while it checks, nothing has been sent. If the host closes the connection
+meanwhile, push an older commit first, then the rest; with a standing branch, push that
+commit there (`git branch start COMMIT`, `git push NAME start:refs/heads/ci/start`), since
+`main` waits for CI. For each commit sent, read through repo's shared reader as the content
 piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
@@ -331,7 +355,7 @@ branch: one CI runs on, which a tool pushes and removes as it goes. It keeps its
 | a standing branch deleted | always, whatever its tip, with no merge check and no fetch first |
 
 What it sends is judged as any push's, with no setting that narrows it; a forced one sends
-what the remote's tracking refs and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
+what the remote and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
 is no standing branch.
 
 A standing branch needs no word from the push piece, and push approval guards one only
@@ -507,7 +531,9 @@ notes, in the release workflow's gate summary, and in the GitHub Release's notes
 
 Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
 `ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
-Linux legs `web (ubuntu-latest)` and each `browser (<module>, <browser>)`, and on Windows
+Linux legs `web (ubuntu-latest)`, each `browser (<module>, <browser>)` (a module whose
+tests run in parts has `browser (<module>, <browser>, k of n)`, one per part) and
+`browser (every part)`, and on Windows
 and macOS the `web`, `other (<system>, <group>)`, `rounds-windows` and `rounds-macos`
 (`first`, `rest`), `every-os` and `browser-other` legs, and `secrets-windows`, a job with
 no matrix. The jobs a whole run schedules come from `tools/ci/pick.py`'s table, and
@@ -626,12 +652,29 @@ the run of `check-job` that the push of `main` starts.
   and blocks nothing.
 - `release.yml` runs on a pushed release tag, or on `gh workflow run release.yml --ref
   <tag>`. Its jobs run in order, each needing the one before: the gate; the public scan of
-  the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
-  published-siblings test of that build; the gate again, judging the files the index may
+  the tagged tree; one build of the sdist and wheel, tested from a fresh install within
+  120 minutes; the published-siblings test of that build, at the newest siblings admitted and at the
+  lowest set that resolves in two jobs side by side (`ci siblings --resolution`), neither
+  stopping the other, each within its own 120 minutes; the gate again, judging the files
+  the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
   and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.
   The file's opening
   comment says which re-run is for which failure.
+
+The build takes its build tools from `.github/build-constraints.txt` when the repo has
+that file: `uv build --build-constraints .github/build-constraints.txt --require-hashes`,
+so each tool the packages' `[build-system]` needs, and each of its own requirements, is
+the version the file names and must match one of its hashes; one missing or not matching
+stops the build. Without the file the build takes the newest versions the packages admit,
+as before, and a warning on the run says the build tools aren't pinned. The siblings
+`ci siblings` builds from the tagged tree take the same file. Make or refresh it at the
+repo's root with one command, naming what your packages' `[build-system]` requires and
+the Python the release job uses:
+
+```sh
+echo hatchling | uv pip compile - --generate-hashes --universal --python-version 3.12 --output-file .github/build-constraints.txt
+```
 
 Each job holds `contents: read` only, but for `actions: read` where the gate runs and
 where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
@@ -660,7 +703,16 @@ The steps the workflow runs:
   with its reason: one whose latest attempt in main's run did not pass; then, under
   `### Siblings tested from the tagged tree`, each sibling `ci siblings` builds from the
   tagged tree, by name and version. An excuse of a job that went green on a rerun after
-  tagging is left out. GitHub is read only when the message excuses a job.
+  tagging is left out. GitHub is read only when the message excuses a job. Notes longer
+  than GitHub takes for a release (125,000 characters, less a room of 5,000, counted as
+  UTF-8 bytes with each line's end as two, at least what GitHub could count) are cut: the
+  section ends after the last whole entry that fits (a top-level bullet with its
+  continuation lines and nested bullets; no code fence left open, no subheading left
+  empty), closed by a line saying so that links the package's CHANGELOG at the tag on
+  `--github`'s repo or `moxi-publishing.github`'s, or names it when neither is set. The
+  excused jobs and the siblings after it stay whole. An entry too long by itself is cut
+  inside, at a line's end or within its first line; parts after the section too long by
+  themselves leave the section out and are cut the same way.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
   published siblings, its extras, and the tools of its own `dev` dependency group at the
@@ -850,4 +902,4 @@ which holds the pattern sets and lists the pieces read.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-publishing-v0.1.0/packages/publishing/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-publishing-v0.1.1/packages/publishing/LICENSE).

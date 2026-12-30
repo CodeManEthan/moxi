@@ -15,7 +15,7 @@ import pytest
 import fake_codex
 import listener_targets
 import moxi_turns
-from moxi import times
+from moxi import proc, times
 from moxi_turns import codex_appserver, doctor
 from moxi_turns import codex_protocol as proto
 from moxi_turns.client import Session
@@ -24,8 +24,16 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
 from test_codex_host import FakeAppServer, FakeClient
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
+
+
+def _app_server_ended(records) -> bool:
+    """Whether the one app-server the stub recorded has ended. On POSIX it says so itself;
+    Windows ends it outright, so there its process is looked for."""
+    if sys.platform != "win32":
+        return len(fake_codex.events(records, "app-server-exit")) == 1
+    [started] = fake_codex.events(records, "app-server")
+    found = proc.identity(started["pid"])
+    return found is None or not proc.alive(found)
 
 
 def _registry():
@@ -162,7 +170,10 @@ def bare_path(monkeypatch, tmp_path):
     empty = tmp_path / "empty-bin"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    short = Path(tempfile.mkdtemp(prefix="mtl"))
+    # One letter in the test's own short folder: on Windows the pull's socket path, with two
+    # random folder names more, must still stay under 108 bytes.
+    short = Path(tempfile.gettempdir()) / "l"
+    short.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(short))
     yield empty
     shutil.rmtree(short, ignore_errors=True)
@@ -199,7 +210,7 @@ def test_with_no_host_the_pull_starts_an_app_server_of_its_own(turns_env, stub_c
     assert [c["method"] for c in fake_codex.calls(stub_codex)] == [
         "initialize", "account/rateLimits/read"]
     assert len(fake_codex.events(stub_codex, "app-server")) == 1
-    assert len(fake_codex.events(stub_codex, "app-server-exit")) == 1
+    assert _app_server_ended(stub_codex)
     assert list(Path(tempfile.gettempdir()).iterdir()) == []
 
 
@@ -225,7 +236,7 @@ def test_the_pull_is_none_when_the_app_server_errs(turns_env, stub_codex, monkey
     caplog.set_level("INFO", logger="moxi.turns.codex.appserver")
     assert moxi_turns.codex_rate_limits(timeout_s=10) is None
     assert "not available" in caplog.text
-    assert len(fake_codex.events(stub_codex, "app-server-exit")) == 1
+    assert _app_server_ended(stub_codex)
 
 
 def test_the_pull_is_none_past_its_timeout(turns_env, stub_codex):

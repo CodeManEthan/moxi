@@ -4,13 +4,15 @@ and with `--waiting` what waits on the operator; each as lines and as data."""
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 from moxi import cli, times as moxi_times
 
-from moxi_rounds import (answering, asking, dropping, export, index, listing, log, opening,
-                         options, paths, preparing, ruling)
+from moxi_rounds import (answering, asking, dropping, export, index, later, listing, log, notices,
+                         opening, options, paths, preparing, ruling)
 from moxi_rounds.cli import main
+from test_show import leveled  # noqa: F401 -- fixtures
 
 A = "proj-a/a-round"
 B = "proj-a/b-round"
@@ -100,11 +102,11 @@ def test_the_open_rounds_of_every_project_are_listed_with_flow_and_counts(
 
     assert printed(capsys) == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 2   parked: 1\n"
+        "open questions: 2   parked questions: 1\n"
         f"{B}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0\n"
+        "open questions: 0   parked questions: 0\n"
         f"{C}   open   flow fix   step commission, waiting   "
-        "open questions: 1   parked: 0\n")
+        "open questions: 1   parked questions: 0\n")
 
 
 def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
@@ -122,12 +124,26 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "step": {"step": "commission", "stage": "B1", "state": "waiting"},
              "counts": {"open": 1, "parked": 0}, "standing": None,
              "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "parked_running": [],
+             "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
              "step": {"step": "commission", "stage": None, "state": "ready"},
              "counts": {"open": 0, "parked": 0}, "standing": None,
              "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "parked_running": [],
+             "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
@@ -135,6 +151,13 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "step": {"step": "commission", "stage": None, "state": "ready"},
              "counts": {"open": 0, "parked": 0}, "standing": None,
              "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "parked_running": [],
+             "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None}]
 
 
@@ -144,7 +167,7 @@ def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):
     assert data(capsys, "proj-b")["project"] == "proj-b"
     assert printed(capsys, "proj-b").splitlines() == [
         f"{C}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0"]
+        "open questions: 0   parked questions: 0"]
 
 
 def test_a_parked_question_whose_wait_is_over_is_counted_as_open(rounds, capsys):
@@ -183,8 +206,85 @@ def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
     assert found["counts"] == {"open": 0, "parked": 0}
     assert printed(capsys, "--closed") == printed(capsys, "proj-a", "--closed") == (
         f"{B}   dropped by operator at {shown(T6)}, record comms:30   flow fix   "
-        "open questions: 0   parked: 0\n")
+        "open questions: 0   parked questions: 0\n")
     assert printed(capsys, "proj-b", "--closed") == "no round of proj-b has ended\n"
+
+
+DAY_S = 86400
+
+
+def at_days_before_now(days):
+    """The instant `days` days before `NOW`, in seconds since the epoch."""
+    return datetime.fromisoformat(NOW.replace("Z", "+00:00")).timestamp() - days * DAY_S
+
+
+def ready_row(name, scope, days, identity):
+    """A `ready` row of the stage, begun `days` days before `NOW`."""
+    return notices.append({"event": notices.READY, "id": identity, "name": name,
+                           "scope": scope}, now=at_days_before_now(days))["at"]
+
+
+def declare(rounds, stage, slug="a-round", **more):
+    log.append(log.round_log(rounds / slug), "stage.declared",
+               {"id": stage, "repo": "proj-a", "branch": f"branch-{stage.lower()}", **more},
+               by="planner")
+
+
+def test_a_stage_ready_past_its_days_is_listed_beside_a_held_job_and_a_hold(rounds, capsys):
+    declare(rounds, "B3")
+    declare(rounds, "B1", slug="b-round")
+    log.append(log.round_log(rounds / "a-round"), "hold.marked",
+               {"stage": "B3", "state": "held", "record": "comms:40"}, by="planner")
+    b1 = ready_row(A, "B1", 8, "ready-1")
+    b2 = ready_row(A, "B2", 9, "ready-2")
+    ready_row(B, "B1", 2, "ready-3")
+    held = notices.append({"event": notices.JOB_HELD, "id": "held-1", "name": A,
+                           "scope": "B3"}, now=at_days_before_now(4))["at"]
+
+    found = {one["name"]: one for one in data(capsys)["rounds"]}
+    assert found[A]["ready_stages"] == [{"name": A, "scope": "B2", "since": b2},
+                                        {"name": A, "scope": "B1", "since": b1}]
+    assert found[A]["held_jobs"] == [{"name": A, "scope": "B3", "since": held}]
+    assert [one["stage"] for one in found[A]["on_hold"]] == ["B3"]
+    assert found[B]["ready_stages"] == [] and found[C]["ready_stages"] == []
+    lines = printed(capsys).splitlines()
+    assert lines[0] == (
+        f"{A}   open   flow fix   step commission of B1, ready   "
+        f"B3 job held since {shown(held)}   "
+        f"B2 ready since {shown(b2)} (9 days), not started, "
+        f"B1 ready since {shown(b1)} (8 days), not started   "
+        "parked: B3 (own mark, record comms:40)   open questions: 0   parked questions: 0")
+    assert "ready since" not in lines[1]
+
+
+def test_a_round_listed_as_ended_has_no_ready_stage(rounds, capsys):
+    declare(rounds, "B1", slug="b-round")
+    ready_row(B, "B1", 8, "ready-1")
+    dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T6)
+    [found] = data(capsys, "--closed")["rounds"]
+    assert found["ready_stages"] == []
+    assert "ready since" not in printed(capsys, "--closed")
+
+
+def test_the_list_leaves_out_a_stage_its_index_knows_was_taken_up_since_the_last_pass(
+        rounds, capsys):
+    declare(rounds, "B3")
+    for n, stage in enumerate(("B1", "B2", "B3"), start=1):
+        ready_row(A, stage, 8, f"ready-{n}")
+    path = log.round_log(rounds / "a-round")
+    for stage in ("B1", "B2"):
+        log.append(path, "build.commissioned",
+                   {"stage": stage, "repo": "proj-a", "branch": f"branch-{stage.lower()}",
+                    "base": "b" * 40, "target": "main", "builder": "coder"}, by="planner")
+    log.append(path, "finish.done", {"stage": "B1"}, by="planner")
+    log.append(path, "hold.marked", {"stage": "B3", "state": "held", "record": "comms:40"},
+               by="planner")
+    summary = index.read("proj-a", rounds, "a-round")
+    assert [item.id for item in summary.of(index.BUILD)] == ["B2"]
+
+    [found] = [one for one in data(capsys)["rounds"] if one["name"] == A]
+    assert found["ready_stages"] == []
+    assert "ready since" not in printed(capsys)
 
 
 def test_a_dropped_round_is_listed_the_same_with_no_index(rounds, capsys):
@@ -275,7 +375,7 @@ def test_a_project_whose_own_log_cant_be_read_is_named(
     out = printed(capsys)
     assert out.splitlines()[0] == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 1   parked: 0")
+        "open questions: 1   parked questions: 0")
     assert "logs that can't be read, whose records are not listed:" in out
     found = data(capsys)
     assert found["rounds"][0]["counts"] == {"open": 1, "parked": 0}
@@ -337,6 +437,9 @@ decisions to rule:
 jobs: waiting items only you can do:
   none
 
+put-off work that needs an answer:
+  none
+
 switches: your on or off, and steps only you can do:
   none
 
@@ -368,7 +471,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
 
     found = data(capsys, "--waiting")
 
-    assert list(found) == ["computed", "project", "open", "answered", "parked", "waits",
+    assert list(found) == ["computed", "project", "open", "answered", "parked", "later", "waits",
                            "misfiled", "decisions", "builds", "switches", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
@@ -384,6 +487,57 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     assert found["parked"] == [
         {"holder": A, "id": "Q2", "text": OTHER, "from": "comms:11", "blocks": ["B2"],
          "state": "parked", "by": "scout", "at": T2, "until": "B2"}]
+
+
+@pytest.mark.parametrize("has_comms", [True, False], ids=["with-comms", "without-comms"])
+def test_orphaned_due_work_appears_in_the_list_summary_and_page_data(
+        rounds, capsys, monkeypatch, has_comms):
+    from unittest.mock import Mock
+
+    from moxi_rounds import pagehandlers, telling
+
+    load_comms = Mock(return_value=Mock(queue_owner=lambda: None) if has_comms else None)
+    monkeypatch.setattr(telling, "comms_api", load_comms)
+    path = log.project_log(rounds)
+    for item_id, text in (("D1", "tidy the cache"), ("D2", "still waiting"),
+                          ("D3", "tell its owner"), ("D4", "work done"),
+                          ("D5", "work removed"), ("D6", "work started"),
+                          ("D7", "waiting again")):
+        log.append(path, later.ADDED, {"id": item_id, "text": text, "machine": "machine-a",
+                                     "until": ["3d"], "owner": "agent-a" if item_id == "D3" else None},
+                   by="scout", at=T1)
+    assert data(capsys, "proj-a", "--waiting")["later"] == []
+    load_comms.assert_not_called()
+    for item_id in ("D1", "D3", "D4", "D5", "D6", "D7"):
+        log.append(path, later.DUE, {"id": item_id, "why": later.COME}, by="scout", at=T2)
+    for item_id, how in (("D4", later.DONE), ("D5", later.REMOVED), ("D6", later.STARTED)):
+        log.append(path, later.ENDED, {"id": item_id, "how": how}, by="scout", at=T3)
+    log.append(path, later.WAITS, {"id": "D7", "until": ["7d"], "machine": "machine-a"},
+               by="scout", at=T3)
+
+    expected = [("D1", "tidy the cache")]
+    if not has_comms:
+        expected.append(("D3", "tell its owner"))
+    count = len(expected)
+    items = "put-off item" if count == 1 else "put-off items"
+    out = printed(capsys, "proj-a", "--waiting")
+    assert [line for line in out.splitlines() if line.startswith("  proj-a D")] == [
+        f"  proj-a {item_id}: {text}" for item_id, text in expected]
+    assert printed(capsys, "proj-a", "--waiting", "--summary") == (
+        f"Waiting on you: {count} {items} (proj-a {count}).\n")
+    rows = data(capsys, "proj-a", "--waiting")["later"]
+    assert rows == [{"holder": "proj-a", "id": item_id, "text": text, "actions": [
+        f"moxi rounds later done proj-a {item_id} --record PTR",
+        f"moxi rounds later wait proj-a {item_id} --until WAIT",
+        f"moxi rounds later remove proj-a {item_id} --reason TEXT"]}
+        for item_id, text in expected]
+    assert all(action in out for row in rows for action in row["actions"])
+    assert data(capsys, "proj-a", "--waiting", "--summary")["counts"]["later"] == count
+    waiting = listing.waiting("proj-a", read_git=False)
+    assert pagehandlers._waiting(waiting)["later"] == rows
+    assert pagehandlers._counted(waiting)["later"] == count
+
+
 def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):
     waiting_setup()
 
@@ -445,6 +599,9 @@ decisions to rule:
   none
 
 jobs: waiting items only you can do:
+  none
+
+put-off work that needs an answer:
   none
 
 switches: your on or off, and steps only you can do:
@@ -550,7 +707,7 @@ def test_the_summary_counts_only_your_items_by_kind_and_by_project(rounds, capsy
         "Waiting on you: 3 questions (proj-a 2, proj-b 1).\n")
     found = data(capsys, "--waiting", "--summary")
     assert found["counts"] == {"questions": 3, "decisions": 0, "jobs": 0,
-                               "switches": 0}
+                               "later": 0, "switches": 0}
     assert (found["total"], found["projects"]) == (3, {"proj-a": 2, "proj-b": 1})
     assert found["unreadable"] == [] and found["no_folder"] == []
 
@@ -599,6 +756,7 @@ def _decision(weight, not_put=None, decision_id="B1.M1"):
 def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_jobs():
     found = listing.Waiting(computed=NOW, project=None, found=(
         ("open", ()), ("answered", ()), ("parked", ()),
+        ("later", ()),
         ("waits", (listing.WaitRow(A, "B1.W1", {}), listing.WaitRow(A, "B1.M1", {}))),
         ("misfiled", (listing.WaitRow(A, "B1.W2", {"misfiled": "comms:1"}),)),
         ("decisions", (_decision("major"), _decision("minor", decision_id="B1.M2"),
@@ -608,7 +766,7 @@ def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_job
     counted = listing.summary(found)
 
     assert dict(counted.counts) == {"questions": 0, "decisions": 2, "jobs": 1,
-                                    "switches": 0}
+                                    "later": 0, "switches": 0}
     assert listing.summary_as_text(counted) == (
         "Waiting on you: 2 decisions, 1 job (proj-a 3).\n")
     text = listing.waiting_as_text(found)
@@ -910,6 +1068,20 @@ def test_each_round_listed_as_data_carries_its_lead(rounds, capsys):
                      B: {"name": "kestrel", "from": "project"}, C: None}
 
 
+def test_lead_keeps_the_listing_to_the_rounds_a_lead_leads_any_scope_left_off(
+        rounds, capsys):
+    from moxi_rounds import leads
+
+    leads.mark(A, "atlas-lead@home", by="planner")
+    assert cli.main(["projects", "set", "proj-a", "--lead", "kestrel"]) == 0
+    capsys.readouterr()
+
+    assert [one["name"] for one in data(capsys, "--lead", "atlas-lead")["rounds"]] == [A]
+    assert [one["name"] for one in data(capsys, "--lead", "kestrel@x")["rounds"]] == [B]
+    assert data(capsys, "--lead", "nobody")["rounds"] == []
+    assert main(["list", "--waiting", "--lead", "kestrel"]) != 0
+
+
 def test_the_rounds_as_lines_say_no_lead(rounds, capsys):
     from moxi_rounds import leads
 
@@ -945,3 +1117,137 @@ def test_what_waits_says_whether_each_open_question_has_a_current_prepared_answe
     rows = json.loads(printed(capsys, "--waiting", "--json"))["open"]
     found = {row["id"]: row["prepared"]["current"] for row in rows if "prepared" in row}
     assert found == {"Q1": True, "Q2": False}
+
+
+# -- the levels and the kinds ruled ------------------------------------------------------
+
+def leveled_round(leveled):
+    """The round A with B1 plain, B2 at critical with a rank, B3 marked urgent before
+    levels, B4 parked by its level, B5 low and B6 of kind work at the plain level."""
+    from test_show import set_level
+
+    round_dir = leveled(B6="work")
+    set_level(round_dir, "B2", "critical", kind="red-main", rank=2)
+    log.append(log.round_log(round_dir), "queue.urgent", {"stage": "B3", "by": "coder"},
+               by="coder")
+    set_level(round_dir, "B4", "parked", kind="backlog", record="comms:50")
+    set_level(round_dir, "B5", "low")
+    return round_dir
+
+
+def listed_line(**given) -> str:
+    (line,) = [one for one in listing.rounds_as_text(listing.rounds(**given)).splitlines()
+               if one.startswith(A)]
+    return line
+
+
+LEVELS_PART = ("   levels: B2 critical (kind red-main, rank 2), B3 urgent (marked before "
+               "levels), B5 low   parked: B4 (level parked, kind backlog, record comms:50)   ")
+
+
+def test_the_list_says_each_build_that_is_not_plain_from_the_index_with_no_log_read(
+        leveled, monkeypatch):
+    leveled_round(leveled)
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a log was read")
+
+    monkeypatch.setattr(listing, "_step", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(log, "read", refused)
+    monkeypatch.setattr(log, "read_round", refused)
+    line = listed_line(read_git=False)
+    assert LEVELS_PART in line
+    assert line.endswith("open questions: 0   parked questions: 0")
+    (one,) = [round_ for round_ in listing.rounds(read_git=False).rounds
+              if round_.name == A]
+    assert one.data()["levels"] == [
+        {"stage": "B2", "level": "critical", "kind": "red-main", "rank": 2,
+         "old_urgent": False},
+        {"stage": "B3", "level": None, "kind": None, "rank": 0, "old_urgent": True},
+        {"stage": "B4", "level": "parked", "kind": "backlog", "rank": 0,
+         "old_urgent": False},
+        {"stage": "B5", "level": "low", "kind": None, "rank": 0, "old_urgent": False}]
+    assert one.data()["kinds_ruled"] == []
+
+
+def test_a_stale_row_gives_the_same_from_the_log(leveled, monkeypatch):
+    leveled_round(leveled)
+    monkeypatch.setattr(listing, "_step", lambda *_args, **_kwargs: None)
+    fresh = listed_line(read_git=False, refresh=False)
+    assert LEVELS_PART in fresh
+    reads: list[str] = []
+    real = log.parse_round
+
+    def counted(path, data):
+        reads.append(str(path))
+        return real(path, data)
+
+    # A row of another version is stale: the index derives it again from the log.
+    monkeypatch.setattr(log, "parse_round", counted)
+    monkeypatch.setattr(index, "DERIVED", index.DERIVED + 1)
+    assert listed_line(read_git=False, refresh=False) == fresh
+    assert reads
+
+
+def test_a_kind_ruling_that_stands_is_said_and_one_taken_back_is_not(leveled):
+    from moxi_rounds import ruling
+
+    leveled()
+    first = ruling.rule(A, item="kind:ruled", record="comms:51", by="lead")
+    assert "   kind ruled: ruled   " in listed_line(read_git=False)
+    second = ruling.rule(A, item="kind:ruled", record="comms:52", by="lead")
+    ruling.rule(A, item=f"revoke:{first.id}", record="comms:53", by="lead")
+    assert "   kind ruled: ruled   " in listed_line(read_git=False)
+    ruling.rule(A, item=f"revoke:{second.id}", record="comms:54", by="lead")
+    line = listed_line(read_git=False)
+    assert "kind ruled" not in line and "levels:" not in line
+
+
+def test_a_round_whose_builds_are_plain_has_no_levels_part(leveled):
+    from test_show import set_level
+
+    round_dir = leveled(B2="work")
+    set_level(round_dir, "B3", "normal", kind="work")
+    line = listed_line(read_git=False)
+    assert "levels:" not in line and "kind ruled" not in line
+    (one,) = [found for found in listing.rounds(read_git=False).rounds if found.name == A]
+    assert one.data()["levels"] == [] and one.data()["kinds_ruled"] == []
+
+
+def test_levels_of_other_names_and_one_no_longer_configured_read_by_their_names(
+        leveled, write_config):
+    from test_show import RENAMED, set_level
+
+    write_config(RENAMED)
+    round_dir = leveled()
+    set_level(round_dir, "B1", "now", kind="red-main")
+    set_level(round_dir, "B2", "usual", rank=2)
+    set_level(round_dir, "B3", "hotfix")
+    set_level(round_dir, "B4", "shelved")
+    set_level(round_dir, "B5", "usual")
+    line = listed_line(read_git=False)
+    assert "   levels: B1 now (kind red-main), B2 usual (rank 2), B3 hotfix   " in line
+    assert "   parked: B4 (level shelved)   " in line
+
+
+def test_a_stage_parked_by_its_project_reads_parked_in_the_list(leveled, capsys):
+    from test_show import set_level
+
+    round_dir = leveled()
+    set_level(round_dir, "B1", "priority", kind="ruled")
+    assert main(["mark", "proj-a", "--park", "--record", "comms:55", "--as",
+                 "planner"]) == 0
+    capsys.readouterr()
+    line = listed_line(read_git=False)
+    assert "levels:" not in line
+    assert "   parked: B1, B2, B3, B4, B5, B6 " in line
+    assert "still runs" not in line
+
+
+def test_an_ended_round_has_neither_part(leveled):
+    leveled_round(leveled)
+    dropping.drop(A, by="operator", record="comms:56", run_by="planner")
+    (line,) = [one for one in listing.rounds_as_text(listing.rounds(
+        ended=True, read_git=False)).splitlines() if one.startswith(A)]
+    assert "levels:" not in line and "kind ruled" not in line
+    assert line.endswith("parked questions: 0")

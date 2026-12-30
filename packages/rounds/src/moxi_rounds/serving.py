@@ -58,8 +58,9 @@ Moxi whose files change under a long run can't mix two versions in it. In order:
    the run as `frames.NOT_READY`, naming the line, its exit code and the end of its
    output.
 6. `frames.STARTED`; then the argv, `{root}` filled with the tree's path, runs under the
-   held place by `checking.run_held`, exactly as a run on the near side does. Its output
-   goes to a file beside the tree, which a thread streams as `frames.OUT` as it grows.
+   held place by `checking.run_held`, exactly as a run on the near side does, in a temp
+   folder of its own on this machine (`check_temp`). Its output goes to a file beside the
+   tree, which a thread streams as `frames.OUT` as it grows.
 7. **The result** (`frames.RESULT`): the exit code (None when ended at its limit), the
    duration, this machine's name and the place it held. The place frees, the tree is
    removed, and `serve` exits.
@@ -72,8 +73,18 @@ by a later sweep once its run is gone.
 preflight lines of each project; then a payload of any bytes, then stdin's end. The
 answer (`frames.PROBED`) gives the payload's length and SHA-256 as read, whether the end
 was seen, the version, this machine's name, CPU count, available memory, git's version,
-the check lock's holders and line, and each preflight line's result, run in a scratch
-folder. Nothing is taken or kept.
+the check lock's holders and line, each project's preflight result (`preflight`: the
+first line that failed, or None), and where its lines ran (`preflight_where`). They run
+in a temporary folder of the probe's own (`rounds-probe-`), never in a run's tree: when
+this machine holds exactly one bare repository of the project, under any sending
+machine, in a tree made from it as a run's is (`make_tree`), with each of its branches a
+branch there and the one a send named last (`REF_TIMES_FILE`) checked out, all the
+probe's trees made within `PROBE_TREE_S`; else in an empty folder, where a line that
+exits other than 0 proves nothing of a line that needs the repo and is named as not
+tried, and only a line that can't start or runs past `PREFLIGHT_TIMEOUT_S` fails. A tree
+holds none of the private files a check brings. The probe takes no place and no lock,
+writes nothing in the trees' folder or the bare repository (it reads it), and removes its
+folder at its end. An older doctor reads only `preflight`.
 """
 
 from __future__ import annotations
@@ -98,6 +109,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from moxi import files, proc
+from moxi import git as core_git
 from moxi.config import ConfigError
 
 from . import check_line, checking, frames, gitreads, paths, places, write
@@ -110,6 +122,8 @@ _WINDOWS = sys.platform == "win32"
 LANES_DIR = "lanes"
 #: The bare repositories, one per sending machine and project.
 REPOS_DIR = "repos"
+#: What the name of a bare repository still being made ends in (`ensure_bare`).
+MAKING_SUFFIX = ".making"
 #: The run trees, each `<id>` with `<id>.lock` and `<id>.log` beside it.
 TREES_DIR = "trees"
 #: The file in a bare repository holding when each ref was last named by a send.
@@ -124,6 +138,12 @@ TAIL_LINES = 20
 STREAM_POLL_S = 0.2
 #: How long the probe waits for stdin's end after its payload, in seconds.
 PROBE_EOF_WAIT_S = 10.0
+#: How long, in all, the probe's trees may take to make, in seconds: well inside the wait
+#: the doctor gives its answer beside the preflight lines' own (`sending.probe`).
+PROBE_TREE_S = 20.0
+#: How long the probe tries again to remove its folder while something in it can't be
+#: removed yet (a file still open on Windows), in seconds.
+PROBE_REMOVE_S = 2.0
 #: How long a run on the main thread waits on stdin before it looks again, in seconds.
 _READ_POLL_S = 0.5
 #: The exit code of a `serve` ended by its lifeline before its final answer.
@@ -412,20 +432,26 @@ def _version_words(found) -> str | None:
 
 # -- the bare repository -----------------------------------------------------------------
 
-def _git(args: list[str], *, cwd: Path | None = None, timeout_s: float = 600.0) -> str:
-    """Run git with `args`, with this process's environment less every `GIT_` variable;
-    its stdout. Raises `RoundsError` with git's words when it fails."""
-    try:
-        done = proc.run(["git", *args], timeout_s=timeout_s, env=gitreads.git_env(),
-                        cwd=cwd)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RoundsError(f"git {shlex.join(args)} could not run: {exc}",
-                          fix_line(host_name())) from None
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip()
-        raise RoundsError(f"git {shlex.join(args)} failed: {said or done.returncode}",
+class NoAnswer(RoundsError):
+    """git could not start, ran past its time limit or was ended before it finished, so
+    what was asked isn't known."""
+
+
+def _git(args: list[str], *, timeout_s: float = 600.0) -> str:
+    """Run git with `args` and no folder, with this process's environment less every
+    `GIT_` variable; its stdout. Raises `NoAnswer` when git gave none, else `RoundsError`
+    with git's words when it fails."""
+    answer = core_git.run(None, *args, timeout_s=timeout_s, env=gitreads.git_env(),
+                          asks=True)
+    if not answer.answered:
+        why = (f"could not run: {answer.error}" if answer.state == core_git.NOT_RUN
+               else gitreads.failure(answer))
+        raise NoAnswer(f"git {shlex.join(args)} {why}", fix_line(host_name()))
+    if not answer.ok:
+        said = answer.err.decode(errors="replace").strip()
+        raise RoundsError(f"git {shlex.join(args)} failed: {said or answer.code}",
                           fix_line(host_name()))
-    return (done.stdout or b"").decode(errors="replace")
+    return answer.shown
 
 
 def held_refs(bare: Path) -> list[str]:
@@ -437,10 +463,24 @@ def held_refs(bare: Path) -> list[str]:
 
 
 def ensure_bare(bare: Path) -> None:
-    """Make the bare repository when it isn't there."""
-    if not (bare / "HEAD").is_file():
-        bare.mkdir(parents=True, exist_ok=True)
-        _git(["init", "--bare", "--quiet", str(bare)])
+    """Make the bare repository when it isn't there whole, under the lock its caller
+    holds. It is made beside its name and renamed there once git is done, so a session that
+    ends in the middle leaves none under that name. One that lacks its `HEAD` or its
+    `objects`, which git reads as no repository, is made anew: it holds nothing the near
+    side doesn't send again. Raises `RoundsError` when it can't be made."""
+    if (bare / "HEAD").is_file() and (bare / "objects").is_dir():
+        return
+    making = bare.with_name(f"{bare.name}{MAKING_SUFFIX}")
+    try:
+        for left in (making, bare):
+            if left.exists():
+                shutil.rmtree(left)
+        making.mkdir(parents=True)
+        _git(["init", "--bare", "--quiet", str(making)])
+        files.replace(making, bare)
+    except OSError as exc:
+        raise RoundsError(f"the lane's repository {bare} could not be made: {exc}",
+                          fix_line(host_name())) from None
 
 
 def _ref_times(bare: Path) -> dict[str, float]:
@@ -477,7 +517,7 @@ def take_bundle(bare: Path, bundle: Path | None, request: Request, *,
     """Fetch `bundle` (None when the near side sent none) into the bare repository,
     then set the build's branch to its tip and the target's branch to its head there,
     and prune idle refs. Raises `RoundsError` when the tip or the target's head is not
-    in it afterwards."""
+    in it afterwards, and `NoAnswer` when git doesn't say."""
     if bundle is not None:
         _git(["--git-dir", str(bare), "fetch", "--quiet", str(bundle),
               "+refs/heads/*:refs/heads/*"])
@@ -489,6 +529,8 @@ def take_bundle(bare: Path, bundle: Path | None, request: Request, *,
     for branch, commit in pairs:
         try:
             _git(["--git-dir", str(bare), "cat-file", "-e", f"{commit}^{{commit}}"])
+        except NoAnswer:
+            raise
         except RoundsError:
             raise RoundsError(f"the commit {commit[:12]} of {branch} is not in what was "
                               "sent", "run the check again; the near side sends what "
@@ -569,10 +611,35 @@ def sweep(trees: Path, lock_path: Path, *, at_once: int, own: Path | None = None
 def make_tree(bare: Path, tree: Path, request: Request) -> None:
     """The run's tree: a clone of the bare repository sharing its objects, the build's
     branch checked out at the tip, and the target's branch at its head."""
-    _git(["clone", "--quiet", "--shared", "--no-checkout", str(bare), str(tree)])
-    _git(["-C", str(tree), "checkout", "--quiet", "-B", request.branch, request.tip])
+    _clone(bare, tree, request.branch, request.tip)
     if request.into_head is not None and request.into != request.branch:
         _git(["-C", str(tree), "branch", "--force", request.into, request.into_head])
+
+
+def _clone(bare: Path, tree: Path, branch: str, commit: str, *,
+           deadline: float | None = None, every_branch: bool = False) -> None:
+    """Clone the bare repository to `tree`, sharing its objects, and check out `branch`
+    at `commit`; with `every_branch`, each of the bare repository's branches is made a
+    branch of the tree first. Each git command gets `_git`'s own bound, or, given a
+    `deadline` (`time.monotonic`), what is left to it. Only the tree is written."""
+    steps = [["clone", "--quiet", "--shared", "--no-checkout", str(bare), str(tree)]]
+    if every_branch:
+        steps.append(["-C", str(tree), "fetch", "--quiet", "--update-head-ok", "origin",
+                      "+refs/heads/*:refs/heads/*"])
+    steps.append(["-C", str(tree), "checkout", "--quiet", "-B", branch, commit])
+    for args in steps:
+        if deadline is None:
+            _git(args)
+        else:
+            _git(args, timeout_s=_left_s(deadline))
+
+
+def _left_s(deadline: float) -> float:
+    """The seconds left to `deadline` (`time.monotonic`); `RoundsError` when none are."""
+    left_s = deadline - time.monotonic()
+    if left_s <= 0:
+        raise RoundsError(f"no time was left of the probe's {PROBE_TREE_S:g} s")
+    return left_s
 
 
 def _brought_path(tree: Path, name: object) -> Path | None:
@@ -940,7 +1007,7 @@ def _lock_line(lock_path: Path, at_once: int) -> dict:
         if record is not None:
             holders.append({"check_lock": k, **{key: record.get(key) for key in (
                 "round", "stage", "repo", "from_host", "since")}})
-    waiting = [one for one in check_line.tickets(lock_path) if not one.dead]
+    waiting = [one for one in check_line.tickets_here(lock_path) if not one.dead]
     placed_away = [
         {key: one.fields.get(key) for key in
          (write.ROUND, "stage", "repo", "from_host", "accepted_lane", "since")}
@@ -991,19 +1058,110 @@ def probe(*, fd_in: int = 0, fd_out: int = 1, env=None, settings=None) -> int:
     except RoundsError:
         git = None
     lines = request.get("preflight") if isinstance(request.get("preflight"), dict) else {}
-    results = {}
-    with tempfile.TemporaryDirectory(prefix="rounds-probe-") as scratch:
-        for project, project_lines in lines.items():
+    results, where = {}, {}
+    scratch = Path(tempfile.mkdtemp(prefix="rounds-probe-"))
+    try:
+        deadline = time.monotonic() + PROBE_TREE_S
+        for n, (project, project_lines) in enumerate(lines.items()):
             if isinstance(project_lines, list):
-                results[project] = preflight([str(one) for one in project_lines],
-                                             Path(scratch))
+                results[project], where[project] = _probe_preflight(
+                    str(project), [str(one) for one in project_lines], scratch, n,
+                    deadline=deadline, env=env)
+    finally:
+        _remove_probe_dir(scratch)
     out.send_json(frames.PROBED, {
         "length": len(payload[1]), "sha256": hashlib.sha256(payload[1]).hexdigest(),
         "eof": bool(eof), "version": frames.VERSION, "host": host_name(),
         "cpus": os.cpu_count(), "available_mib": check_line.available_mib(), "git": git,
         "check_lock": _lock_line(checking.lock_file(env), at_once),
-        "preflight": results})
+        "preflight": results, "preflight_where": where})
     return 0
+
+
+def _probe_preflight(project: str, lines: list[str], scratch: Path, n: int, *,
+                     deadline: float, env=None) -> tuple[dict | None, dict]:
+    """Run the project's preflight `lines` for the probe, inside its folder `scratch`
+    (`n` numbers the project there): in a tree of its own (`_probe_tree`) when one can
+    be made by `deadline` (`time.monotonic`), as a run's own tree would be, else in an
+    empty folder. What failed, as `preflight` gives it, or None; and where the lines ran:
+    the branch of the tree (`tree`, None for an empty folder), with no tree why
+    (`why`), and the lines that exited other than 0 in the empty folder, which proves
+    nothing of a line that needs the repo (`untried`). There a line that can't start or
+    runs past its limit still fails."""
+    tree = scratch / f"tree-{n}"
+    branch, why = _probe_tree(project, tree, deadline=deadline, env=env)
+    if branch is not None:
+        return preflight(lines, tree), {"tree": branch, "untried": []}
+    empty = scratch / f"empty-{n}"
+    empty.mkdir()
+    untried = []
+    for line in lines:
+        failed = preflight([line], empty)
+        if failed is not None and failed["exit_code"] is None:
+            return failed, {"tree": None, "why": why, "untried": untried}
+        if failed is not None:
+            untried.append(line)
+    return None, {"tree": None, "why": why, "untried": untried}
+
+
+def _probe_tree(project: str, tree: Path, *, deadline: float, env=None
+                ) -> tuple[str | None, str | None]:
+    """Make the probe's tree of `project` at `tree`, as `make_tree` makes a run's, from
+    the one bare repository this machine holds for it under any sending machine
+    (`repo_dir`), every branch of it a branch of the tree and the newest named branch
+    checked out (`_newest_branch`), each git command given what is left to `deadline`
+    (`time.monotonic`); the branch. None, with why, when it holds no such repository or
+    more than one, or the tree can't be made in time. It reads the bare repository and
+    writes nothing there."""
+    name = f"{_SAFE.sub('_', project) or '_'}.git"
+    try:
+        found = sorted(one / name for one in (lanes_dir(env) / REPOS_DIR).iterdir()
+                       if (one / name / "HEAD").is_file())
+    except OSError:
+        found = []
+    if not found:
+        return None, "the lane holds none yet"
+    if len(found) > 1:
+        return None, (f"the lane holds {len(found)} of its repository, one for each "
+                      "machine that sent it a check, so which to read is not known")
+    bare = found[0]
+    try:
+        newest = _newest_branch(bare, timeout_s=_left_s(deadline))
+        if newest is None:
+            return None, "the lane's repository of it holds no branch"
+        _clone(bare, tree, *newest, deadline=deadline, every_branch=True)
+    except RoundsError as exc:
+        return None, f"its tree could not be made from the lane's repository: {exc.reason}"
+    return newest[0], None
+
+
+def _newest_branch(bare: Path, *, timeout_s: float) -> tuple[str, str] | None:
+    """The branch of the bare repository a send named last (`REF_TIMES_FILE`), with its
+    commit; among those named at once, or with no time noted, the one whose commit is
+    newest. None when it has no branch."""
+    said = _git(["--git-dir", str(bare), "for-each-ref", "--sort=-committerdate",
+                 "--format=%(refname) %(objectname)", "refs/heads/"], timeout_s=timeout_s)
+    heads = [line.split() for line in said.splitlines() if len(line.split()) == 2]
+    if not heads:
+        return None
+    times = _ref_times(bare)
+    ref, commit = max(heads, key=lambda one: times.get(one[0], float("-inf")))
+    return ref.removeprefix("refs/heads/"), commit
+
+
+def _remove_probe_dir(scratch: Path) -> None:
+    """Remove the probe's folder: an entry refused for want of permission (Windows keeps
+    git's object files read-only) has owner read and write added and is tried again
+    (`check_temp`), and while anything is left (a file still open on Windows) the whole
+    is tried again for `PROBE_REMOVE_S`; what still can't be removed stays."""
+    from . import check_temp
+
+    deadline = time.monotonic() + PROBE_REMOVE_S
+    while True:
+        check_temp._remove(scratch)
+        if not scratch.exists() or time.monotonic() >= deadline:
+            return
+        time.sleep(0.05)
 
 
 def main(*, probe_only: bool = False) -> int:
@@ -1013,8 +1171,9 @@ def main(*, probe_only: bool = False) -> int:
 
 
 __all__ = ["LANES_DIR", "REPOS_DIR", "TREES_DIR", "REF_TIMES_FILE", "PREFLIGHT_TIMEOUT_S",
-           "REF_IDLE_DAYS", "TAIL_LINES", "STREAM_POLL_S", "PROBE_EOF_WAIT_S", "INTERRUPTED",
-           "fix_line", "host_name", "lanes_dir", "repo_dir", "Request", "Unreadable",
+           "REF_IDLE_DAYS", "TAIL_LINES", "STREAM_POLL_S", "PROBE_EOF_WAIT_S", "PROBE_TREE_S",
+           "PROBE_REMOVE_S", "INTERRUPTED",
+           "fix_line", "host_name", "lanes_dir", "repo_dir", "NoAnswer", "Request", "Unreadable",
            "read_request", "held_refs", "ensure_bare", "prune_refs", "take_bundle",
            "trees_dir", "tree_lock", "tree_log", "sweep", "make_tree", "write_brought",
            "preflight", "stop_first", "serve", "probe", "main"]

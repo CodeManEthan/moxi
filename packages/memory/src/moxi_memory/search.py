@@ -49,6 +49,7 @@ from datetime import datetime
 
 from . import index
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
+from .roots import CLOUD
 from .table import CHILD, FORK, SCRATCH
 
 #: The most tokens a query keeps; the rest are dropped.
@@ -86,6 +87,9 @@ class Hit:
     delivered message's `hook`, `channel`, `peer`, `coordinator` or `task`, and so on),
     or None for a tier 2 hit and a row stored with none. `every_word` says whether the
     row holds every token of the query; False only on a hit added to fill the list.
+    `held_in` is the kind of root the row's session was read from (`live`, `cowork`,
+    `cloud`, `uploaded`, `archive`); `is_cloud` says it was sessions' store of pulled
+    cloud copies.
     """
 
     harness: str
@@ -103,14 +107,72 @@ class Hit:
     every_word: bool = True
     held_in: str = "live"
 
+    @property
+    def is_cloud(self) -> bool:
+        return self.held_in == CLOUD
+
 
 @dataclass(frozen=True)
 class Filling:
-    """The first full read is still running: `read` sources of `listed`. `listed` is
-    None while no harness has been listed yet."""
+    """Progress of an unfinished first read, with the live roots it couldn't list."""
 
     read: int
     listed: int | None
+    blocked: tuple[str, ...] = ()
+    has_retained: bool = False
+    restarting: bool = False
+
+    def detail(self) -> str:
+        if self.blocked:
+            noun = "folder" if len(self.blocked) == 1 else "folders"
+            return f"couldn't list the {noun} {', '.join(self.blocked)}"
+        if self.listed is not None:
+            return f"{self.read} of {self.listed} so far"
+        return ""
+
+
+@dataclass(frozen=True)
+class OldSessions:
+    """The current switch and cutoff, independently of which rows the index holds."""
+
+    is_on: bool | None = True
+    before: float | None = None
+    imported_from: str | None = None
+
+    def to_json(self, fill: Filling | None) -> dict[str, object]:
+        state = "off" if self.is_on is False else "reading" if fill is not None else "read"
+        return {"state": state, "before": self.before}
+
+    def progress_note(self, fill: Filling | None) -> str | None:
+        if fill is None:
+            return None
+        if fill.restarting:
+            return ("Memory still needs to read the past sessions that were left out. "
+                    "Some may be missing.")
+        if self.is_on is False:
+            subject = "your newer sessions"
+        elif self.is_on is None:
+            subject = "your sessions"
+        else:
+            subject = "your past sessions"
+        detail = fill.detail()
+        if detail and (fill.blocked or self.is_on is not False):
+            subject += f" ({detail})"
+        if not detail and fill.read == 0 and not fill.has_retained and self.is_on is not False:
+            return f"Memory hasn't read {subject} yet, so some may be missing."
+        return f"Memory hasn't finished reading {subject}, so some may be missing."
+
+    def exclusion_note(self, *, offer_enable: bool) -> str | None:
+        if self.is_on is not False or self.imported_from is not None:
+            return None
+        from .clock import show
+        from .old_sessions import ENABLE_LINE
+
+        text = ("Old sessions are off." if self.before is None else
+                f"Sessions from before {show(self.before)} are left out of new reads.")
+        if offer_enable and self.before is not None:
+            return f"{text} To read them, run {ENABLE_LINE}."
+        return text
 
 
 @dataclass(frozen=True)
@@ -135,6 +197,7 @@ class Result:
     generation: int
     unread: tuple[str, ...] = ()
     widened: bool = False
+    old_sessions: OldSessions = OldSessions()
 
 
 # -- the query ------------------------------------------------------------------------
@@ -307,14 +370,80 @@ def _has_sessions(conn) -> bool:
                         "AND name = 'sessions'").fetchone() is not None
 
 
-def filling(conn) -> Filling | None:
-    """A `Filling` while the generation's first full read hasn't finished, else None."""
+def old_session_scope(env: Mapping[str, str] | None = None) -> OldSessions:
+    """What memory's config reads and, when it leaves out old sessions, the cutoff."""
+    from moxi.config import ConfigError
+
+    from . import importer, old_sessions, settings
+
+    try:
+        config = settings.read(env)
+    except ConfigError:
+        return OldSessions(is_on=None)
+    is_on = old_sessions.is_on(config)
+    return OldSessions(is_on=is_on, before=None if is_on else _setup_moment(env),
+                       imported_from=importer.imported_from(config))
+
+
+def _setup_moment(env) -> float | None:
+    from . import old_sessions
+
+    try:
+        return old_sessions.read_moment(env)
+    except old_sessions.settle_errors():
+        return None
+
+
+def missing_index(scope: OldSessions, env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """The explanation and command for a missing generation."""
+    import os
+    import shlex
+    import subprocess
+
+    from .setup import INGEST_LINE, SETUP_LINE
+
+    if scope.imported_from is not None:
+        source = (subprocess.list2cmdline([scope.imported_from]) if os.name == "nt"
+                  else shlex.quote(scope.imported_from))
+        return "The imported index is gone.", f"moxi memory import {source}"
+    if scope.before is None:
+        from . import old_sessions
+
+        try:
+            moment = old_sessions.read_moment(env)
+        except old_sessions.settle_errors():
+            return ("There is nothing to search yet. Memory can't read its setup record.",
+                    "moxi doctor memory")
+        if moment is None:
+            return "Memory isn't set up yet, so there is nothing to search.", SETUP_LINE
+    return "There is nothing to search yet.", INGEST_LINE
+
+
+def filling(conn, *, scope: OldSessions | None = None, records=None) -> Filling | None:
+    """Progress while the first read of the configured sessions is unfinished."""
+    import json
+
+    from . import old_sessions, roots
+    from .ingest import COMPRESSED
+
+    if scope is not None and scope.is_on and old_sessions.is_marked(conn):
+        return Filling(0, None, restarting=True)
     if index.meta_get(conn, "first_read") == "1":
         return None
-    read = conn.execute("SELECT count(*) FROM sources").fetchone()[0]
+    read = conn.execute("SELECT count(*) FROM sources WHERE cursor IS NOT NULL OR reuse = ?",
+                        (json.dumps(COMPRESSED),)).fetchone()[0]
     listed = [int(v) for (v,) in conn.execute(
-        "SELECT value FROM meta WHERE key LIKE 'listed.%'") if str(v).isdigit()]
-    return Filling(int(read), max(sum(listed), int(read)) if listed else None)
+        "SELECT value FROM meta WHERE key GLOB 'listed.*'") if str(v).isdigit()]
+    if records is None:
+        records = roots.read_all(conn)
+    blocked = tuple(sorted({rec.path for recs in records.values() for rec in recs
+                            if rec.in_config and rec.held_in == "live"
+                            and (rec.why == roots.OFFLINE or
+                                 rec.why == roots.FAILED and not rec.listed_whole)}))
+    has_retained = not (listed or read) and conn.execute(
+        "SELECT 1 FROM rows UNION ALL SELECT 1 FROM tails LIMIT 1").fetchone() is not None
+    return Filling(int(read), max(sum(listed), int(read)) if listed else None, blocked,
+                   has_retained=has_retained)
 
 
 def rebuilding(env: Mapping[str, str] | None = None) -> float | None:
@@ -336,8 +465,9 @@ def search(query: str, *, project: str | None = None,
 
     `project` keeps hits of that project label, `since` those at or after that time
     (seconds since the epoch, or a datetime), `harness` those of that harness
-    (`claude`, `codex`, `opencode` or `pi`). `results` searches tier 2, the ends of tool
-    results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
+    (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse`, `antigravity` or `copilot`).
+    `results`
+    searches tier 2, the ends of tool results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
     `forks` fork-kind sessions too.
 
     Raises `IndexMissing` when there is no index, `IndexUnreadable` when there is one
@@ -351,6 +481,7 @@ def search(query: str, *, project: str | None = None,
     since_at = since_seconds(since)
     tokens = cut(query)
     rebuild_at = rebuilding(env)
+    scope = old_session_scope(env)
     with index.open_read(env) as reader:
         conn = reader.conn
         try:
@@ -379,17 +510,18 @@ def search(query: str, *, project: str | None = None,
                     found += more
             rows = sum(_count(conn, table, table_filters)
                        for table, table_filters in filters.items())
-            fill = filling(conn)
             from . import roots
 
-            unread = tuple(roots.not_read_yet(roots.read_all(conn)))
+            records = roots.read_all(conn)
+            fill = filling(conn, scope=scope, records=records)
+            unread = tuple(roots.not_read_yet(records))
         except sqlite3.DatabaseError as exc:
             raise IndexUnreadable(f"{reader.path}: {exc}") from None
         generation = reader.generation
     hits = tuple(item[-1] for item in found)
     return Result(hits=hits, rows=rows, tokens=tokens, filling=fill,
                   rebuilding=rebuild_at, generation=generation, unread=unread,
-                  widened=widened)
+                  widened=widened, old_sessions=scope)
 
 
 def stamp(epoch: float | None) -> str:

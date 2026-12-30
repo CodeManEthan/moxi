@@ -145,10 +145,11 @@ settles it itself only when it fails or is refused.
 Stopping shells (`request.stop_shells`): the adapter checks it may stop them before the
 command runs, with nothing stopped yet, and a stop the harness turns down settles
 `Refused("unsupported")` and runs nothing. A list it cannot vouch for, or no list at all,
-is no refusal: the command runs, and the report says so. A harness that lacks the list
-call altogether refuses `unsupported` there. Once the command has taken effect it stops
-the shells it can list within `SHELL_STOP_S` and reports `Shells(stopped, left,
-complete)`: an entry still running is `left` with its `why` (`timeout`, `denied`,
+is no refusal: the command runs, and the report says so. The one exception is an adapter
+whose clear closes the old session and so ends its shells: it refuses `busy-agents` there
+and runs nothing. A harness that lacks the list call altogether refuses `unsupported`
+there. Once the command has taken effect it stops the shells it can list within
+`SHELL_STOP_S` and reports `Shells(stopped, left, complete)`: an entry still running is `left` with its `why` (`timeout`, `denied`,
 `unsupported`, or the harness's own words), and `complete` False adds the one entry
 `LeftShell(None, "unlisted")` for the shells it could not name. A listed entry it chose
 not to stop carries a `why` of its own, never `unlisted`, which stays the unnamed entry's.
@@ -372,6 +373,18 @@ class Harness:
     def loading(self) -> bool:
         """Whether this adapter has no accepted load to receive input."""
         return False
+
+    def has_window(self) -> bool | None:
+        """Whether a person is at the session's prompt, as the harness itself said: True
+        or False, or None when it can't tell. The base can't. The `session` answer's
+        `window`, left out for None."""
+        return None
+
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the guard table the session runs now, as this endpoint last handed
+        it over, or None when that is not known. The base doesn't know. The `session`
+        answer's `guards`, left out for None."""
+        return None
 
     def recent_turns(self, count: int) -> tuple:
         """The session's last `count` turns, each a `(prompt, answer)` pair of text,

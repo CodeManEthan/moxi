@@ -10,7 +10,7 @@ import pytest
 
 import moxi_repo
 from moxi_repo import _records, api, committer, proof_record
-from tests.conftest import POSIX_ONLY, git, head
+from tests.conftest import NEEDS_CONFIG_GIT, POSIX_ONLY, git, head
 from tests.test_committer import in_head, last_files, spec, staged, write
 
 pytestmark = POSIX_ONLY
@@ -241,6 +241,7 @@ def test_a_hook_that_leaves_nothing_refuses(demo):
     assert staged(repo) == [] and "notes/a.md" not in in_head(repo)
 
 
+@NEEDS_CONFIG_GIT
 def test_the_pieces_run_on_a_committer_commit(demo):
     repo = demo.repo()
     api.add(repo, ["demo/gate", "demo/msg", "demo/watch"])

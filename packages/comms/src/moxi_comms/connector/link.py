@@ -106,7 +106,12 @@ class Link:
         self._thread = threading.Thread(target=self._supervise, daemon=True,
                                         name="comms-connector-link")
         self._thread.start()
-        self._first.wait(wait)
+        self.wait_first(wait)
+
+    def wait_first(self, wait: float = FIRST_WAIT) -> bool:
+        """Wait up to `wait` seconds for the first bind's answer, whatever it is. True
+        once there is one."""
+        return self._first.wait(wait)
 
     def stop(self, wait: float = 5.0) -> None:
         """Close the binding and end the supervisor. The daemon puts every row the binding
@@ -175,7 +180,7 @@ class Link:
             self.holder = None
             self.generation += 1
             state = self._set(BOUND, f"bound as {self.identity}, adapter {KIND}")
-        log.info("comms' tools for the Claude apps are bound as %s", self.identity)
+        log.info("comms' tools for chat apps are bound as %s", self.identity)
         self._wakeup()
         return state
 
@@ -282,14 +287,16 @@ class Link:
                 self.buffer.pop(str(mid), None)
         return answer
 
-    def unread(self, params: dict | None = None) -> dict:
+    def unread(self, params: dict | None = None, *, timeout: float | None = None) -> dict:
         """Read this binding's handed and owed mail without changing it.
 
         A daemon from before the binding-owned read raises the same method refusal it
         gives any unsupported call. Callers can use `has_unread` to keep the older
         connector behavior during an update whose daemon has not restarted yet.
+        `timeout` bounds the call in seconds (None: the connection's own); a call past
+        it raises `DaemonTimeout`, keeps the connection, and its late answer is dropped.
         """
-        return self._require().call("unread", params or {})
+        return self._require().call("unread", params or {}, timeout=timeout)
 
     @property
     def has_unread(self) -> bool:

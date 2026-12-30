@@ -11,6 +11,7 @@ import time
 from websockets.sync.client import unix_connect
 
 from . import codex_protocol as proto
+from . import unix_link
 
 log = logging.getLogger("moxi.turns.codex.ws")
 
@@ -54,12 +55,19 @@ class AppServerClient:
         self._closed = True
 
     def connect(self, open_timeout: float = 15.0) -> "AppServerClient":
+        sock = None
         try:
+            sock = unix_link.connect(self.socket_path, timeout_s=open_timeout)
+            # websockets bounds its own opening by `open_timeout` on a given socket too. A
+            # timeout set on the socket would stay with its reader's first `recv`.
             self._conn = unix_connect(
-                self.socket_path, uri="ws://localhost/", open_timeout=open_timeout,
+                sock=sock, uri="ws://localhost/", proxy=None,
+                open_timeout=open_timeout,
                 compression=None, max_size=None, legacy=True,
             )
         except Exception as exc:  # websockets exposes several connection failures
+            if sock is not None:
+                sock.close()
             raise AppServerOffline(
                 f"Codex app-server unreachable at {self.socket_path}: {exc}"
             ) from exc

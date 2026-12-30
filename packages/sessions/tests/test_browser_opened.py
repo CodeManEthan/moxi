@@ -14,16 +14,22 @@ timed from the moment the test runs.
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+import test_browser_list
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from test_browser_list import (changed_at, clock_words, count_line, day_words, env_of, in_zone, noon, open_list, row,
-                               sid, tid, times_page)
+from test_browser_list import (ZONE, changed_at, clock_words, count_line, day_words, env_of, in_zone, noon, open_list,
+                               row, sid, tid, times_page)
+
+_ui_days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -97,6 +103,21 @@ def seed(env: dict[str, str]) -> None:
     db.write()
 
 
+#: The day in `ZONE` the records were last written for, taken again when a
+#: midnight has passed since.
+_SEEDED_DAY: list = []
+
+
+def clear_records(env: dict[str, str]) -> None:
+    """Take every seeded record out of the roots `env` names, for a fresh seed."""
+    shutil.rmtree(Path(env["CLAUDE_CONFIG_DIR"]) / "projects", ignore_errors=True)
+    shutil.rmtree(Path(env["CODEX_HOME"]) / "sessions", ignore_errors=True)
+    data = Path(env["XDG_DATA_HOME"]) / "opencode"
+    if data.exists():
+        for path in data.glob("opencode.db*"):
+            path.unlink()
+
+
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
     return env_of(tmp_path_factory.mktemp("harnesses"))
@@ -107,6 +128,24 @@ def seeded(ui_shell) -> None:
     # The days are cut in the zone the shell's time setting names, the one `noon` is in.
     in_zone(ui_shell)
     seed(ui_shell.env)
+    _SEEDED_DAY[:] = [test_browser_list.DAYS.today()]
+
+
+@pytest.fixture(autouse=True)
+def records_on_page_day(seeded, ui_shell, ui_days):
+    """Keep the records and the page on one day: wait out a midnight that is close,
+    and when the day is no longer the seeded one, take the shared anchor anew and
+    write the records anew for it, so a day's name, its group and the counts all
+    count from the day the page reads now."""
+    type(ui_days)(zone=ZONE).wait_out_midnight()
+    today = datetime.now(ZoneInfo(ZONE)).date()
+    if _SEEDED_DAY and _SEEDED_DAY[0] == today:
+        return
+    test_browser_list.DAYS = _ui_days.Days(zone=ZONE)
+    test_browser_list.DAYS.today()
+    clear_records(ui_shell.env)
+    seed(ui_shell.env)
+    _SEEDED_DAY[:] = [today]
 
 
 def opened(row_):
@@ -114,9 +153,9 @@ def opened(row_):
 
 
 def open_row(view, harness: str, session: str):
-    """The row opened by a click on its first line, and what it shows once read."""
+    """The row opened by a click on its chevron, and what it shows once read."""
     one = row(view, harness, session)
-    one.locator(".l1").click()
+    one.get_by_role("button", name=re.compile("^Open ")).click()
     expect(one).to_have_attribute("open", "")
     det = opened(one)
     expect(det.locator('[data-line="session"]')).to_be_visible()
@@ -192,7 +231,7 @@ def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seed
     page = ui_times.context().pages[0]
     view = open_list(page)
     one = row(view, "claude", sid(2))
-    expect(one.locator(".l2")).to_be_hidden()
+    expect(one.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi\s*$"))
     expect(one.locator('[slot="acts"]')).to_have_count(0)
     _, det = open_row(view, "claude", sid(2))
     expect(det.locator('[data-line="you"]')).to_have_count(0)
@@ -276,14 +315,18 @@ def test_an_opened_row_says_it_is_reading_and_says_why_when_the_read_fails(seede
     one.get_by_role("button", name="Open").click()
     det = opened(one)
     expect(det.get_by_role("status")).to_have_text("Reading the session…")
-    expect(det.locator(".r")).to_have_count(0)
+    # Until the read answers, the row's own message stands in its place.
+    expect(det.locator(".r")).to_have_count(1)
+    expect(det.locator('[data-line="you"]')).to_contain_text(PROMPT)
     expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
     expect(page.get_by_text("Reading the session…")).to_have_count(1)
     assert len(held) == 1
     held[0].fulfill(status=500, content_type="application/json", body="{}")
     expect(det.get_by_role("status")).to_have_text("Moxi couldn't read the session: sessions' page server answered 500")
-    expect(det.locator(".r")).to_have_count(0)
+    # A read that failed leaves the row's own message.
+    expect(det.locator(".r")).to_have_count(1)
+    expect(det.locator('[data-line="you"]')).to_contain_text(PROMPT)
     expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     # Closed and opened again, the session is asked for again.
     page.unroute(SESSION_API)
@@ -338,14 +381,14 @@ def test_a_row_is_opened_read_and_left_for_its_transcript_by_keyboard(seeded, ui
     page = ui_times.context().pages[0]
     view = open_list(page)
     one = row(view, "claude", sid(1))
-    line = one.get_by_role("button", name=re.compile(r"^proj-a · started (?:today|yesterday) "))
+    line = one.get_by_role("button", name=re.compile(r"^(?:Open|Close) proj-a · started (?:today|yesterday) "))
     line.focus()
     page.keyboard.press("Enter")
     det = opened(one)
     expect(det.locator('[data-line="session"]')).to_be_visible()
     expect(line).to_have_attribute("aria-expanded", "true")
-    # From the line: the row's act, then what the opened row offers, in the order drawn.
-    for name in ("Close", "Copy", "Open", "Copy id"):
+    # From the chevron: what the opened row offers, in the order drawn.
+    for name in ("Copy", "Open", "Copy id"):
         page.keyboard.press("Tab")
         focused = one.get_by_role("link" if name == "Open" else "button", name=name, exact=True)
         expect(focused).to_be_focused()

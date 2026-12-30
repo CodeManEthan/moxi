@@ -6,6 +6,7 @@ as a test sets; the site-packages check runs for real in its own pytest.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -111,7 +112,10 @@ def tagged(released_repo, fake, monkeypatch, tmp_path):
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "Test tools")
     git(repo, "tag", "-a", TAG, "-m", "proj-a-extra 0.2.0")
-    monkeypatch.setattr("shutil.which", lambda name: f"/fake/bin/{name}")
+    # The repository is read with the machine's own git.
+    found = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: found(name, *a, **k)
+                        if name == "git" else f"/fake/bin/{name}")
     monkeypatch.delenv("MOXI_PUBLISHING_PYPI_URL", raising=False)
     wheel(tmp_path / "dist")
     return repo, tmp_path / "dist"
@@ -380,6 +384,18 @@ def test_an_extra_whose_ready_sibling_the_index_lacks_is_built_from_the_tree(tag
     assert not any(line.startswith("floor raised: proj-b") for line in result.lines)
 
 
+def test_a_tree_sibling_is_built_with_the_trees_build_constraints(tagged, fake):
+    repo, artifact = tagged
+    write(repo, release.BUILD_CONSTRAINTS, "hatchling==1.27.0 --hash=sha256:" + "0" * 64 + "\n")
+    tree(repo, {"bee": ["proj-b>=0.3,<0.4"]})
+    runner = Runner({"proj-a": ["0.0.9", []], "proj-b": ["0.3.0", []]})
+    assert siblings(repo, artifact, fake, runner).code == 0
+    (build,) = runner.of("build")
+    flag, pins, hashes = build["argv"][-3:]
+    assert (flag, hashes) == ("--build-constraints", "--require-hashes")
+    assert Path(pins) == repo / ".github" / "build-constraints.txt"
+
+
 def test_a_tree_siblings_required_member_the_index_lacks_is_built_too(tagged, fake):
     repo, artifact = tagged
     tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4", "proj-a>=0.0.9"])
@@ -525,6 +541,25 @@ def test_ci_notes_lists_the_siblings_built_from_the_tree(tagged, fake):
     assert notes.lines == ["- Extra.", "", "### Siblings tested from the tagged tree", "",
                            "- `proj-b` 0.3.0", "- `proj-c` 0.4.0"]
     assert not any(path.startswith("/repos/") for path in fake.asked)
+
+
+def test_ci_notes_keeps_the_siblings_built_from_the_tree_whole_after_a_cut(
+        tagged, fake, monkeypatch):
+    repo, _ = tagged
+    entries = [f"- Extra {n}." for n in range(200)]
+    write(repo, "packages/a-extra/CHANGELOG.md",
+          "## 0.2.0 (2026-01-06)\n\n" + "\n".join(entries) + "\n")
+    tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4"])
+    monkeypatch.setattr(release, "NOTES_LIMIT_CHARS", release.NOTES_ROOM_CHARS + 1000)
+    lines = release.ci_notes(str(repo), TAG, web=fake_web(fake)).lines
+    cut = next(n for n, line in enumerate(lines) if line.startswith("*These notes are cut"))
+    assert 1 < cut and lines[:cut] == [*entries[:cut - 1], ""]
+    assert ("(https://github.com/operator/proj-a/blob/proj-a-extra-v0.2.0/packages/a-extra/"
+            "CHANGELOG.md)") in lines[cut]
+    assert lines[cut + 1:] == ["", "### Siblings tested from the tagged tree", "",
+                               "- `proj-b` 0.3.0", "- `proj-c` 0.4.0"]
+    text = "\n".join(lines) + "\n"
+    assert len(text.encode("utf-8")) + text.count("\n") <= 1000
 
 
 def test_the_gate_notes_an_extra_the_release_tests_build_from_the_tree(tagged, fake):

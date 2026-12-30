@@ -1,6 +1,6 @@
 [project]
 name = "moxi-machines"
-version = "0.1.0"
+version = "0.1.1"
 description = "A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,17 +24,21 @@ classifiers = [
 # The core reads and writes the record (`moxi.config`), runs each ssh session
 # (`moxi.proc`) and holds the name rule a machine's name follows (`moxi.names`, from the
 # release that carries it).
-dependencies = ["moxi>=0.1.14,<0.2"]
+dependencies = ["moxi>=0.1.16,<0.2"]
 
 [project.optional-dependencies]
 # The watch's tells to the queue owner, through comms' teller (interface 5, the queue
 # owner route). machines loads it only at a pass, so without this extra the watch keeps
 # its record and prints what it would tell.
-comms = ["moxi-comms>=0.3.2,<0.4"]
+comms = ["moxi-comms>=0.3.4,<0.4"]
+# The instructions for running a check, read through moxi.modules at interface 1.
+remote = ["moxi-remote>=0.1.1,<0.2"]
 # The start line every session reads, and the doctor's start line row, which reads
-# turns' start plan (the release whose default start order names machines). machines
-# reaches turns only through moxi.modules and the moxi.turns.listeners group.
-turns = ["moxi-turns>=0.2.11,<0.3"]
+# turns' start plan (the release whose default start order names machines). machines also
+# answers turns' start count through the moxi.turns.start_previews group, with a turns of
+# interface 16, which no released turns carries yet. machines reaches turns only through
+# moxi.modules and the moxi.turns.listeners and moxi.turns.start_previews groups.
+turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -52,8 +56,12 @@ machines = "moxi_machines.module"
 [project.entry-points."moxi.turns.listeners"]
 machines = "moxi_machines.listeners"
 
+# The start line's preview, read by turns' start count.
+[project.entry-points."moxi.turns.start_previews"]
+machines = "moxi_machines.start:preview"
+
 [dependency-groups]
-dev = ["pytest", "moxi-dev", "moxi-turns"]
+dev = ["pytest", "moxi-dev", "moxi-remote", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

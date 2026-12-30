@@ -1,8 +1,9 @@
 """The repository's three check workflows: ci.yml, the check of every push but one to a
-`ci/` branch other than `ci/main`; queue.yml, the check of a merge queue's candidate on a
+`ci/` branch other than `ci/main` or to a `claude/` branch; queue.yml, the check of a merge queue's candidate on a
 `ci/queue-` branch; and check.yml, the scoped check of a branch's tip pushed to any other
-`ci/` branch but `ci/main`; and the table of ci.yml's and queue.yml's shared pick,
-`tools/ci/pick.py`, which maps packages to jobs.
+`ci/` branch but `ci/main`; the table of ci.yml's and queue.yml's shared pick,
+`tools/ci/pick.py`, which maps packages to jobs; and files.yml, which runs the test files
+a request names on a `ci-full/files-` branch.
 
 The tests read the files as text, a job by its two-space key under `jobs:`. A text
 reader passes a file no YAML parser loads, so one row loads every workflow file with
@@ -17,9 +18,11 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -63,15 +66,32 @@ def load_pick():
 
 PICK = load_pick() if (REPO / "tools" / "ci" / "pick.py").is_file() else None
 
+
+def load_files():
+    """The program of files.yml, `tools/ci/files.py`, as a module."""
+    program = REPO / "tools" / "ci" / "files.py"
+    spec = importlib.util.spec_from_file_location("moxi_ci_files", program)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("moxi_ci_files", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+FILES = load_files() if (REPO / "tools" / "ci" / "files.py").is_file() else None
+
 #: Each per-package Windows and macOS job, the same in both workflows, with the pick's
 #: output its matrix reads.
 SYSTEM_JOBS = {"other": "other", "rounds-windows": "rounds_windows",
                "rounds-macos": "rounds_macos", "every-os": "every_os",
                "browser-other": "browser_other", "secrets-windows": "secrets"}
 
+#: The job that counts the browser jobs of a run against the pick's rows, the same in
+#: both workflows.
+EVERY_PART = "browser-every-part"
+
 #: Every job of ci.yml's whole run: its pick, its check job, and the picked and unpicked
 #: rest.
-CI_JOBS = {"pick", "linux", "web", "browser", *SYSTEM_JOBS}
+CI_JOBS = {"pick", "linux", "web", "browser", EVERY_PART, *SYSTEM_JOBS}
 
 
 def text(name: str) -> str:
@@ -127,8 +147,35 @@ def test_the_strict_parser_refuses_a_quoted_command_followed_by_its_arguments():
         == {"steps": [{"run": '"$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n'}]}
 
 
-def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
-    assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
+def uv_setups(name: str) -> list[dict]:
+    """Each step of the workflow `name` that puts uv in."""
+    loaded = yaml.safe_load(text(name))
+    return [step for job in loaded["jobs"].values() for step in job.get("steps", ())
+            if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")]
+
+
+def test_every_job_puts_the_same_uv_in_and_none_without_its_checksum():
+    # One pin of setup-uv, one exact uv version, and `require-checksums`, with which the
+    # step fails where the pinned setup-uv carries no checksum for that uv. No step turns
+    # off the mirror, which setup-uv asks for uv's version list before it asks GitHub.
+    setups = [step for path in sorted(WORKFLOWS.glob("*.yml"))
+              for step in uv_setups(path.name)]
+    assert len(setups) == sum(len(re.findall(r"^ *- uses: astral-sh/setup-uv@",
+                                             text(path.name), re.MULTILINE))
+                              for path in WORKFLOWS.glob("*.yml")) > 0
+    assert len({step["uses"] for step in setups}) == 1
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", setups[0]["uses"])
+    assert len({step["with"]["version"] for step in setups}) == 1
+    assert re.fullmatch(r"\d+\.\d+\.\d+", setups[0]["with"]["version"])
+    for step in setups:
+        assert step["with"]["require-checksums"] == "true"
+        assert not {"manifest-file", "checksum",
+                    "download-from-astral-mirror"} & step["with"].keys()
+
+
+def test_ci_runs_on_every_branch_but_a_ci_or_claude_one_and_on_ci_main():
+    assert on_push("ci.yml") == (
+        '  push:\n    branches: ["**", "!ci/**", "ci/main", "!claude/**"]\n')
 
 
 def test_queue_runs_only_on_a_candidate_s_branch():
@@ -138,7 +185,8 @@ def test_queue_runs_only_on_a_candidate_s_branch():
 
 def test_no_job_of_queue_is_named_linux():
     found = jobs("queue.yml")
-    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser", *SYSTEM_JOBS}
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser", EVERY_PART,
+                          *SYSTEM_JOBS}
     for key, block in found.items():
         assert not key.startswith("linux")
         named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
@@ -153,13 +201,14 @@ def test_both_workflows_run_the_same_pick_program():
     assert "    runs-on: ubuntu-latest" in ci and "    timeout-minutes: 15" in ci
     assert "          fetch-depth: 0" in ci
     assert "run: uv run --no-project --python 3.12 python tools/ci/pick.py" in ci
-    outputs = ["whole", "base", "scoped", "browser", *PICK.OUTPUTS]
+    outputs = ["whole", "base", "scoped", *PICK.OUTPUTS]
     for name in outputs:
         assert f"      {name}: ${{{{ steps.pick.outputs.{name} }}}}" in ci, name
     assert len(re.findall(r"^      \w+: \$\{\{ steps\.pick\.outputs\.", ci, re.MULTILINE)) \
         == len(outputs)
-    assert set(PICK.OUTPUTS.values()) == set(SYSTEM_JOBS)
-    assert all(SYSTEM_JOBS[job] == output for output, job in PICK.OUTPUTS.items())
+    jobs_of = {"browser": "browser", **SYSTEM_JOBS}
+    assert set(PICK.OUTPUTS.values()) == set(jobs_of)
+    assert all(jobs_of[job] == output for output, job in PICK.OUTPUTS.items())
 
 
 def scoped_first() -> list[str]:
@@ -282,8 +331,8 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     assert {name: len(lines) for name, lines in full.items()} == {
         "linux": 1,
         "other": 1,
-        "rounds-windows": len(PICK.ROUNDS_LEGS),
-        "rounds-macos": len(PICK.ROUNDS_LEGS),
+        "rounds-windows": len(PICK.ROUNDS_LEGS["windows-latest"]),
+        "rounds-macos": len(PICK.ROUNDS_LEGS["macos-latest"]),
     }
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
@@ -305,14 +354,74 @@ def test_a_scoped_check_installs_the_npm_packages_first_under_its_own_if():
     assert condition(linux[installs[0]]) == condition(linux[scoped])
 
 
-def test_the_browser_jobs_run_the_picked_packages_and_skip_when_none():
+def test_the_browser_jobs_run_the_pick_s_rows_and_skip_when_none():
     browser = jobs("ci.yml")["browser"]
     assert "    needs: pick\n" in browser
-    assert "package: ${{ fromJSON(needs.pick.outputs.browser) }}" in browser
+    assert "        include: ${{ fromJSON(needs.pick.outputs.browser) }}" in browser
     assert "needs.pick.outputs.browser != '[]'" in browser
-    assert matrix_values(browser, "engine") == list(PICK.BROWSER_ENGINES)
+    assert not matrix_lists(browser)
+    # Named by the row alone: GitHub would otherwise append every value of the row.
+    assert setting(browser, "name") == "${{ matrix.name }}"
+    assert setting(browser, "timeout-minutes") == "30"
     for name in PICK.BROWSER:
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
+
+
+def test_the_browser_tests_run_the_row_s_part_and_list_their_slowest():
+    for name in ("ci.yml", "queue.yml"):
+        block = jobs(name)["browser"]
+        [run] = [step for step in steps(block) if "pytest -m browser" in step]
+        assert "        working-directory: packages/${{ matrix.package }}" in run
+        assert "        env:\n          MOXI_TEST_PART: ${{ matrix.part }}\n" in run
+        assert ("pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --durations=20 "
+                "--ui-traces ui-traces") in run
+        [traces] = [step for step in steps(block) if "actions/upload-artifact@" in step]
+        assert "          name: ${{ matrix.traces }}" in traces
+
+
+def test_github_shows_each_browser_job_under_the_name_the_table_gives_it():
+    rows = PICK.rows(PICK.workspace(REPO))["browser"]
+    names = [PICK.job_name("browser", row) for row in rows]
+    for name in ("ci.yml", "queue.yml"):
+        found = jobs(name)
+        assert [shown_name("browser", found["browser"], leg)
+                for leg in legs(found["browser"])] == names, name
+        assert shown_name(EVERY_PART, found[EVERY_PART], {}) == PICK.EVERY_PART
+    assert PICK.picked_for(PICK.workspace(REPO))["browser (*)"] == [*names,
+                                                                    PICK.EVERY_PART]
+    # Each keeps the form the lander's pattern reads, browser (...).
+    assert all(re.fullmatch(r"browser \(.+\)", one) for one in [*names, PICK.EVERY_PART])
+
+
+def test_a_split_package_s_parts_run_from_1_to_n_and_a_whole_one_keeps_its_name():
+    rows = PICK.rows(PICK.workspace(REPO))["browser"]
+    by_job: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for row in rows:
+        by_job.setdefault((str(row["package"]), str(row["engine"])), []).append(row)
+    assert list(by_job) == [(package, engine) for package in PICK.BROWSER
+                            for engine in PICK.BROWSER_ENGINES]
+    for (package, engine), parts in by_job.items():
+        n = PICK.browser_parts(package, engine)
+        assert len(parts) == n, (package, engine)
+        if n == 1:
+            assert parts == [{"package": package, "engine": engine,
+                              "name": f"browser ({package}, {engine})", "part": "",
+                              "traces": f"ui-traces-{package}-{engine}"}]
+            continue
+        assert [row["part"] for row in parts] == [f"{k}/{n}" for k in range(1, n + 1)]
+        assert [row["name"] for row in parts] == [
+            f"browser ({package}, {engine}, {k} of {n})" for k in range(1, n + 1)]
+
+
+def test_no_two_trace_artifacts_of_a_whole_run_share_a_name():
+    ci = jobs("ci.yml")
+    names = [str(row["traces"]) for row in PICK.rows(PICK.workspace(REPO))["browser"]]
+    [other] = [step for step in steps(ci["browser-other"])
+               if "actions/upload-artifact@" in step]
+    template = re.search(r"^          name: (.*)$", other, re.MULTILINE).group(1)
+    names += [re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda key: str(leg[key.group(1)]),
+                     template) for leg in legs(ci["browser-other"])]
+    assert len(names) == len(set(names)), names
 
 
 def but_needs_and_if(block: str) -> str:
@@ -325,16 +434,44 @@ def but_needs_and_if(block: str) -> str:
     return "\n".join(lines)
 
 
+#: ci.yml's rounds-windows limit and the bound of its `third` and `rest` legs: they
+#: outgrew the hour that queue.yml's twin keeps.
+ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6000"}
+#: How long a slow Windows runner took before rounds' tests started: about 6 minutes
+#: in main's full run of 2026-12-29.
+ROUNDS_WINDOWS_SETUP_S = 360
+
+
+def but_comments(block: str) -> str:
+    """A job's block without its comment lines."""
+    return "\n".join(line for line in block.split("\n")
+                     if not line.lstrip().startswith("#"))
+
+
+def but_rest_s_room(block: str) -> str:
+    """ci.yml's rounds-windows block as queue.yml's twin has it, its comments left out:
+    the hour's limit and the hour's bound for `third` and `rest` put back."""
+    out = but_comments(block)
+    out = out.replace(f"    timeout-minutes: {ROUNDS_WINDOWS_ROOM['limit']}\n",
+                      "    timeout-minutes: 60\n", 1)
+    room = f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"'
+    assert out.count(room) == 2
+    return out.replace(room, 'MOXI_TEST_SUITE_BOUND_S: "3240"')
+
+
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
-    for key in ("pick", "web", "browser"):
+    for key in ("pick", "web", "browser", EVERY_PART):
         assert queue[key] == ci[key], key
     # The six Windows and macOS jobs differ from their twins in two lines alone: the
     # needs line and the if line, which make them wait in a candidate's run for the
     # jobs that decide its landing.
     for key in SYSTEM_JOBS:
         assert queue[key] != ci[key], key
-        assert but_needs_and_if(queue[key]) == but_needs_and_if(ci[key]), key
+        mine, twin = queue[key], ci[key]
+        if key == "rounds-windows":
+            mine, twin = but_comments(mine), but_rest_s_room(twin)
+        assert but_needs_and_if(mine) == but_needs_and_if(twin), key
     # web needs no pick and runs on all three systems.
     assert "needs:" not in ci["web"]
     assert "        os: [ubuntu-latest, macos-latest, windows-latest]" in ci["web"]
@@ -343,7 +480,7 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
 #: The jobs that decide a candidate's landing and that queue.yml's Windows and macOS
 #: jobs wait for. web gates too, but is not waited for: it is one matrix over all three
 #: systems, so a red Windows or macOS web leg would skip every leg.
-GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser"]
+GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser", EVERY_PART]
 
 
 def waits_for_the_gating_jobs(output: str) -> str:
@@ -386,14 +523,81 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
             assert "github.ref" not in block, (name, key)
 
 
+def starts(block: str, results: dict[str, str], rows: str) -> bool:
+    """Whether GitHub starts a job whose `if` is one `&&` chain opened by !cancelled(),
+    once its needs ended with `results`, in a run not cancelled whose pick gave `rows`.
+    A term this doesn't know fails the test that asks."""
+    condition = setting(block, "if")
+    assert condition.startswith("${{ !cancelled() && ") and condition.endswith(" }}")
+    met = []
+    for term in condition[len("${{ "):-len(" }}")].split(" && "):
+        refused = re.fullmatch(r"!contains\(needs\.\*\.result, '(\w+)'\)", term)
+        if refused:
+            met.append(refused.group(1) not in [results[need] for need in needs_of(block)])
+        elif re.fullmatch(r"needs\.pick\.outputs\.\w+ != '\[\]'", term):
+            met.append(rows != "[]")
+        elif term == "needs.pick.result == 'success'":
+            met.append(results["pick"] == "success")
+        else:
+            assert term in ("!cancelled()", "!github.event.deleted"), term
+    return all(met)
+
+
+@pytest.mark.parametrize("job", SYSTEM_JOBS)
+def test_a_system_job_waits_for_the_browser_count_and_runs_when_it_was_skipped(job):
+    """In a candidate's run the job starts after a green count of the browser jobs, and
+    also when the pick gave no browser rows, so that both were skipped; a red or a
+    cancelled count skips it, as a red browser job does."""
+    block = jobs("queue.yml")[job]
+    green = dict.fromkeys(needs_of(block), "success")
+    assert EVERY_PART in green
+
+    assert starts(block, green, '["a row"]')
+    assert starts(block, {**green, "browser": "skipped", EVERY_PART: "skipped"},
+                  '["a row"]')
+    assert not starts(block, green, "[]")
+    for need, ended in itertools.product(green, ("failure", "cancelled")):
+        assert not starts(block, {**green, need: ended}, '["a row"]'), (need, ended)
+
+
 def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
     """web is waited for by no job of either workflow, and every system in ci.yml's run
-    starts side by side: no ci.yml job needs scoped-tree, scoped or browser."""
+    starts side by side: no ci.yml job needs scoped-tree, scoped or browser but the one
+    that counts the browser jobs, and no ci.yml job needs that one."""
     for name in ("ci.yml", "queue.yml"):
         for key, block in jobs(name).items():
             assert "web" not in needs_of(block), (name, key)
     for key, block in jobs("ci.yml").items():
-        assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
+        if key == EVERY_PART:
+            assert needs_of(block) == ["pick", "browser"]
+            continue
+        assert not {"scoped-tree", "scoped", "browser", EVERY_PART} & set(needs_of(block)), key
+
+
+def test_every_part_counts_the_browser_jobs_after_they_end_with_its_own_token():
+    for name in ("ci.yml", "queue.yml"):
+        block = jobs(name)[EVERY_PART]
+        assert needs_of(block) == ["pick", "browser"], name
+        # Not cancelled, so after a failed browser job too, and only when the pick gave
+        # browser rows.
+        assert setting(block, "if") == (
+            "${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' "
+            "&& needs.pick.outputs.browser != '[]' }}")
+        assert setting(block, "name") == PICK.EVERY_PART
+        assert setting(block, "runs-on") == "ubuntu-latest"
+        assert 0 < int(setting(block, "timeout-minutes")) <= 30
+        # The one job that may read the run's actions; it reads the tree too.
+        assert "\n    permissions:\n      actions: read\n      contents: read\n" in block
+        assert "continue-on-error" not in block and "matrix" not in block
+        [run] = [step for step in steps(block) if "every_part.py" in step]
+        assert ("          ROWS: ${{ needs.pick.outputs.browser }}\n"
+                "          GITHUB_TOKEN: ${{ github.token }}\n") in run
+        assert run.endswith(
+            "        run: uv run --no-project --python 3.12 python tools/ci/every_part.py")
+    for name in ("ci.yml", "queue.yml"):
+        others = [key for key, block in jobs(name).items()
+                  if "permissions:" in block and key != EVERY_PART]
+        assert others == [], name
 
 
 def test_each_system_job_is_named_as_the_table_names_its_runs():
@@ -481,6 +685,8 @@ def test_the_browser_install_retries_only_an_apt_failure():
     assert 'Installation process exited with code: 100' in script
     assert "Unable to locate package" in script
     assert "Failed to fetch" in script and "Some index files failed" in script
+    # A later try moves to another of Ubuntu's own archive hosts.
+    assert "FALLBACK_HOSTS=(archive.ubuntu.com security.ubuntu.com)" in script
     for name, browser in browsers.items():
         # apt fails fast on a host that doesn't answer.
         assert ("""printf '%s\\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' """
@@ -498,6 +704,39 @@ def test_the_browser_install_retries_only_an_apt_failure():
                 'fc-list : family | grep -q "DejaVu Sans"; then') in fonts
         assert ('apt-archive-source.sh" retry-packages fontconfig fonts-dejavu-core'
                 in fonts), name
+
+
+#: The jobs that run memory's ordinary tests on Linux, each workflow's own.
+BUBBLEWRAP_JOBS = (("check.yml", "scoped"), ("ci.yml", "linux"), ("queue.yml", "scoped"))
+#: The lines of the step that gives those jobs bubblewrap, in order.
+BUBBLEWRAP_LINES = (
+    '"$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap',
+    "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+    'echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"',
+)
+
+
+@pytest.mark.parametrize(("name", "job"), BUBBLEWRAP_JOBS)
+def test_each_linux_job_running_memory_s_tests_installs_bubblewrap_before_them(name, job):
+    """memory's really sandboxed test fails, not skips, where MOXI_TEST_BUBBLEWRAP is set,
+    so a job sets it only in the step that installs bubblewrap and lets it make a user
+    namespace, and that step comes before every step that runs tests."""
+    block = jobs(name)[job]
+    assert "    runs-on: ubuntu-latest" in block
+    found = steps(block)
+    given = [at for at, step in enumerate(found) if "MOXI_TEST_BUBBLEWRAP" in step]
+    assert len(given) == 1, given
+    run = run_of(found[given[0]])
+    places = [run.find(line) for line in BUBBLEWRAP_LINES]
+    assert -1 not in places and places == sorted(places), run
+    assert re.search(r"^        if:", found[given[0]], re.MULTILINE) is None
+    tests = [at for at, step in enumerate(found) if runs_tests(step)]
+    assert tests and given[0] < min(tests)
+
+
+def test_memory_s_sandboxed_test_reads_the_variable_the_jobs_set():
+    module = REPO / "packages" / "memory" / "tests" / "test_snapshot_sandbox_run.py"
+    assert 'BUBBLEWRAP_ENV = "MOXI_TEST_BUBBLEWRAP"' in module.read_text(encoding="utf-8")
 
 
 WHOLE_SOURCE = """\
@@ -736,7 +975,8 @@ def retry_command(tmp_path, body):
     command.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
     command.chmod(0o755)
     attempts = tmp_path / "attempts"
-    env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0"}
+    env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0",
+           "MOXI_CI_APT_ROOT": str(tmp_path / "no-apt")}
     done = subprocess.run(["bash", str(APT_SCRIPT), "retry", "--", str(command)],
                           capture_output=True, text=True, env=env)
     return done, attempts
@@ -771,6 +1011,407 @@ def test_a_failed_index_fetch_is_retried_even_when_packages_are_not_found(tmp_pa
     assert done.returncode == 0, done.stderr
     assert attempts.read_text().splitlines() == ["first", "second"]
     assert "apt fetch failed; try 2 in 0s" in done.stdout
+
+
+#: The rows that end a try with apt-get or dpkg among its processes. The step that
+#: follows reads the process names as Linux's ps gives them, and the script runs on
+#: Ubuntu alone.
+RUNS_APT_SCRIPT_ON_LINUX = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("bash") is None,
+    reason="the step after a try that ended while apt-get or dpkg ran reads Linux's "
+           "process names; the script runs only in the workflows' Ubuntu jobs")
+
+
+def fake_tool(bin_dir, name, body):
+    """A bash script named `name`. Its first line names bash itself, not env, so the
+    process keeps the script's name, as ps shows a real dpkg or apt-get."""
+    tool = bin_dir / name
+    tool.write_text(f"#!{shutil.which('bash')}\n" + body, encoding="utf-8")
+    tool.chmod(0o755)
+    return tool
+
+
+def retry_within(tmp_path, body, *, try_s, window_s=60, verb=("retry", "--"),
+                 env=None, stdin=""):
+    """Runs the script's retry over a command whose body is `body`, with a try limit of
+    `try_s` seconds and no pause between tries, against a stand-in apt root with no
+    mirror list unless `env` names one. It returns the run, the lines the command wrote
+    to `$ATTEMPTS`, and the seconds the run took."""
+    command = fake_tool(tmp_path, "command", body)
+    attempts = tmp_path / "attempts"
+    args = [*verb, str(command)] if verb[0] == "retry" else list(verb)
+    run_env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0",
+               "MOXI_CI_APT_TRY_S": str(try_s), "MOXI_CI_APT_WINDOW_S": str(window_s),
+               "PY": sys.executable, "MOXI_CI_APT_ROOT": str(tmp_path / "no-apt"),
+               **(env or {})}
+    started = time.monotonic()
+    done = subprocess.run(["bash", str(APT_SCRIPT), *args], capture_output=True,
+                          text=True, env=run_env, input=stdin, timeout=60)
+    took_s = time.monotonic() - started
+    lines = attempts.read_text().splitlines() if attempts.exists() else []
+    return done, lines, took_s
+
+
+#: The line try 1 gives where the stand-in apt root has no mirror list.
+NO_MIRROR_LIST = ("try 1 uses the hosts the apt sources name: "
+                  "no mirror list at {}/etc/apt/apt-mirrors.txt")
+
+
+def is_running(pid: int) -> bool:
+    """Whether the process runs: neither gone nor a zombie left to its new parent."""
+    shown = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                           text=True, check=False).stdout.strip()
+    return bool(shown) and not shown.startswith("Z")
+
+
+def end_strays(pids_file):
+    """Kills what a failed row left, so no process outlives the test."""
+    if not pids_file.exists():
+        return
+    for line in pids_file.read_text().split():
+        try:
+            os.kill(int(line), 9)
+        except (OSError, ValueError):
+            pass
+
+
+def test_each_try_s_limit_and_the_steps_limits_are_pinned():
+    script = APT_SCRIPT.read_text(encoding="utf-8")
+    # A try is cut at 5 minutes; two cut tries and the first pause, 5 + 0.5 + 5 = 10.5
+    # minutes, fit into the 12-minute window, and a try that starts at the window's end
+    # ends by 12 + 5 = 17 minutes, inside the step's 18.
+    assert "MOXI_CI_APT_TRY_S:-300" in script
+    assert "MOXI_CI_APT_WINDOW_S:-720" in script
+    assert 300 + 30 + 300 <= 720 < 720 + 300 < 18 * 60
+    for name in ("ci.yml", "queue.yml"):
+        browser = steps(jobs(name)["browser"])
+        install = [one for one in browser
+                   if "- name: install the browser and the system libraries" in one]
+        fonts = [one for one in browser if "- name: the fallback fonts" in one]
+        assert len(install) == 1 and len(fonts) == 1, name
+        for step in (*install, *fonts):
+            assert "apt-archive-source.sh\" retry" in step, (name, step)
+            assert re.search(r"^        timeout-minutes: 18$", step, re.MULTILINE), \
+                (name, step)
+        # The macOS and Windows installs run Playwright once, with no script, so the
+        # step's own limit ends a hung one.
+        other = [one for one in steps(jobs(name)["browser-other"])
+                 if "- name: install the browser and the system libraries" in one]
+        assert len(other) == 1, name
+        assert "run: uv run --locked --all-packages --all-extras playwright install " \
+               "--with-deps" in other[0]
+        assert re.search(r"^        timeout-minutes: 10$", other[0], re.MULTILINE), name
+        assert int(setting(jobs(name)["browser"], "timeout-minutes")) > 18
+        assert int(setting(jobs(name)["browser-other"], "timeout-minutes")) > 10
+
+
+@RUNS_APT_SCRIPT
+def test_a_try_that_never_ends_is_ended_at_its_limit_and_the_next_try_decides(tmp_path):
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "if [[ ! -s \"$ATTEMPTS\" ]]; then\n"
+        "  printf 'first\\n' >> \"$ATTEMPTS\"\n"
+        "  sleep 60\n"
+        "fi\n"
+        "printf 'second\\n' >> \"$ATTEMPTS\"\n"
+        "echo 'the second try'\n",
+        try_s=1)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["first", "second"]
+    assert "try 1 reached its 1s limit: ended it and its" in done.stdout
+    assert "try 1 hit the 1s limit; try 2 in 0s" in done.stdout
+    assert done.stdout.endswith("the second try\n")
+    assert took_s < 5
+
+
+@RUNS_APT_SCRIPT
+def test_an_ended_try_leaves_no_process_it_started_running(tmp_path):
+    # The first try starts a child in a session of its own, one in a process group of
+    # its own and one that ignores TERM, INT and HUP, then hangs. The job's user owns
+    # them all here: a root process, which sudo starts on the runner, takes the same
+    # path through sudo, and no row runs sudo.
+    strays = tmp_path / "strays"
+    seen = tmp_path / "seen"
+    body = (
+        "if [[ ! -s \"$ATTEMPTS\" ]]; then\n"
+        "  printf 'first\\n' >> \"$ATTEMPTS\"\n"
+        "  \"$PY\" -c 'import os, sys, time; os.setsid(); "
+        "open(sys.argv[1], \"a\").write(f\"{os.getpid()}\\n\"); time.sleep(60)' "
+        "\"$STRAYS\" &\n"
+        "  \"$PY\" -c 'import os, sys, time; os.setpgid(0, 0); "
+        "open(sys.argv[1], \"a\").write(f\"{os.getpid()}\\n\"); time.sleep(60)' "
+        "\"$STRAYS\" &\n"
+        "  ( trap '' TERM INT HUP; exec sleep 60 ) &\n"
+        "  printf '%s\\n' \"$!\" >> \"$STRAYS\"\n"
+        "  while [[ \"$(wc -l < \"$STRAYS\")\" -lt 3 ]]; do sleep 0.05; done\n"
+        "  sleep 60\n"
+        "fi\n"
+        "printf 'second\\n' >> \"$ATTEMPTS\"\n"
+        "for pid in $(cat \"$STRAYS\"); do\n"
+        "  state=\"$(ps -o stat= -p \"$pid\" || true)\"\n"
+        "  case \"$state\" in ''|Z*) echo gone ;; *) echo running ;; esac >> \"$SEEN\"\n"
+        "done\n")
+    try:
+        done, lines, _ = retry_within(tmp_path, body, try_s=2,
+                                      env={"STRAYS": str(strays), "SEEN": str(seen)})
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert lines == ["first", "second"]
+        pids = [int(one) for one in strays.read_text().split()]
+        assert len(pids) == 3
+        # Gone before the second try began, and still gone after the run.
+        assert seen.read_text().splitlines() == ["gone"] * 3
+        assert [pid for pid in pids if is_running(pid)] == []
+    finally:
+        end_strays(strays)
+
+
+@RUNS_APT_SCRIPT
+def test_a_command_that_hangs_every_time_fails_inside_its_window_at_the_limit(tmp_path):
+    # Tries start as before, while the 3 s window has time left, so two or three
+    # start; each is cut at 1 s, and the last cut one's line ends the run.
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "sleep 60\n",
+        try_s=1, window_s=3)
+    assert done.returncode == 124
+    assert 2 <= len(lines) <= 3
+    assert done.stdout.count("reached its 1s limit: ended it") == len(lines)
+    assert done.stdout.rstrip().endswith(
+        f"try {len(lines)} hit the 1s limit; the 12-minute window is spent")
+    assert took_s < 3 + 1 + 1.5
+
+
+@RUNS_APT_SCRIPT
+def test_a_quick_apt_failure_is_tried_again_as_before_without_the_limit(tmp_path):
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "echo 'Err:1 http://archive.ubuntu.com resolute InRelease'\n"
+        "exit 100\n",
+        try_s=5, window_s=1)
+    assert done.returncode == 100
+    assert len(lines) >= 1
+    assert "apt fetch failed on try" in done.stdout
+    assert "limit" not in done.stdout
+    assert took_s < 4
+
+
+@RUNS_APT_SCRIPT
+def test_a_quick_other_failure_ends_at_once_with_its_output_and_code(tmp_path):
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "echo 'to stdout'\n"
+        "echo 'to stderr' >&2\n"
+        "exit 3\n",
+        try_s=5)
+    assert done.returncode == 3
+    assert lines == ["try"]
+    assert done.stdout == (f"{NO_MIRROR_LIST.format(tmp_path / 'no-apt')}\n"
+                           "to stdout\nto stderr\n")
+    assert done.stderr == ""
+    assert took_s < 2
+
+
+@RUNS_APT_SCRIPT
+def test_a_quick_success_runs_once_with_its_input_and_output(tmp_path):
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "read -r line\n"
+        "echo \"read: $line\"\n"
+        "echo 'to stderr' >&2\n",
+        try_s=5, stdin="fed\n")
+    assert done.returncode == 0, done.stderr
+    assert lines == ["try"]
+    assert done.stdout == (f"{NO_MIRROR_LIST.format(tmp_path / 'no-apt')}\n"
+                           "read: fed\nto stderr\n")
+    assert done.stderr == ""
+    assert took_s < 2
+
+
+def fake_root_tools(tmp_path):
+    """A bin folder whose sudo runs its command as the caller, and whose dpkg hangs on
+    an install but records `--configure -a`, so the rows reach neither root nor the
+    machine's own dpkg."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_tool(bin_dir, "sudo", "[[ \"$1\" == -n ]] && shift\n"
+                               "[[ \"$1\" == -- ]] && shift\n"
+                               "exec \"$@\"\n")
+    fake_tool(bin_dir, "dpkg", "if [[ \"$*\" == '--configure -a' ]]; then\n"
+                               "  printf 'configure\\n' >> \"$ATTEMPTS\"\n"
+                               "  exit 0\n"
+                               "fi\n"
+                               "sleep 60 &\n"
+                               "wait\n")
+    return bin_dir, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
+def test_dpkg_finishes_its_work_after_a_try_that_ended_while_dpkg_ran(tmp_path):
+    _, env = fake_root_tools(tmp_path)
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "if [[ ! -s \"$ATTEMPTS\" ]]; then\n"
+        "  printf 'first\\n' >> \"$ATTEMPTS\"\n"
+        "  sudo -- dpkg -i probe.deb\n"
+        "fi\n"
+        "printf 'second\\n' >> \"$ATTEMPTS\"\n",
+        try_s=1, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["first", "configure", "second"]
+    assert "dpkg --configure -a, after the try that reached its limit" in done.stdout
+    assert took_s < 5
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
+def test_dpkg_is_left_alone_when_no_try_follows_the_one_that_ended(tmp_path):
+    _, env = fake_root_tools(tmp_path)
+    done, lines, took_s = retry_within(
+        tmp_path, "printf 'try\\n' >> \"$ATTEMPTS\"\nsudo -- dpkg -i probe.deb\n",
+        try_s=1, window_s=1, env=env)
+    assert done.returncode == 124
+    assert lines == ["try"]
+    assert "dpkg --configure -a" not in done.stdout
+    assert took_s < 4
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
+def test_the_time_dpkg_takes_counts_in_the_window(tmp_path):
+    bin_dir, env = fake_root_tools(tmp_path)
+    fake_tool(bin_dir, "dpkg", "[[ \"$*\" == '--configure -a' ]] "
+                               "&& printf 'configure\\n' >> \"$ATTEMPTS\"\n"
+                               "sleep 60 &\n"
+                               "wait\n")
+    done, lines, took_s = retry_within(
+        tmp_path, "printf 'try\\n' >> \"$ATTEMPTS\"\nsudo -- dpkg -i probe.deb\n",
+        try_s=3, window_s=5, env=env)
+    # The try ends at 3 s and dpkg at 6 s, past the window: no second try.
+    assert done.returncode == 124
+    assert lines == ["try", "configure"]
+    assert "the 12-minute window is spent" in done.stdout
+    assert took_s < 5 + 3 + 1.5
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
+def test_a_package_install_that_hangs_is_ended_at_its_limit_and_tried_again(tmp_path):
+    bin_dir, env = fake_root_tools(tmp_path)
+    fake_tool(bin_dir, "apt-get", "printf '%s\\n' \"$*\" >> \"$ATTEMPTS\"\n"
+                                  "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -eq 1 ]]; then\n"
+                                  "  sleep 60\n"
+                                  "fi\n")
+    done, lines, took_s = retry_within(tmp_path, "", try_s=1, env=env,
+                                       verb=("retry-packages", "fontconfig"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["update", "configure", "update", "install -y fontconfig"]
+    assert "try 1 hit the 1s limit; try 2 in 0s" in done.stdout
+    assert took_s < 5
+
+
+#: The runner image's mirror list: Azure's archive first, then two of Ubuntu's own.
+RUNNER_MIRRORS = ("http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                  "https://archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                  "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+#: A command body that writes the mirror list's first host, as apt orders the list by
+#: priority, to `$ATTEMPTS` at each try, and fails as an apt fetch fails on each try
+#: before the `$PASS_AT`th.
+FETCH_FROM_THE_HEAD = (
+    "awk '!/^#/ { p = $2; sub(/priority:/, \"\", p); print p + 0, $1 }' \"$MIRRORS\" \\\n"
+    "  | sort -n | head -n 1 | cut -d ' ' -f 2 >> \"$ATTEMPTS\"\n"
+    "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -lt \"$PASS_AT\" ]]; then\n"
+    "  echo 'Err:1 http://azure.archive.ubuntu.com/ubuntu resolute InRelease'\n"
+    "  exit 100\n"
+    "fi\n")
+
+
+def mirror_root(tmp_path, mirrors):
+    """A stand-in apt root whose mirror list reads `mirrors`, and the env that points
+    the script and the command at it."""
+    apt_dir = tmp_path / "apt-root" / "etc" / "apt"
+    apt_dir.mkdir(parents=True)
+    listed = apt_dir / "apt-mirrors.txt"
+    listed.write_text(mirrors, encoding="utf-8")
+    return listed, {"MOXI_CI_APT_ROOT": str(tmp_path / "apt-root"),
+                    "MIRRORS": str(listed)}
+
+
+@RUNS_APT_SCRIPT
+def test_a_try_after_one_that_reached_its_limit_fetches_from_another_host(tmp_path):
+    listed, env = mirror_root(tmp_path, RUNNER_MIRRORS)
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "head -n 1 \"$MIRRORS\" | cut -f 1 >> \"$ATTEMPTS\"\n"
+        "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -eq 1 ]]; then sleep 60; fi\n",
+        try_s=1, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "https://archive.ubuntu.com/ubuntu/"]
+    said = done.stdout.splitlines()
+    assert said[0] == f"try 1 uses azure.archive.ubuntu.com, the first of {listed}"
+    assert f"try 2 uses archive.ubuntu.com, now the first of {listed}" in said
+    assert said.index("try 1 hit the 1s limit; try 2 in 0s, 0 of 12 minutes left") \
+        < said.index(f"try 2 uses archive.ubuntu.com, now the first of {listed}")
+    # The host try 1 used stays in the list, after the new first, for apt to fall back on.
+    assert listed.read_text() == ("https://archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                  "http://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                                  "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+    assert took_s < 5
+
+
+@RUNS_APT_SCRIPT
+def test_each_try_after_a_failed_fetch_fetches_from_a_host_no_try_used_before(tmp_path):
+    listed, env = mirror_root(tmp_path, RUNNER_MIRRORS)
+    done, lines, _ = retry_within(tmp_path, FETCH_FROM_THE_HEAD, try_s=5,
+                                  env={**env, "PASS_AT": "3"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "https://archive.ubuntu.com/ubuntu/",
+                     "https://security.ubuntu.com/ubuntu/"]
+    assert [line for line in done.stdout.splitlines() if " uses " in line] == [
+        f"try 1 uses azure.archive.ubuntu.com, the first of {listed}",
+        f"try 2 uses archive.ubuntu.com, now the first of {listed}",
+        f"try 3 uses security.ubuntu.com, now the first of {listed}",
+    ]
+
+
+@RUNS_APT_SCRIPT
+def test_a_list_of_one_host_moves_to_ubuntu_s_own_hosts_in_their_order(tmp_path):
+    # The list's priorities, not its lines' order, say which host it names first.
+    listed, env = mirror_root(
+        tmp_path,
+        "# the image's mirror\n"
+        "http://mirror.example.org/ubuntu/\tpriority:9\n"
+        "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n")
+    done, lines, _ = retry_within(tmp_path, FETCH_FROM_THE_HEAD, try_s=5,
+                                  env={**env, "PASS_AT": "4"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    # A host that isn't Ubuntu's own is kept as a fallback but never moved to the head.
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "http://archive.ubuntu.com/ubuntu/",
+                     "http://security.ubuntu.com/ubuntu/",
+                     "http://azure.archive.ubuntu.com/ubuntu/"]
+    assert listed.read_text() == ("http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                  "http://mirror.example.org/ubuntu/\tpriority:2\n")
+
+
+@RUNS_APT_SCRIPT
+def test_without_a_mirror_list_each_try_says_it_uses_the_sources_hosts(tmp_path):
+    done, lines, _ = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -eq 1 ]]; then\n"
+        "  echo 'Err:1 http://archive.ubuntu.com resolute InRelease'\n"
+        "  exit 100\n"
+        "fi\n",
+        try_s=5)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["try", "try"]
+    said = done.stdout.splitlines()
+    assert said[0] == NO_MIRROR_LIST.format(tmp_path / "no-apt")
+    assert "try 2 uses the hosts the apt sources name: no mirror list to move" in said
+    assert not (tmp_path / "no-apt").exists()
 
 
 # --- check.yml, a branch tip's check ------------------------------------------------------
@@ -875,7 +1516,10 @@ def test_the_build_check_gives_chromium_to_each_package_whose_check_drives_a_bro
         name = re.search(r"- name: (.*)", step).group(1)
         own = step.replace(
             "\n        if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)", "")
-        assert own == ci[name].replace("${{ matrix.engine }}", "chromium"), name
+        # ci.yml's two apt retry steps carry a step limit; check.yml's job limit bounds
+        # its own, and the script's limit on each try bounds them all alike.
+        twin = ci[name].replace("\n        timeout-minutes: 18", "")
+        assert own == twin.replace("${{ matrix.engine }}", "chromium"), name
 
 
 def test_a_build_check_that_leaves_browser_tests_out_fails_its_job(capsys):
@@ -934,6 +1578,134 @@ def test_a_candidate_s_run_does_not_let_main_move(monkeypatch):
     assert "has linux concluded success" in why
     # The same run with ci.yml's linux job lets it move: the gate reads the job alone.
     assert _main_ci(monkeypatch, [*names, "linux"]) == []
+
+
+# --- named test files on one system ------------------------------------------------------
+
+def test_files_runs_only_on_its_own_branches_and_may_only_read():
+    assert on_push("files.yml") == '  push:\n    branches: ["ci-full/files-*"]\n'
+    assert FILES.BRANCH_PREFIX == "ci-full/files-"
+    loaded = yaml.safe_load(text("files.yml"))
+    # YAML 1.1 reads the key `on` as true.
+    assert loaded[True] == {"push": {"branches": ["ci-full/files-*"]}}
+    assert loaded["permissions"] == {"contents": "read"}
+    assert "secrets." not in text("files.yml") and "github.token" not in text("files.yml")
+    assert not any("permissions" in job or "continue-on-error" in job
+                   for job in loaded["jobs"].values())
+
+
+def test_files_has_two_jobs_and_none_is_named_linux():
+    found = jobs("files.yml")
+    assert set(found) == {"rows", "files"}
+    for key, block in found.items():
+        assert "    if: ${{ !github.event.deleted }}" in block.splitlines()
+        for leg in legs(block):
+            assert "linux" not in shown_name(key, block, leg)
+
+
+def test_files_uses_only_actions_the_check_workflows_use_at_the_same_pins():
+    def used(name: str) -> set[str]:
+        return {step["uses"] for job in yaml.safe_load(text(name))["jobs"].values()
+                for step in job["steps"] if "uses" in step}
+
+    found = used("files.yml")
+    assert found and found <= used("ci.yml")
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", one) for one in found)
+    for line in re.findall(r"^.*uses: .*$", text("files.yml"), re.MULTILINE):
+        assert line in text("ci.yml").splitlines(), line
+
+
+def test_files_sets_a_job_up_as_other_does():
+    ours, others = steps(jobs("files.yml")["files"]), steps(jobs("ci.yml")["other"])
+    sync = others.index("      - run: uv sync --locked")
+    # uv, Node, tmux and the short temp folder, in other's order, between the checkout of
+    # the tested commit and the program.
+    assert ours[2:-2] == others[1:sync]
+    assert ours[0] == others[0]
+    assert any(map(sets_node_up, ours[2:-2]))
+    slack = re.compile(r'^  MOXI_TEST_TIMED_SLACK: .*$', re.MULTILINE)
+    assert slack.findall(text("files.yml")) == slack.findall(text("ci.yml")) != []
+
+
+def test_files_runs_the_program_and_the_request_from_outside_the_tested_tree():
+    job = yaml.safe_load(text("files.yml"))["jobs"]["files"]
+    keep, run, upload = job["steps"][1], job["steps"][-2], job["steps"][-1]
+    assert keep["run"].splitlines() == [
+        f'cp {FILES.PROGRAM_PATH} {FILES.REQUEST_PATH} "$RUNNER_TEMP/"',
+        "git rm -rfq .", 'git checkout --force --detach "HEAD^"']
+    assert keep["shell"] == run["shell"] == "bash"
+    assert run["env"] == {"JOB": "${{ matrix.name }}"}
+    argv = shlex.split(run["run"])
+    program = argv.index("$RUNNER_TEMP/files.py")
+    given = FILES.parser().parse_args(argv[program + 1:])
+    assert (given.verb, given.job) == ("run", "$JOB")
+    assert given.request.as_posix() == "$RUNNER_TEMP/request.json"
+    assert given.to.as_posix() == "$RUNNER_TEMP/kept"
+    # What it keeps goes up whatever happened, under the name `result` fetches.
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"] == "${{ runner.temp }}/kept"
+    assert upload["with"]["name"] == FILES.kept_name("${{ matrix.name }}")
+
+
+def test_no_shell_line_of_files_reads_an_expression():
+    for job in yaml.safe_load(text("files.yml"))["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", "")
+
+
+def test_files_reads_the_rows_the_program_gives():
+    block = jobs("files.yml")["files"]
+    assert FILES_INCLUDE in block.splitlines()
+    assert "    timeout-minutes: ${{ matrix.limit }}" in block.splitlines()
+    assert [(shown_name("files", block, leg), leg) for leg in legs(block)] == [
+        (FILES.shown_name("windows"),
+         {"name": "windows", "os": "windows-latest", "limit": 55}),
+        (FILES.shown_name("macos"), {"name": "macos", "os": MAC_RUNNER, "limit": 55})]
+    rows = yaml.safe_load(text("files.yml"))["jobs"]["rows"]
+    assert rows["outputs"] == {"jobs": "${{ steps.rows.outputs.jobs }}"}
+    assert rows["steps"][-1]["id"] == "rows"
+    assert rows["steps"][-1]["run"].endswith(f"python {FILES.PROGRAM_PATH} rows")
+
+
+def test_a_request_commit_takes_the_program_and_the_workflow_from_here():
+    assert FILES.program_root() == REPO
+    assert (REPO / FILES.WORKFLOW_PATH) == WORKFLOWS / "files.yml"
+    assert (REPO / FILES.WORKFLOW_PATH).is_file() and (REPO / FILES.PROGRAM_PATH).is_file()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32",
+                    reason="needs bash with this system's paths")
+def test_the_tested_commit_is_checked_out_as_its_own_attributes_say(tmp_path):
+    # The program is the same file in both commits, and only the tested one says it is
+    # checked out with LF. Its own checkout has to win.
+    root, kept_dir = tmp_path / "repo", tmp_path / "kept"
+    (root / "tools/ci").mkdir(parents=True)
+    kept_dir.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c",
+                        "user.email=test@example.com", *args], check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "true")
+    (root / ".gitattributes").write_text("*.py text eol=lf\n", encoding="utf-8")
+    (root / "tools/ci/files.py").write_bytes(b"X = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "the tested commit")
+    git("rm", "-q", ".gitattributes")
+    (root / "request.json").write_bytes(b"{}\n")
+    git("add", ".")
+    git("commit", "-qm", "the request")
+    (root / "tools/ci/files.py").unlink()
+    git("checkout", "--", ".")
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\r\n"
+    keep = yaml.safe_load(text("files.yml"))["jobs"]["files"]["steps"][1]["run"]
+    subprocess.run(["bash", "-e", "-c", keep], cwd=root, check=True, capture_output=True,
+                   env={**os.environ, "RUNNER_TEMP": str(kept_dir)})
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\n"
+    assert not (root / "request.json").exists() and (root / ".gitattributes").is_file()
+    assert sorted(one.name for one in kept_dir.iterdir()) == ["files.py", "request.json"]
 
 
 # --- the Windows and macOS package groups and rounds legs ---------------------------------
@@ -1039,11 +1811,13 @@ def test_a_bound_in_the_table_reaches_its_leg_s_row(monkeypatch):
     assert "MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}" in jobs("ci.yml")["other"]
 
 
-def test_the_table_bounds_group_1_on_both_systems_and_no_other_leg():
+def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     bounds = {(row["os"], row["group"]): row.get("bound")
               for row in PICK.rows(PICK.workspace(REPO))["other"]}
-    assert bounds == {(system, group): 1800 if group == "group-1" else None
-                      for system in PICK.SYSTEMS for group in PICK.GROUPS}
+    held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
+    held["windows-latest", "group-2"] = 1800
+    assert bounds == {(system, group): held.get((system, group))
+                      for system in PICK.SYSTEMS for group in PICK.group_legs(system)}
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
@@ -1073,17 +1847,22 @@ def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     # Every group leg of a whole pick, on each system, runs the group's packages.
     assert [(row["os"], row["group"], row["packages"])
             for row in PICK.rows(workspace)["other"]] == [
-        (system, group, names) for system in PICK.SYSTEMS for group, names in groups.items()]
-    for names in groups.values():
-        assert names == [name for name in workspace if name in names]
+        (system, group, list(names)) for system in PICK.SYSTEMS
+        for group, names in PICK.group_legs(system).items()]
+    for system in PICK.SYSTEMS:
+        legs = PICK.group_legs(system)
+        held = [name for names in legs.values() for name in names]
+        assert sorted(held) == sorted(grouped) and all(legs.values())
+        for names in legs.values():
+            assert list(names) == [name for name in workspace if name in names]
     [group_step] = [step for step in steps(other) if check_args(step) is not None]
     assert check_args(group_step)[:2] == ["--full", "--package"]
     assert "${{ join(matrix.packages, ' --package ') }}" in group_step
     assert not ({"--leave-out", "--test-file", "--leave-out-test-file"}
                 & set(check_args(group_step)))
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         assert f"    name: {job} (${{{{ matrix.leg }}}})" in ci[job]
-        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS)
+        assert list(rounds_args(job)) == list(PICK.ROUNDS_LEGS[system])
         for args in rounds_args(job).values():
             assert args[:3] == ["--full", "--package", "rounds"]
 
@@ -1092,9 +1871,9 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
     all_files = {path.name for path in (REPO / "packages" / "rounds" / "tests").glob(
         "test_*.py")}
     assert all_files
-    for job in ("rounds-windows", "rounds-macos"):
+    for system, job in PICK.ROUNDS_JOBS.items():
         by_leg = rounds_args(job)
-        legs = list(PICK.ROUNDS_LEGS)
+        legs = list(PICK.ROUNDS_LEGS[system])
         assert list(by_leg) == legs and "rest" in legs
         named: set[str] = set()
         for leg in legs:
@@ -1126,7 +1905,10 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     other = ci["other"]
     for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
-        assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
+        if job != "rounds-windows":
+            # `other` holds the launcher's suite on Windows, which needs the longer limit.
+            assert int(setting(block, "timeout-minutes")) <= int(
+                setting(other, "timeout-minutes"))
         assert needs_of(block) == needs_of(other) == ["pick"]
         assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
@@ -1153,9 +1935,10 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
     systems = list(PICK.SYSTEMS)
     groups = group_packages()
     assert all(system is None or system in systems for system, _group in bounds)
-    assert all(group in groups for _system, group in bounds)
+    assert all(any(group in PICK.group_legs(system) for system in systems)
+               for _system, group in bounds)
     for system in systems:
-        for group in groups:
+        for group in PICK.group_legs(system):
             bound = bounds.get((system, group), bounds.get((None, group),
                                                            check.SUITE_BOUND_S))
             assert bound <= other_max
@@ -1167,6 +1950,55 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "?(\d+)"?$', step,
                               re.MULTILINE)
             assert bound is not None and int(bound.group(1)) <= limit
+
+
+def test_rounds_windows_long_legs_have_room_past_the_hour_in_the_full_run_alone():
+    # The full run's `rest` leg outgrew the hour, and then its two hours: on a slow
+    # runner it was cut at 96 % of its tests, so `third` takes part of its files.
+    ci, queue = jobs("ci.yml")["rounds-windows"], jobs("queue.yml")["rounds-windows"]
+    assert setting(ci, "timeout-minutes") == ROUNDS_WINDOWS_ROOM["limit"]
+    assert int(ROUNDS_WINDOWS_ROOM["limit"]) >= 110
+    assert setting(queue, "timeout-minutes") == "60"
+    # A long leg's own bound ends its run with time to spare after a slow setup, so the
+    # check names what failed and the evidence step runs: with the bound at the limit
+    # less 6 minutes, pytest's late start put it past the job's limit, which cut the job.
+    assert int(ROUNDS_WINDOWS_ROOM["rest"]) + 2 * ROUNDS_WINDOWS_SETUP_S <= int(
+        ROUNDS_WINDOWS_ROOM["limit"]) * 60
+    for name, block in (("ci.yml", ci), ("queue.yml", queue)):
+        bounds = {}
+        for step in steps(block):
+            leg = re.search(r"^        if: matrix\.leg == '(\w+)'$", step, re.MULTILINE)
+            bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', step,
+                              re.MULTILINE)
+            if leg and bound:
+                bounds[leg.group(1)] = bound.group(1)
+        rest = ROUNDS_WINDOWS_ROOM["rest"] if name == "ci.yml" else "3240"
+        assert bounds == {"first": "3240", "second": "3240", "third": rest, "rest": rest}, \
+            name
+
+
+def test_the_linux_job_has_room_for_a_whole_run():
+    # On a slow GitHub runner a whole run's check took the linux job 80 minutes with
+    # rounds' tests cut at 71 %; with all of them it needs about 87.
+    assert int(setting(jobs("ci.yml")["linux"], "timeout-minutes")) >= 120
+
+
+def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_default():
+    linux = [step for step in steps(jobs("ci.yml")["linux"])
+             if check_args(step) is not None]
+    assert len(linux) == 2
+    for step in linux:
+        assert f'          {check.SUITE_BOUND_ENV}: "1800"\n' in step
+
+    # The merge queue's job gets more: rounds' tests took 29 of 30 minutes there, and a
+    # run cut at the bound turns a whole batch red.
+    for name, bound in (("check.yml", "1800"), ("queue.yml", "2700")):
+        scoped = [step for step in steps(jobs(name)["scoped"])
+                  if "moxi-dev check" in step and "--package" in step]
+        assert scoped, name
+        for step in scoped:
+            assert (f"          {check.SUITE_BOUND_ENV}: "
+                    f"${{{{ matrix.package == 'rounds' && '{bound}' || '' }}}}\n") in step, name
 
 
 def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():
@@ -1200,15 +2032,14 @@ def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     assert publishing["check-job"] == "linux" and publishing["check-workflow"] == "ci.yml"
     assert not {"pick", "linux"} & set(full_jobs)
     # The gate reads the names GitHub lists: every leg of a whole run but pick and linux.
-    picked = {"browser": PICK.browser(workspace)}
     shown = [shown_name(job, block, leg) for job, block in ci.items()
-             for leg in whole_legs(block, picked)]
+             for leg in whole_legs(block, {})]
     assert len(shown) == len(set(shown))
     assert set(shown) - {"pick", "linux"} == set(full_jobs)
     # Each package's Windows and macOS check is in one of the jobs the gate names.
     for system in PICK.SYSTEMS:
         assert f"{PICK.ROUNDS_JOBS[system]} (rest)" in full_jobs
-        for group in PICK.GROUPS:
+        for group in PICK.group_legs(system):
             assert f"other ({system}, {group})" in full_jobs
 
 
@@ -1323,6 +2154,7 @@ RUNNERS = {
         "web": {("ubuntu-latest",), ("windows-latest",), (MAC_RUNNER,)},
     }.items()
 }
+RUNNERS["files.yml", "files"] = {("windows-latest",), (MAC_RUNNER,)}
 
 
 def workflow_names() -> list[str]:
@@ -1393,9 +2225,23 @@ PICKED_INCLUDE = re.compile(r"^        include: \$\{\{ fromJSON\(needs\.pick\.ou
                             r"(\w+)\) \}\}$", re.MULTILINE)
 
 
+#: The matrix `include` of files.yml, the rows its program gives.
+FILES_INCLUDE = "        include: ${{ fromJSON(needs.rows.outputs.jobs) }}"
+
+
+def files_rows() -> list[dict[str, object]]:
+    """The rows files.yml's program gives a request of one job for each system."""
+    return [row for system in FILES.SYSTEMS for row in FILES.rows(FILES.Request(
+        name="words", commit="0" * 40, system=system, data={},
+        jobs=(FILES.Job(name=system, limit_minutes=40, steps=()),)))]
+
+
 def include_rows(block: str) -> list[dict[str, object]]:
     """A matrix's `include` rows: the pick's rows for its output as a whole run gives
-    them, every package picked, when the pick gives them, else its plain rows."""
+    them, every package picked, when the pick gives them, files.yml's as its program
+    gives them, else its plain rows."""
+    if FILES_INCLUDE in block.splitlines():
+        return files_rows()
     output = PICKED_INCLUDE.search(block)
     if output is None:
         return matrix_include(block)

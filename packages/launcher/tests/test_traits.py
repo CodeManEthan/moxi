@@ -10,6 +10,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import tempfile
 import tomllib
 import uuid
 from pathlib import Path
@@ -164,14 +165,20 @@ def probe_ready(harness, monkeypatch):
 
 
 def probe_batch_prompt(harness, monkeypatch):
-    """A first turn on the command line of a command found as a batch file."""
-    monkeypatch.setattr(targets, "find", lambda command, env: f"C:\\bin\\{command}.cmd")
-    composition = SimpleNamespace(argv=[harness], prompt="Start.", harness=harness)
-    try:
-        targets.command_of(composition, {})
-    except targets.BatchPrompt:
-        return "refused"
-    return "runs"
+    """A first turn on the command line of a command found as npm's cmd-shim."""
+    with tempfile.TemporaryDirectory() as npm_dir:
+        Path(npm_dir, "node.exe").write_text("", encoding="utf-8")
+        Path(npm_dir, "cli.js").write_text("", encoding="utf-8")
+        shim = Path(npm_dir, f"{harness}.cmd")
+        shim.write_text('@ECHO off\r\nSET "_prog=node"\r\n'
+                        '"%_prog%"  "%dp0%\\cli.js" %*\r\n', encoding="utf-8")
+        monkeypatch.setattr(targets, "find", lambda command, env: str(shim))
+        composition = SimpleNamespace(argv=[harness], prompt="Start.", harness=harness)
+        try:
+            targets.command_of(composition, {})
+        except targets.BatchPrompt:
+            return "refused"
+        return "runs"
 
 
 def probe_resume(harness, monkeypatch):
@@ -225,6 +232,20 @@ def queued_entry(harness: str) -> rotation.Entry:
                           off_posture=False, max_running=1, accepts=None, target="slot",
                           limit={"wrap_marks": [{"window": "5h", "percent": 92}]},
                           values={})
+
+
+def test_wrap_marks_note_names_turns_reason_its_codex_host_cant_start(monkeypatch):
+    """A headless Codex entry's wrap_marks note says why turns' host can't start here,
+    as presets check does, and stays as it was when turns gives no reason."""
+    entry = dataclasses.replace(queued_entry("codex"), target="headless")
+    monkeypatch.setattr(presets, "codex_host_refusal",
+                        lambda: "its app-server socket path is too long")
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here"
+        " (its app-server socket path is too long)")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here")
 
 
 def probe_steer_reach(harness, monkeypatch):
@@ -354,15 +375,20 @@ def probe_transcripts_root(harness, monkeypatch):
 
 
 def probe_joiner_work(harness, monkeypatch):
-    """Home reads a launch when either cache or turns can give it facts."""
-    monkeypatch.setattr(joiner, "READS", ())
+    """Home makes a launch's reads when either cache or turns can give it facts; a plain
+    harness's launch gets at most the activity read (`joiner.reads_activity`)."""
+    made = []
+    monkeypatch.setattr(joiner, "READS", (lambda each, launch: made.append(1) or {},))
+    monkeypatch.setattr(joiner, "read_activity", lambda each, launch: {})
     launch = SimpleNamespace(session_id=SID, row=launch_row(harness))
-    return bool(joiner.work(SimpleNamespace(), launch))
+    joiner.work(SimpleNamespace(), launch)
+    return bool(made)
 
 
 def probe_name_sequence(harness, monkeypatch):
-    """A project preset draws a name when the harness carries an identity."""
-    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    """A project preset on a slot draws a name when the harness carries an identity. One
+    that sets no target, or sets `acp`, is read by `catalog.names_by` alone (below)."""
+    preset = presets.Preset("project", "kestrel", {"harness": harness, "target": "slot"})
     return agent_names.has_sequence(preset)
 
 
@@ -442,8 +468,8 @@ SITES = {
                                            (True, True, False)),
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
-COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
-                  "presets._not_carried_problem", "presets.mode_of",
+COMPOSER_SITES = ("cli._catalog", "compose.acp.compose", "compose.compose",
+                  "compose.context", "presets._not_carried_problem", "presets.mode_of",
                   "tick.launch_request", "wrapup._first_turn_exit")
 
 
@@ -641,6 +667,20 @@ def plain_reads() -> set[str]:
                         and isinstance(node.value, ast.Name) and node.value.id == "catalog"):
                     found.add(f"{module}.{func.name}")
     return found
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_on_acp_every_harness_gets_its_name_through_the_wrapper_whatever_its_traits(harness):
+    assert catalog.names_by(harness, catalog.ACP_TARGET) == "wrapper"
+    for target in ("terminal", "slot", "headless", None):
+        assert catalog.names_by(harness, target) == traits_of(harness).identity
+    has_acp = "acp" in catalog.load(harness).modes
+    named = catalog.named_on(harness)
+    assert (catalog.ACP_TARGET in named) == has_acp
+    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    assert agent_names.has_sequence(preset) == bool(named)
+    on_acp = presets.Preset("project", "kestrel", {"harness": harness, "target": "acp"})
+    assert agent_names.has_sequence(on_acp)
 
 
 def test_no_launcher_site_reads_plain_but_the_composer_s():
@@ -851,6 +891,13 @@ def loaded(api, *, ok=True):
 
 @pytest.mark.parametrize("api, ok, want", [
     (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode")), True, ("claude", "opencode")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode"), TIMED_HEADLESS_HARNESSES=(
+        "codex",)), True, ("claude", "opencode", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES=(
+        "codex", "claude")), True, ("claude", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES="codex"), True,
+     ("claude",)),
+    (SimpleNamespace(TIMED_HEADLESS_HARNESSES=("codex",)), True, ("claude",)),
     (SimpleNamespace(), True, ("claude",)),
     (SimpleNamespace(TIMED_HARNESSES="claude"), True, ("claude",)),
     (None, False, ("claude",)),
@@ -871,3 +918,8 @@ def test_the_cache_rows_are_offered_on_opencode_only_where_cache_times_it(monkey
     assert catalog.CONDITIONS["cache-timer"]("opencode") == (
         "needs cache to time opencode sessions, and cache times only claude sessions")
     assert catalog.CONDITIONS["cache-timer"](None) is None
+
+
+def test_the_cache_rows_are_offered_on_codex_where_cache_times_it_headless(monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert catalog.CONDITIONS["cache-timer"]("codex") is None

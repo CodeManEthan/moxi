@@ -143,10 +143,11 @@ def test_the_workspace_src_listers_and_listing_files():
              for package in check.load_workspace(REPO)}
     # cache once read its timer group with entry_points() and now reads it through
     # moxi.modules.extensions, so it no longer lists. cloud's setup names the installed
-    # modules in its summary line.
+    # modules in its summary line. memory's snapshot seat names every installed module's
+    # live folders. turns' doctor reads when the newest package was installed.
     assert {name for name, one in found.items() if one.src} == {
-        "cloud", "comms", "fleet", "launcher", "loadout", "moxi", "moxi-dev", "services",
-        "statusline"}
+        "cloud", "comms", "fleet", "launcher", "loadout", "memory", "moxi", "moxi-dev",
+        "services", "statusline", "turns"}
     # repo's conftest lists, so every one of its test files does.
     repo_tests = sorted(path.relative_to(REPO / "packages" / "repo").as_posix()
                         for path in (REPO / "packages" / "repo" / "tests").rglob("test_*.py"))

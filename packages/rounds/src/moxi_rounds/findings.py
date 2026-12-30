@@ -15,6 +15,11 @@ a report that may speak for it said so, not because of where it sits on a page.
 - `fixed`: fixed.
 - `no-action`: the checker judged it needs none.
 
+**Where an open finding goes** is set the same way: the newest report that lists it
+gives its `goes` (`report_block.GOES`). An open finding whose record has none, as a
+report recorded before the key was asked for has, goes to the lead (`report_block.LEAD`);
+a finding that is not open goes nowhere.
+
 **The lead's mark.** The lead may mark a `minor` or `note` finding fixed without a
 re-check, naming every commit of the fix (`fixes.fix`). A mark sets the finding's state
 as a report would, and the newest of the reports and marks that speak of a finding
@@ -24,7 +29,8 @@ decides. The commits a mark names are the build's lead-marked commits.
 counts at tip `T` when its newest build verdict is `publishable`, read at head `V`, and
 every commit in `V..T` is named by a lead's mark of the build or is part of a merge of
 the target into the branch that the drift rule accepts (`drift`). Otherwise a re-check
-at `T` is owed.
+at `T` is owed. The commits half is `since_uncovered`, which a lead's done-when answer
+reads the same way.
 
 **A build's own.** A build is one commission and the records written for its stage while
 it was open. A stage commissioned again after a drop is a new build, and the dropped
@@ -47,6 +53,9 @@ from . import state as states
 VERIFY_BUILD = "verify-build"
 FINISH = "finish"
 
+#: Where an open finding the checker left for later goes.
+LATER = report_block.LATER
+
 #: The event of the lead's mark of a finding.
 MARKED = "finding.marked"
 
@@ -59,7 +68,9 @@ class Finding:
     """One finding of a build as the reports leave it: its `stage` and `id`, the
     `severity`, `state` and `text` the newest report listing it gave, the `step` whose
     report raised it, and `raised` and `set_by`, the lines of the report that raised it
-    and of the newest that listed it."""
+    and of the newest that listed it. `goes` is where an open finding goes, as the
+    newest report that listed it said, `report_block.LEAD` where it said nothing; None
+    for a finding that is not open."""
 
     stage: str
     id: str
@@ -69,6 +80,7 @@ class Finding:
     step: str
     raised: int
     set_by: int
+    goes: str | None = None
 
     @property
     def key(self) -> str:
@@ -82,7 +94,7 @@ class Finding:
     def data(self) -> dict:
         return {"id": self.key, "severity": self.severity, "state": self.state,
                 "text": self.text, "step": self.step, "raised": self.raised,
-                "set_by": self.set_by}
+                "set_by": self.set_by, "goes": self.goes}
 
 
 def within(state: states.State, build: builds.Build, n: int | None) -> bool:
@@ -134,7 +146,9 @@ def of_build(state: states.State, build: builds.Build, *,
             id_ = str(what["id"]).split(".", 1)[1]
             was = found.get(id_)
             if was is not None:
-                found[id_] = replace(was, state=str(what.get("state")), set_by=n)
+                marked = str(what.get("state"))
+                found[id_] = replace(was, state=marked, set_by=n, goes=(
+                    was.goes if marked == report_block.OPEN else None))
             continue
         for one in what.findings:
             id_ = one.get("id")
@@ -145,14 +159,52 @@ def of_build(state: states.State, build: builds.Build, *,
                 stage=build.stage, id=id_, severity=str(one.get("severity")),
                 state=str(one.get("state")), text=str(one.get("text")),
                 step=step_of(what) if was is None else was.step,
-                raised=what.n if was is None else was.raised, set_by=what.n)
+                raised=what.n if was is None else was.raised, set_by=what.n,
+                goes=_goes(one))
     return tuple(found.values())
+
+
+def _goes(listed: dict) -> str | None:
+    """Where a finding as a verdict's event lists it goes: its `goes` while it is open,
+    the lead's where the event gives none; None once it is not open."""
+    if listed.get("state") != report_block.OPEN:
+        return None
+    goes = listed.get("goes")
+    return goes if isinstance(goes, str) and goes else report_block.LEAD
 
 
 def marked_commits(state: states.State, build: builds.Build) -> frozenset[str]:
     """Every commit a lead's mark of a finding of `build` named."""
     return frozenset(one for event in marks_of(state, build)
                      for one in (event.get("commits") or ()) if isinstance(one, str))
+
+
+def since_uncovered(state: states.State, build: builds.Build, *, tip: str | None,
+                    head: str | None, since: tuple[str, ...] | None,
+                    covered: Iterable[str] = (),
+                    whose: str = "the verdict",
+                    owed: str = "a re-check") -> str | None:
+    """Why the commits from `head` to `tip` are not covered, or None when they are.
+
+    They are covered when every one of `since` (as git gave them, from `head` to `tip`)
+    is a commit a lead's mark of `build` named or one of `covered`, the commits a merge
+    of the target into the branch brought that the drift rule accepts. `whose` names
+    what was given at `head`, and `owed` what the tip needs in its place. `since` None
+    means git could not give them. A lead's done-when answer counts by this same
+    reading."""
+    if tip is None:
+        return f"{build.stage} has no tip to read"
+    if since is None:
+        return (f"the commits from {str(head)[:7]} to {tip[:7]} can't be read "
+                f"from git: {owed} at the tip is owed")
+    known = marked_commits(state, build) | frozenset(covered)
+    left = [one for one in since if one not in known]
+    if not left:
+        return None
+    return (f"{len(left)} commit{'' if len(left) == 1 else 's'} since {whose} at "
+            f"{str(head)[:7]} {'is' if len(left) == 1 else 'are'} neither named by "
+            f"a lead's mark nor a merge of the target the drift rule accepts: {owed} "
+            f"at {tip[:7]} is owed, reading {head}..{tip}")
 
 
 def why_not_counted(state: states.State, build: builds.Build, *, tip: str | None,
@@ -162,10 +214,8 @@ def why_not_counted(state: states.State, build: builds.Build, *, tip: str | None
     with `step` a report step of the user's own, why that step is not done there.
 
     It counts when the newest verdict on a report of `step` for the build is
-    `publishable` and every commit from the head it read to `tip` (`since`, as git gave
-    them) is one a lead's mark of the build named or one of `covered`, the commits a
-    merge of the target into the branch brought that the drift rule accepts. Each step
-    is read on its own reports only. `since` None means git could not give them."""
+    `publishable` and every commit from the head it read to `tip` is covered
+    (`since_uncovered`). Each step is read on its own reports only."""
     listed = [one for one in verdicts_of(state, build) if step_of(one) == step]
     of = build.stage if step == VERIFY_BUILD else f"the step {step} of {build.stage}"
     if not listed:
@@ -174,19 +224,8 @@ def why_not_counted(state: states.State, build: builds.Build, *, tip: str | None
     if newest.verdict != report_block.PUBLISHABLE:
         return (f"the newest report of {of}, at {str(newest.head)[:7]}, is "
                 f"{newest.verdict}: a re-check is owed")
-    if tip is None:
-        return f"{build.stage} has no tip to read"
-    if since is None:
-        return (f"the commits from {str(newest.head)[:7]} to {tip[:7]} can't be read "
-                "from git: a re-check at the tip is owed")
-    known = marked_commits(state, build) | frozenset(covered)
-    left = [one for one in since if one not in known]
-    if not left:
-        return None
-    return (f"{len(left)} commit{'' if len(left) == 1 else 's'} since the verdict at "
-            f"{str(newest.head)[:7]} {'is' if len(left) == 1 else 'are'} neither named by "
-            "a lead's mark nor a merge of the target the drift rule accepts: a re-check "
-            f"at {tip[:7]} is owed, reading {newest.head}..{tip}")
+    return since_uncovered(state, build, tip=tip, head=newest.head, since=since,
+                           covered=covered)
 
 
 def of_stage(state: states.State, stage: str) -> tuple[Finding, ...]:
@@ -197,9 +236,15 @@ def of_stage(state: states.State, stage: str) -> tuple[Finding, ...]:
 
 def taken(state: states.State, stage: str) -> frozenset[str]:
     """Every finding, waiting item and decision id a report of any build of `stage`
-    used, a dropped build's included."""
+    used, a dropped build's included, and the id of a wait the lead's done-when answer
+    recorded."""
     used = set()
     for event in states.with_rereads(state):
+        if event.get("type") == "done_when.answered" and event.get("stage") == stage:
+            wait = event.get("wait")
+            if isinstance(wait, str):
+                used.add(wait)
+            continue
         if event.get("type") != "verdict.recorded":
             continue
         for name in _LISTS:
@@ -211,6 +256,6 @@ def taken(state: states.State, stage: str) -> frozenset[str]:
     return frozenset(used)
 
 
-__all__ = ["VERIFY_BUILD", "FINISH", "MARKED", "Finding", "within", "verdicts_of",
+__all__ = ["VERIFY_BUILD", "FINISH", "LATER", "MARKED", "Finding", "within", "verdicts_of",
            "marks_of", "step_of", "of_build", "of_stage", "marked_commits",
-           "why_not_counted", "taken"]
+           "since_uncovered", "why_not_counted", "taken"]

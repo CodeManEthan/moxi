@@ -45,6 +45,10 @@ def test_thread_start_carries_only_the_inputs_the_launch_api_owns():
         "approvalPolicy": "never",
         "developerInstructions": "be concise",
     }
+    assert proto.start_thread_params("/work", source=proto.SOURCE_CLEAR) == {
+        "cwd": "/work", "approvalPolicy": "never", "sessionStartSource": "clear",
+    }
+    assert proto.unsubscribe_params("thread-1") == {"threadId": "thread-1"}
     assert proto.resume_params("thread-1") == {
         "threadId": "thread-1", "excludeTurns": True, "approvalPolicy": "never",
     }

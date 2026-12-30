@@ -6,11 +6,18 @@ the newest sessions, and one session's turns.
     moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
-                       [--results] [--json]
+                       [--before-position POSITION] [--results] [--json]
+    moxi sessions cloud add|list|pull|remove ...
+    moxi sessions upload PATH... [--format NAME] [--json]
+    moxi sessions uploads list|remove ...
+
+`cloud` keeps the list of cloud Claude Code sessions whose transcripts sessions pulls
+(`moxi_sessions.cloudcli`). `upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
-file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
-in either of Pi's layouts), or every root it
+file of a Codex thread, the OpenCode database that holds the session, a Pi session file
+in either of Pi's layouts, or a Copilot session's `events.jsonl`, whose helpers' lines
+are in it too), or every root it
 probed and why each held none, and exits 1 then. It asks every non-archive root, then the
 archive folders sessions' config names for the harness (`claude.archives`,
 `codex.archives`), then each `--root`. Asking for a session this way is asking the
@@ -40,7 +47,13 @@ not a failure: nothing is printed for it.
 
 `read` prints part of one session the way sessions' page shows it (`moxi_sessions.view`):
 the last `--turns` turns (5 unless asked, at most 50), or with `--around TIME` the turns
-around that time, or with `--all` the whole session. Each row starts with its time in the
+around that time, or with `--all` the whole session. A read of the last turns that
+leaves earlier ones out prints where its turns start, a line `position: POSITION` after
+the `showing:` line (`position` in `--json`, null when no turn is earlier), and
+`--before-position POSITION` reads the `--turns` turns before that position, so a
+session is paged back by handing each read the position the one before it printed. A
+position is the reader's own and is passed as printed: a byte offset in a session
+file, a message id in OpenCode's database. Each row starts with its time in the
 time settings' zone and clock, a form `--around` and `list --since` take back. A tool call prints as its one-line
 summary and a tool result as its size and whether it failed: no flag prints a tool's input
 past its summary. With the secrets module each message, tool call line and title is
@@ -53,9 +66,10 @@ each tool result row of `--json` its `output`, `output_cut_chars` and `withheld_
 as `moxi_sessions.view` says): redacted the same way, then cut to its first and last
 4,000 characters with a line naming how many were cut between them. A result whose call's
 input names a secret path, or whose call is not among the records read, prints why its
-output is withheld instead. `--results` needs the redaction: without the secrets module
-(or with one that offers no `secret_path`) it refuses, exit 3, naming why and
-`moxi install secrets`. Without `--harness`, `read` asks each
+output is withheld instead, and so does every output of an Antigravity response that made
+such a call, and one the response just before it made no call for. `--results` needs the
+redaction: without the secrets module (or with one that offers no `secret_path`) it
+refuses, exit 3, naming why and `moxi install secrets`. Without `--harness`, `read` asks each
 harness's non-archive roots for the session, the way `find` does, and reads the one that
 holds it; only when none holds it does it test every harness's archive folders together
 (one wait) and ask them. With `--harness`, it asks that harness's non-archive roots, then its archive
@@ -77,6 +91,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -84,14 +99,14 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cowork, view
+from . import claude, cloudcli, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
-from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import (ARCHIVE, COWORK, CUT, LIVE, configured_cut, root, root_origin,
-                     roots as harness_roots)
+from .shape import CLAUDE, CODEX, GROK, HARNESSES, OPENCODE, document
+from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, _default_root, configured_cut,
+                     root, root_origin, roots as harness_roots)
 
 #: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
 #: `gmtime`, which stops at year 3000 on Windows.
@@ -110,7 +125,8 @@ LIST_DEFAULT = 30
 #: What `find` calls a harness's record when it finds none.
 RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
-          "antigravity": "transcript file", "pi": "session file"}
+          "antigravity": "transcript file", "pi": "session file",
+          "copilot": "events file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:
@@ -168,6 +184,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
     which.add_argument("--around", metavar="TIME",
                        help=f"the turns around TIME: {TIME_FORMS}")
     which.add_argument("--all", action="store_true", help="the whole session")
+    which.add_argument("--before-position", metavar="POSITION",
+                       help="the turns before POSITION, a position an earlier read of "
+                            "this session printed")
     reader.add_argument("--turns", type=int, metavar="N",
                         help=f"how many turns (default {TURNS_DEFAULT}, at most {TURNS_MAX})")
     reader.add_argument("--results", action="store_true",
@@ -176,8 +195,15 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    cloudcli.add_parser(verbs)
+    uploadcli.add_verbs(verbs)
+
     args = parser.parse_args(argv)
+    if args.verb == "cloud":
+        return cloudcli.run(args, prog)
     try:
+        if args.verb in ("upload", "uploads"):
+            return uploadcli.run(args, prog)
         if args.verb == "find":
             return _find(args, prog)
         if args.verb == "read":
@@ -242,10 +268,15 @@ def _cowork_from() -> str:
 
 def _root_entries(harness: str, origin) -> list[dict]:
     entries: list[dict] = []
+    default_root = _default_root(harness, os.environ)
     for position, hr in enumerate(harness_roots(harness)):
         if hr.held_in == LIVE:
-            source = (origin.detail if position == 0 else
-                      "claude.account_dirs" if harness == CLAUDE else origin.detail)
+            if position == 0:
+                source = origin.detail
+            elif hr.path == default_root:
+                source = "the harness's default folder"
+            else:
+                source = "the core accounts list"
             entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
         elif hr.held_in == COWORK:
             summary = cowork.summarize_root(hr.path)
@@ -259,6 +290,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == UPLOADED:
+            entries.append({"root": str(hr.path), "held_in": UPLOADED,
+                            "from": "sessions' upload store (moxi sessions upload)"})
         elif hr.held_in == CUT:
             entries.append({"root": str(hr.path), "held_in": CUT, "from": "cut_list",
                             "cut_from": hr.cut_from})
@@ -312,14 +346,14 @@ def _cut_root_lines(cut_list, all_entries: dict[str, list[dict]]) -> None:
     for harness, entries in all_entries.items():
         if not entries:
             how = "leaves it out" if harness in cut_list.left_out else "holds none of it"
-            print(f"{harness}: read only from the cut list {cut_list.path} (cut_list), "
-                  f"which {how}")
+            print(f"{harness}: only the sessions listed in {cut_list.path} are read "
+                  f"here, and that list {how}")
             continue
-        print(f"{harness}: read only from the cut list {cut_list.path} (cut_list)")
+        print(f"{harness}: only the sessions listed in {cut_list.path} are read here")
         for item in entries:
-            print(f"  {item['held_in']}: {item['root']}")
-            was = f", listed when it was {item['cut_from']}" if item.get("cut_from") else ""
-            print(f"    from: {item['from']}{was}")
+            print(f"  listed: {item['root']}")
+            if item.get("cut_from"):
+                print(f"    listed when it was {item['cut_from']}")
 
 
 # --- list -----------------------------------------------------------------------------
@@ -371,7 +405,7 @@ def _list(args, prog: str) -> int:
     for row in rows:
         label = row["name"] or row["folder"] or "-"
         held_in = row.get("held_in")
-        if held_in in ("cowork", "uploaded"):
+        if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
         print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
                          label, row["session"])))
@@ -458,8 +492,8 @@ def _not_in_cut(prog: str, session: str, located, cut_list) -> str:
     checks out, or the list holds none for it."""
     if located.refused:
         why = "; ".join(f"{root_dir}: {reason}" for root_dir, reason in located.refused)
-        return (f"{prog} read: session {session} is in the cut list {cut_list.path} "
-                f"(cut_list) but can't be read: {why}")
+        return (f"{prog} read: session {session} is listed in {cut_list.path} but can't be "
+                f"read: {why}")
     return f"{prog} read: {cut_list.not_held(f'session {session}')}"
 
 
@@ -469,6 +503,8 @@ def _shown_line(shown: view.Shown, count: int) -> str:
     turns = f"{shown.turns} turn{'s' if shown.turns != 1 else ''}"
     if shown.mode == "around":
         where = f"up to {turns} around {times.moment(shown.around, show_seconds=True)}"
+    elif shown.before is not None:
+        where = f"up to {turns} before position {shown.before}"
     else:
         where = f"the last {turns}"
     more = " and ".join(word for word, flag in (("earlier", shown.earlier),
@@ -524,12 +560,22 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: not redacted: {redactor.reason}; install the secrets module "
               "to redact what this prints", file=sys.stderr)
     try:
+        before = _position(harness, args.before_position)
+    except ValueError as exc:
+        print(f"{prog} read: --before-position {exc}", file=sys.stderr)
+        return 2
+    try:
         if args.all:
             shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:
             shown = view.around(item, at, turns, redactor.redact, outputs=outputs)
         else:
-            shown = view.last(item, turns, redactor.redact, outputs=outputs)
+            try:
+                shown = view.last(item, turns, redactor.redact, outputs=outputs,
+                                  before=before)
+            except ValueError as exc:
+                print(f"{prog} read: --before-position: {exc}", file=sys.stderr)
+                return 2
         if args.json:
             _read_json(args, session, source, shown, redactor, held_in=held_in)
         else:
@@ -538,6 +584,22 @@ def _read(args, prog: str) -> int:
         print(f"{prog} read: {exc.reason}", file=sys.stderr)
         return 1
     return 0
+
+
+def _position(harness: str, given: str | None) -> int | str | None:
+    """The reader's position `--before-position` gave for a session of `harness`: a
+    message id for OpenCode, a byte offset for a session file; None when none was
+    given. Raises ValueError, worded to follow the flag's name, for one that is neither."""
+    if given is None:
+        return None
+    if harness == OPENCODE:
+        if not given:
+            raise ValueError("is an OpenCode message id, and it is empty")
+        return given
+    if not (given.isascii() and given.isdigit()):
+        raise ValueError(f"is a byte offset in a {harness} session file, a whole number "
+                         f"0 or more, as an earlier read printed it, not {given!r}")
+    return int(given)
 
 
 def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
@@ -550,7 +612,15 @@ def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
         around=shown.around, earlier=shown.earlier, later=shown.later, ended=shown.ended,
-        records=rows), indent=2))
+        before_position=shown.before, position=shown.position,
+        lacks=_lacks(args.harness, session), records=rows), indent=2))
+
+
+def _lacks(harness: str, session: str) -> list[str]:
+    """What a stored cloud copy doesn't hold, in words; empty for any other session."""
+    from . import cloud
+
+    return cloud.lacks_of(session) if harness == "claude" else []
 
 
 def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
@@ -568,6 +638,8 @@ def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
     header = view.header_row(shown.header_of(), rows, redact=redactor.redact)
     _header_lines(out, args.harness, session, source, header)
     out.write(f"showing: {_shown_line(shown, len(rows))}\n")
+    if shown.position is not None:
+        out.write(f"position: {shown.position}\n")
     if shown.ended == "limit":
         out.write("The read stopped at its size limit, so the oldest turn shown may be "
                   "cut short.\n")
@@ -587,3 +659,5 @@ def _header_lines(out, harness: str, session: str, source, header: dict) -> None
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
+    for line in _lacks(harness, session):
+        out.write(line + "\n")

@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -66,7 +67,7 @@ def fake_claude(tmp_path):
 @LAUNCHES
 def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         rig, fake_claude, turns_plugins):
-    from conftest import ADDITIONS_COMMS_ONLY_PATCH, files_under
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH, files_under, turns_plugin_words
 
     script, out, release = fake_claude
     before = files_under(turns_plugins)
@@ -83,8 +84,7 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         assert lines[0] == "socket-ready", "the claim socket listened before claude started"
         pid = int(lines[1].split()[1])
         assert pid == proc.pid, "claude keeps the wrapper's pid"
-        plugins = (f"--plugin-dir {turns_plugins / 'moxi-turns'} "
-                   f"--plugin-dir {turns_plugins / 'moxi-turns-gate'}")
+        plugins = turns_plugin_words(os.getcwd())
         assert lines[2] == f"args --session-id {SID} {plugins} --model haiku -n {NAME}", \
             "the launch names its id to claude, then turns' plugins, then the passthrough"
         assert files_under(turns_plugins) == before, "the launch wrote nothing there"
@@ -161,6 +161,107 @@ def test_on_windows_the_wrapper_replaces_a_killed_adapter(rig, tmp_path, turns_p
     assert proc.returncode == 4, proc.stderr.read()
     assert wait_until(lambda: binding(rig) is None,
                       timeout=PROC_WAIT_S), "the name deregisters"
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' wrapper is the prompt-paced respawner")
+def test_on_windows_a_refused_bind_starts_nothing_and_a_freed_name_binds_at_the_next_prompt(
+        rig, tmp_path, turns_plugins, monkeypatch):
+    """One refused replacement stops; each prompt asks once, and a freed name binds."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    from moxi_comms import listener
+    from moxi_comms.adapters import respawn
+
+    sid = "5e55a1d0-0000-4000-8000-0000000000f5"
+    env_out, release = tmp_path / "claude-env.json", tmp_path / "release"
+    env_tmp = tmp_path / "claude-env.tmp"
+    body = tmp_path / "claude_body.py"
+    body.write_text(textwrap.dedent(f"""\
+        import json, os, time
+        with open({str(env_tmp)!r}, "w") as fh:
+            json.dump(dict(os.environ), fh)
+        os.replace({str(env_tmp)!r}, {str(env_out)!r})
+        while not os.path.exists({str(release)!r}):
+            time.sleep(0.05)
+        """))
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{body}" %*\r\n')
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {sid!r}, '--claude', {str(shim)!r}]))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log = session.log_dir() / f"claude-{sid}.log"
+    held = None
+    gate = threading.Event()
+    armed = threading.Event()
+    original_register = rig.daemon._register
+
+    def gated_register(conn, frame):
+        if armed.is_set() and frame.get("claim") == sid:
+            assert gate.wait(PROC_WAIT_S), "the competing name was never held"
+        return original_register(conn, frame)
+
+    monkeypatch.setattr(rig.daemon, "_register", gated_register)
+    try:
+        assert wait_until(lambda: env_out.exists() and binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "bound and claude runs"
+        env = json.loads(env_out.read_text())
+        line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
+        old = int(line.rsplit("(pid ", 1)[1].rstrip(")"))
+        armed.set()
+        kill_adapter(rig, old)
+        held = rig.shim(name=NAME, global_=True)
+        assert binding(rig) is not None
+        gate.set()
+        refused = f"new comms adapter of claim {sid} was refused its bind"
+        assert wait_until(lambda: refused in log.read_text(), timeout=PROC_WAIT_S)
+        assert log.read_text().count("this wrapper starts a new one") == 1
+        assert "replaced 3 times" not in log.read_text()
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said and listener.respawn_line(NAME, None) in said
+        assert wait_until(lambda: log.read_text().count(refused) >= 2,
+                          timeout=PROC_WAIT_S)
+        assert log.read_text().count("the session asked for a new comms adapter") == 1
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said and listener.respawn_line(NAME, None) in said
+        assert wait_until(lambda: log.read_text().count(refused) >= 3,
+                          timeout=PROC_WAIT_S)
+        assert log.read_text().count("the session asked for a new comms adapter") == 2
+        assert log.read_text().count("this wrapper starts a new one") == 1
+
+        held.stop()
+        held = None
+        assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+        assert listener.respawn_line(NAME, None) in prompt(env)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "the next prompt bound the freed name"
+        assert binding(rig).session_id == sid
+        # The new adapter binds, then leaves its note at its word: the prompt that says
+        # it waits for the note, not for the binding.
+        assert wait_until(lambda: (session.sessions_dir() / sid / respawn.NOTE).exists(),
+                          timeout=PROC_WAIT_S), "the new adapter leaves the note"
+        said = prompt(env)
+        assert f"A new one has bound {NAME} again" in said
+
+        up = [x for x in log.read_text().splitlines() if "is up (pid" in x]
+        newest = int(up[-1].rsplit("(pid ", 1)[1].rstrip(")"))
+        kill_adapter(rig, newest)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "a crash was replaced at once"
+        assert binding(rig).session_id == sid
+        assert log.read_text().count("this wrapper starts a new one") == 2
+    finally:
+        if held is not None:
+            held.stop()
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+    assert proc.returncode == 0, proc.stderr.read()
 
 
 @pytest.mark.skipif(sys.platform != "win32",
@@ -1044,8 +1145,11 @@ def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
         assert "adapter had stopped" not in said and "mail has stopped" not in said, \
             "the new adapter serves: no line about it"
         assert checks.adapter_rows() == []
-        log = (session.log_dir() / f"claude-{sid}.log").read_text()
-        assert "respawned adapter for claude pid" in log
+        # The new adapter logs that it is up after its bind and its word, so the line
+        # can come after everything above.
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "respawned adapter for claude pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
     finally:
         release.touch()
     proc.wait(timeout=PROC_WAIT_S)
@@ -1212,7 +1316,7 @@ def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
                           timeout=PROC_WAIT_S)
         env = claude_env(proc.pid)
         served = answer(env, "start")
-        assert shim_roster.LABEL in served
+        assert served.endswith(shim_roster.NO_PEERS)
         kill_adapter(rig, adapter)
         assert cf.adapter_gone(cf.read(sid))
         line = (f"comms: this session's comms adapter had stopped. A new one is "
@@ -1221,14 +1325,55 @@ def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
             said = answer(env, "start")
             assert said.startswith(line + "\n\n"), said
             rest = said[len(line) + 2:]
-            assert shim_roster.LABEL in rest, "the roster snapshot"
-            assert rest.split(shim_roster.LABEL)[0] == served.split(shim_roster.LABEL)[0]
+            assert rest == served
 
             rig.shim(name="peer", global_=True)
             said = answer(env, "prompt")
             assert said.startswith(line + "\n"), said
-            assert said[len(line) + 1:] == (f"{shim_roster.DELTA_OPEN}peer [chosen] is "
+            assert said[len(line) + 1:] == (f"{shim_roster.DELTA_OPEN}peer is "
                                             f"now reachable{shim_roster.DELTA_CLOSE}")
+    finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+
+
+@LAUNCHES
+def test_a_start_without_comms_text_replaces_a_gone_adapter_and_tells_what_is_wrong_later(
+        rig, fake_claude, turns_plugins, monkeypatch):
+    """A start whose text the session goes without starts the new adapter and answers
+    nothing: a bind that went well leaves no note, and a new adapter that serves with no
+    daemon to bind at leaves the line for the next prompt."""
+    import moxi_turns
+    from moxi_comms import claimfile as cf, listener
+    from moxi_comms.adapters import respawn
+
+    monkeypatch.setenv(moxi_turns.START_TEXT_OFF_ENV, '["comms"]')
+    script, out, release = fake_claude
+    sid = "5e55a1d0-0000-4000-8000-0000000000b8"
+    proc, adapter = start_wrapper(sid, script)
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        env = claude_env(proc.pid)
+        kill_adapter(rig, adapter)
+        assert cf.adapter_gone(cf.read(sid))
+        assert answer(env, "start") == ""
+        assert wait_until(lambda: binding(rig) is not None, timeout=PROC_WAIT_S)
+        assert wait_until(lambda: cf.socket_answers(cf.read(sid)), timeout=PROC_WAIT_S)
+        assert answer(env, "prompt") == ""
+
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "respawned adapter for claude pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
+        second = int(log.read_text().rsplit("is up (pid ", 1)[1].split(")")[0])
+        assert second != adapter
+        kill_adapter(rig, second)
+        rig.daemon.stop()
+        # The listener's own wait is short, so the word is waited for here in full.
+        listener.respawn_gone_adapter(env, wait_s=PROC_WAIT_S, leave_note=True)
+        assert (listener.session_dir_of(env) / respawn.NOTE).exists()
+        assert answer(env, "prompt") == listener.respawn_line(NAME, (word.OFFLINE, ""))
+        assert answer(env, "prompt") == "", "once"
     finally:
         release.touch()
     proc.wait(timeout=PROC_WAIT_S)

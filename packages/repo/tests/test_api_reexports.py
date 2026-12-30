@@ -1,5 +1,7 @@
-"""The committer's and the git hook pieces' names, handed out by `moxi_repo.api` for other
-modules: each is the package's own object, and importing the API loads nothing more."""
+"""Names handed out by `moxi_repo.api` for other modules.
+
+Each is its home module's own object and loads only when requested.
+"""
 
 from __future__ import annotations
 
@@ -14,25 +16,36 @@ import pytest
 import moxi_repo
 from moxi_repo import api
 
-#: Every name another module reaches repo's committer and pieces by.
+#: Every name the API re-exports from other modules.
 NAMES = (
     "Added",
+    "BlobReadError",
     "Change",
     "CommitProof",
     "CommitResult",
     "FileChange",
     "HookContext",
     "NotARepo",
+    "Outgoing",
     "Outcome",
+    "OversizedBlob",
     "PATHSPEC_VARS",
     "PrepareContext",
     "Prepared",
     "ProjectUnavailable",
     "Proof",
+    "PushFinding",
+    "PushScan",
     "ReadError",
+    "Scan",
     "ScanError",
+    "ScanMatch",
+    "ScanPlace",
     "Spec",
     "SpecError",
+    "Unanswered",
+    "blob_contents",
+    "blob_sizes",
     "changes",
     "comment_prefix",
     "commit",
@@ -40,18 +53,24 @@ NAMES = (
     "commit_saved",
     "git",
     "identity",
+    "in_parts",
     "interpreter",
     "last_commit_time",
     "literal_pathspec",
+    "outgoing",
     "parse_patch",
     "quote_arg",
     "read_added",
+    "read_blobs",
     "reads_anonymously",
+    "redacted",
     "remove_spec",
     "resolve_project",
     "resolve_repo",
     "save_spec",
     "saved_spec",
+    "scan_push",
+    "shown_url",
 )
 
 #: The package's own modules that `import moxi_repo.api` loaded before the API handed out

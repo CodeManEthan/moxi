@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
-from moxi import modules, proc
+from moxi import modules, proc, times
 
-from moxi_launcher import catalog, keepwarm, slots, state, store, target
+from moxi_launcher import catalog, handoff_prompt, keepwarm, slots, state, store, target
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -380,6 +380,30 @@ def test_keep_warm_says_a_short_lifetime_leaves_no_window(conn):
     assert read(conn, cache=FakeCache()).keep_warm.window is None
 
 
+def test_a_codex_keep_warm_line_reads_its_lifetime_with_a_read_only_store(conn,
+                                                                          monkeypatch):
+    """A Codex model on a measured row reads with a drift store, so the line can say
+    whether its lifetime leaves a window."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "codex", "opencode"))
+    conn.execute("UPDATE launches SET harness = 'codex', target = 'headless', slot = NULL, "
+                 "values_json = '{\"keep_warm\": \"on\"}' WHERE request_id = 'r1'")
+    opened, options = [], []
+
+    class Measured(FakeCache):
+        def open_store(self, *, learn):
+            opened.append(learn)
+            return "the store"
+
+        def read(self, harness, session_id, **given):
+            options.append(given)
+            return super().read(harness, session_id, **given)
+
+    cache = Measured(ttl=300.0)
+    got = read(conn, cache=cache).keep_warm
+    assert got.on and got.window == "no window: lifetime 300 s"
+    assert opened == [False] and options[0]["store"] == "the store"
+
+
 @pytest.mark.parametrize("missing", ["turns", "cache"])
 def test_keep_warm_reads_off_where_keep_warm_can_t_act_on_this_install(conn, monkeypatch,
                                                                        missing):
@@ -400,6 +424,106 @@ def test_keep_warm_reads_off_where_keep_warm_can_t_act_on_this_install(conn, mon
 def test_keep_warm_off_reads_no_cache(conn):
     cache = FakeCache(ttl=300.0)
     assert read(conn, cache=cache).keep_warm.window is None and cache.reads == []
+
+
+# -- the handoff prompt part -------------------------------------------------------------
+
+PROMPTED = "2026-03-04T05:06:07.000000Z"
+ENDED = "2026-03-04T05:07:30.000000Z"
+ON = "handoff before expiry on"
+
+
+def prompted(conn, *, at=PROMPTED, outcome="prompted", sent=True):
+    """The prompt's own run as the expiry timer leaves it: opened a moment before the
+    prompt went (`at`), its `prompt` event written as it went, ended once the turn began."""
+    run = store.insert_run(conn, kind=keepwarm.KIND, mode=handoff_prompt.MODE,
+                           request_id="r1", session_id=SID, by="launcher", state="acting",
+                           job=me(), at="2026-03-04T05:06:06.000000Z")
+    if sent:
+        store.add_run_event(conn, run.run_id, handoff_prompt.PROMPT, at=at)
+    store.end_run(conn, run.run_id, outcome, at=ENDED)
+    return run
+
+
+def test_a_launch_with_the_handoff_prompt_on_says_so_before_any_prompt(conn):
+    store.add_values(conn, "r1", handoff_before_expiry="on")
+    got = read(conn)
+    assert got.handoff_before_expiry == state.HandoffPromptState(on=True, prompted_at=None)
+    assert got.lines()[4:] == (ON,)
+    shown = state.show(SID, conn=conn, slots_api=FakeSlots(), cache=None)
+    assert shown.lines[4] == ON
+    assert shown.data["handoff_before_expiry"] == {"on": True, "prompted_at": None}
+
+
+def test_a_prompted_session_shows_when_the_prompt_went_and_no_keep_warm_nudge(conn):
+    store.add_values(conn, "r1", handoff_before_expiry="on", keep_warm="on")
+    prompted(conn)
+    got = read(conn)
+    assert got.handoff_before_expiry.prompted_at == PROMPTED
+    shown = state.show(SID, conn=conn, slots_api=FakeSlots(), cache=None)
+    assert shown.lines[4] == f"{ON}; prompted at {times.moment(PROMPTED)}"
+    assert shown.data["handoff_before_expiry"] == {"on": True, "prompted_at": PROMPTED}
+    # The prompt's run is no keep-warm run: the keep-warm line has no last run and no nudge.
+    assert got.keep_warm.on and got.keep_warm.last is None and got.keep_warm.nudges == 0
+    assert shown.lines[3] == "keep warm: on; holds: none"
+    assert not any("nudge" in said for said in shown.lines)
+    assert got.red is False
+
+
+def test_the_handoff_prompt_line_stands_before_the_operator_tells(conn):
+    store.add_values(conn, "r1", handoff_before_expiry="on")
+    run = prompted(conn)
+    store.add_run_event(conn, run.run_id, "operator",
+                        {"key": ["r1", "capped"], "copy": "sent", "ring": "rung"})
+    lines = read(conn).lines()
+    assert lines[4].startswith(f"{ON}; prompted at ") and lines[5].startswith("operator: ")
+
+
+@pytest.mark.parametrize("values", [
+    {"handoff_before_expiry": "off"},
+    {},
+    {"handoff_before_expiry": "off", "sources": {"handoff_before_expiry": "left-out"}},
+], ids=["off", "not-set", "left-out"])
+def test_a_launch_with_the_handoff_prompt_off_or_left_out_says_nothing_of_it(conn, values):
+    """A launch that left the setting out holds it `off`: nothing is shown for it, also
+    where its log holds a prompt's run."""
+    conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                 (json.dumps(values),))
+    for _ in range(2):
+        got = read(conn)
+        assert got.handoff_before_expiry == state.HandoffPromptState(on=False)
+        shown = state.show(SID, conn=conn, slots_api=FakeSlots(), cache=None)
+        assert len(shown.lines) == 4 and not any("handoff" in said for said in shown.lines)
+        assert shown.data["handoff_before_expiry"] == {"on": False, "prompted_at": None}
+        prompted(conn)
+
+
+def test_new_work_that_lifts_the_mark_leaves_the_setting_alone_on_the_line(conn):
+    store.add_values(conn, "r1", handoff_before_expiry="on")
+    run = prompted(conn, at=store.now())
+    assert read(conn).handoff_before_expiry.prompted_at is not None
+    time_after = "2999-01-01T00:00:00.000000Z"
+    store.add_event(conn, handoff_prompt.LIFTED, {"run_id": run.run_id}, request_id="r1",
+                    session_id=SID, at=time_after)
+    got = read(conn)
+    assert got.handoff_before_expiry == state.HandoffPromptState(on=True, prompted_at=None)
+    assert got.lines()[4] == ON
+
+
+def test_a_prompt_whose_result_is_not_known_still_shows_when_it_went(conn):
+    """The mark stands on a send that may have reached the session, so its time shows;
+    the run's own outcome makes the launch red, as any unconfirmed run does."""
+    store.add_values(conn, "r1", handoff_before_expiry="on")
+    prompted(conn, outcome="unconfirmed")
+    got = read(conn)
+    assert got.handoff_before_expiry.prompted_at == PROMPTED
+    assert (got.red, got.word) == (True, "failed")
+
+
+def test_a_handoff_run_that_sent_no_prompt_shows_no_time(conn):
+    store.add_values(conn, "r1", handoff_before_expiry="on")
+    prompted(conn, outcome="busy", sent=False)
+    assert read(conn).handoff_before_expiry.prompted_at is None
 
 
 # -- the verb ----------------------------------------------------------------------------

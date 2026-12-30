@@ -417,7 +417,7 @@ class _Session:
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         self.proc = subprocess.Popen(list(argv), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     **kwargs)
+                                     env=dict(os.environ), **kwargs)
         self.lines: queue.Queue = queue.Queue()
         self.err: list[bytes] = []
         self.readers = [threading.Thread(target=self._read_out, daemon=True),

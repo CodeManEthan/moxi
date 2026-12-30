@@ -19,7 +19,8 @@ from moxi_slots import answer, places
 from moxi_slots.answer import Frame, drive, prune, save_mismatch
 from moxi_slots.model import NOT_SETTLED
 from moxi_slots.errors import UsageError
-from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR,
+                                CLAUDE_ADD_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME)
 
@@ -117,6 +118,29 @@ def trust(**kw) -> FakeDialog:
                       ["", " Enter to confirm · Esc to cancel"], **kw)
 
 
+def trust_new(**kw) -> FakeDialog:
+    """The folder trust screen in its 2.1.353 wording, its "Learn more" line wrapped to the
+    fake pane's width."""
+    return FakeDialog([" Trust this folder?", "", " /work/proj", "",
+                       " Files here can run code without asking. Learn more:",
+                       " https://code.claude.com/docs/en/permissions", ""],
+                      ["No, exit", "Yes, I trust this folder"],
+                      ["", " enter to confirm · esc to cancel"], **kw)
+
+
+OWN_DIR = "/home/you/.cache/launch-1"
+OWN = CLAUDE_ADD_DIR.for_dir(OWN_DIR)
+
+
+def add_dir(shown: str = OWN_DIR, **kw) -> FakeDialog:
+    """Claude Code's question about the added directory `shown`."""
+    return FakeDialog([" Adding a new directory:", "", " " + shown, "",
+                       " This session hasn't worked here before. Is this a directory",
+                       " you created or one you trust?", "", " Learn more", ""],
+                      ["No, start without it", "Yes, add it"],
+                      ["", " enter to confirm · esc to exit"], **kw)
+
+
 def dev(**kw) -> FakeDialog:
     return FakeDialog(["  WARNING: Loading development channels", ""],
                       ["1. I am using this for local development", "2. Exit"],
@@ -148,6 +172,111 @@ def test_the_trust_screen_gets_one_down_then_enter_on_the_settled_read():
     # Enter went after the redraw, on the option, with the new row held 0.3 s.
     assert marked_at_enter == 1
     assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
+
+
+def test_the_new_trust_screen_gets_one_down_then_enter():
+    pane = trust_new()
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Down", "Enter"]
+    (down_at, _, _), (enter_at, _, marked_at_enter) = pane.keys
+    assert marked_at_enter == 1
+    assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
+
+
+def test_the_new_trust_screen_with_the_marker_on_the_option_is_enter_alone():
+    pane = trust_new(marked=1)
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Enter"] and pane.keys[0][2] == 1
+
+
+def test_the_trust_screen_with_the_marker_on_the_option_is_enter_alone():
+    pane = trust(marked=1)
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Enter"]
+
+
+def test_the_own_dir_gets_one_down_then_enter():
+    pane = add_dir()
+    done = drive(pane, OWN, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Down", "Enter"]
+    (down_at, _, _), (enter_at, _, marked_at_enter) = pane.keys
+    assert marked_at_enter == 1
+    assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
+
+
+def test_the_own_dir_with_the_marker_on_the_option_is_enter_alone():
+    pane = add_dir(marked=1)
+    done = drive(pane, OWN, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Enter"] and pane.keys[0][2] == 1
+
+
+@pytest.mark.parametrize("wait", [0, 2])
+@pytest.mark.parametrize("marked", [0, 1])
+@pytest.mark.parametrize("screen", [OWN, CLAUDE_ADD_DIR], ids=["bound", "unbound"])
+def test_another_dir_gets_no_key(screen, marked, wait):
+    pane = add_dir("/work/other", marked=marked)
+    done = drive(pane, screen, wait)
+    assert done.outcome == "mismatch" and "it names '/work/other'" in done.why
+    assert pane.sent() == []
+
+
+class Swapped(FakeDialog):
+    """The own directory's question until `at`, then another directory's."""
+
+    at = 0.0
+
+    def text(self) -> str:
+        shown = super().text()
+        return shown if self.t < self.at else shown.replace(OWN_DIR, "/work/other")
+
+
+def swapped(at: float) -> Swapped:
+    pane = add_dir()
+    pane.__class__ = Swapped
+    pane.at = at
+    return pane
+
+
+def test_a_name_that_changes_before_the_first_key_gets_no_key():
+    pane = swapped(0.4)  # the first read, at 0 s, names the own directory
+    done = drive(pane, OWN, 2)
+    assert done.outcome == "mismatch" and pane.sent() == []
+
+
+def test_a_name_that_changes_after_down_gets_no_enter():
+    pane = swapped(0.9)
+    done = drive(pane, OWN, 5)
+    assert done.outcome == "mismatch" and "it names '/work/other'" in done.why
+    assert pane.sent() == ["Down"] and pane.keys[0][0] < 0.9
+
+
+def test_the_next_directorys_question_means_the_own_one_is_gone():
+    """Claude Code asks about the next directory right after the answer."""
+    class Next(FakeDialog):
+        def text(self) -> str:
+            if not self.left:
+                return super().text()
+            return add_dir("/work/other").text()
+
+    pane = add_dir()
+    pane.__class__ = Next
+    done = drive(pane, OWN, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Down", "Enter"]
+
+
+def test_the_add_dir_screen_is_refused_unbound_before_any_read(monkeypatch):
+    def no_read(slot):
+        raise AssertionError("the pane was looked up")
+
+    monkeypatch.setattr(answer, "_run_pane", no_read)
+    with pytest.raises(UsageError, match="names a directory: bind it"):
+        answer.answer_screen(1, CLAUDE_ADD_DIR, wait_s=5)
 
 
 def test_the_bypass_warning_gets_one_down_then_enter():
@@ -341,7 +470,9 @@ def test_a_gone_screen_whose_pane_dies_after_enter_is_a_mismatch():
 
 
 def test_one_call_presses_enter_at_most_once():
-    for make, screen, wait in ((trust, CLAUDE_TRUST_DIR, 5), (dev, CLAUDE_DEV_CHANNELS, 5),
+    for make, screen, wait in ((trust, CLAUDE_TRUST_DIR, 5), (trust_new, CLAUDE_TRUST_DIR, 5),
+                               (add_dir, OWN, 5),
+                               (dev, CLAUDE_DEV_CHANNELS, 5),
                                (exit_dialog, CLAUDE_EXIT_DIALOG, 0)):
         pane = make(on_enter="ignore")
         drive(pane, screen, wait)

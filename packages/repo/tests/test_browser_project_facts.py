@@ -171,6 +171,11 @@ def opened(page, key: str):
     return item
 
 
+def problem_line(item):
+    """The row's problem line, which draws its `note` in heavy words under the row."""
+    return item.locator(".problem .text")
+
+
 def hooks_row(item):
     return item.locator('[data-part="opened"] [data-label="Git hooks"]')
 
@@ -193,8 +198,9 @@ def test_a_broken_hook_is_heavy_on_the_closed_row_and_opened_with_its_pieces_and
     page = watched(ui_times.context(full).pages[0])
     page.goto("/m/projects/")
     when = kit.shown_when(kit.record_at(full, "push"), ui_times)
-    expect(row(page, "atlas-api")).to_have_attribute("lead", f"a git hook broke at {when}")
-    expect(row(page, "atlas-api")).to_have_attribute("lead-heavy", "")
+    expect(row(page, "atlas-api")).to_have_attribute("note", f"a git hook broke at {when}")
+    expect(problem_line(row(page, "atlas-api"))).to_have_text(f"a git hook broke at {when}")
+    expect(problem_line(row(page, "atlas-api"))).to_have_css("font-weight", "600")
     item = opened(page, "atlas-api")
     lines = hooks_row(item).locator(".ol p")
     expect(lines).to_have_count(2)
@@ -222,8 +228,10 @@ def test_a_refusal_is_said_opened_but_is_not_breakage(full, ui_times):
     lines = hooks_row(item).locator(".ol p")
     expect(lines.first).to_contain_text("refused")
     expect(hooks_row(item).locator("strong")).to_have_count(0)
-    expect(item).not_to_have_attribute("lead", re.compile("broke"))
-    expect(item).not_to_have_attribute("lead-heavy", "")
+    expect(item).not_to_have_attribute("note", re.compile("broke"))
+    expect(item.locator('[slot="cell"].c-status')).not_to_contain_text("broke")
+    expect(problem_line(item)).to_be_hidden()
+    expect(item.locator('[slot="cell"].c-status .moxi-need')).to_have_count(0)
     ui_times.check(hooks_row(item))
 
 
@@ -231,23 +239,23 @@ def test_a_read_failing_after_a_good_one_leaves_no_piece_and_the_next_puts_them_
     page = watched(ui_times.context(full).pages[0])
     item = opened(page, "atlas-api")
     expect(hooks_row(item)).to_have_count(1)
-    expect(item).to_have_attribute("lead", BROKE)
+    expect(item).to_have_attribute("note", BROKE)
     page.route(REPOS, lambda route: route.fulfill(status=500, body="no"))
     shown_again(page)
     expect(hooks_row(item)).to_have_count(0)
-    expect(item).not_to_have_attribute("lead", BROKE)
+    expect(item).not_to_have_attribute("note", BROKE)
     page.unroute(REPOS)
     shown_again(page)
     expect(hooks_row(item)).to_have_count(1)
-    expect(item).to_have_attribute("lead", BROKE)
+    expect(item).to_have_attribute("note", BROKE)
     ui_times.check(hooks_row(item))
 
 
 def test_without_repo_nothing_is_drawn_and_nothing_of_repo_is_read(without_repo, ui_contexts):
     page = watched(ui_contexts(without_repo).pages[0])
     item = opened(page, "atlas-api")
-    expect(item.locator('[data-label="Folder"]')).to_be_visible()
+    expect(item.locator('[data-part="opened"] [data-label="Folder"]')).to_be_visible()
     page.wait_for_timeout(1_000)
     expect(hooks_row(item)).to_have_count(0)
-    expect(item).not_to_have_attribute("lead", BROKE)
+    expect(item).not_to_have_attribute("note", BROKE)
     assert repo_reads(page) == [], page.asked

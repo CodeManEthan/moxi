@@ -2,6 +2,140 @@
 
 ## Unreleased
 
+- Home's Add project form opens on `A new folder`: the parent, filled from
+  `projects_dir` and changed for one project or saved with `Make this my default`, and
+  one `Name` that is the folder's and the project's. It says when the parent will be made
+  too, when the new folder is there with files in it (`Use that folder` goes over to it),
+  and when a name can't be used or is taken. A folder you already have takes its folder's
+  name, or the one under `A different name in Moxi`. A question asked yes or no with a
+  suggested answer is a tick box.
+- In Home's Add project form, a folder you already have that isn't there stops the add
+  with `That folder doesn't exist. Make it?`; `Make it` makes it with its Git repo, after
+  showing the questions for a made folder. A kind whose folder Moxi may not make asks you
+  to make it first, and a folder that didn't answer goes ahead as before.
+- Home's Add project form has `Lead agent` right under the name, filled with the
+  project's name and `-lead` until you type in it; cleared, it stays empty. The prefilled
+  lead's questions show before anything is sent, as a typed lead's do.
+- On a page 720 px wide or less, the Projects list's first card takes the frame's
+  rounded top corners, so an open first card no longer paints over the frame's top edge.
+- A project can keep the packages its agents aren't told about: the setting
+  `packages.left_out_by_project`, a table from a project's key to package names, empty as shipped.
+  Only the operator changes it: an agent's `moxi config set` of it becomes a request
+  (`CONFIG_FENCE`), and the page server's new `POST /api/packages-set` takes a project's
+  list only from a page opened from the operator's own terminal. `GET /api/packages`
+  lists the packages that have a text at an agent's start, with their summaries and
+  whether a project's agents are told about each. The API gains interface 5,
+  `packages_left_out(key)`.
+- Removing a project takes its entry out of `packages.left_out_by_project`, and a link module may
+  offer `on_removed(project)` to let go of what it keeps under the project's key. When
+  either fails the project is removed all the same, and the answer names what stays and
+  the command that clears it: `warning:` lines from `moxi projects remove` (`warnings`
+  with `--json`) and `warnings` in the answer of the page's remove.
+
+- A repository `moxi projects add --create`, the page's create or `moxi projects promote
+  --create` makes gets one empty first commit, `First commit`, so a build can start in
+  it at once. It is made under your own Git name and email, never a guessed one, and
+  unsigned; `git init` and the commit share the create's time limit. Without a Git name
+  and email, or when the commit fails, the add still succeeds and one warning names the
+  command that makes the commit.
+- The setting `projects_dir` (`Projects folder`, no default) names where a new project's
+  folder goes. The page server gives it back at `GET /api/new-folder`, with the home
+  folder and the system's path separator, and saves one sent to `POST /api/projects-dir`,
+  after the comparison with your terminal. `/api/folder` gains `is_empty`, whether the
+  folder holds nothing.
+- Show link questions for the typed lead in Home's Add project form and send the
+  answers when you add the project.
+
+- Preview questions for the typed lead in the Projects Add and Edit panels. Show any
+  unseen questions before the form writes, and keep Edit open when the save has a
+  warning, note or unasked question.
+
+- Let project links opt into questions after a set. The page can preview questions
+  with a project key, a lead and the fields that would change, and send answers on set.
+
+- Give Projects doctor warnings plain problem sentences and separate the
+  instructions from the commands. Add a short module summary.
+- Keep Home's Projects cards visible while the section refreshes after it is moved.
+
+- The Projects table gives short names and their pins room on one line in wider fonts.
+- The Projects table keeps short project names on one line beside the pin, including
+  when the pin appears on hover or keyboard focus.
+- Home's Projects row puts the pinned projects first, in the order they were pinned, then
+  the rest by last activity as before; the pins are ui's (kind `project`, the key as key
+  and label), heard on `ui.pins` with no request of their own. Each row of the Projects
+  page's list and of `Earlier` has `<moxi-ui-pin>` beside the project's name.
+- On narrow screens, an opened project's row link moves below the text when it would
+  leave less than 180 px for the text.
+- An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's
+  words, so a label such as `Agents here` no longer touches them; a longer label wraps.
+  The foot and the remove step line up with the wider column. Under 720 px nothing
+  changes.
+- An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
+  where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
+  `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
+  folder and a project of kind `agent` at it together (no `git init`, no questions put),
+  leaving nothing when it fails, and `take_back(made)`, which undoes one, returning a
+  sentence for each thing that stays.
+- The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
+  `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
+  twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
+  `Change folder` for missing folders, and each row's chevron) with plain status marks,
+  problem lines under rows in trouble, a boxed `Earlier` fold, a boxed `Not a project` /
+  `Worked in this week` table, failure notices, empty state, and stacked cards with
+  column labels on narrow screens.
+- The add form (`<moxi-projects-add>`, Home's Add project) gains `Browse`: a panel inside
+  the same dialog that lists the folders under the home folder and each folder of the new
+  `browse.roots` setting, folders alone with hidden ones left out, at most 200 by name with
+  how many more, and fills the folder and the name from the one picked. It reads the new
+  `/api/browse`, which refuses `..` and paths outside its roots once links and junctions
+  are resolved, says a root that is gone or can't be read, answers within 1.5 s on a folder
+  that hangs, reads each root on threads of its own so one that hangs holds up no other,
+  writes nothing, and isn't reached from the phone.
+
+## 0.1.6 (2026-12-24)
+
+- Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
+  many project tiles as fit the column, ordered by last activity (running sessions from
+  launcher's `/api/running` and recent launches from one page of `/api/launches` when
+  launcher is installed, falling back to projects' own time otherwise, with subtitles
+  `N running`, `last used <date>`, `changed <date>` or `added <date>`), linking each tile
+  to `/m/projects/open/<key>`, with `All N projects` and `Add project` (opening the add
+  form in a modal `<dialog>`). Needs the `moxi-ui` released with it for the desk sections.
+- The `Add a project` component (`<moxi-projects-add>`) puts the folder first (existing or
+  a new folder to create, with the empty-folder hint for kinds whose module may supply the
+  root), fills the name from `/api/folder`'s checked key (and says when that key is taken)
+  until someone types in the name field, and folds kind, lead and notes folder under
+  `More settings`.
+- A project's GitHub repo, `github`: the `owner/name` that the `origin` remote of the
+  root's own git repository names, asked of git each time and never stored. `moxi
+  projects show` prints it as a `github` row (`none` for none) and `show --json` carries
+  it, a string or `null`; the Projects page's opened project shows it under `Folder` as
+  a link to the repo, read apart from the list (`GET /api/github`) within 7 seconds, so
+  the list never waits on git. A root below the top of another repository's work tree
+  names none. It reads remotes with the core's `moxi.github`, so it needs the core
+  version that has it; with an older core, `github` is always none.
+- `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
+  variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
+  the root stayed without one. A `git init` that fails is quoted with all its words, up
+  to 200 characters, not the first line alone, and one that was ended is said to be that.
+- Each project row can hold named directories (`project_dirs` table at store schema
+  version 3, migrated by `moxi install projects` and on the next write; version 1 and 2
+  stores continue to read with empty `dirs`).
+- `moxi projects add KEY --dir NAME=PATH` (repeatable) and `moxi projects set KEY --dir
+  NAME=PATH` / `--no-dir NAME` set and clear named directory entries. Names follow the
+  directory-kind spelling (lower-case letter, then lower-case letters, digits, `-` and
+  `_`, at most 32 characters); `notes` is reserved while `notes_root` is its own field.
+  Command-line `--dir` paths expand `~` and must be absolute; stored paths may be
+  absolute or relative with no `..` part.
+- Read API interface 3 adds `Project.dirs`, a read-only mapping of name to stored path
+  (also included in `Project.as_dict()`, `--json` output and page responses with each
+  value marked `path`).
+- Contribution interface 4 lets a module's `prepare(fields)` supply default `dirs`
+  entries (absolute or relative without `..`) at add.
+- A migration the core refuses is shown with that refusal's own words, and exit 3, by
+  `moxi projects`, by `moxi install projects` and by the page. A store a newer projects
+  wrote still says to upgrade it with `moxi install projects`.
+
 ## 0.1.5 (2026-12-18)
 
 - The `connector` extra gives the chat apps three read-only tools, `list_files`,

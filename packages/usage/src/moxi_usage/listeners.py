@@ -2,8 +2,13 @@
 
 `LISTENERS` is what turns reads from the `moxi.turns.listeners` entry `usage`: the
 warn-at mark on `after-tool`, with its floor (`moxi_usage.mark`), which gives the lines
-still waiting at a `prompt` and forgets its sessions at `gone`, and the two limits
-readings below.
+still waiting at a `prompt`, notes each main-loop `turn`'s end for the crossing's
+reminder and forgets its sessions at `gone`, and the two limits readings below.
+
+The `after-tool` row names the tools `Agent` and `Task` (its `tools` option), so turns
+hands it the input and result of every call of a subagent on Claude Code, up to 4 MiB:
+the mark reads from the result whether a subagent ended, to ask the crossing's handlers
+again while the crossing stands. It changes no mark and no stop.
 
 Each is a plain function of one event object, the `SessionEvent` turns hands its listener
 rows. turns ignores what the two below return, and each one fails open: a problem is
@@ -30,8 +35,10 @@ from typing import Any
 
 #: usage's rows for turns: (events, function[, options]).
 LISTENERS = (
-    (("after-tool",), "moxi_usage.mark:on_tool", {"floor": "moxi_usage.mark:floor"}),
+    (("after-tool",), "moxi_usage.mark:on_tool",
+     {"floor": "moxi_usage.mark:floor", "tools": ["Agent", "Task"]}),
     (("prompt",), "moxi_usage.mark:on_prompt"),
+    (("turn",), "moxi_usage.mark:on_turn"),
     (("gone",), "moxi_usage.mark:gone"),
     (("usage",), "moxi_usage.listeners:usage"),
     (("codex_limits",), "moxi_usage.listeners:codex_limits"),

@@ -165,10 +165,13 @@ function Remote-Checksum([string]$Path) {
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+# A note another process holds so it can't be read gives no rows: that only keeps a
+# folder longer.
 function Remote-ReadSeen([string]$Path) {
   $Rows = @{}
   if (-not [IO.File]::Exists($Path) -or (Remote-IsReparse $Path)) { return $Rows }
-  foreach ($Line in [IO.File]::ReadAllLines($Path)) {
+  try { $Lines = [IO.File]::ReadAllLines($Path) } catch { return $Rows }
+  foreach ($Line in $Lines) {
     $Bits = $Line -split "`t", 3
     if ($Bits.Count -eq 3) { $Rows[$Bits[0] + "`0" + $Bits[1]] = $Bits[2] }
   }
@@ -183,20 +186,77 @@ function Remote-Report([string]$Kind, [string]$By, [string]$Name) {
   }
 }
 
+# A note another sweep left: one named by Remote-SeenWrite is cleared once its writer has
+# ended, one under an earlier version's shared name at once, a link without touching its
+# target. A directory of either name is left, and so is a file another process holds.
+function Remote-SeenLeftover([string]$Path) {
+  if ([IO.Directory]::Exists($Path) -and -not (Remote-IsReparse $Path)) { return }
+  $Name = [IO.Path]::GetFileName($Path)
+  if (-not $Name.Equals('moxi-sweep.seen.new', [StringComparison]::OrdinalIgnoreCase)) {
+    $WriterText = $Name.Substring('moxi-sweep.seen.'.Length).Split('.')[0]
+    $WriterId = 0
+    if ($WriterText -notmatch '^[0-9]+$' -or
+        -not [int]::TryParse($WriterText, [ref]$WriterId)) {
+      return
+    }
+    try { $null = [Diagnostics.Process]::GetProcessById($WriterId); return } catch {}
+  }
+  try { Remote-RemoveNode $Path } catch {}
+}
+
+# The sweep's first-seen note, written through a name of its own (this session's pid,
+# which tells a later sweep whether the writer still runs, and a random part) and moved
+# into place. A note that can't be written or moved is said on stderr and leaves no file:
+# it only keeps a folder longer.
+function Remote-SeenWrite([string]$SeenPath, [string[]]$Rows) {
+  if ([IO.Directory]::Exists($SeenPath) -or (Remote-IsReparse $SeenPath)) { return }
+  $NewName = 'moxi-sweep.seen.' + $PID + '.' +
+    [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.new'
+  $NewPath = Join-Path ([IO.Path]::GetDirectoryName($SeenPath)) $NewName
+  $Made = $false
+  $Stream = $null
+  try {
+    # CreateNew: never over a file or through a link already there.
+    $Stream = [IO.File]::Open((Remote-Long $NewPath), [IO.FileMode]::CreateNew,
+      [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $Made = $true
+    $Writer = New-Object IO.StreamWriter($Stream, (New-Object Text.UTF8Encoding($false)))
+    try { foreach ($Row in $Rows) { $Writer.WriteLine($Row) } } finally { $Writer.Dispose() }
+    if (Remote-IsReparse $SeenPath) { Remote-RemoveNode $NewPath; return }
+    if ([IO.File]::Exists($SeenPath)) {
+      # [NullString]::Value passes a real null: a plain $null becomes an empty path.
+      [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath),
+        [NullString]::Value)
+    } else {
+      [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
+    }
+  } catch {
+    [Console]::Error.WriteLine(
+      "moxi remote run: first-seen state was not written: $($_.Exception.Message)")
+    if ($null -ne $Stream) { try { $Stream.Dispose() } catch {} }
+    if ($Made -and ([IO.File]::Exists($NewPath) -or (Remote-IsReparse $NewPath))) {
+      try { Remote-RemoveNode $NewPath } catch {}
+    }
+  }
+}
+
 function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
-    [string]$ReportText = '1') {
+    [string]$UvText = '0', [string]$ReportText = '1') {
   $Work = Remote-Guard $WorkRaw $false
   $AgeHours = [int]$AgeText
   $Dry = $DryText -eq '1'
   $global:RemoteReporting = $ReportText -eq '1'
   $Now = [DateTimeOffset]::UtcNow
   $SeenPath = Join-Path $Work 'moxi-sweep.seen'
-  $NewPath = Join-Path $Work 'moxi-sweep.seen.new'
   $Seen = Remote-ReadSeen $SeenPath
   $NewRows = New-Object System.Collections.Generic.List[string]
   foreach ($Child in [IO.Directory]::EnumerateFileSystemEntries($Work)) {
     $Name = [IO.Path]::GetFileName($Child)
-    if ($Name -in @('moxi-sweep.seen', 'moxi-sweep.seen.new')) { continue }
+    if ($Name -eq 'moxi-sweep.seen') { continue }
+    if ($Name -eq 'moxi-sweep.seen.new' -or $Name -like 'moxi-sweep.seen.*.new') {
+      if (-not $Dry) { Remote-SeenLeftover $Child }
+      continue
+    }
     if (Remote-IsReparse $Child) { Remote-Report 'link' '-' $Name; continue }
     if (-not [IO.Directory]::Exists($Child)) { continue }
     $Marker = Join-Path $Child 'moxi-work.marker'
@@ -255,33 +315,135 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
       $NewRows.Add($SeenLine)
     }
   }
-  if (-not $Dry) {
-    if ([IO.Directory]::Exists($NewPath) -and -not (Remote-IsReparse $NewPath)) {
-      [Console]::Error.WriteLine("moxi remote run: $NewPath is a directory; first-seen state was not written")
-      return
+  if (-not $Dry) { Remote-SeenWrite $SeenPath $NewRows.ToArray() }
+  if ($UvText -eq '1') { Remote-UvClear $Work $Dry }
+}
+
+# One line on stdout for what the sweep did with uv's cache: uv, what it did, a detail,
+# separated by tabs.
+function Remote-UvReport([string]$Kind, [string]$Detail) {
+  [Console]::Out.WriteLine("uv`t$Kind`t$Detail")
+}
+
+function Remote-UvFind() {
+  $Found = Get-Command -Name 'uv.exe' -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($null -ne $Found) { return $Found.Source }
+  $Local = [IO.Path]::Combine($HOME, '.local', 'bin', 'uv.exe')
+  if ([IO.File]::Exists($Local)) { return $Local }
+  return $null
+}
+
+# uv run with a short wait for its cache lock, so a cache another uv uses fails at once.
+function Remote-UvCall([string]$Uv, [string]$Arguments) {
+  $Info = New-Object Diagnostics.ProcessStartInfo
+  $Info.FileName = $Uv; $Info.Arguments = $Arguments; $Info.UseShellExecute = $false
+  $Info.RedirectStandardInput = $true
+  $Info.RedirectStandardOutput = $true; $Info.RedirectStandardError = $true
+  $Info.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+  $Info.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+  $Info.EnvironmentVariables['UV_LOCK_TIMEOUT'] = '5'
+  $Process = [Diagnostics.Process]::Start($Info)
+  $Process.StandardInput.Close()
+  $Out = $Process.StandardOutput.ReadToEndAsync()
+  $Err = $Process.StandardError.ReadToEndAsync()
+  $Process.WaitForExit()
+  return @{ Code = $Process.ExitCode; Out = $Out.Result; Err = $Err.Result }
+}
+
+function Remote-UvInUse([string]$Said) {
+  return $Said.Contains('Timeout (') -or $Said.Contains('in-use')
+}
+
+function Remote-UvLast([string]$Said) {
+  $Lines = @($Said.Split([char[]]"`r`n", [StringSplitOptions]::RemoveEmptyEntries))
+  if ($Lines.Count -eq 0) { return '-' }
+  return $Lines[$Lines.Count - 1].Replace("`t", ' ')
+}
+
+# The marked folders in $Work a run may still use: one whose marker names no process, or
+# names one that still runs or that Windows won't say has ended.
+function Remote-RunsLive([string]$Work) {
+  $Live = New-Object System.Collections.Generic.List[string]
+  foreach ($Child in [IO.Directory]::EnumerateDirectories($Work)) {
+    if (Remote-IsReparse $Child) { continue }
+    $Marker = Join-Path $Child 'moxi-work.marker'
+    if (-not (Remote-IsMarker $Marker)) { continue }
+    $IdText = Remote-MarkerValue $Marker 'pid'
+    $Started = Remote-MarkerValue $Marker 'started'
+    $Ended = $false
+    $Id = 0
+    if ($IdText -match '^[0-9]+$' -and [int]::TryParse($IdText, [ref]$Id) -and $Started) {
+      try {
+        $Process = [Diagnostics.Process]::GetProcessById($Id)
+        $Ended = $Process.StartTime.ToUniversalTime().ToString('o') -ne $Started
+      } catch [ArgumentException] { $Ended = $true } catch { $Ended = $false }
     }
-    if ([IO.File]::Exists($NewPath) -or (Remote-IsReparse $NewPath)) {
-      try { Remote-RemoveNode $NewPath } catch { return }
-    }
-    if ([IO.Directory]::Exists($SeenPath) -or (Remote-IsReparse $SeenPath)) { return }
-    [IO.File]::WriteAllLines((Remote-Long $NewPath), $NewRows.ToArray(),
-      (New-Object Text.UTF8Encoding($false)))
-    if ([IO.File]::Exists($SeenPath) -and (Remote-IsReparse $SeenPath)) {
-      Remote-RemoveNode $NewPath; return
-    }
-    try {
-      if ([IO.File]::Exists($SeenPath)) {
-        # [NullString]::Value passes a real null: a plain $null becomes an empty path.
-        [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath),
-          [NullString]::Value)
-      } else {
-        [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
-      }
-    } catch {
-      [Console]::Error.WriteLine(
-        "moxi remote run: first-seen state was not written: $($_.Exception.Message)")
+    if (-not $Ended) { $Live.Add([IO.Path]::GetFileName($Child)) }
+  }
+  return ,$Live.ToArray()
+}
+
+# What runs leave in uv's cache: each editable build under sdists-v*\editable of the
+# folder `uv cache dir` names, then what `uv cache prune` finds unused. Nothing else in
+# the cache is touched by hand, no reparse point is followed, and nothing is done while a
+# run's folder in $Work is live or another uv holds the cache. Builds that appear after
+# the list is read are left.
+function Remote-UvClear([string]$Work, [bool]$Dry) {
+  $Uv = Remote-UvFind
+  if ($null -eq $Uv) { Remote-UvReport 'no-uv' '-'; return }
+  $Said = Remote-UvCall $Uv 'cache dir'
+  $Cache = ([string]$Said.Out).Trim()
+  if ($Said.Code -ne 0 -or -not $Cache -or -not [IO.Path]::IsPathRooted($Cache)) {
+    Remote-UvReport 'other' '-'; return
+  }
+  if (Remote-IsReparse $Cache) { Remote-UvReport 'link' $Cache; return }
+  if (-not [IO.Directory]::Exists($Cache)) { Remote-UvReport 'other' $Cache; return }
+  $Entries = New-Object System.Collections.Generic.List[string]
+  $Made = $false
+  foreach ($Sdists in [IO.Directory]::EnumerateDirectories($Cache, 'sdists-v*')) {
+    if ([IO.Path]::GetFileName($Sdists) -notmatch '^sdists-v[0-9]+$') { continue }
+    if (Remote-IsReparse $Sdists) { continue }
+    $Editable = Join-Path $Sdists 'editable'
+    if (-not [IO.Directory]::Exists($Editable) -or (Remote-IsReparse $Editable)) { continue }
+    $Made = $true
+    foreach ($Entry in [IO.Directory]::EnumerateDirectories($Editable)) {
+      if ([IO.Path]::GetFileName($Entry) -notmatch '^[A-Za-z0-9_-]+$') { continue }
+      if (-not (Remote-IsReparse $Entry)) { $Entries.Add($Entry) }
     }
   }
+  if (-not $Made) { Remote-UvReport 'other' $Cache; return }
+  $Live = Remote-RunsLive $Work
+  if ($Live.Count -gt 0) { Remote-UvReport 'live' ($Live -join ' '); return }
+  if ($Dry) { Remote-UvReport 'would-clear' ([string]$Entries.Count); return }
+  # A clean of no package takes the cache's lock and changes nothing: it fails while
+  # another uv uses the cache.
+  $Said = Remote-UvCall $Uv 'cache clean moxi-remote-lock-probe'
+  if ($Said.Code -ne 0) {
+    $Text = [string]$Said.Out + [string]$Said.Err
+    if (Remote-UvInUse $Text) { Remote-UvReport 'in-use' '0' }
+    else { Remote-UvReport 'failed' (Remote-UvLast $Text) }
+    return
+  }
+  $Before = Remote-FreeBytes $Cache
+  $Removed = 0
+  foreach ($Entry in $Entries) {
+    if (-not [IO.Directory]::Exists($Entry) -or (Remote-IsReparse $Entry)) { continue }
+    try { Remote-RemoveNode $Entry; $Removed++ } catch {}
+  }
+  $Said = Remote-UvCall $Uv 'cache prune'
+  if ($Said.Code -ne 0) {
+    $Text = [string]$Said.Out + [string]$Said.Err
+    if (Remote-UvInUse $Text) { Remote-UvReport 'in-use' ([string]$Removed) }
+    else { Remote-UvReport 'failed' (Remote-UvLast $Text) }
+    return
+  }
+  $After = Remote-FreeBytes $Cache
+  $Freed = '-'
+  if ($null -ne $Before -and $null -ne $After) {
+    if ($After -gt $Before) { $Freed = [string]($After - $Before) } else { $Freed = '0' }
+  }
+  Remote-UvReport 'cleared' ("$Removed $Freed")
 }
 
 # The near side ships each tree name part that is not ASCII under an ASCII stand-in, since
@@ -311,14 +473,42 @@ function Remote-Rename([string]$Tree, [string]$NamesText) {
   }
 }
 
-function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
-    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$NamesText = '') {
+# The bytes free to this account on the drive that holds $Path, or $null when Windows
+# can't say (a share's path has no drive letter).
+function Remote-FreeBytes([string]$Path) {
+  try {
+    $Drive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))
+    return [int64]$Drive.AvailableFreeSpace
+  } catch { return $null }
+}
+
+# The run stops when the work directory's volume has less free than the shipped tree and
+# $FloorText bytes more. Windows' tar reads the tree from stdin, so the tree is on the
+# disk once. A volume whose free space can't be read passes, and a floor of 0 reads nothing.
+function Remote-Room([string]$Work, [string]$TarBytes, [string]$FloorText) {
+  $Floor = [int64]$FloorText
+  if ($Floor -le 0) { return }
+  $Free = Remote-FreeBytes $Work
+  if ($null -eq $Free) { return }
+  $Needed = [int64]$TarBytes + $Floor
+  if ($Free -lt $Needed) { Remote-Fail "too little free space: free=$Free needed=$Needed" }
+}
+
+function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$RunName, [string]$FromName,
+    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$MinFreeText,
+    [string]$NamesText = '') {
+  if ($RunName -cnotmatch '\Ar[0-9a-f]{8}\z') { Remote-Fail 'invalid run directory name' }
   $Work = Remote-Guard $WorkRaw $true
-  Remote-Sweep $Work $AgeHours '0' '0'
-  do {
-    $RunDir = Join-Path $Work ($Job + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-  } while ([IO.Directory]::Exists($RunDir) -or [IO.File]::Exists($RunDir))
-  [IO.Directory]::CreateDirectory($RunDir) | Out-Null
+  Remote-Sweep $Work $AgeHours '0' '0' '0'
+  Remote-Room $Work $TarBytes $MinFreeText
+  $RunDir = Join-Path $Work $RunName
+  Remote-Native
+  # CreateDirectoryW fails if the path already exists, even if it is a directory.
+  if (-not [MoxiRemote.Native]::CreateDirectoryW((Remote-Long $RunDir), [IntPtr]::Zero)) {
+    $ErrorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    $Problem = [ComponentModel.Win32Exception]::new($ErrorCode).Message
+    Remote-Fail "work directory could not be made: ${RunDir}: $Problem"
+  }
   $Done = $false
   try {
     $Marker = Join-Path $RunDir 'moxi-work.marker'
@@ -331,7 +521,6 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
     [IO.Directory]::CreateDirectory((Join-Path $RunDir 'tmp')) | Out-Null
     $Count = [int64]$TarBytes
     if ($Count -gt 0) {
-      Remote-Native
       # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
       # reads the drive letter in the archive path as a remote host. It reads the tree
       # from this process's stdin itself: a PowerShell read of a redirected stdin stops
@@ -395,6 +584,7 @@ namespace MoxiRemote {
     public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
   }
   public static class Native {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] public static extern bool CreateDirectoryW(string path, IntPtr attributes);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateJobObject(IntPtr a, string n);
     [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr j, int c, IntPtr i, uint l);
     [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);

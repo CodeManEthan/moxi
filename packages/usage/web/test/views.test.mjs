@@ -96,6 +96,16 @@ test("a meter's fill, tone, reset, age and fill time", () => {
   assert.match(meter(window_({ full_at: "2026-11-02T11:00:00Z", projection: null }), NOW, UTC).full, /^full in 1h 00m/);
 });
 
+test("a meter says its period began with a reset ahead of schedule", () => {
+  const early = { observed_at: "2026-11-02T08:30:00Z", used_percent: 0, before_observed_at: "2026-11-02T08:20:00Z",
+    before_percent: 88, scheduled_reset_at: "2026-11-02T10:10:00Z" };
+  assert.equal(meter(window_({ unscheduled_reset: early }), NOW, UTC).early,
+               "reset early 08:30 from 88% used, ahead of 10:10");
+  assert.equal(meter(window_({ unscheduled_reset: early, state: "reset" }), NOW, UTC).early, null);
+  assert.equal(meter(window_(), NOW, UTC).early, null);
+  assert.equal(meter(window_({ unscheduled_reset: null }), NOW, UTC).early, null);
+});
+
 test("a meter's age follows the last report when the reading names one", () => {
   assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:30Z" }), NOW, UTC).age, "read 30s ago");
   assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:58Z" }), NOW, UTC).age, "read just now");

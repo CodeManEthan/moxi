@@ -553,3 +553,216 @@ def test_the_verb_prints_the_pass_and_its_json_names_each_key_and_reader(
     assert told["key"][0] == "doctor" and told["state"] == "sent"
     (reader,) = found["readers"]
     assert (reader["key"], reader["reader"]) == (told["key"], "owner")
+
+
+# --- sources a pass could not read ---------------------------------------------------------
+
+DOCTOR_DOWN = ([], Failing(*alerts.DOCTOR_ROW, "no answer in 300 s", alerts.DOCTOR_FIX,
+                           sources=()))
+NOTES = ("notes", "snapshot push")
+NIGHTLY = ("services", "services/nightly last run")
+
+
+def sections(passes, row) -> list[str]:
+    """Every line owed to `row` over `passes`, in order."""
+    return [line.section for passed in passes for line in passed.owed if line.row == row]
+
+
+class Doctor:
+    """A doctor child that answers `rows`, or fails while `down`."""
+
+    def __init__(self, rows):
+        self.rows, self.down = rows, False
+
+    def __call__(self):
+        return DOCTOR_DOWN if self.down else (list(self.rows), None)
+
+
+def passes(doctor, *, listed=list, comms=None, start=T0):
+    """A pass every 15 minutes from `start`; each call gives the next pass's result."""
+    comms = FakeComms() if comms is None else comms
+    clock = [start]
+
+    def one():
+        clock[0] += 15 * MINUTE
+        return alerts.run(now=clock[0], comms=comms, host="box-1", doctor=doctor,
+                          listed=listed, say=lambda text: None,
+                          identity=lambda: "claude-app", sleep=lambda s: None)
+    return one
+
+
+def test_a_told_row_outlives_passes_whose_doctor_failed(quiet):
+    doctor = Doctor(FAIL)
+    step = passes(doctor)
+    seen = [step(), step()]
+    assert sections(seen, NOTES) == ["new"]
+    doctor.down = True
+    seen += [step(), step(), step()]
+    doctor.down = False
+    seen += [step()]
+    assert sections(seen, NOTES) == ["new"]
+    episode = seen[-1].record.episodes[NOTES]
+    assert episode.told is not None and episode.clear_streak == 0
+    # The doctor run's own row is told as before: new after two failed runs, and cleared
+    # once the doctor answers twice.
+    seen += [step()]
+    assert sections(seen, alerts.DOCTOR_ROW) == ["new", "cleared"]
+
+
+def test_a_row_that_really_clears_still_gets_its_line(quiet):
+    doctor = Doctor(FAIL)
+    step = passes(doctor)
+    seen = [step(), step()]
+    doctor.down = True
+    seen += [step()]
+    doctor.down, doctor.rows = False, []
+    seen += [step(), step()]
+    assert sections(seen, NOTES) == ["new", "cleared"]
+    assert NOTES not in seen[-1].record.episodes
+
+
+def test_a_doctor_row_counted_once_is_confirmed_over_an_unread_pass():
+    episodes, owed = run({}, [failing()], T0, None)
+    episodes, owed = alerts.fold(episodes, [], now=T0 + 15 * MINUTE, gap_s=15 * MINUTE,
+                                 read={alerts.STORE_SOURCE, alerts.SUPERVISOR_SOURCE})
+    assert owed == [] and episodes[("notes", "notes snapshot")].streak == 1
+    _, owed = run(episodes, [failing()], T0 + 30 * MINUTE, 15 * MINUTE)
+    assert [o.section for o in owed] == ["new"]
+
+
+def test_a_count_kept_over_an_unread_pass_ends_past_the_gap():
+    episodes, _ = run({}, [failing()], T0, None)
+    episodes, _ = alerts.fold(episodes, [], now=T0 + 20 * MINUTE, gap_s=20 * MINUTE,
+                              read=())
+    episodes, owed = run(episodes, [failing()], T0 + 40 * MINUTE, 20 * MINUTE)
+    assert owed == []
+    assert episodes[("notes", "notes snapshot")].since == alerts.iso(T0 + 40 * MINUTE)
+
+
+def test_an_unread_pass_owes_no_reminder_and_keeps_the_episode():
+    told = Episode("notes", "notes snapshot", since=alerts.iso(T0), streak=5,
+                   told=alerts.iso(T0), clear_streak=1)
+    after, owed = alerts.fold({told.row: told}, [], now=T0 + 2 * DAY, gap_s=15 * MINUTE,
+                              read={alerts.SUPERVISOR_SOURCE})
+    assert owed == [] and after == {told.row: told}
+
+
+@pytest.fixture
+def nightly(fake, monkeypatch):
+    """A written timer whose last run failed, read through the fake supervisor."""
+    from fake_units import Unit
+    from services_kit import add, written
+
+    failed = {"at": "2026-12-08T10:00:00Z", "result": "ran", "exit": 2, "seconds": 1.0}
+    add(**written("nightly", kind="timer", every="15m", enabled=True))
+    fake.written["alerts"] = Unit("timer", enabled=True)
+    fake.written["nightly"] = Unit("timer", enabled=True, runs=[failed])
+    monkeypatch.setattr(moxi.units, "last_runs", lambda module, timer, n=1: [])
+    monkeypatch.setattr(moxi.doctor, "record", lambda *a, **k: None)
+    monkeypatch.setattr(moxi.doctor, "clear", lambda *a: None)
+    return fake
+
+
+def test_a_told_timer_row_outlives_passes_whose_supervisor_did_not_answer(nightly):
+    step = passes(lambda: ([], None), listed=alerts._all_rows)
+    seen = [step(), step()]
+    assert sections(seen, NIGHTLY) == ["new"]
+    nightly.unknown = True
+    seen += [step(), step(), step()]
+    nightly.unknown = False
+    seen += [step()]
+    assert sections(seen, NIGHTLY) == ["new"]
+    assert seen[-1].record.episodes[NIGHTLY].told is not None
+
+
+def test_a_told_timer_row_outlives_passes_whose_store_did_not_read(nightly, monkeypatch):
+    from moxi_services import store
+    from moxi_services.errors import Unreadable
+
+    step = passes(lambda: ([], None), listed=alerts._all_rows)
+    seen = [step(), step()]
+    assert sections(seen, NIGHTLY) == ["new"]
+    real = store.read_rows
+
+    def unreadable(*args, strict=False, **kwargs):
+        # The list's read fails; the fake supervisor's own read of what services
+        # declares still answers.
+        if strict:
+            return real(*args, strict=strict, **kwargs)
+        raise Unreadable("services.db is not a database", "moxi services list")
+
+    monkeypatch.setattr(store, "read_rows", unreadable)
+    seen += [step(), step(), step()]
+    unread = alerts._all_rows()
+    monkeypatch.setattr(store, "read_rows", real)
+    seen += [step()]
+    assert sections(seen, NIGHTLY) == ["new"]
+    assert unread.store_unread == "services.db is not a database"
+
+
+def test_a_timer_row_that_runs_again_clears_with_its_line(nightly):
+    step = passes(lambda: ([], None), listed=alerts._all_rows)
+    seen = [step(), step()]
+    nightly.written["nightly"].runs = [{"at": "2026-12-08T11:00:00Z", "result": "ran",
+                                        "exit": 0, "seconds": 1.0}]
+    seen += [step(), step()]
+    assert sections(seen, NIGHTLY) == ["new", "cleared"]
+
+
+def test_the_sources_of_each_row_and_the_ones_a_pass_read(nightly):
+    assert [f.sources for f in alerts.failing_set(FAIL, None, [], [])] == [("doctor",)]
+    views = [v for v in alerts.verdict.views(alerts._all_rows())
+             if v.verdict.cause == "last-run"]
+    assert [f.sources for f in alerts.failing_views(views)] == [("store", "supervisor")]
+    assert DOCTOR_DOWN[1].sources == ()
+    reading = alerts.verdict.read(alerts._all_rows())
+    assert alerts.read_sources(None, reading, []) == set(alerts.SOURCES)
+    assert alerts.read_sources(DOCTOR_DOWN[1], reading, []) == {"store", "supervisor"}
+    nightly.unknown = True
+    reading = alerts.verdict.read(alerts._all_rows())
+    assert alerts.read_sources(None, reading, []) == {"doctor", "store"}
+
+
+@pytest.mark.parametrize(("row", "sources"), [
+    (("notes", "snapshot push"), ("doctor",)),
+    (alerts.DOCTOR_ROW, ()),
+    (alerts.PASS_ROW, ()),
+    (("services", "cache/clean last run"), ("supervisor",)),
+    (("services", "services/nightly last run"), ("store", "supervisor")),
+    # The core doctor's rows of a services timer and a wrap: the doctor's.
+    (("services", "timer alerts last run"), ("doctor",)),
+    (("services", "wrap backup/nightly.timer last run"), ("doctor",)),
+    (("services", "store"), ("doctor",)),
+    (("cache", "cache/clean last run"), ("doctor",)),
+])
+def test_an_episode_whose_record_keeps_no_sources_works_them_out(row, sources):
+    assert alerts.sources_of(row) == sources
+
+
+def test_a_record_written_without_sources_reads_and_clears_nothing_on_an_unread_pass(
+        quiet):
+    # alerts.json as services wrote it before episodes kept their sources.
+    told = alerts.iso(T0)
+    record = {"v": 1, "at": alerts.iso(T0 + 15 * MINUTE), "silent": {}, "alerts": {},
+              "readers": [], "ring": None, "episodes": [
+                  {"module": "notes", "name": "snapshot push", "since": told,
+                   "streak": 2, "told": told, "reminded": 0, "clear_streak": 0,
+                   "detail": "d", "fix": "moxi notes push", "undelivered": False},
+                  {"module": "services", "name": "services/nightly last run",
+                   "since": told, "streak": 2, "told": told, "reminded": 0,
+                   "clear_streak": 1, "detail": "exit 2", "fix": None,
+                   "undelivered": False}]}
+    alerts.path().parent.mkdir(parents=True, exist_ok=True)
+    alerts.path().write_text(json.dumps(record), encoding="utf-8")
+    found = alerts.read_record().episodes
+    assert found[NOTES].sources == ("doctor",)
+    assert found[NIGHTLY].sources == ("store", "supervisor")
+    doctor = Doctor(FAIL)
+    doctor.down = True
+    step = passes(doctor, start=T0 + 15 * MINUTE)
+    seen = [step(), step()]
+    assert sections(seen, NOTES) == [] and sections(seen, NIGHTLY) == ["cleared"]
+    doctor.down = False
+    seen += [step()]
+    assert sections(seen, NOTES) == []
+    assert "sources" in json.loads(alerts.path().read_text(encoding="utf-8"))["episodes"][0]

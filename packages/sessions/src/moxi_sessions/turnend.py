@@ -9,10 +9,12 @@ every subagent it spawned has ended too. The subagents are the ones
 `.system_generated/subagents/` folder, listed fresh on this read with no cap; the
 folder is the matched conversation's own, and each child is looked for under the
 same `brain` folder. A child already read in this read, a tracking entry that
-isn't a link, a child whose record can't be read, and a last record with no
+isn't a link, a tracking folder that cannot be listed, a child whose record can't
+be read, and a last record with no
 `created_at` on either side all hold the turn, each with its own line. A child
 that ends after the parent's last record holds it too, counted with the children
-still to come back, since the parent's wakeup hasn't been written yet.
+still to come back, since the parent's wakeup hasn't been written yet. A tracking
+folder that isn't there holds nothing.
 """
 
 from __future__ import annotations
@@ -149,6 +151,10 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
     if session_dir is None:
         return TurnEnd(session, ended=True, last=last, why="turn ended")
     found = antigravity.tracking_links(session_dir)
+    if found.unreadable is not None:
+        return TurnEnd(session, ended=False, last=last,
+                       why=(f"the subagents folder cannot be listed: "
+                            f"{found.unreadable}"))
     if found.holds:
         return TurnEnd(session, ended=False, last=last,
                        why=(f"a subagent tracking entry can't be read as a link: "
@@ -184,6 +190,7 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
                            why="a subagent's record can't be read")
         if (child.why.startswith("a subagent tracking entry")
                 or child.why.startswith("a subagent link")
+                or child.why.startswith("the subagents folder cannot be listed")
                 or child.why.startswith("a subagent's")):
             return TurnEnd(session, ended=False, last=last, why=child.why)
         still += 1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,4 +29,31 @@ def check(worker, name, result) -> None:
                  clock=lambda: move_connector_clock(worker))
 
 
-__all__ = ["check"]
+def interface_8(api):
+    """The host's interface as a host offering 8 and nothing later gives it: no session
+    words, and a `Provider` that takes no reply line."""
+    def provider(**kw):
+        assert not {"reply_key", "reply_line"} & set(kw), kw
+        return api.Provider(**kw)
+
+    names = ("Ctx", "Gate", "IDENTIFIER_PATTERN", "NOTE_MAX_CHARS", "Reading", "Result",
+             "Section", "StatusRow", "Tool", "check_identifier")
+    return SimpleNamespace(Provider=provider, **{n: getattr(api, n) for n in names})
+
+
+def host_at(monkeypatch, top: int) -> None:
+    """Make the installed host one that offers interfaces 1 to `top` only: comms' load of
+    any later interface is refused, as `moxi.modules.load` refuses it."""
+    real = connector.modules.load
+
+    def load(name, interface=None, **kw):
+        if name == connector.MODULE and interface is not None and interface > top:
+            return SimpleNamespace(ok=False, api=None, state="broken",
+                                   reason=f"offers interfaces 1 to {top}; the caller "
+                                          f"speaks {interface}")
+        return real(name, interface=interface, **kw)
+
+    monkeypatch.setattr(connector.modules, "load", load)
+
+
+__all__ = ["check", "host_at", "interface_8"]

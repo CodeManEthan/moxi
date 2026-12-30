@@ -8,10 +8,11 @@ import json
 import shlex
 import sys
 
+import design_kit
 import pytest
 
-from moxi_rounds import (checking, checklist, commissioning, freezing, next_step, opening,
-                         ruling, showing)
+from moxi_rounds import (checking, checklist, commissioning, exists, freezing, next_step,
+                         opening, ruling, showing)
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -48,7 +49,8 @@ def round_dir_fixture(tmp_path, add_project, write_config, capsys):
 
 def fold(round_dir, top: str, *, repo: str = "proj-a", name: str = ROUND) -> None:
     text = (f"# A design\n\n```toml rounds\nchecklist = {top}\n\n[[stage]]\nid = \"B1\"\n"
-            f"repo = \"{repo}\"\nbranch = \"b1\"\nafter = []\n```\n")
+            f"repo = \"{repo}\"\nbranch = \"b1\"\ndone_when = \"tests\"\nafter = []\n```\n")
+    text = design_kit.with_rows(design_kit.with_round_line(text))
     (round_dir / "design.md").write_text(text, encoding="utf-8")
     freezing.freeze(name, by="scout")
 
@@ -99,16 +101,17 @@ def test_the_verify_group_gives_the_marks_their_skills_every_item_and_the_brief(
         ["layout-review", "kit:naming", "core-review"])
     assert [one["id"] for one in said["items"]] == [
         "public-surface", "ships-default", "proj-b:core-code"]
-    assert group["brief"] == ["Review check: a home path is a finding.",
+    assert group["brief"] == [exists.FULL_LINE, "Review check: a home path is a finding.",
                               "Review check: proj-b's own."]
     start = lines.index("checklist: v1 marks ships-default, proj-b:core-code: load "
                         "layout-review, kit:naming, core-review")
     assert lines[start - 1].startswith("then:  moxi rounds verdict")
-    assert lines[start + 1:start + 7] == [
+    assert lines[start + 1:start + 8] == [
         "  the items, to check the marks against:",
         "    public-surface: Adds a public command. (layout-review)",
         "    ships-default: Ships a default. (layout-review, kit:naming)",
         "    proj-b:core-code: Adds code to the core. (core-review)",
+        f"brief: {exists.FULL_LINE}",
         "brief: Review check: a home path is a finding.",
         "brief: Review check: proj-b's own."]
 
@@ -150,8 +153,11 @@ def test_a_round_whose_projects_have_no_checklist_and_no_brief_is_told_nothing(
     lines, group = printed(capsys)
 
     assert group["step"] == "verify-design"
-    assert "checklist" not in group and "brief" not in group
-    assert not any(line.startswith(("checklist:", "brief:")) for line in lines)
+    # The search line is rounds' own, not the config's: the version declares rows.
+    assert "checklist" not in group and group["brief"] == [exists.FULL_LINE]
+    assert not any(line.startswith("checklist:") for line in lines)
+    assert [line for line in lines if line.startswith("brief:")] == [
+        f"brief: {exists.FULL_LINE}"]
 
 
 def test_show_and_the_note_give_the_marks_only_where_a_weighed_project_has_a_checklist(
@@ -278,3 +284,7 @@ def test_a_design_round_s_build_is_told_its_marks_above_the_repo_s_brief(repos, 
     assert group["step"] == "build"
     assert "checklist: marks core-code: load core-review" in text
     assert "unweighed" not in group["checklist"] and "brief" not in group
+    # The checker's search of what exists is a design pass's line only.
+    assert main(["brief", name, "B1", "--role", "check"]) == 0
+    told = "\n".join([*lines, *text, capsys.readouterr().out])
+    assert "[[exists]]" not in told and exists.FULL_LINE not in told

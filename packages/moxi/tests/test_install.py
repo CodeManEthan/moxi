@@ -20,6 +20,8 @@ import pytest
 import moxi.cli as cli
 import moxi.install as install
 import moxi.modules as modules
+import moxi.paths
+from moxi import _settle
 from moxi.install import InstallError, Req, receipt_entry, receipt_options, union
 from moxi_dev.testing import PROC_WAIT_S
 
@@ -76,6 +78,23 @@ def test_parse_from():
                      ("moxi-turns @ git+https://h junk", "not a requirement")]:
         with pytest.raises(InstallError, match=why):
             install.parse_from(bad)
+
+
+@pytest.mark.parametrize("where", ["./w/c.whl", "w/c.whl", "file:w/c.whl", "file:./w/c.whl",
+                                   "w/../w/c.whl"])
+def test_parse_from_makes_a_relative_path_a_full_url(tmp_path, monkeypatch, where):
+    monkeypatch.chdir(tmp_path)
+    full = (tmp_path / "w" / "c.whl").as_uri()
+    assert install.parse_from(f"moxi-comms @ {where}").url == full
+    assert install.parse_from(f"moxi-comms @ {where}#subdirectory=packages/comms").url == (
+        f"{full}#subdirectory=packages/comms")
+
+
+def test_parse_from_keeps_a_full_url_or_path(tmp_path):
+    whl = tmp_path / "c.whl"
+    for url in (whl.as_uri(), str(whl), "file:/w/c.whl", "file://host/w/c.whl",
+                "git+https://h/comms@v1#subdirectory=packages/comms", "https://h/c.whl"):
+        assert install.parse_from(f"moxi-comms @ {url}").url == url
 
 
 # -- the receipt ---------------------------------------------------------------------------
@@ -261,6 +280,7 @@ class Fake:
         self.kind = kind
         self.runs: list[list[str]] = []
         self.envs: list[dict] = []
+        self.cwds: list[Path | None] = []
         self.setups: list[str] = []
         self.setup_onlys: list[str] = []
         #: Each `--units-only` child run, as `(module, replace)`, and the code it exits with.
@@ -270,7 +290,28 @@ class Fake:
         self.interrupt: set[str] = set()
         self.replaces: list[bool] = []
         self.skills: list = []
+        #: Whether a person typed the install, as each child was told.
+        self.persons: list[bool] = []
+        #: The `--set` values each settle step was given, by module.
+        self.values: dict[str, list[tuple[str, str]]] = {}
+        #: What a settle child does with them: the keys it refuses, those that are a
+        #: timer's switch, and the modules whose step fails or stops only after they are
+        #: written. `config` is what the modules' files then hold, by module, and `read`
+        #: what each `SETUP` that ran read there.
+        self.refused: set[str] = set()
+        self.timers: set[str] = set()
+        self.late: set[str] = set()
+        #: Those of `interrupt` whose step is cut off after the end of `SETUP`.
+        self.past_setup: set[str] = set()
+        self.config: dict[str, dict[str, str]] = {}
+        self.read: dict[str, dict[str, str]] = {}
+        #: Modules `snapshot` shows as broken, and what the next uv call raises.
+        self.broken: set[str] = set()
+        self.raises: BaseException | None = None
         self.fail_run = False
+        #: Each request for the list of choices, and whether none is answered.
+        self.asked_for: list[dict] = []
+        self.no_list = False
         self.installed: set[str] = set()
         self.receipt = list(receipt)
         if kind == install.TOOL:
@@ -279,12 +320,9 @@ class Fake:
         monkeypatch.setattr(install, "run", self.run)
         monkeypatch.setattr(install, "snapshot", self.snapshot)
         monkeypatch.setattr(install, "run_settle", self.run_settle)
+        monkeypatch.setattr(install, "choice_list", self.choice_list)
         monkeypatch.setattr(install, "run_setup", self.run_setup)
         monkeypatch.setattr(install, "run_units", self.run_units)
-        #: What `left_count` answers, and the modules it was asked about.
-        self.left = 0
-        self.left_asked: list[list[str]] = []
-        monkeypatch.setattr(install, "left_count", self.left_count)
         real_which = shutil.which
         monkeypatch.setattr(shutil, "which",
                             lambda name, *a, **k: "/fake/uv" if name == "uv"
@@ -302,10 +340,29 @@ class Fake:
         assert python == "/fake/python"
         modules.reset()
         importlib.invalidate_caches()
-        return cli.describe()
+        found = cli.describe()
+        for item in found["modules"]:
+            if item["name"] in self.broken:
+                item.update(state="broken", reason="it is bent")
+        return found
+
+    def choice_list(self, python, request):
+        """The fresh process's answer, from this one, which sees the same site."""
+        import json
+
+        from moxi import _choice_list
+
+        assert python == "/fake/python"
+        if self.no_list:
+            raise InstallError("it is bent")
+        modules.reset()
+        request = json.loads(json.dumps(request))
+        self.asked_for.append(request)
+        return (_choice_list._begin() if request["do"] == "begin"
+                else {"text": _choice_list._end(request)})
 
     def run_settle(self, python, module, *, replace=False, install_skills=None,
-                   accept_diff=False):
+                   accept_diff=False, values=(), person=False):
         from moxi import _settle, files, paths
 
         # The install holds the core lock while it settles each module.
@@ -313,37 +370,68 @@ class Fake:
         self.setups.append(module)
         self.replaces.append(replace)
         self.skills.append(install_skills)
+        self.persons.append(person)
+        self.values[module] = list(values)
+        early = module in self.interrupt | self.fail_setup and module not in self.late
+        wrote = not early and self._write(module, values)
         if module in self.interrupt:
+            if module in self.past_setup:
+                _settle.record_setup(module, "0.1.0", unfinished=True)
             return _settle.Outcome(_settle.INTERRUPTED)
-        return _settle.Outcome(1 if module in self.fail_setup else 0)
+        if wrote:
+            self.read[module] = dict(self.config.get(module, {}))
+        if module in self.fail_setup or not wrote:
+            return _settle.Outcome(1)
+        _settle.record_setup(module, "0.1.0")
+        return _settle.Outcome(0)
 
-    def left_count(self, python, names):
-        self.left_asked.append(list(names))
-        return self.left
+    def _write(self, module, values) -> bool:
+        """Write `values` as the settle child does, telling the install what became of
+        each; False when one was refused."""
+        import json
 
-    def run_setup(self, python, module):
+        from moxi import _settle
+
+        told = []
+        for key, value in values:
+            told.append(_settle.REFUSED if key in self.refused
+                        else _settle.NAMED if key in self.timers else _settle.SET)
+            if told[-1] != _settle.SET:
+                break
+            self.config.setdefault(module, {})[key] = value
+        if values:
+            _settle.values_path().parent.mkdir(parents=True, exist_ok=True)
+            _settle.values_path().write_text(json.dumps(told), encoding="utf-8")
+        return _settle.SET in told[-1:] or not values
+
+    def run_setup(self, python, module, *, person=False):
         from moxi import _settle, files, paths
 
         # `--setup-only` holds the core lock while its child runs, as the install does.
         files._descriptor(paths.core_lock())
         self.setup_onlys.append(module)
+        self.persons.append(person)
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(1 if module in self.fail_setup else 0)
 
-    def run_units(self, python, module, *, replace=False):
+    def run_units(self, python, module, *, replace=False, person=False):
         from moxi import _settle, files, paths
 
         # `--units-only` holds the core lock while its child runs, as the install does.
         files._descriptor(paths.core_lock())
         self.units_onlys.append((module, replace))
+        self.persons.append(person)
         if module in self.interrupt:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(self.units_code)
 
-    def run(self, argv, env=None):
+    def run(self, argv, env=None, cwd=None):
         self.runs.append(argv)
         self.envs.append(env or {})
+        self.cwds.append(cwd)
+        if self.raises is not None:
+            raise self.raises
         if self.fail_run:
             return 1
         if self.kind == install.TOOL:
@@ -370,10 +458,12 @@ class Fake:
             self._install(_requirement(text))
         return 0
 
-    def _install(self, req):
+    def _install(self, req, _seen=None):
         name, extras = req.name, req.extras
-        if name == "moxi":
-            return
+        seen = set() if _seen is None else _seen
+        if name == "moxi" or (name, frozenset(extras)) in seen:
+            return  # a requirement already followed ends a cycle
+        seen.add((name, frozenset(extras)))
         spec = CATALOG[name]
         if name not in self.installed:
             self.installed.add(name)
@@ -385,10 +475,10 @@ class Fake:
             else:
                 self.site.distribution(name, "13.1")
         for dep in spec.get("requires", ()):
-            self._install(_requirement(dep))
+            self._install(_requirement(dep), seen)
         for extra in extras:
             for dep in spec.get("extras", {}).get(extra, ()):
-                self._install(_requirement(dep))
+                self._install(_requirement(dep), seen)
 
     def _write_receipt(self):
         lines = ["[tool]", "requirements = ["]
@@ -429,13 +519,11 @@ def test_install_a_module_with_its_required_modules_only(fake, capsys):
     assert fake.installed == {"moxi-comms", "moxi-turns"}
     # Each new module is settled, required before requiring.
     assert fake.setups == ["turns", "comms"]
-    # Standard input is not a terminal: every extra is no, with the line that adds it.
-    assert "comms [cache] not installed: Holds a cold send." in out
-    assert "add it later with: moxi install comms --with cache" in out
-    assert "installed comms (moxi-comms 0.1.0)" in out
-    assert "installed turns (moxi-turns 0.1.0)" in out
-    # A required module's own extras are named, not asked for.
-    assert "turns offers codex too: moxi install turns" in out
+    # The list names each package the module offers, and no extra of one it requires.
+    assert "\nInstalled comms 0.1.0, with turns 0.1.0.\n" in out
+    assert ("Not installed. Add one: moxi install NAME\n"
+            "  cache     Holds a cold send\n  Also: ") in out
+    assert "codex" not in out
 
 
 def test_install_beside_a_depending_module_goes_through_its_extra(fake, capsys):
@@ -446,7 +534,7 @@ def test_install_beside_a_depending_module_goes_through_its_extra(fake, capsys):
     assert "comms declares the extra cache (moxi-cache>=0.1,<0.2)" in out
     assert fake.runs[0][3:6] == ["moxi", "--with", "moxi-comms[cache]"]
     assert fake.setups[-1] == "cache"
-    assert "installed cache" in out
+    assert "\nInstalled cache 0.1.0.\n" in out
 
 
 def test_install_a_module_named_like_a_feature_extra_goes_to_its_own_distribution(
@@ -461,7 +549,7 @@ def test_install_a_module_named_like_a_feature_extra_goes_to_its_own_distributio
     assert "declares the extra codex" not in out
     assert fake.runs[0][3:] == ["moxi", "--with", "moxi-comms", "--with", "moxi-codex",
                                 "--find-links", "file:///w"]
-    assert "installed codex" in out
+    assert "\nInstalled codex 0.1.0.\n" in out
 
 
 def test_install_extras_keep_what_the_receipt_holds(fake, capsys):
@@ -504,17 +592,224 @@ def test_install_all_names_the_extras_in_sorted_order(fake, capsys, monkeypatch)
     assert fake.runs[-1][3:6] == ["moxi", "--with", "moxi-comms[cache,codex]"]
 
 
-def test_install_asks_at_a_terminal(fake, capsys, monkeypatch):
+def test_install_asks_about_no_extra_at_a_terminal(fake, capsys, monkeypatch):
     class Tty(io.StringIO):
         def isatty(self):
             return True
 
-    monkeypatch.setattr(sys, "stdin", Tty("y\nn\n"))
+    monkeypatch.setattr(sys, "stdin", Tty(""))
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out, _ = moxi_install(capsys, "comms")
-    assert code == 0
-    assert "comms [cache]: Holds a cold send.\nInstall cache? [y/N] " in out
-    assert "Install codex? [y/N] " in out
-    assert fake.runs[-1][3:6] == ["moxi", "--with", "moxi-comms[cache]"]
+    assert code == 0 and "[y/N]" not in out
+    assert "  cache     Holds a cold send\n" in out
+    assert fake.runs[-1][3:6] == ["moxi", "--with", "moxi-comms"]
+
+
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("options, children", [
+    ((), 2), (("--setup-only",), 1), (("--units-only",), 1)])
+def test_an_install_asks_who_is_there_once_before_it_starts_anything(
+        fake, capsys, monkeypatch, there, options, children):
+    """Every child it starts is told the same, whatever its own environment says."""
+    if options:
+        moxi_install(capsys, "comms")
+        fake.persons.clear()
+    started = len(fake.runs)
+    asked = []
+
+    def person():
+        asked.append(len(fake.runs) - started + len(fake.persons))
+        return there
+    monkeypatch.setattr("moxi.terminal.person", person)
+    monkeypatch.setenv("MOXI_INSTALL_PERSON", "0" if there else "1")
+    code, _, err = moxi_install(capsys, "comms", *options)
+    assert code == 0, err
+    assert asked == [0] and fake.persons == [there] * children
+
+
+def test_a_run_after_one_that_was_cut_off_sets_up_every_module_left(fake, capsys):
+    fake.interrupt = {"turns"}
+    code, _, err = moxi_install(capsys, "comms")
+    assert code == 1 and fake.setups == ["turns"], err
+    assert not modules.setup_ran("turns") and not modules.setup_ran("comms")
+    fake.interrupt = set()
+    fake.setups.clear()
+    code, _, err = moxi_install(capsys, "comms")
+    assert code == 0, err
+    assert fake.setups == ["turns", "comms"]
+    # Both have finished here now, so the next run is the module's alone.
+    fake.setups.clear()
+    code, _, err = moxi_install(capsys, "comms")
+    assert code == 0 and fake.setups == ["comms"]
+
+
+def test_a_new_module_s_install_finishes_the_setup_of_one_it_requires(fake, capsys):
+    fake.interrupt = {"turns"}
+    assert moxi_install(capsys, "turns")[0] == 1
+    fake.interrupt = set()
+    fake.setups.clear()
+    code, _, err = moxi_install(capsys, "comms")
+    assert code == 0, err
+    assert fake.setups == ["turns", "comms"]
+
+
+# -- the command a stopped install prints -----------------------------------------------------
+
+TYPED = ("--with", "cache", "--replace", "--skills")
+AGAIN = "Run `moxi install comms --with cache --replace --skills` again to finish.\n"
+
+
+def finished(fake) -> dict[str, bool]:
+    """Each module of the fake environment, and whether its settle step came to its end."""
+    return {found.name: _settle.setup_finished(found.name) for found in modules.scan()}
+
+
+def run_printed(fake, capsys, err) -> str:
+    """Run the command `err` tells to run again, with the cause gone; its output."""
+    command = err.partition("Run `")[2].partition("`")[0].split()
+    assert command[:2] == ["moxi", "install"], err
+    fake.interrupt, fake.raises = set(), None
+    fake.setups.clear()
+    fake.replaces.clear()
+    fake.skills.clear()
+    code, out, err = moxi_install(capsys, *command[2:])
+    assert code == 0, err
+    return out
+
+
+@pytest.mark.parametrize("past_setup", [False, True], ids=["in setup", "past setup"])
+@pytest.mark.parametrize("module, left", [
+    ("turns", ["turns", "comms", "cache"]), ("comms", ["comms", "cache"]),
+    ("cache", ["comms", "cache"])])
+def test_the_command_after_a_stop_finishes_every_module_as_typed(
+        fake, capsys, module, left, past_setup):
+    fake.interrupt = {module}
+    fake.past_setup = {module} if past_setup else set()
+    code, _, err = moxi_install(capsys, "comms", *TYPED)
+    assert code == 1 and AGAIN in err
+    run_printed(fake, capsys, err)
+    assert fake.setups == left
+    assert set(fake.replaces) == {True} and set(fake.skills) == {True}
+    assert finished(fake) == {"turns": True, "comms": True, "cache": True}
+
+
+@pytest.mark.parametrize("call", [1, 2], ids=["the module", "the extra"])
+def test_the_command_after_a_stop_in_a_package_install_is_as_typed(
+        fake, capsys, monkeypatch, call):
+    real = fake.run
+
+    def run(argv, *args, **kwargs):
+        fake.raises = KeyboardInterrupt() if len(fake.runs) == call - 1 else None
+        return real(argv, *args, **kwargs)
+    monkeypatch.setattr(install, "run", run)
+    code, _, err = moxi_install(capsys, "comms", *TYPED)
+    assert code == 130 and f"moxi install: interrupted. {AGAIN}" in err
+    monkeypatch.setattr(install, "run", real)
+    run_printed(fake, capsys, err)
+    assert finished(fake) == {"turns": True, "comms": True, "cache": True}
+
+
+@pytest.mark.parametrize("do", ["begin", "end"])
+def test_the_command_after_a_stop_while_the_list_is_read_is_as_typed(
+        fake, capsys, monkeypatch, do):
+    real = install.choice_list
+
+    def stopped(python, request):
+        if request["do"] == do:
+            raise KeyboardInterrupt
+        return real(python, request)
+    monkeypatch.setattr(install, "choice_list", stopped)
+    code, _, err = moxi_install(capsys, "comms", *TYPED)
+    assert code == 130 and f"moxi install: interrupted. {AGAIN}" in err
+    monkeypatch.setattr(install, "choice_list", real)
+    run_printed(fake, capsys, err)
+    assert finished(fake) == {"turns": True, "comms": True, "cache": True}
+
+
+def test_a_stop_while_the_install_waits_for_the_lock_gives_the_command(fake, capsys,
+                                                                       monkeypatch):
+    def lock():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(install, "_core_lock", lock)
+    code, _, err = moxi_install(capsys, "comms", *TYPED)
+    assert code == 130
+    assert err == f"moxi install: interrupted. {AGAIN}moxi: interrupted\n"
+
+
+@pytest.mark.parametrize("past_setup", [False, True], ids=["in setup", "past setup"])
+def test_a_plain_run_after_a_kill_finishes_an_extra_that_is_here(fake, capsys, past_setup):
+    """The extra's package is in with what it needs, and nothing was printed."""
+    fake.interrupt = {"cache"}
+    fake.past_setup = {"cache"} if past_setup else set()
+    moxi_install(capsys, "comms", "--all")
+    fake.interrupt = set()
+    fake.setups.clear()
+    code, out, err = moxi_install(capsys, "comms", "--without", "cache")
+    assert code == 0 and fake.setups == ["comms"]
+    fake.setups.clear()
+    code, out, err = moxi_install(capsys, "comms")
+    assert code == 0, err
+    assert fake.setups == ["comms", "cache"]
+    assert "This list again: moxi modules --choices" in out      # the whole list
+    fake.setups.clear()
+    assert moxi_install(capsys, "comms")[0] == 0
+    assert fake.setups == ["comms"]
+
+
+def test_a_run_finds_the_modules_an_extra_brings_by_what_it_requires(fake, capsys,
+                                                                     monkeypatch):
+    """The extra has a name of its own, and one of its modules comes with a second extra."""
+    monkeypatch.setitem(CATALOG, "moxi-door", dict(module="door", requires=("moxi-ring",)))
+    monkeypatch.setitem(CATALOG, "moxi-ring", dict(module="ring"))
+    monkeypatch.setitem(CATALOG, "moxi-comms", dict(
+        CATALOG["moxi-comms"], OPTIONAL="{'apps': 'Reaches the apps.'}",
+        extras={"apps": ["moxi-door", "moxi-comms[hold]"], "hold": ["moxi-cache"]}))
+    fake.interrupt = {"cache"}
+    code, _, err = moxi_install(capsys, "comms", "--with", "apps")
+    assert code == 1 and fake.setups == ["turns", "comms", "cache"], err
+    fake.interrupt = set()
+    fake.setups.clear()
+    code, _, err = moxi_install(capsys, "comms")
+    assert code == 0, err
+    assert fake.setups == ["comms", "cache", "ring", "door"]
+
+
+def test_an_extra_finishes_a_module_it_requires_that_was_left_unfinished(fake, capsys,
+                                                                         monkeypatch):
+    monkeypatch.setitem(CATALOG, "moxi-ring", dict(module="ring"))
+    monkeypatch.setitem(CATALOG, "moxi-cache", dict(CATALOG["moxi-cache"],
+                                                    requires=("moxi-ring",)))
+    fake.interrupt = {"ring"}
+    assert moxi_install(capsys, "ring", "--third-party")[0] == 1
+    fake.interrupt = set()
+    assert moxi_install(capsys, "comms", "--none")[0] == 0
+    fake.setups.clear()
+    code, _, err = moxi_install(capsys, "comms", "--with", "cache")
+    assert code == 0, err
+    assert fake.setups == ["comms", "ring", "cache"]
+
+
+def test_a_module_given_by_from_alone_is_finished_by_the_printed_command(fake, capsys):
+    source = f"moxi-codex@{file_uri('/w/codex.whl')}"
+    fake.interrupt = {"comms"}
+    code, _, err = moxi_install(capsys, "comms", "--from", source)
+    assert code == 1 and "codex" in {found.name for found in modules.scan()}
+    fake.interrupt = set()
+    code, _, err = moxi_install(capsys, "comms", "--from", source)
+    assert code == 0, err
+    assert finished(fake) == {"turns": True, "comms": True, "codex": True}
+
+
+def test_a_failed_modules_command_gives_the_flags_again(fake, capsys):
+    fake.fail_setup = {"turns"}
+    code, out, err = moxi_install(capsys, "comms", *TYPED, "--accept-diff")
+    again = "moxi install turns --replace --accept-diff --skills"
+    assert code == 1
+    assert f"; run `{again}` again once the cause is fixed.\n" in err
+    assert f"            run again: {again}\n" in out
+    code, out, err = moxi_install(capsys, "turns", "--no-skills", "--set", "e=2")
+    assert "run: moxi install turns --no-skills --set e=2\n" in err
 
 
 def test_install_without_answers_ahead(fake, capsys):
@@ -581,7 +876,9 @@ def test_install_a_failed_setup_keeps_the_install(fake, capsys):
     code, out, err = moxi_install(capsys, "comms", "--none")
     assert code == 1
     assert "setup turns: failed (exit 1). The install stays" in err
-    assert "installed comms" in out
+    assert ("Installed comms 0.1.0, with turns 0.1.0.\n\nNeeds a look\n"
+            "  turns     its setup didn't finish; see above\n"
+            "            run again: moxi install turns\n") in out
 
 
 def test_install_a_distribution_that_is_no_module(fake, capsys):
@@ -601,6 +898,34 @@ def test_install_in_a_plain_env(site, tmp_path, monkeypatch, capsys):
     assert fake.runs[0] == ["/fake/uv", "pip", "install", "--python", sys.executable,
                             "moxi-comms"]
     assert fake.runs[1][-1] == "moxi-comms[cache]"
+    assert fake.cwds == [moxi.paths.core().state_dir()] * 2
+
+
+def test_a_plain_env_install_takes_a_relative_from_where_you_are(site, tmp_path, monkeypatch,
+                                                                 capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    fake = Fake(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.chdir(tmp_path)
+    code, _, err = moxi_install(capsys, "comms", "--none", "--from", "moxi-comms @ ./w/c.whl")
+    assert code == 0, err
+    assert fake.runs[0][-1] == f"moxi-comms @ {(tmp_path / 'w' / 'c.whl').as_uri()}"
+    assert fake.cwds == [moxi.paths.core().state_dir()]
+
+
+def test_the_installer_dir_is_made_at_a_first_install():
+    where = moxi.paths.core().state_dir()
+    assert not where.exists()
+    assert install._installer_dir() == where and where.is_dir()
+
+
+def test_run_gives_the_child_this_env_and_the_working_dir(tmp_path, monkeypatch, capfd):
+    monkeypatch.setenv("MADEUP_KEPT_VALUE", "kept")
+    code = install.run([sys.executable, "-P", "-c",
+                        "import os; print(os.getcwd(), os.environ['MADEUP_KEPT_VALUE'], "
+                        "os.environ['MADEUP_ADDED_VALUE'])"],
+                       {"MADEUP_ADDED_VALUE": "added"}, cwd=tmp_path)
+    assert code == 0
+    assert capfd.readouterr().out.splitlines()[-1] == f"{tmp_path} kept added"
 
 
 def test_install_in_a_plain_env_keeps_a_direct_source(site, tmp_path, monkeypatch,
@@ -625,6 +950,13 @@ def test_install_snapshot_and_run_in_a_fresh_process(tmp_path, monkeypatch):
     info = install.snapshot(sys.executable)
     assert info["python"] == sys.executable
     assert install.run(["/nonexistent/uv"]) == 127
+
+
+def test_the_install_steps_fresh_processes_start_with_safe_path(monkeypatch):
+    """A real child of `snapshot` reports `sys.flags.safe_path`."""
+    monkeypatch.setattr(install, "_SNAPSHOT", "import json, sys\n"
+                        "print(json.dumps({'safe_path': sys.flags.safe_path}))\n")
+    assert install.snapshot(sys.executable) == {"safe_path": True}
 
 
 def test_install_passes_replace_to_each_settle_step(fake, capsys):
@@ -666,13 +998,438 @@ def test_skills_form_sets_the_core_setting_before_any_settle_step(fake, capsys, 
     assert code == 2 and "invalid choice" in err
 
 
+def test_set_gives_each_module_the_install_sets_up_its_own_values(fake, capsys):
+    code, _, err = moxi_install(capsys, "comms", "--with", "cache", "--set", "a.b=1",
+                                "--set", "turns:c=x=y", "--set", "comms:d=",
+                                "--set", "cache:rows.one:two=-3")
+    assert code == 0, err
+    assert fake.setups == ["turns", "comms", "cache"]
+    assert fake.values == {"turns": [("c", "x=y")], "comms": [("a.b", "1"), ("d", "")],
+                           "cache": [("rows.one:two", "-3")]}
+
+
+def test_set_goes_to_a_module_that_is_already_there(fake, capsys):
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", "--set", "c=1")
+    assert code == 0, err
+    assert fake.runs == [] and fake.values == {"turns": [("c", "1")]}
+
+
+def test_a_value_for_a_module_the_install_did_not_set_up_ends_it_with_1(fake, capsys):
+    fake.site.module("turns")
+    _settle.record_setup("turns", "0.1.0")    # set up here before, so left alone
+    code, out, err = moxi_install(capsys, "comms", "--none", "--set", "turns:c=a b",
+                                  "--set", "cache:d=1", "--set", "e=2")
+    assert code == 1
+    assert "Installed comms 0.1.0." in out
+    assert fake.values == {"comms": [("e", "2")]}
+    from moxi.terminal import pasted_line
+
+    shown = pasted_line(["moxi", "config", "set", "turns", "c", "a b"])
+    assert f"turns: c not set: this install did not set turns up. Run: {shown}\n" in err
+    # Cache isn't here, so the install that sets it up is what takes its value.
+    assert ("cache: d not set: this install did not set cache up. Run: "
+            "moxi install cache --set d=1\n") in err
+    assert "comms: e" not in err
+
+
+@pytest.mark.parametrize("text, why", [
+    ("c", "'c' is not [MODULE:]KEY=VALUE"), ("=1", "'=1' is not [MODULE:]KEY=VALUE"),
+    ("turns:=1", "'turns:=1' is not [MODULE:]KEY=VALUE"),
+    ("Turns:c=1", "'Turns' in 'Turns:c=1' is not a module name")])
+def test_a_set_that_is_not_key_equals_value_is_refused(fake, capsys, text, why):
+    code, _, err = moxi_install(capsys, "comms", "--set", text)
+    assert code == 2 and why in err
+    assert fake.runs == [] and fake.setups == []
+
+
+def test_the_core_s_own_setting_is_refused_before_anything_is_installed(fake, capsys):
+    code, _, err = moxi_install(capsys, "comms", "--set", "moxi:skills.form=copy")
+    assert code == 1
+    assert "run: moxi config set moxi skills.form copy" in err
+    assert fake.runs == [] and fake.setups == []
+
+
+@pytest.mark.parametrize("key, value", [("snap.on_timer", "true"), ("snap.on_timer", "false"),
+                                        ("snap", "{on_timer = true}")])
+def test_the_switch_of_a_present_module_s_timer_is_refused_before_anything_is_installed(
+        fake, capsys, key, value):
+    fake.site.module("turns", TIMERS="{'snap': {'command': 'moxi-turns-snap', "
+                                     "'every': '5m', 'switch': 'snap.on_timer'}}")
+    code, _, err = moxi_install(capsys, "comms", "--set", f"turns:{key}={value}")
+    assert code == 1
+    from moxi.terminal import pasted_line
+
+    shown = pasted_line(["moxi", "config", "set", "turns", key, value])
+    assert (f"turns: {key} not set, and nothing was installed: it is a timer's switch, and "
+            "an install turns no timer on for you. Once the module is installed, run: "
+            f"{shown}\n") in err
+    assert fake.runs == [] and fake.setups == []
+
+
+@pytest.mark.parametrize("only", ["--setup-only", "--units-only"])
+def test_set_is_refused_with_the_setup_or_the_units_alone(fake, capsys, only):
+    fake.site.module("turns")
+    code, _, err = moxi_install(capsys, "turns", only, "--set", "c=1", "--set", "cache:d=2")
+    assert code == 2
+    assert ("drop --set; to set a value, first run: moxi config set turns c 1, then: "
+            "moxi config set cache d 2") in err
+    assert fake.setup_onlys == [] and fake.units_onlys == []
+
+
+# -- the way on of an install that stops before a value is written ----------------------------
+
+def follow(fake, capsys, err) -> tuple[int, str]:
+    """Run the commands that the last line of `err` naming some tells the person to run,
+    in order, with whatever stopped the install put right; the last one's code and stderr.
+    No word here holds a space or a quote."""
+    line = [line for line in err.splitlines() if "run: moxi " in line.lower()][-1]
+    fake.interrupt.clear()
+    fake.fail_setup.clear()
+    fake.broken.clear()
+    fake.fail_run, fake.raises = False, None
+    code, said = 0, ""
+    for command in line[line.lower().index("run: ") + len("run: "):].split(", then: "):
+        words = [word.strip("'") for word in command.split()]
+        if words[:3] == ["moxi", "config", "set"]:
+            module, key, value = words[3:]
+            fake.config.setdefault(module, {})[key] = value
+        else:
+            assert words[:2] == ["moxi", "install"], command
+            code, _, said = moxi_install(capsys, *words[2:])
+    return code, said
+
+
+SETS = ("--set", "old=no", "--set", "turns:t=2", "--set", "cache:c=3")
+
+
+@pytest.mark.parametrize("stop, module, line, setups", [
+    # In a required module: it is set up by a command of its own, then the rest.
+    ("interrupt", "turns", "Not set: old, turns:t, cache:c. To finish, run: "
+     "moxi install turns --set t=2, then: "
+     "moxi install comms --with cache --set old=no --set cache:c=3",
+     ["turns", "comms", "cache"]),
+    ("interrupt", "comms", "Not set: old, cache:c. To finish, run: "
+     "moxi install comms --with cache --set old=no --set cache:c=3", ["comms", "cache"]),
+    ("interrupt", "cache", "Not set: cache:c. To finish, run: "
+     "moxi install cache --set c=3, then: moxi install comms --with cache",
+     ["cache", "comms"]),
+    # A failed step names its own module's; the install goes on with the others.
+    ("fail_setup", "turns", "Not set: t. Once the cause is fixed, run: "
+     "moxi install turns --set t=2", ["turns"]),
+    ("fail_setup", "comms", "Not set: old. Once the cause is fixed, run: "
+     "moxi install comms --set old=no", ["comms"]),
+    ("fail_setup", "cache", "Not set: c. Once the cause is fixed, run: "
+     "moxi install cache --set c=3", ["cache"]),
+])
+def test_a_settle_step_that_ends_before_its_values_names_them_in_the_way_on(
+        fake, capsys, stop, module, line, setups):
+    getattr(fake, stop).add(module)
+    code, _, err = moxi_install(capsys, "comms", "--with", "cache", *SETS)
+    assert code == 1
+    assert f"{line}\n" in err
+    fake.setups.clear()
+    code, err = follow(fake, capsys, err)
+    assert code == 0, err
+    assert fake.setups == setups
+    assert fake.read == {"comms": {"old": "no"}, "turns": {"t": "2"}, "cache": {"c": "3"}}
+
+
+@pytest.mark.parametrize("stop, line", [
+    ("interrupt", "interrupted in comms's settle step; no later step ran. Run `moxi install "
+                  "comms --none` again to finish."),
+    ("fail_setup", "setup comms: failed (exit 1). The install stays; run `moxi install comms` "
+                   "again once the cause is fixed.")])
+def test_a_value_that_was_written_is_not_named_again(fake, capsys, stop, line):
+    getattr(fake, stop).add("comms")
+    fake.late.add("comms")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "old=no")
+    assert code == 1
+    assert line in err and "Not set" not in err
+    getattr(fake, stop).clear()
+    assert moxi_install(capsys, "comms")[0] == 0
+    assert fake.read["comms"] == {"old": "no"}
+
+
+def test_a_refused_value_must_be_put_right_in_the_way_on_and_later_ones_are_kept(
+        fake, capsys):
+    fake.refused.add("bad")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "a=1", "--set", "bad=x9",
+                                "--set", "old=no")
+    assert code == 1
+    assert ("Not set: bad, old. Once the cause is fixed, put bad right in this command, as "
+            "KEY=VALUE, or take it out, then run: moxi install comms --set bad --set old=no\n"
+            ) in err
+    assert "x9" not in err
+    fake.setups.clear()
+    code, said = follow(fake, capsys, err)           # as printed: refused, nothing set up
+    assert code == 2 and "'bad' is not [MODULE:]KEY=VALUE" in said
+    assert fake.setups == [] and "comms" not in fake.read
+    fake.refused.clear()
+    code, said = follow(fake, capsys, err.replace("--set bad", "--set bad=7"))
+    assert code == 0, said
+    assert fake.read["comms"] == {"a": "1", "bad": "7", "old": "no"}
+
+
+def test_a_timer_s_switch_refused_at_the_settle_step_stays_out_of_the_way_on(fake, capsys):
+    fake.timers.add("tick")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "tick=no",
+                                "--set", "old=no")
+    assert code == 1
+    assert ("Not set: old. Once the cause is fixed, run: moxi install comms --set old=no\n"
+            ) in err
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.read["comms"] == {"old": "no"}
+
+
+def test_a_timer_s_switch_not_reached_is_given_by_its_own_command(fake, capsys, monkeypatch):
+    """The step ended before the child could refuse it, and the module is here to ask."""
+    monkeypatch.setitem(CATALOG, "moxi-turns", dict(
+        CATALOG["moxi-turns"], TIMERS="{'tick': {'command': 'moxi-turns-tick', 'every': '5m', "
+                                      "'switch': 'tick.enabled'}}"))
+    fake.interrupt.add("turns")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "turns:tick.enabled=no",
+                                "--set", "turns:t=2")
+    assert code == 1
+    assert ("Not set: turns:tick.enabled, turns:t. To finish, run: moxi install turns --set "
+            "t=2, then: moxi install comms --none, then: moxi config set turns tick.enabled "
+            "no\n") in err
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.read["turns"] == {"t": "2"}
+    assert fake.config["turns"] == {"t": "2", "tick.enabled": "no"}
+
+
+def test_a_module_already_here_keeps_its_value_through_config_set(fake, capsys):
+    fake.site.module("turns")
+    _settle.record_setup("turns", "0.1.0")    # set up here before, so left alone
+    fake.interrupt.add("comms")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "turns:t=2")
+    assert code == 1
+    assert ("Not set: turns:t. To finish, run: moxi config set turns t 2, then: moxi install "
+            "comms --none\n") in err
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.config["turns"] == {"t": "2"}
+
+
+@pytest.mark.parametrize("raises, code, first", [
+    (None, 1, "the install failed (exit 1); nothing was set up."),
+    (KeyboardInterrupt(), 130, "moxi install: interrupted. "),
+    (InstallError("uv is too old"), 1, "moxi install: uv is too old\n")])
+def test_a_package_install_that_ends_early_gives_the_whole_command_again(
+        fake, capsys, raises, code, first):
+    fake.fail_run, fake.raises = True, raises
+    source = f"moxi-turns@{file_uri('/w/turns.whl')}"
+    got, _, err = moxi_install(capsys, "comms", "--with", "cache", "--no-skills",
+                               "--from", source, *SETS)
+    assert got == code
+    assert first in err
+    assert "Not set: old, turns:t, cache:c. " in err
+    from moxi.terminal import pasted_line
+
+    again = pasted_line(["moxi", "install", "comms", "--with", "cache", "--from", source,
+                         "--no-skills", *SETS])
+    assert f"run: {again}\n" in err
+    assert fake.setups == []
+    got, said = follow(fake, capsys, err)
+    assert got == 0, said
+    assert fake.read == {"comms": {"old": "no"}, "turns": {"t": "2"}, "cache": {"c": "3"}}
+
+
+def test_an_error_nobody_foresaw_names_the_values_too(fake, capsys):
+    fake.raises = OSError("no space")
+    with pytest.raises(OSError, match="no space"):
+        moxi_install(capsys, "comms", "--set", "old=no")
+    err = capsys.readouterr().err
+    assert "moxi install: stopped. Not set: old. To finish, run: moxi install comms --set " \
+           "old=no\n" in err
+
+
+def test_an_extra_whose_install_failed_keeps_its_value(fake, capsys, monkeypatch):
+    real = fake.run
+
+    def run(argv, *args, **kwargs):
+        fake.fail_run = bool(fake.runs)
+        return real(argv, *args, **kwargs)
+    monkeypatch.setattr(install, "run", run)
+    code, _, err = moxi_install(capsys, "comms", "--with", "cache", *SETS)
+    assert code == 1
+    assert ("cache: c not set: this install did not set cache up. Run: moxi install cache "
+            "--set c=3\n") in err
+    monkeypatch.setattr(install, "run", real)
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.read["cache"] == {"c": "3"}
+
+
+def test_the_line_after_the_list_keeps_an_extras_value(fake, capsys):
+    code, out, err = moxi_install(capsys, "comms", "--none", "--set", "cache:c=3",
+                                  "--set", "codex:x=1")
+    assert code == 1
+    assert "  cache     Holds a cold send\n" in out
+    assert ("cache: c, codex: x not set: this install did not set cache, codex up. Run: moxi "
+            "install cache --set c=3 --set codex:x=1\n") in err
+
+
+def test_a_failed_step_names_the_value_of_an_extra_it_would_ask_about(fake, capsys):
+    """At a terminal the command run again asks about cache, and yes sets it up."""
+    fake.fail_setup.add("comms")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "cache:c=3")
+    assert code == 1
+    assert "setup comms: failed (exit 1). The install stays. Not set: cache:c. " in err
+    assert "run: moxi install comms --set cache:c=3\n" in err
+
+
+def test_a_module_that_was_skipped_keeps_its_value(fake, capsys):
+    fake.broken.add("turns")
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "turns:t=2")
+    assert code == 1
+    assert "setup turns: skipped, the module is broken: it is bent\n" in err
+    assert ("turns: t not set: this install did not set turns up. Run: moxi install turns "
+            "--set t=2\n") in err
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.read["turns"] == {"t": "2"}
+
+
+def test_a_value_refused_before_the_install_names_the_others(fake, capsys):
+    code, _, err = moxi_install(capsys, "comms", "--none", "--set", "moxi:skills.form=copy",
+                                "--set", "old=no")
+    assert code == 1
+    assert "run: moxi config set moxi skills.form copy\n" in err
+    assert ("Not set: old. To install with the rest, run: moxi install comms --none --set "
+            "old=no\n") in err
+    assert follow(fake, capsys, err)[0] == 0
+    assert fake.read["comms"] == {"old": "no"}
+
+
+@pytest.mark.parametrize("argv", [["comms", "--with", "nope"], ["commms"], ["Comms"],
+                                  ["comms", "--with", "cache", "--without", "cache"]])
+def test_a_command_refused_as_typed_says_which_values_it_held(fake, capsys, argv):
+    code, _, err = moxi_install(capsys, *argv, "--set", "old=no")
+    assert code != 0 and fake.setups == []
+    assert err.endswith("\nNot set: old. Keep --set in the command you run instead.\n")
+    plain = moxi_install(capsys, *argv)[2]
+    assert err.startswith(plain.rstrip("\n"))
+
+
+def test_a_stopped_install_without_set_names_no_value(fake, capsys):
+    fake.fail_run = True
+    assert moxi_install(capsys, "comms")[2] == (
+        "moxi install: the install failed (exit 1); nothing was set up.\n")
+    fake.fail_run, fake.raises = False, KeyboardInterrupt()
+    assert moxi_install(capsys, "comms") == (
+        130, "", "moxi install: interrupted. Run `moxi install comms` again to finish.\n"
+                 "moxi: interrupted\n")
+    fake.raises = None
+    fake.fail_setup.add("comms")
+    _, out, err = moxi_install(capsys, "comms", "--none")
+    assert err == ("setup comms: failed (exit 1). The install stays; run `moxi install comms` "
+                   "again once the cause is fixed.\n")
+    assert "            run again: moxi install comms\n" in out
+    fake.interrupt.add("comms")
+    assert moxi_install(capsys, "comms", "--none")[2] == (
+        "moxi install: interrupted in comms's settle step; no later step ran. Run `moxi "
+        "install comms --none` again to finish.\nWhat is on so far: moxi modules --choices\n")
+
+
 def test_an_interrupted_settle_step_ends_the_install(fake, capsys):
     fake.interrupt.add("turns")
     code, out, err = moxi_install(capsys, "comms", "--none")
     assert code == 1
     assert fake.setups == ["turns"]            # comms' settle step never ran
     assert "interrupted in turns's settle step; no later step ran" in err
-    assert "installed comms" not in out        # nor the report
+    assert "Installed comms" not in out        # nor the list
+    assert err.endswith("\nWhat is on so far: moxi modules --choices\n")
+
+
+def test_ctrl_c_in_the_install_itself_says_how_to_go_on(fake, capsys):
+    from moxi import install as installing
+
+    real = installing.choice_list
+
+    def stopped(python, request):
+        if request["do"] == "end":
+            raise KeyboardInterrupt
+        return real(python, request)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(install, "choice_list", stopped)
+        code, _, err = moxi_install(capsys, "comms")
+    assert code == 130
+    assert err == ("moxi install: interrupted. Run `moxi install comms` again to finish.\n"
+                   "What is on so far: moxi modules --choices\nmoxi: interrupted\n")
+
+
+def test_a_run_again_prints_only_what_is_new(fake, capsys):
+    moxi_install(capsys, "comms")
+    code, out, err = moxi_install(capsys, "comms")
+    assert (code, err) == (0, "")
+    assert out.endswith("running its setup again.\n\n"
+                        "Nothing changed. All of it: moxi modules --choices comms\n")
+    code, out, _ = moxi_install(capsys, "comms", "--with", "cache")
+    assert code == 0
+    assert ("now on: comms[cache]: Holds a cold send.\n"
+            "comms was already installed; its setup ran again. Installed cache 0.1.0.\n"
+            "Nothing else changed. All of it: moxi modules --choices comms\n") in out
+
+
+def test_a_run_after_one_cut_off_prints_the_whole_list(fake, capsys):
+    fake.interrupt.add("turns")
+    moxi_install(capsys, "comms")
+    fake.interrupt.clear()
+    code, out, _ = moxi_install(capsys, "comms")
+    assert code == 0 and fake.asked_for[-1]["whole"] is True
+    assert "This list again: moxi modules --choices" in out
+    fake.asked_for.clear()
+    moxi_install(capsys, "comms")
+    assert [request["do"] for request in fake.asked_for] == ["begin", "end"]
+    assert fake.asked_for[-1]["whole"] is False
+
+
+def test_a_list_that_cant_be_read_leaves_the_exit_code(fake, capsys):
+    fake.no_list = True
+    code, _, err = moxi_install(capsys, "comms")
+    assert (code, err) == (0, "The list of what is on and off can't be read (it is bent). "
+                              "To see it: moxi modules --choices\n")
+    fake.fail_setup.add("comms")
+    code, _, err = moxi_install(capsys, "comms", "--set", "e=2")
+    assert code == 1
+    assert "setup failed for comms; see above. Run again: moxi install comms --set e=2\n" in err
+
+
+def test_a_failed_modules_commands_keep_the_value_not_written(fake, capsys):
+    fake.site.write("moxi_comms/skills/moxi-comms/SKILL.md", "---\nname: moxi-comms\n---\n")
+    fake.fail_setup.add("comms")
+    moxi_install(capsys, "comms", "--set", "e=2")
+    failed = fake.asked_for[-1]["failed"]
+    assert failed == [{"module": "comms", "words": None,
+                       "command": "moxi install comms --set e=2",
+                       "skills": "moxi install comms --skills --set e=2",
+                       "put_right": ""}]
+
+
+def test_a_failed_modules_rows_say_what_to_put_right_first(fake, capsys):
+    fake.site.write("moxi_comms/skills/moxi-comms/SKILL.md", "---\nname: moxi-comms\n---\n")
+    fake.site.module("comms", requires=("moxi-turns",), SKILLS="'skills'")
+    fake.refused.add("a.bad")
+    code, out, _ = moxi_install(capsys, "comms", "--set", "a.bad=1")
+    assert code == 1
+    first = ("            put a.bad right in this command, as KEY=VALUE, or take it out, "
+             "then\n            run: moxi install comms ")
+    assert (f"Needs a look\n  comms     its setup didn't finish; see above\n"
+            f"{first}--set a.bad\n") in out
+    assert f"  comms     Its skills for your agents\n{first}--skills --set a.bad\n" in out
+    fake.no_list = True
+    _, _, err = moxi_install(capsys, "comms", "--set", "a.bad=1", "--set", "b.bad=1")
+    assert ("setup failed for comms; see above. Put a.bad right in this command, as "
+            "KEY=VALUE, or take it out, then run: moxi install comms --set a.bad "
+            "--set b.bad=1\n") in err
+
+
+def test_the_list_is_read_in_a_fresh_process(monkeypatch, tmp_path):
+    answer = install.choice_list(sys.executable, {"do": "begin"})
+    assert isinstance(answer["lines"], list)
+    with pytest.raises(InstallError):
+        install.choice_list(sys.executable, {"do": "end"})      # it names no module
+    with pytest.raises(InstallError):
+        install.choice_list(str(tmp_path / "no-python"), {"do": "begin"})
 
 
 def test_a_second_install_waits_for_the_first(fake, capsys):
@@ -704,7 +1461,7 @@ def test_a_second_install_waits_for_the_first(fake, capsys):
 def test_plain_env_without_uv_uses_pip(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert install._plain_command([Req("moxi-comms", ["cache"])]) == [
-        sys.executable, "-m", "pip", "install", "moxi-comms[cache]"]
+        sys.executable, "-P", "-m", "pip", "install", "moxi-comms[cache]"]
     with pytest.raises(InstallError, match="editable"):
         install._plain_command([Req("moxi-x", editable="/src/x")])
 
@@ -907,31 +1664,6 @@ def test_a_listed_name_installs_the_catalogue_s_distribution(fake, capsys, monke
     assert code == 0, err
     assert seen[0].distribution == "moxi-turns"
     assert fake.runs[0][5] == "moxi-turns"
-
-
-def test_with_no_one_at_the_keyboard_one_line_counts_every_module_s_choices(fake, capsys):
-    fake.left = 3
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0, err
-    assert fake.left_asked == [fake.setups]
-    assert out.count("install choices left at their defaults") == 1
-    assert ("3 install choices left at their defaults (no one at the keyboard); review "
-            "them on the Settings page, or set one with: moxi config set MODULE KEY true"
-            ) in out
-
-
-def test_with_none_left_or_someone_at_the_keyboard_there_is_no_line(fake, capsys,
-                                                                    monkeypatch):
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0 and "install choice" not in out
-    fake.left = 2
-    monkeypatch.setattr("moxi._settle.keyboard", lambda: True)
-    code, out, err = moxi_install(capsys, "comms")
-    assert code == 0 and "install choice" not in out
-
-
-def test_left_count_reads_zero_when_the_process_can_t_start(tmp_path):
-    assert install.left_count(str(tmp_path / "no-python"), ["demo"]) == 0
 
 
 # -- the running moxi's executables on Windows ------------------------------------------------

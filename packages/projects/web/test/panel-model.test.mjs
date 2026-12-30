@@ -5,11 +5,12 @@ import {
   addedSaid, addPanel, addPanelBody, agentAdded, alsoHere, answerNow, createOffered, createWords, editPanel,
   editReread, editTouched, filled, FOLDER_WAIT_MS, folderRoute, folderSays, MAY_BE_ADDED, MAY_BE_SAVED, moreLine,
   named, NAME_STAYS, nameTaken, parseAtPath, partlySaved, saveSteps, setChanges, takenOff,
-  answerOf, answersSent, questionId, questionsRoute, shownQuestions,
+  answerOf, answersSent, questionId, QuestionPreview, questionsRoute, shownQuestions,
 } from "../src/panel-model.ts";
 
 const at = (fields = {}) => ({
-  path: "/home/me/code/finch-scripts", exists: true, has_git: false, project: null, how: null, key: "finch-scripts",
+  path: "/home/me/code/finch-scripts", exists: true, has_git: false, is_empty: false, project: null, how: null,
+  key: "finch-scripts",
   taken: false, ...fields,
 });
 
@@ -36,10 +37,10 @@ test("the folder is read a quarter second after the last key, its path sent enco
 
 test("an answer of the route's shape is read, and any other is not", () => {
   assert.deepEqual(parseAtPath(at()), at());
-  const none = { path: null, exists: null, has_git: null, project: null, how: null, key: null, taken: null };
+  const none = { path: null, exists: null, has_git: null, is_empty: null, project: null, how: null, key: null, taken: null };
   assert.deepEqual(parseAtPath(none), none);
   for (const bad of [null, [], {}, at({ how: "beside" }), at({ exists: "yes" }), at({ key: 3 }),
-                     { ...at(), taken: undefined }]) {
+                     { ...at(), taken: undefined }, { ...at(), is_empty: undefined }]) {
     assert.equal(parseAtPath(bad), null, JSON.stringify(bad));
   }
 });
@@ -271,11 +272,93 @@ const QUESTIONS = [
     after: ["push", "yes"], later: "fake push enable --branch NAME" },
 ];
 
-test("the questions route names the folder, the kind and a create only while it is offered", () => {
-  const form = { ...addPanel({ folder: "~/code/a b" }), create: true };
-  assert.equal(questionsRoute(form, { canCreate: true }), "api/questions?path=~%2Fcode%2Fa%20b&kind=project&create=true");
-  assert.equal(questionsRoute(form, { canCreate: false }), "api/questions?path=~%2Fcode%2Fa%20b&kind=project");
+test("the questions route names the typed key, lead and folder, and the kind and create or set fields", () => {
+  const form = { ...addPanel({ folder: "~/code/a b", name: " a-b " }), lead: " scout&lead ", create: true };
+  const route = "api/questions?path=~%2Fcode%2Fa%20b&kind=project&key=a-b&lead=scout%26lead";
+  assert.equal(questionsRoute(form, { canCreate: true }), route + "&create=true");
+  assert.equal(questionsRoute(form), route);
+  assert.equal(questionsRoute({ ...form, changed: ["lead", "root"] }, { canCreate: true }), route + "&changed=lead%2Croot");
   assert.equal(questionsRoute(addPanel(), { canCreate: true }), null);
+});
+
+function previewKit() {
+  let scheduled;
+  const reads = [];
+  const preview = new QuestionPreview(
+    (route) => new Promise((resolve, reject) => reads.push({
+      route, finish: (questions) => resolve({ status: 200, data: { questions } }), reject,
+    })),
+    (read, waitMs) => {
+      assert.equal(waitMs, FOLDER_WAIT_MS);
+      scheduled = read;
+      return () => { scheduled = undefined; };
+    },
+    () => {},
+  );
+  return { preview, reads, run: () => scheduled() };
+}
+
+test("a press joins the read in flight and can send answers only after the fields render", async () => {
+  const { preview, reads, run } = previewKit();
+  preview.change("scout");
+  assert.deepEqual(reads, []);
+  const loading = run();
+  const pressed = preview.press("scout");
+  assert.deepEqual(reads.map((read) => read.route), ["scout"]);
+  reads[0].finish(QUESTIONS);
+  await loading;
+  assert.deepEqual(await pressed, { action: "show" });
+  assert.deepEqual(await preview.press("scout"), { action: "show" });
+  preview.rendered();
+  preview.pick("fake.clean", "no");
+  assert.deepEqual(await preview.press("scout"), { action: "send", answers: ["fake.clean=no", "fake.push=no"] });
+  preview.pick("fake.push", "yes");
+  assert.deepEqual(await preview.press("scout"), { action: "show" });
+  preview.rendered();
+  assert.deepEqual(await preview.press("scout"), {
+    action: "send", answers: ["fake.clean=no", "fake.push=yes", "fake.branches="],
+  });
+});
+
+test("a late answer for another lead is dropped and picks stay only for matching questions", async () => {
+  const { preview, reads, run } = previewKit();
+  const q = (key, fields = {}) => ({ ...QUESTIONS[0], key, ...fields });
+  const stable = q("stable");
+  const first = preview.press("first");
+  reads[0].finish([stable, q("label"), q("choices"), q("suggested"), q("gone")]);
+  await first;
+  for (const field of preview.fields) preview.pick(questionId(field), "no");
+
+  preview.change("second");
+  const late = run();
+  const second = preview.press("second");
+  const third = preview.press("third");
+  assert.deepEqual(preview.fields, []);
+  reads[2].finish([stable, q("label", { text: "Set up third?" }),
+    q("choices", { choices: ["yes", "no", "later"] }), q("suggested", { suggested: "later" })]);
+  assert.deepEqual(await third, { action: "show" });
+  reads[1].finish([q("label", { text: "Set up second?" })]);
+  await late;
+  assert.deepEqual(await second, { action: "stale" });
+  assert.deepEqual(preview.fields.map((field) => [field.key, preview.answer(field)]), [
+    ["stable", "no"], ["label", "yes"], ["choices", "yes"], ["suggested", "later"],
+  ]);
+  const fourth = preview.press("fourth");
+  reads[3].finish([q("gone")]);
+  await fourth;
+  assert.equal(preview.answer(preview.fields[0]), "yes");
+});
+
+test("a failed read, an empty list or no folder lets the first press send", async () => {
+  const { preview, reads } = previewKit();
+  const failed = preview.press("scout");
+  reads[0].reject(new Error("read failed"));
+  assert.deepEqual(await failed, { action: "send", answers: [] });
+  const empty = preview.press("other");
+  reads[1].finish([]);
+  assert.deepEqual(await empty, { action: "send", answers: [] });
+  assert.deepEqual(await preview.press(null), { action: "send", answers: [] });
+  assert.equal(reads.length, 2);
 });
 
 test("each question shows set to its suggestion, and a follow-up only while its answer is held", () => {

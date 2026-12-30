@@ -125,12 +125,42 @@ export function parseCatalog(data: unknown): Catalog | null {
 /** The row that picks the harness. */
 export const HARNESS = "harness";
 
+/** One launch target's answer for a row, where it differs from the row's own: whether the
+ * row is offered there, whether it is drawn, and the note that says why not. */
+export interface TargetAnswer {
+  needs_absent: boolean;
+  shown: boolean;
+  note: string | null;
+}
+
+function isAnswer(value: unknown): value is TargetAnswer {
+  return isTable(value) && typeof value.needs_absent === "boolean" && typeof value.shown === "boolean"
+    && (value.note === null || typeof value.note === "string");
+}
+
+/** The answer `field` takes for a launch on `target`: that target's, where `/api/catalog`
+ * sends one for it (`targets`), else none, so the row keeps its own. With no target, a row
+ * that some target takes counts as taken: the first such target's answer, while its own
+ * says it isn't offered. */
+export function targetAnswer(field: FieldDescriptor, target?: string): TargetAnswer | null {
+  const sent = (field as unknown as Fields).targets;
+  const targets: Fields = isTable(sent) ? sent : {};
+  if (target !== undefined && target !== "") {
+    const there = Object.hasOwn(targets, target) ? targets[target] : undefined;
+    return isAnswer(there) ? there : null;
+  }
+  if (field.needs_absent !== true) return null;
+  return Object.values(targets).find((there): there is TargetAnswer => isAnswer(there) && !there.needs_absent) ?? null;
+}
+
 /**
- * The fields the form draws for a `harness` launch, each name once. The harness row
- * shows `harness` as its value, so the form reads as the launch it describes. Empty when
- * the catalog has no such harness.
+ * The fields the form draws for a `harness` launch on `target`, each name once: each row
+ * with that target's answer laid over the harness's (`targetAnswer`). With no target, a row
+ * some target of the harness takes is offered. The harness row shows `harness` as its
+ * value, so the form reads as the launch it describes. Empty when the catalog has no such
+ * harness.
  */
-export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescriptor[] {
+export function fieldsFor(catalog: Catalog | null, harness: string, target?: string): FieldDescriptor[] {
   const found = catalog?.harnesses.find((item) => item.name === harness);
   if (found === undefined) return [];
   const seen = new Set<string>();
@@ -138,7 +168,10 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
   for (const field of found.fields) {
     if (seen.has(field.name)) continue;
     seen.add(field.name);
-    out.push(field.name === HARNESS ? { ...field, default: harness } : field);
+    const answer = targetAnswer(field, target);
+    const laid = answer === null ? field
+      : { ...field, needs_absent: answer.needs_absent, shown: answer.shown, note: answer.note };
+    out.push(field.name === HARNESS ? { ...laid, default: harness } : laid);
   }
   return out;
 }
@@ -319,6 +352,17 @@ export interface FormRow {
   withheld: boolean;
 }
 
+/** One account the form offers for its harness: its id (empty for an unlisted folder a
+ * preset pins, which `folder` names), its name, the marks beside it, and whether the launch
+ * gets it unless another is picked. */
+export interface FormAccount {
+  id: string;
+  name: string;
+  marks: string[];
+  chosen: boolean;
+  folder: string | null;
+}
+
 /** The command a launch composes in one place the `target` row names (null where the
  * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
@@ -336,6 +380,16 @@ export interface Form {
   rows: FormRow[];
   refused: Refusal | null;
   modes: FormMode[];
+  form_version?: string;
+  /** The harness's accounts, when it has more than one; else empty. */
+  accounts: FormAccount[];
+}
+
+function formAccounts(data: unknown): FormAccount[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((item): item is Fields => isTable(item) && typeof item.id === "string")
+    .map((item) => ({ id: item.id as string, name: text(item.name) ?? "", marks: texts(item.marks),
+                      chosen: item.chosen === true, folder: text(item.folder) }));
 }
 
 function formModes(data: unknown): FormMode[] {
@@ -348,15 +402,18 @@ function formModes(data: unknown): FormMode[] {
 export function parseForm(data: unknown): Form | null {
   const read = standing(data);
   if (read === null) return null;
-  if (read.state === "error") return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [] };
-  const { harness, rows, refused, modes } = read.fields;
+  if (read.state === "error") {
+    return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [], accounts: [] };
+  }
+  const { harness, rows, refused, modes, accounts } = read.fields;
   if (typeof harness !== "string" || !Array.isArray(rows)) return null;
   const kept = rows.filter((row): row is Fields => isTable(row) && typeof row.name === "string")
     .map((row) => ({ name: row.name as string, value: text(row.value),
                      items: Array.isArray(row.items) ? texts(row.items) : null,
                      source: text(row.source) ?? "shipped", withheld: row.withheld === true }));
   return { state: "up", detail: null, harness, rows: kept, refused: isRefusal(refused) ? refusal(refused) : null,
-           modes: formModes(modes) };
+           modes: formModes(modes), accounts: formAccounts(accounts),
+           ...(typeof read.fields.form_version === "string" ? { form_version: read.fields.form_version } : {}) };
 }
 
 /** The `/api/form` path for a choice, for `harness` when one is asked, and with the comms
@@ -609,6 +666,8 @@ export interface LaunchBody {
   off_posture?: boolean;
   /** The rows the page filled from the last launch and the user left as they were. */
   filled?: string[];
+  form_version?: string;
+  resolution?: string;
 }
 
 export function launchBody(choice: Choice, request: FormRequest, offPosture: boolean): LaunchBody {
@@ -723,6 +782,7 @@ export interface Preview {
   request_id: string | null;
   ticket: string | null;
   expires_at: string | null;
+  resolution?: string;
 }
 
 /** One child a previewed launch records: its name, the preset that saved it and where that
@@ -767,6 +827,7 @@ export function parsePreview(data: unknown): Preview | null {
     removes: texts(data.removes), children: previewChildren(data.children),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
+    ...(typeof data.resolution === "string" ? { resolution: data.resolution } : {}),
   };
 }
 
@@ -774,6 +835,7 @@ export function parsePreview(data: unknown): Preview | null {
  * preset's name sequence filled `identity`, the ticket signed `identity` in `values` and
  * `"identity"` in `filled` (never in `leave_out`). */
 export function launchBodyForPreview(body: LaunchBody, preview: Preview): LaunchBody {
+  if (preview.resolution !== undefined) body = { ...body, resolution: preview.resolution };
   if (!preview.identity_filled || preview.identity === null) return body;
   const filled = [...(body.filled ?? [])];
   if (!filled.includes("identity")) filled.push("identity");
@@ -934,6 +996,10 @@ export interface LaunchItem {
   /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
   where: string;
   identity: string | null;
+  /** The title the user gave its session (`LaunchRow.title`); null for none. */
+  title: string | null;
+  /** The reader may run it again (`LaunchRow.again`); false when the row says none. */
+  again: boolean;
 }
 
 export interface LaunchesView {
@@ -984,6 +1050,8 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     effort: row.effort,
     where: launchWhere(row),
     identity: row.identity,
+    title: typeof row.title === "string" && row.title !== "" ? row.title : null,
+    again: row.again === true,
   }));
   if (launches.gone) return { state: "gone", rows: [], detail: null };
   if (launches.failure !== null) return { state: "failed", rows, detail: launches.failure.why };
@@ -1015,6 +1083,8 @@ export interface Past {
   /** Who made the launch. */
   actor: string;
   identity: string | null;
+  /** The launch's recorded Comms scope. */
+  scope?: string | null;
   state: string;
   session_id: string | null;
   live: boolean | null;
@@ -1025,6 +1095,14 @@ export interface Past {
   held_by: string | null;
   resume_of: string | null;
   relaunch_of: string | null;
+  /** What the launch is called wherever it is listed; absent from an older page server. */
+  name?: string;
+  /** The title the user gave its session; null for none. */
+  title?: string | null;
+  /** The name typed in the harness, when the last turn records one. */
+  typed_name?: string | null;
+  /** When its session's transcript last had a message; null when that can't be read. */
+  last_at?: string | null;
 }
 
 export interface Pasts {

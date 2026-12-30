@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   daySpan, fromWords, modelCosts, modelsHeading, NOT_IN_TABLE, perMillion, pricesChoices, pricesModelsPath, PRICES_RANGE,
-  pricesTermsPath, rangeReads, rateRows, unpricedDaysPath, unpricedLine,
+  pricesTermsPath, rangeReads, rateRows, unpricedDaysPath, unpricedLine, unpricedSummary,
 } from "../src/prices-model.ts";
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 import { timesFor } from "../../../ui/web/src/times.ts";
@@ -95,6 +95,14 @@ test("two unpriced models share the line", () => {
                          { ...sums({ cost: null, unpriced_tokens: 500 }), model: "m-y", provenance: [] }],
                         { unpriced_models: ["m-x", "m-y"], total: sums({ cost: null, complete: false }) });
   assert.equal(unpricedLine(models, null, LAST_30, TODAY, UTC), "m-x and m-y have no price, so their 1.50k tokens count as $0.");
+});
+
+test("the unpriced notice's summary names one model, or counts several, over the line as its cause", () => {
+  const priced = (names) => answer([], { unpriced_models: names, total: sums({ cost: null, complete: false }) });
+  assert.equal(unpricedSummary(priced(["acme-large-1"])), "acme-large-1 has no price");
+  assert.equal(unpricedSummary(priced(["m-x", "m-y", "m-z"])), "3 models have no price");
+  assert.equal(unpricedSummary(priced([])), null);
+  assert.equal(unpricedSummary(null), null);
 });
 
 test("where a rate came from", () => {

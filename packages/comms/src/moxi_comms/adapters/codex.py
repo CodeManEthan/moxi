@@ -24,19 +24,29 @@ ADAPTER_KIND = "codex"
 HARNESS = "codex"
 
 
-def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
-                   form: str | None = None, path_class: str | None = None) -> str:
+def layer_one_text(roster_info, comms: str = BARE_COMMS, *, self_q: str | None = None,
+                   directors=(), form: str | None = None, path_class: str | None = None) -> str:
     """Render Codex layer one from the context, comms command and roster snapshot."""
     from ..context import layer_one
-    from ..roster_view import render_agents
-    from .shim_roster import LABEL, OFFLINE, usable
+    from .shim_roster import OFFLINE, roster_text, usable
 
-    if usable(roster_info):
-        roster = f"{LABEL}\n{render_agents(roster_info)}"
-    else:
-        roster = OFFLINE
+    roster = roster_text(roster_info, self_q=self_q) if usable(roster_info) else OFFLINE
     return layer_one(roster, directors=directors, comms=comms, form=form,
                      path_class=path_class)
+
+
+def wrapper_layer_one(roster_info, comms: str | None, *, self_q: str, directors=(),
+                      policy_directors=(), form: str | None = None,
+                      path_class: str | None = None) -> str:
+    """Layer one as the Codex, OpenCode, ACP and terminal wrappers write it into a
+    session's instructions: `layer_one_text` with `comms` (the bare `moxi comms` for
+    none), the director sentence keyed on the launch's own directors (`directors` less
+    those only `policy_directors` gave, `directors.launch_declared`), and `form`."""
+    from .. import directors as directors_mod
+
+    declared = directors_mod.launch_declared(directors, policy_directors)
+    return layer_one_text(roster_info, comms or BARE_COMMS, self_q=self_q, directors=declared,
+                          form=form, path_class=path_class)
 
 
 def layer_one_hash(comms: str = BARE_COMMS, *, directors=(), form: str | None = None,
@@ -135,10 +145,6 @@ class CodexAdapter(HostedAdapter):
         assert home is not None
         return str(home / "sessions")
 
-    def record_read(self) -> tuple:
-        """Read this identity's Codex thread record."""
-        return codex_threads.read_outcome(self.agent.qualified)
-
     def _born_with_record(self) -> dict:
         if not self.layer_one:
             return {}
@@ -161,7 +167,7 @@ def main(argv=None) -> int:
 
 __all__ = ["ADAPTER_KIND", "CodexAdapter", "FIND_STEP", "HostGone", "LAUNCHER_DEPTH",
            "MCP_TOKEN_CAPABILITY", "RELOAD_WAIT", "by_launcher", "layer_one_hash",
-           "layer_one_text", "main"]
+           "layer_one_text", "main", "wrapper_layer_one"]
 
 
 if __name__ == "__main__":  # pragma: no cover

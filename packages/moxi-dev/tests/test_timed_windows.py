@@ -246,6 +246,32 @@ def test_a_real_tick_ends_its_run_and_the_runs_grandchild_at_the_bound(tmp_path,
         time.sleep(0.1)
 
 
+def test_a_real_scheduled_tick_whose_run_exits_3_exits_0_and_keeps_the_3(
+        tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    (run_dir / "tree").mkdir(parents=True)
+    shutil.copy2(_win.__file__, run_dir / tick.TICK_WIN)
+    record_dir = tmp_path / "rec"
+    settings = tick.Settings(run_dir, {
+        "format": tick.SCHEDULE_FORMAT, "machine": "host-a", "source": str(tmp_path),
+        "has_git": False, "record_dir": str(record_dir), "uv": sys.executable,
+        "git": None, "python": sys.executable})
+    summary = ("moxi-dev timed: commit 0123456789ab on host-a | passed 1, failed 0, "
+               "skipped 0, not measured 7 | total 1.0 s | exit 3")
+    monkeypatch.setattr(tick.Tick, "run_cmd",
+                        lambda self: [sys.executable, "-c",
+                                      f"print({summary!r}, flush=True); raise SystemExit(3)"])
+    run = tick.Tick(settings, by_hand=False, slack=1)
+    run.token = "0" * 32
+    with normal_priority():
+        run.run()
+    code = run.finish()
+    [where] = (record_dir / "host-a" / "ticks").iterdir()
+    data = json.loads(where.read_text())
+    assert run.run_exit == 3 and code == 0
+    assert (data["exit"], data["run_exit"], data["not_measured"]) == (0, 3, 7)
+
+
 def test_the_session_job_name_is_one_windows_takes():
     name = f"{timed.SESSION_JOB}{os.getpid()}-0-{time.monotonic_ns()}"
     with timed.session_job(name) as job:

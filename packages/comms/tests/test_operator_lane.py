@@ -127,8 +127,7 @@ def test_the_operator_posts_with_the_provisioned_token_and_lands_as_the_operator
     # A row an older store wrote says `user`; it still reads as the operator, for a
     # read-only open that finds the store before a writer has renamed it.
     older = dataclasses.replace(posted[0], author_kind="user")
-    assert rig.daemon.attribute(older, live=False) == rig.daemon.attribute(posted[0],
-                                                                            live=False)
+    assert rig.daemon.attribute(older) == rig.daemon.attribute(posted[0])
 
 
 def test_the_operator_obeys_the_same_cap(rig):

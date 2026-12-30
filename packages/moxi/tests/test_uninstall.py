@@ -37,12 +37,12 @@ class Removing(Fake):
         self.teardown_code = 0
         self.teardown_signals: tuple = ()
 
-    def run(self, argv, env=None):
-        if argv[1:3] == ["pip", "uninstall"] or argv[2:4] == ["pip", "uninstall"]:
+    def run(self, argv, env=None, cwd=None):
+        if argv[1:3] == ["pip", "uninstall"] or argv[3:5] == ["pip", "uninstall"]:
             self.runs.append(argv)
             self._remove(argv[-1])
             return 0
-        code = super().run(argv, env)
+        code = super().run(argv, env, cwd)
         if code == 0 and self.kind == install.TOOL:
             kept = self._closure([_requirement(t) for t in self._texts(argv)])
             for name in sorted(self.installed - kept):
@@ -139,7 +139,7 @@ def test_plain_env_removes_with_uv_or_pip(monkeypatch):
         "/u/uv", "pip", "uninstall", "--python", sys.executable, "moxi-comms"]
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert uninstall.uninstall_command("moxi-comms") == [
-        sys.executable, "-m", "pip", "uninstall", "-y", "moxi-comms"]
+        sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-comms"]
 
 
 # -- step 0 and step 1: refusals --------------------------------------------------------------
@@ -220,13 +220,325 @@ def test_uninstall_in_a_plain_env(site, tmp_path, monkeypatch, capsys):
     assert "nothing else requires it now; uninstall it with: moxi uninstall turns" in out
 
 
-def test_a_failed_package_step_exits_1(fake, capsys):
+def test_a_pulled_in_module_the_receipt_asks_for_by_itself_has_no_entry_or_line(
+        fake, capsys):
+    moxi_install(capsys, "turns", "--none")
+    moxi_install(capsys, "comms", "--none")
+    assert receipt(fake) == ["moxi", "moxi-turns", "moxi-comms"]
+    fake.runs.clear()
+    code, out, err = moxi_uninstall(capsys, "comms")
+    assert code == 0, err
+    assert fake.runs == [["/fake/uv", "tool", "install", "moxi", "--with", "moxi-turns",
+                          "--find-links", "file:///w"]]
+    assert fake.installed == {"moxi-turns"}
+    assert "was installed for" not in out
+
+
+# -- step 6: what the module pulled in ----------------------------------------------------------
+
+def _req(name: str) -> str:
+    return f"moxi-{name}>=0.1,<0.2"
+
+
+def _teardown(name: str) -> str:
+    return f"'moxi_{name}.down:run'"
+
+
+@pytest.fixture
+def kin(monkeypatch):
+    """More of the fake index: memory requires turns, sessions and secrets, and offers
+    notes; sessions offers turns; hub requires comms, which requires turns; desk requires
+    sessions with its extra turns; pair requires ying, and ying and yang require each
+    other. turns, sessions and secrets each declare a `TEARDOWN`."""
+    entries = {
+        "moxi-memory": dict(module="memory",
+                            requires=(_req("turns"), _req("sessions"), _req("secrets")),
+                            extras={"notes": [_req("notes")]},
+                            OPTIONAL="{'notes': 'Recalls notes.'}"),
+        "moxi-sessions": dict(module="sessions", extras={"turns": [_req("turns")]},
+                              OPTIONAL="{'turns': 'Guards transcript reads.'}",
+                              TEARDOWN=_teardown("sessions")),
+        "moxi-secrets": dict(module="secrets", TEARDOWN=_teardown("secrets")),
+        "moxi-notes": dict(module="notes"),
+        "moxi-turns": {**CATALOG["moxi-turns"], "TEARDOWN": _teardown("turns")},
+        "moxi-hub": dict(module="hub", requires=(_req("comms"),)),
+        "moxi-desk": dict(module="desk", requires=(_req("sessions[turns]"),)),
+        "moxi-pair": dict(module="pair", requires=(_req("ying"),)),
+        "moxi-ying": dict(module="ying", requires=(_req("yang"),)),
+        "moxi-yang": dict(module="yang", requires=(_req("ying"),)),
+    }
+    for name, spec in entries.items():
+        monkeypatch.setitem(CATALOG, name, spec)
+
+
+def _named(out: str, module: str) -> list[str]:
+    """The modules the report names as installed for `module`, in its order."""
+    lead = " was installed for " + module + ", and nothing else requires it now; "
+    return [line.split(" ", 1)[0] for line in out.splitlines() if lead in line]
+
+
+def _set_receipt(fake, *entries: dict) -> None:
+    fake.receipt = [{"name": "moxi"}, *entries]
+    fake._write_receipt()
+
+
+MEMORY_KIN = {"moxi-turns", "moxi-sessions", "moxi-secrets"}
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["plain", "purge"])
+def test_uninstall_keeps_and_names_a_module_an_unasked_extra_would_reach(
+        fake, kin, capsys, purge):
+    """sessions' extra turns is satisfied, but the receipt asks nobody for it: turns
+    stays in the receipt and is named, beside sessions and secrets."""
+    moxi_install(capsys, "memory", "--none")
+    assert receipt(fake) == ["moxi", "moxi-memory"]
+    assert fake.installed == {"moxi-memory"} | MEMORY_KIN
+    fake.runs.clear()
+    code, out, err = moxi_uninstall(capsys, "memory", *(["--purge"] if purge else []))
+    assert code == 0, err
+    assert fake.installed == MEMORY_KIN
+    assert receipt(fake) == ["moxi", "moxi-secrets", "moxi-sessions", "moxi-turns"]
+    assert _named(out, "memory") == ["secrets", "sessions", "turns"]
+    assert fake.teardowns == []
+
+
+def test_each_kept_module_goes_later_with_its_own_teardown(fake, kin, capsys):
+    moxi_install(capsys, "memory", "--none")
+    assert moxi_uninstall(capsys, "memory")[0] == 0
+    left = set(MEMORY_KIN)
+    for name in ("sessions", "turns", "secrets"):
+        fake.teardowns.clear()
+        code, out, err = moxi_uninstall(capsys, name)
+        assert code == 0, err
+        assert fake.teardowns == [name]
+        left.discard(f"moxi-{name}")
+        assert fake.installed == left
+        assert receipt(fake) == ["moxi", *sorted(left)]
+        assert _named(out, name) == []
+
+
+def test_a_plain_env_names_a_module_an_unasked_extra_would_reach(
+        site, tmp_path, monkeypatch, capsys, kin):
+    f = Removing(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.setattr(uninstall, "run_teardown", f.run_teardown)
+    root = tmp_path / "units"
+    root.mkdir()
+    with _backend.use(FakeBackend(root, runner=FakeSupervisor(root))):
+        moxi_install(capsys, "memory", "--none")
+        f.runs.clear()
+        code, out, err = moxi_uninstall(capsys, "memory")
+    assert code == 0, err
+    assert f.runs == [["/fake/uv", "pip", "uninstall", "--python", sys.executable,
+                       "moxi-memory"]]
+    assert f.installed == MEMORY_KIN
+    assert _named(out, "memory") == ["secrets", "sessions", "turns"]
+
+
+def test_a_plain_env_names_only_what_nothing_else_installed_requires(
+        site, tmp_path, monkeypatch, capsys, kin):
+    """hub requires comms and comms requires turns: comms is named, and turns is not,
+    since comms requires it; the target's own extras are not followed."""
+    f = Removing(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.setattr(uninstall, "run_teardown", f.run_teardown)
+    root = tmp_path / "units"
+    root.mkdir()
+    with _backend.use(FakeBackend(root, runner=FakeSupervisor(root))):
+        moxi_install(capsys, "hub", "--none", "--third-party")
+        moxi_install(capsys, "memory", "--none")
+        moxi_install(capsys, "notes", "--none")
+        code, out, err = moxi_uninstall(capsys, "hub")
+        assert code == 0, err
+        assert _named(out, "hub") == ["comms"]
+        code, out, err = moxi_uninstall(capsys, "memory")
+    assert code == 0, err
+    assert _named(out, "memory") == ["secrets", "sessions"]   # turns: comms requires it
+    assert "moxi-notes" in f.installed
+
+
+def test_a_receipt_that_asks_for_the_extra_holds_what_it_brings(fake, kin, capsys):
+    moxi_install(capsys, "memory", "--none")
+    _set_receipt(fake, {"name": "moxi-memory"},
+                 {"name": "moxi-sessions", "extras": ["turns"]})
+    fake.runs.clear()
+    code, out, err = moxi_uninstall(capsys, "memory")
+    assert code == 0, err
+    assert fake.runs == [["/fake/uv", "tool", "install", "moxi", "--with",
+                          "moxi-sessions[turns]", "--with", "moxi-secrets",
+                          "--find-links", "file:///w"]]
+    assert fake.installed == MEMORY_KIN
+    assert _named(out, "memory") == ["secrets"]
+
+
+def test_a_module_a_pulled_in_one_requires_is_named_when_that_one_goes(fake, kin, capsys):
+    moxi_install(capsys, "hub", "--none", "--third-party")
+    assert fake.installed == {"moxi-hub", "moxi-comms", "moxi-turns"}
+    code, out, err = moxi_uninstall(capsys, "hub")
+    assert code == 0, err
+    assert fake.installed == {"moxi-comms", "moxi-turns"}
+    assert receipt(fake) == ["moxi", "moxi-comms"]
+    assert _named(out, "hub") == ["comms"]
+    code, out, err = moxi_uninstall(capsys, "comms")
+    assert code == 0, err
+    assert fake.installed == {"moxi-turns"} and receipt(fake) == ["moxi", "moxi-turns"]
+    assert _named(out, "comms") == ["turns"]
+
+
+def test_a_module_the_receipt_s_extra_of_the_target_brings_is_kept_and_named(
+        fake, kin, capsys):
+    moxi_install(capsys, "memory", "--none", "--with", "notes")
+    assert receipt(fake) == ["moxi", "moxi-memory[notes]"]
+    assert "moxi-notes" in fake.installed
+    code, out, err = moxi_uninstall(capsys, "memory")
+    assert code == 0, err
+    assert fake.installed == MEMORY_KIN | {"moxi-notes"}
+    assert _named(out, "memory") == ["notes", "secrets", "sessions", "turns"]
+
+
+def test_a_module_the_target_s_extra_of_a_kept_one_brings_is_kept_and_named(
+        fake, kin, capsys):
+    """desk requires sessions[turns]; the receipt asks for sessions alone, so sessions
+    has no line and is written as it is, and turns, which only desk's extra brings, is
+    kept and named."""
+    moxi_install(capsys, "desk", "--none", "--third-party")
+    _set_receipt(fake, {"name": "moxi-desk"}, {"name": "moxi-sessions"})
+    fake.runs.clear()
+    code, out, err = moxi_uninstall(capsys, "desk")
+    assert code == 0, err
+    assert fake.runs == [["/fake/uv", "tool", "install", "moxi", "--with", "moxi-sessions",
+                          "--with", "moxi-turns", "--find-links", "file:///w"]]
+    assert fake.installed == {"moxi-sessions", "moxi-turns"}
+    assert _named(out, "desk") == ["turns"]
+
+
+def test_two_modules_that_require_each_other_end_the_walk(fake, kin, capsys):
+    """ying and yang require each other and nothing else holds them: the first by name
+    gets the entry and the line, and holds the other."""
+    moxi_install(capsys, "pair", "--none", "--third-party")
+    assert fake.installed == {"moxi-pair", "moxi-ying", "moxi-yang"}
+    code, out, err = moxi_uninstall(capsys, "pair")
+    assert code == 0, err
+    assert fake.installed == {"moxi-ying", "moxi-yang"}
+    assert receipt(fake) == ["moxi", "moxi-yang"]
+    assert _named(out, "pair") == ["yang"]
+
+
+@pytest.mark.parametrize("backwards", [False, True], ids=["forwards", "backwards"])
+def test_the_modules_named_are_the_same_whatever_order_they_are_read_in(
+        fake, kin, capsys, monkeypatch, backwards):
+    import types
+
+    moxi_install(capsys, "hub", "--none", "--third-party")
+    moxi_install(capsys, "pair", "--none", "--third-party")
+    real = cli._module_of_distribution
+    monkeypatch.setattr(cli, "_module_of_distribution", lambda: dict(
+        sorted(real().items(), reverse=backwards)))
+    answers = []
+    for module in ("hub", "pair"):
+        one = uninstall.Uninstaller(types.SimpleNamespace(module=module))
+        one.env = install.install_env()
+        answers.append(one._pulled_in(module, f"moxi-{module}"))
+    assert answers == [["comms"], ["yang"]]
+
+
+def test_a_requirement_that_cannot_be_read_keeps_and_names_its_module(fake, kin, capsys):
+    """A requirement line of hub's that does not parse still names comms: comms is kept
+    and named, and holds turns, which it requires."""
+    moxi_install(capsys, "hub", "--none", "--third-party")
+    info = next(fake.site.root.glob("moxi_hub-*.dist-info"))
+    meta = info / "METADATA"
+    meta.write_text(meta.read_text().replace("Requires-Dist: moxi-comms>=0.1,<0.2",
+                                             "Requires-Dist: moxi-comms>=0.1,<0.2 ;; ("))
+    modules.reset()
+    code, out, err = moxi_uninstall(capsys, "hub")
+    assert code == 0, err
+    assert fake.installed == {"moxi-comms", "moxi-turns"}
+    assert _named(out, "hub") == ["comms"]
+
+
+def test_a_failed_package_step_exits_1_and_names_the_repair(fake, capsys):
     moxi_install(capsys, "turns", "--none")
     fake.fail_run = True
     code, out, err = moxi_uninstall(capsys, "turns")
     assert code == 1
     assert "removing moxi-turns failed (exit 1)" in err
-    assert "turns was not uninstalled" in err and "the package step failed" in err
+    assert ("turns was not uninstalled: its package is still installed, and what the steps "
+            "before it removed is gone. To set the module up again: moxi install turns"
+            ) in err
+    assert "the package step failed" in err
+
+
+# -- step 1: the package step's checks, before anything is removed ---------------------------
+
+def _no_uv(fake, monkeypatch):
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None if name == "uv"
+                        else real_which(name, *a, **k))
+
+
+def _old_uv(fake, monkeypatch):
+    from moxi import _sources
+
+    path = fake.prefix / "uv-receipt.toml"
+    links = 'find-links = ["file:///w"]'
+    path.write_text(path.read_text().replace(links,
+                                             f'{links}\nno-sources-package = ["moxi"]'))
+    monkeypatch.setattr(_sources, "uv_version", lambda uv: (0, 9, 25))
+
+
+def _unwritable_receipt(fake, monkeypatch):
+    path = fake.prefix / "uv-receipt.toml"
+    path.write_text(path.read_text().replace("[tool]\n", "[tool]\nlock = true\n", 1))
+
+
+@pytest.mark.parametrize("why, said", [
+    (_no_uv, "this is a uv tool environment, and uv is not on PATH. Put uv on PATH and run "
+             "moxi uninstall turns again."),
+    (_old_uv, "which uv has from 0.9.26 on; /fake/uv is 0.9.25. Update uv and run the "
+              "command again."),
+    (_unwritable_receipt, "the uv receipt holds lock, which the installer cannot write "
+                          "back; reinstall the tool by hand with uv. Once uv's record of "
+                          "the moxi tool can be written back, run moxi uninstall turns "
+                          "again."),
+], ids=["no uv", "uv too old", "receipt"])
+def test_a_package_step_that_cannot_run_stops_the_uninstall_before_the_teardown(
+        skilled, capsys, monkeypatch, tmp_path, why, said):
+    heard = tmp_path / "heard.jsonl"
+    monkeypatch.setenv("MOXITEST_HEARD", str(heard))
+    listener(skilled, "turns")
+    asked: list[str] = []
+    monkeypatch.setattr(units, "remove", lambda m, **k: asked.append("units") or [])
+    monkeypatch.setattr(skilled.place, "remove",
+                        lambda m, **k: asked.append("placements") or [])
+    why(skilled, monkeypatch)
+    code, out, err = moxi_uninstall(capsys, "turns")
+    assert code == 1
+    assert err.startswith("moxi uninstall: turns was not uninstalled, and nothing was "
+                          "changed: ")
+    assert said in err
+    assert skilled.teardowns == [] and asked == [] and skilled.runs == []
+    assert not heard.exists()
+    assert "moxi-turns" in skilled.installed
+    for name in ("turns-read", "turns-send"):
+        assert os.path.lexists(skilled.claude(name))
+    assert "uninstalled turns" not in out
+
+
+def test_a_plain_env_needs_no_uv_before_the_teardown(site, tmp_path, monkeypatch, capsys):
+    """A plain environment builds its command at step 6, where uv missing means pip."""
+    f = Removing(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.setattr(uninstall, "run_teardown", f.run_teardown)
+    monkeypatch.setitem(CATALOG, "moxi-turns",
+                        {**CATALOG["moxi-turns"], "TEARDOWN": "'moxi_turns.down:run'"})
+    root = tmp_path / "units"
+    root.mkdir()
+    with _backend.use(FakeBackend(root, runner=FakeSupervisor(root))):
+        moxi_install(capsys, "turns", "--none")
+        f.runs.clear()
+        _no_uv(f, monkeypatch)
+        code, out, err = moxi_uninstall(capsys, "turns")
+    assert code == 0, err
+    assert f.teardowns == ["turns"]
+    assert f.runs == [[sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-turns"]]
 
 
 # -- step 2: the teardown ---------------------------------------------------------------------

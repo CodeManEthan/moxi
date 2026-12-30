@@ -56,6 +56,12 @@ VERSIONS = (1, 1)
 #: the hello lists it.
 #: `grant-findings` is a granted send whose kind is a finding. A client posts one only
 #: when the hello lists it; a daemon started earlier would store it as a final report.
+#: `person-mark` is the person mark: `send`'s `person` on the operator's lane, kept with
+#: the message, and `attributed_message`'s `person`. A daemon that doesn't list it gives
+#: no mark, and a reader takes its messages as unmarked.
+#: `reply-marks` is a message under a send-only name marked as taking replies:
+#: `send`'s `replies_until`, the method `end_replies`, and `resolve`'s `takes_reply`. A
+#: client sends such a message only when the hello lists it.
 CAPABILITIES = frozenset({
     "connector",
     "expiry",
@@ -63,7 +69,9 @@ CAPABILITIES = frozenset({
     "granted-senders",
     "interrupt",
     "mcp",
+    "person-mark",
     "remove",
+    "reply-marks",
     "reserved-names",
     "scoped-senders",
     "unread",

@@ -37,6 +37,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import git as core_git
+
 from . import places
 from . import settings as own
 from .errors import RoundsError, Unmet
@@ -123,10 +125,14 @@ class Trees:
             fmt = Git(self.root)._run("rev-parse", "--show-object-format")[1].strip()
             self._id_size = 32 if fmt == "sha256" else 20
             argv = ["git", "-C", str(self.root), "cat-file", "--batch"]
+            env = core_git.env(git_env(), asks=True)
+            program = core_git.find(env)
+            if program is None:
+                raise GitError(argv, "could not run: no git is on PATH")
             try:
-                self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                self._proc = subprocess.Popen([program, *argv[1:]], stdin=subprocess.PIPE,
                                               stdout=subprocess.PIPE,
-                                              stderr=subprocess.DEVNULL, env=git_env())
+                                              stderr=subprocess.DEVNULL, env=env)
             except OSError as exc:
                 raise GitError(argv, f"could not run: {exc}") from None
             # One read of a repo's own objects answers at once; a process that hangs is

@@ -7,6 +7,15 @@ session to be ready), `first.wait_s` (how long it waits for the first turn to st
 launch's run files are kept), and `name.template` and `name.templates` (the templates a
 launch's session name is made from, `names`). Seats and project presets are a file of their own,
 `presets.toml`, not keys here.
+
+`check(text)` is the announcement's `CONFIG_CHECK`: the schema's reader over the text,
+then the rules the schema can't say: that neither relaunch environment list holds
+`MOXI_USAGE_STATE_HOME`, that each `declare.names` pattern is one `name_patterns`
+reads, and that `allow.enabled`, `allow.agents` and `allow.door` change in an agent's
+process only by a change the user approved (`allow.check_change`, exit 3; the file as it
+stands is compared, a missing or unreadable one read as the shipped values, and the
+process is read only when one of the three differs). `moxi config set` runs it before it
+writes. `allow.wait_hours`, 1 to 24, is read as the nearer end when outside.
 """
 
 from __future__ import annotations
@@ -45,9 +54,15 @@ def _check_relaunch_env(found: Mapping[str, object], where: object) -> None:
 
 
 def check(text: str) -> None:
-    """Check the schema and the relaunch environment's canonical-store fence."""
+    """The whole check of a config file's text: the schema, the relaunch environment's
+    canonical-store fence, the `declare.names` patterns and the allow list's keys. Raises
+    `moxi.config.ConfigError`."""
     found = check_text(MODULE, schema(), text)
     _check_relaunch_env(found, found.file)
+    names_problem(found)
+    from . import allow
+
+    allow.check_change(found, found.file)
 
 
 def current() -> Settings:
@@ -55,3 +70,22 @@ def current() -> Settings:
     found = load(MODULE, schema())
     _check_relaunch_env(found, found.file)
     return found
+
+
+def unchecked() -> Settings:
+    """The settings now, without `current`'s check of the relaunch environment, so a guard
+    that reads its switch here is on or off as the switch says though a relaunch key is
+    wrong. Raises `moxi.config.ConfigError` on a file that cannot be read."""
+    return load(MODULE, schema())
+
+
+def names_problem(settings: Settings) -> None:
+    """Raise `moxi.config.ConfigError` for the first `declare.names` pattern that is not
+    one `name_patterns` reads."""
+    from . import name_patterns
+
+    found = name_patterns.first_problem(settings["declare.names"])
+    if found is not None:
+        raise ConfigError(settings.file, "declare.names", found,
+                          "write each pattern as a name with <lane>, <lane:new> or <n> "
+                          "where a part varies")

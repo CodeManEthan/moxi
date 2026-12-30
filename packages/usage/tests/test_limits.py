@@ -40,7 +40,7 @@ def turns(monkeypatch):
             return None, state.why
         return pull, None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -68,6 +68,21 @@ def put(*found, now=NOW):
 def row(result, harness, label):
     (found,) = [r for r in result.rows if r.harness == harness and r.label == label]
     return found
+
+
+def test_a_session_report_at_the_answers_time_takes_precedence():
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            claude(79, 300, NOW + 2 * HOUR, NOW - MIN),
+            claude(79, 10080, NOW + 2 * DAY, NOW - MIN),
+        ])
+    finally:
+        conn.close()
+    put(claude(42, 300, NOW + HOUR, NOW - MIN))
+    result = limits.limits(harness="claude", now=NOW, pull=False)
+    assert row(result, "claude", "5h").used_percent == 42
+    assert row(result, "claude", "7d").used_percent == 79
 
 
 # --- windows and labels ---------------------------------------------------------------
@@ -212,7 +227,7 @@ def test_row_states(used, resets, state, reason):
     assert limits.row_state(used, resets, NOW) == (state, reason)
 
 
-def test_turns_absent_makes_claudes_rows_unavailable(turns):
+def test_claudes_rows_when_both_sources_are_off(turns):
     put(claude(20.0, 300, NOW + HOUR, NOW - MIN))
     turns.available = False
     result = limits.limits(harness="claude", now=NOW, pull=False)
@@ -228,7 +243,7 @@ def test_the_main_windows_are_always_rows_and_say_why_they_are_empty():
         ("claude", "5h", "unavailable"), ("claude", "7d", "unavailable"),
         ("claude", "7d opus", "fresh"),
         ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable"),
-        ("grok", "7d", "unavailable"),
+        ("muse", "7d", "unavailable"), ("grok", "7d", "unavailable"),
         ("antigravity", "5h", "unavailable"), ("antigravity", "7d", "unavailable")]
     assert row(result, "codex", "5h").reason == ("no Codex reading of this window in the "
                                                  "last 8 days")

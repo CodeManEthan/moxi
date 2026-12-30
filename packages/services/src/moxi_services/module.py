@@ -6,7 +6,9 @@ command the user adds becomes a unit through the core's writer, from services' r
 declarations (`UNITS_FROM`). Its one timer of its own, `alerts`, behind
 `alerts.enabled`, runs a pass every 15 minutes that tells the queue owner, through comms,
 when a doctor row or a timer's run starts failing, reminds daily and says when it clears.
-With the `ui` extra, it has a page in the browser UI shell and a block on the shell's
+Its approval watch, `approvals`, a run-time declaration with no switch, runs every 15
+minutes while something is approved or owed to the operator: it turns a changed approved
+timer off and tells the operator. With the `ui` extra, it has a page in the browser UI shell and a block on the shell's
 home.
 """
 
@@ -15,16 +17,36 @@ API = None
 #: What `moxi services` runs, in process, as `main(argv, prog="moxi services")`.
 CLI = "moxi_services.cli:main"
 SUMMARY = "Moxi's services: one list of every daemon and timer on the machine, with start, stop, enable, disable, add, remove and watch."
+SHORT_SUMMARY = "every daemon and timer on the machine"
 OPTIONAL = {
     "comms": "The alert pass tells the queue owner when a doctor row or a timer's run "
              "starts failing, reminds daily and says when it clears, under services' "
              "reserved name; without comms it keeps its record and prints what it "
-             "would tell.",
+             "would tell. A message read through comms' interface 8 can approve a timer "
+             "or daemon to turn on (`enable --approved comms:<id>`), and a refusal names "
+             "the connector's chat when comms reads it as linked; without comms the "
+             "operator approves at their own terminal.",
+    "launcher": "A plain yes approves a timer or daemon: an agent's refused turn-on also "
+                "asks the operator through the launcher's door (interface 12), a yes there "
+                "or one typed to the agent and quoted counts, and `enable --request RID` "
+                "reads it; without the launcher only the request's code and the terminal "
+                "approve.",
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
+    "secrets": "Redacts the text of logs read at the desk with the credentials and broad sets.",
     "slots": "What a stop or restart of slots' server would end: the services page "
-             "reads the sessions, open slots and jobs in its slots, warns with the "
-             "count, and refuses the act while more runs there than was shown.",
+             "and `moxi services stop` and `restart` read the sessions, open slots and "
+             "jobs in its slots, warn with the count, and refuse the act while more runs "
+             "there than was shown; the command asks at the operator's own terminal and "
+             "refuses any other run without --force.",
+    "turns": "The schedule guard: an agent's shell command that would turn on a timer, "
+             "a scheduled job or a login service is refused and sent to moxi services, "
+             "which asks the operator's approval, while schedule_guard.enabled is on; "
+             "while prompt_approval.enabled is on, a prompt typed to the asking Claude "
+             "session that says approve and the request's code approves it; without "
+             "turns nothing refuses such a command, and only the terminal and comms "
+             "approve. The background-shell guard tells a Claude Code session to "
+             "register a program that should keep running after the session ends.",
     "ui": "The services page in the browser UI shell: every row with its verdict, start, "
           "stop, restart, run, enable, disable, add and remove, and a count of the rows "
           "by verdict on the shell's home.",
@@ -37,7 +59,10 @@ RESERVED_NAMES = ["services"]
 TIMERS = {"alerts": {"command": "moxi-services-alerts", "args": [], "every": "15m",
                      "switch": "alerts.enabled",
                      "doc": "tell the queue owner when a doctor row or a timer's run "
-                            "starts failing"}}
+                            "starts failing",
+                     "title": "Services alerts",
+                     "purpose": "Tells the queue owner when a check or a timer's run "
+                                "starts failing, reminds daily and says when it clears."}}
 #: The config schema: the alert pass's switch, and one on/off switch per adopted Linux
 #: timer, by its row's name.
 SETTINGS = "settings.toml"
@@ -48,8 +73,11 @@ SETUP = "moxi_services.lifecycle:setup"
 #: user added still has its unit here, and gives every adopted Linux timer back as it was.
 TEARDOWN = "moxi_services.lifecycle:teardown"
 SEGMENT = None
-ANNOUNCES = 1
-#: The user's written rows, as run-time declarations the core's writer makes units from.
+#: The announcement schema services speaks: 6 adds its timers' words for a person
+#: (`title` and `purpose` in `TIMERS` and in the approval watch's run-time declaration).
+ANNOUNCES = 6
+#: The user's written rows, and the approval watch while it is needed, as run-time
+#: declarations the core's writer makes units from.
 UNITS_FROM = "moxi_services.units:declared"
 #: The registry of the user's rows. The first add makes it, so the core's doctor reads
 #: it as fine while it is missing. It holds what the user typed, so nothing can rebuild
@@ -59,6 +87,9 @@ UNITS_FROM = "moxi_services.units:declared"
 STORES = {
     "alerts": {"root": "state", "path": "alerts.json", "kind": "file", "private": True,
                "retention": "keep", "rebuildable": True, "lazy": True},
+    "background-shell-marks": {"root": "state", "path": "background-shell-marks",
+                               "kind": "dir", "private": True, "retention": "keep",
+                               "rebuildable": True, "lazy": True},
     "registry": {"root": "data", "path": "services.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
@@ -71,9 +102,12 @@ PAGE = "moxi_services.page:PAGE"
 #: The page; the block the shell's home places: how many rows are ok, warn, fail and
 #: off, linking to the page; and the facts the Projects page places, which report each
 #: project's failed services and warnings and the opened project's `Services` row.
+#: The page's `phone_needs` says it is a page for a paired phone, and lists the other
+#: modules its phone screen is made of: none, since that screen reads and acts through
+#: services' own routes alone.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Services", "contract": 1, "place": "page",
-             "group": "setup", "order": 30,
+             "group": "setup", "order": 30, "phone_needs": [],
              "doc": "Every daemon and timer on the machine, grouped by project, with "
                     "its verdict, the acts on it, and add"},
     "summary": {"script": "summary.js", "title": "Services", "contract": 1,

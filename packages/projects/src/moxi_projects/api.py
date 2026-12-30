@@ -1,4 +1,6 @@
-"""The projects read API, interfaces 1 and 2: the list of named places, read in process.
+"""The projects API, interfaces 1 to 5: the list of named places, read in process, an
+agent's own folder made and taken back, and the packages a project's agents aren't told
+about.
 
 A module that takes projects as optional reaches this through the core, `available()`
 first and `load()` only on yes:
@@ -23,6 +25,26 @@ Interface 2 is interface 1 and one more call; a module that calls it loads proje
 - `for_paths(paths)`: for many paths at once, the key of the project each is in, or
   None, by `for_path`'s rules, with one read of the store.
 
+Interface 3 is interface 2 and `Project.dirs`, a read-only mapping of directory name to
+stored path (absolute, or relative to the owning module's root).
+
+Interface 4 is interface 3 and three calls about an agent's own folder, a folder under
+the agents folder that projects' setting `agents_dir` names (`moxi_projects.agent_projects`
+holds the steps):
+
+- `agents_dir()`: an `AgentsDir`, where a new agent's own folder would go and whether it
+  can be used now. It writes nothing and never raises.
+- `make_agent_project(key, *, from_page=False)`: the folder `key` under the agents folder
+  and a project of kind `agent` at it, made together, as a `MadeProject`; nothing is left
+  when it raises.
+- `take_back(made)`: undoes one `make_agent_project`, returning a sentence for each thing
+  that stays.
+
+Interface 5 is interface 4 and one read of projects' config:
+
+- `packages_left_out(key)`: the names of the packages the agents of project `key` aren't
+  told about, from the setting `packages.left_out_by_project`, which only the operator changes.
+
 A missing store is an answer, not an error: no projects, `NotFound`, None. A store this
 code can't read raises `Unreadable` (with the reason and the fix); one written by a newer
 version of projects raises `TooNew`, which is both an `Unreadable` and the core's
@@ -30,11 +52,13 @@ version of projects raises `TooNew`, which is both an `Unreadable` and the core'
 `exit_code`, the code a command exits with on it.
 
 A read never writes: it never creates the store, never migrates it and never changes a
-byte of it. Writes are not part of this API; projects' own verbs and page make them.
+byte of it. `make_agent_project` and `take_back` are the API's only writes; projects' own
+verbs and page make the rest.
 
-This module sits on hook paths, so it imports `os`, `sqlite3`, `collections.abc` (which
-`os` has loaded already) and the core's store helper, and nothing heavier: no
-`dataclasses`, `pathlib` or `typing` of its own.
+This module sits on hook paths, so it imports `os`, `sqlite3`, `collections.abc`, `types`
+(which `os` and `importlib` have loaded already) and the core's store helper, and nothing
+heavier: no `dataclasses`, `pathlib` or `typing` of its own. The calls of interfaces 4
+and 5 load their code inside the call, as `kinds()` does.
 """
 
 from __future__ import annotations
@@ -42,14 +66,19 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 
 import moxi.store
 
 #: The store's schema version this code writes.
-_VERSION = 2
+_VERSION = 3
 #: The schema versions this code reads as they are. A store at an older version than
 #: these is refused until `moxi install projects` (or any write) migrates it.
-_READS = frozenset({1, 2})
+_READS = frozenset({1, 2, 3})
+#: The first schema version holding `project_dirs`.
+_DIRS_VERSION = 3
+#: Shared empty read-only mapping for rows with no named directory entries.
+_EMPTY_DIRS: Mapping[str, str] = MappingProxyType({})
 #: The store's file name in projects' data directory.
 _FILE = "projects.db"
 #: The built-in kind every row takes unless told otherwise.
@@ -157,11 +186,11 @@ class _Record:
 
 
 class Project(_Record):
-    """One project: its key, root directory, kind, lead, associated agents, notes root and
-    when it was added (UTC, ISO 8601 with `Z`)."""
+    """One project: its key, root directory, kind, lead, associated agents, notes root,
+    when it was added (UTC, ISO 8601 with `Z`), and its named directories mapping."""
 
     __slots__ = _fields = ("key", "root", "kind", "lead", "associated", "notes_root",
-                           "created")
+                           "created", "dirs")
 
     key: str
     root: str
@@ -170,6 +199,20 @@ class Project(_Record):
     associated: tuple[str, ...]
     notes_root: str | None
     created: str
+    dirs: Mapping[str, str]
+
+    def __init__(self, *args, **kwargs):
+        if len(args) < len(self._fields) and "dirs" not in kwargs:
+            kwargs["dirs"] = _EMPTY_DIRS
+        super().__init__(*args, **kwargs)
+        raw = self.dirs
+        wrapped = (_EMPTY_DIRS if not raw else
+                   raw if isinstance(raw, MappingProxyType) else
+                   MappingProxyType(dict(sorted(raw.items()))))
+        object.__setattr__(self, "dirs", wrapped)
+
+    def __hash__(self):
+        return hash((*self._values()[:-1], tuple(self.dirs.items())))
 
     @property
     def agents(self) -> tuple[str, ...]:
@@ -182,6 +225,7 @@ class Project(_Record):
         out = {name: getattr(self, name) for name in self._fields}
         out["associated"] = list(self.associated)
         out["agents"] = list(self.agents)
+        out["dirs"] = dict(self.dirs)
         return out
 
 
@@ -199,15 +243,16 @@ class Kind(_Record):
 
 
 class Question(_Record):
-    """A question a contribution puts to an add, about the project just added.
+    """A question a contribution puts to an add, and to a set when that contribution
+    asks on a set, about the project just written.
 
     `module` asks it and acts on its answer; `key` names it within that module; `text` is
     one plain sentence. `choices` are the answers it takes, or empty for any text.
     `suggested` is the answer offered as the default, or None. `preset` is an answer
-    already settled (by a setting of the module's): the add asks nothing and acts on it.
-    `after` is `(key, value)` when the question is put only once the module's question
-    `key` is answered `value`, else None. `later` is the command that sets it later, named
-    when the add doesn't ask."""
+    already settled (by a setting of the module's): the add or the set asks nothing and
+    acts on it. `after` is `(key, value)` when the question is put only once the module's
+    question `key` is answered `value`, else None. `later` is the command that sets it
+    later, named when the add or the set doesn't ask."""
 
     __slots__ = _fields = ("module", "key", "text", "choices", "suggested", "preset",
                            "after", "later")
@@ -238,6 +283,32 @@ class Kinds(_Record):
 
     found: tuple[Kind, ...]
     broken: tuple[tuple[str, str], ...]
+
+
+class AgentsDir(_Record):
+    """Where a new agent's own folder goes (interface 4): `path`, the agents folder the
+    setting names, or None when it isn't set; `exists`, whether a folder is there now;
+    `reason` and `fix`, why it can't be used now and what to do, each None when it can.
+    It can be used when it is a folder, or when it is absent and its parent is one."""
+
+    __slots__ = _fields = ("path", "exists", "reason", "fix")
+
+    path: str | None
+    exists: bool
+    reason: str | None
+    fix: str | None
+
+
+class MadeProject(_Record):
+    """What `make_agent_project` made (interface 4): `project`, the row as written;
+    `made_agents_dir`, whether the call made the agents folder too; `warnings`, the
+    sentences of the add's plan (a contribution skipped since it won't load)."""
+
+    __slots__ = _fields = ("project", "made_agents_dir", "warnings")
+
+    project: Project
+    made_agents_dir: bool
+    warnings: tuple[str, ...]
 
 
 # --- reading the store ------------------------------------------------------------------
@@ -312,21 +383,27 @@ def _open(path: str) -> tuple[sqlite3.Connection, int] | None:
 
 
 def _rows(path: str | None = None) -> list[tuple]:
-    """Every project row with its associated agents, by key: tuples of the `Project`
-    fields followed by `root_real`. A missing store, or one no write has finished
-    setting up, has none."""
+    """Every project row with its associated agents and named directories, by key: tuples
+    of the first seven `Project` fields, `root_real`, and the read-only `dirs` mapping. A
+    missing store, or one no write has finished setting up, has none."""
     path = path or _store_path()
     opened = _open(path)
     if opened is None:
         return []
-    conn, _version = opened
+    conn, version = opened
     try:
         associated: dict[str, list[str]] = {}
         for project_key, agent in conn.execute(
                 "SELECT project_key, agent FROM project_agents ORDER BY project_key, agent"):
             associated.setdefault(project_key, []).append(agent)
+        dirs: dict[str, dict[str, str]] = {}
+        if version >= _DIRS_VERSION:
+            for project_key, name, dir_path in conn.execute(
+                    "SELECT project_key, name, path FROM project_dirs "
+                    "ORDER BY project_key, name"):
+                dirs.setdefault(project_key, {})[name] = dir_path
         return [(key, root, kind, lead, tuple(associated.get(key, ())), notes_root, created,
-                 root_real)
+                 root_real, MappingProxyType(dirs[key]) if key in dirs else _EMPTY_DIRS)
                 for key, root, kind, lead, notes_root, created, root_real in conn.execute(
                     "SELECT key, root, kind, lead, notes_root, created, root_real "
                     "FROM projects ORDER BY key")]
@@ -337,7 +414,7 @@ def _rows(path: str | None = None) -> list[tuple]:
 
 
 def _project(row: tuple) -> Project:
-    return Project(*row[:7])
+    return Project(*row[:7], dirs=row[8])
 
 
 # --- the calls --------------------------------------------------------------------------
@@ -367,6 +444,59 @@ def kinds() -> Kinds:
         return contributions.load().kinds()
     except Exception as exc:  # noqa: BLE001 - kinds() answers rather than raises
         return Kinds(found=(), broken=(("projects", f"reading the kinds failed: {exc}"),))
+
+
+def agents_dir() -> AgentsDir:
+    """Where a new agent's own folder would go now, and whether it can be used
+    (interface 4). Writes nothing; never raises."""
+    try:
+        from . import agent_projects
+
+        return agent_projects.agents_dir()
+    except Exception as exc:  # noqa: BLE001 - agents_dir() answers rather than raises
+        return AgentsDir(path=None, exists=False,
+                         reason=("The agents folder can't be read from projects' settings: "
+                                 f"{type(exc).__name__}."),
+                         fix="Correct it in Settings, under Projects.")
+
+
+def make_agent_project(key: str, *, from_page: bool = False) -> MadeProject:
+    """Make the folder `key` under the agents folder and the project `key` of kind
+    `agent` at it, together (interface 4). `from_page` asks ui's check first that the
+    write lands where the user's terminal writes. Raises a `ProjectsError` with `reason`
+    and `fix`, leaving nothing of what it made."""
+    from . import agent_projects
+
+    return agent_projects.make_agent_project(key, from_page=from_page)
+
+
+def take_back(made: MadeProject) -> tuple[str, ...]:
+    """Undo one `make_agent_project` (interface 4): the project, then its folder, each
+    only as that call made it. Returns a sentence for each thing that stays; empty when
+    nothing does."""
+    from . import agent_projects
+
+    return agent_projects.take_back(made)
+
+
+def packages_left_out(key: str) -> tuple[str, ...]:
+    """The names of the packages the agents of project `key` aren't told about
+    (interface 5): the entry of projects' setting `packages.left_out_by_project` for `key`, matched
+    ignoring case, each name once and in the order written. Empty when the setting holds
+    none for it, which is every package told about, and so for a key no project has. A
+    name is a package's as written there: it may be one that is not installed. Reads the
+    config and never the store, and writes nothing. Raises `ProjectsError`, with the
+    reason and the fix, when the config can't be read."""
+    import moxi.config
+
+    from . import settings
+
+    try:
+        return settings.left_out_of(settings.read_packages_left_out(), key)
+    except moxi.config.ConfigError as exc:
+        where = exc.file or "projects' config"
+        raise ProjectsError(f"{where} {exc.problem}, so the packages a project's agents "
+                            "aren't told about can't be read", exc.fix) from exc
 
 
 def for_path(path: str) -> Project | None:
@@ -568,5 +698,6 @@ def _main_work_tree(top: str) -> str | None:
 
 
 __all__ = ["ProjectsError", "NotFound", "Unreadable", "TooNew", "Busy", "Project", "Kind",
-           "Question", "Kinds", "DEFAULT_KIND", "list_projects", "get", "for_path",
-           "for_paths", "kinds"]
+           "Question", "Kinds", "AgentsDir", "MadeProject", "DEFAULT_KIND", "list_projects",
+           "get", "for_path", "for_paths", "kinds", "agents_dir", "make_agent_project",
+           "take_back", "packages_left_out"]

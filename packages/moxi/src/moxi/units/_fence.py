@@ -10,13 +10,20 @@ The closed sets:
 
 - systemd: `systemctl --user` (always `--user`) with `daemon-reload`; `enable` and
   `disable`, each with or without `--now`; `start`, `stop`, `restart`; and `show` with
-  `--property=<names>` (with no unit, only `--property=Version`: the manager's version).
-  `show-environment` takes no argument and is read only.
+  `--property=<names>` (with no unit, only `--property=Version`: the manager's version),
+  run with `TZ=UTC` so its times print in one zone.
+  `show-environment` takes no argument and is read only. `timers` is the fixed, read-only
+  list of active timer units.
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
-  read as an option. Also `loginctl show-user <user> -p Linger`, read only.
+  read as an option. Also `loginctl show-user <user> -p Linger`, read only, and
+  `journal <unit> <count>`, the read-only `journalctl --user -u <unit> -n <count> -q
+  --no-pager -o json --output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT`: one
+  unit's newest entries, at most `JOURNAL_MAX` of them, as JSON.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
-  `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`.
+  `kill SIGTERM gui/<uid>/<label>`, `print gui/<uid>` and `print gui/<uid>/<label>`
+  (read only: the domain, or one label's state); and `bootsession`, the fixed
+  read-only `sysctl -n kern.bootsessionuuid`, the machine's boot session.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
   /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
   (read only: the one task's XML), and `/change /tn <task>` with only `/enable` or
@@ -48,15 +55,22 @@ from .._guard import REAL_SUPERVISOR_ENV
 
 #: Seconds one supervisor call may take.
 TIMEOUT = 30.0
+#: What a systemd `show` adds to its environment: its times printed in UTC.
+SHOW_ENV = {"TZ": "UTC"}
 #: The variable that carries task refs to the PowerShell read.
 TASK_REFS_ENV = "MOXI_TASK_REFS"
 #: The most characters one environment variable holds on Windows; a longer ref list is
 #: split over more than one call.
 TASK_REFS_MAX = 32_767
 
+#: The most entries one journal read gives.
+JOURNAL_MAX = 1000
+
+JOURNALCTL = "journalctl"
 SYSTEMCTL = "systemctl"
 LOGINCTL = "loginctl"
 LAUNCHCTL = "launchctl"
+SYSCTL = "sysctl"
 SCHTASKS = "schtasks"
 POWERSHELL = "powershell.exe"
 
@@ -65,7 +79,8 @@ POWERSHELL = "powershell.exe"
 #: ref's (`-eq`, never a wildcard or a parsed string) and prints one JSON array, in UTF-8
 #: without a byte-order mark whatever the console's code page. Each item is the task's
 #: folder and name, its `State`, its own `Enabled` setting (which a running task keeps
-#: whatever `State` says), and its `LastRunTime` and `LastTaskResult`. The refs are parsed with
+#: whatever `State` says), its `LastRunTime` and `LastTaskResult`, and its `NextRunTime`
+#: (null when it has none). The refs are parsed with
 #: `-InputObject` and enumerated by `foreach`: Windows PowerShell 5.1 emits a parsed JSON
 #: array as one object, so wrapping it in `@(...)` would give a list of one list.
 TASKS_SCRIPT = (
@@ -81,7 +96,8 @@ TASKS_SCRIPT = (
     "state = [string]$t.State; "
     "enabled = [bool]$t.Settings.Enabled; "
     "last_run = $(if ($i.LastRunTime) { $i.LastRunTime.ToString('o') } else { $null }); "
-    "last_result = $i.LastTaskResult } } } }; "
+    "last_result = $i.LastTaskResult; "
+    "next_run = $(if ($i.NextRunTime) { $i.NextRunTime.ToString('o') } else { $null }) } } } }; "
     "ConvertTo-Json -InputObject @($out) -Compress -Depth 3")
 
 BACKENDS = ("systemd", "launchd", "schtasks")
@@ -94,6 +110,7 @@ _SYSTEMD_UNIT = re.compile(r"[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]*\.(service|time
 _PROPERTIES = re.compile(r"[A-Za-z]+(,[A-Za-z]+)*")
 _DOMAIN = re.compile(r"gui/[0-9]+")
 _TARGET = re.compile(r"gui/[0-9]+/[A-Za-z0-9._-]+")
+_DOMAIN_OR_TARGET = re.compile(r"gui/[0-9]+(?:/[A-Za-z0-9._-]+)?")
 _USER = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -167,10 +184,13 @@ class Fence:
         """Run one fenced call; never raises for the call's own failure (see `Ran`).
 
         `env` adds variables to the call's environment; only the PowerShell read takes
-        it (its `MOXI_TASK_REFS`)."""
+        it (its `MOXI_TASK_REFS`). A systemd `show` always runs with `TZ=UTC`, so the
+        times it prints carry one zone whatever the machine's is."""
         cmd = argv(self.backend, verb, *args)
         if env is not None and verb != "tasks":
             raise FenceError(f"{verb}: only the task read takes variables of its own")
+        if self.backend == "systemd" and verb == "show":
+            env = SHOW_ENV
         runner = self.runner or default_runner()
         try:
             proc = runner(cmd, env=dict(env) if env else None, timeout=TIMEOUT)
@@ -284,10 +304,25 @@ def _show_env(args: list[str]) -> list[str]:
     return [SYSTEMCTL, "--user", "show-environment"]
 
 
+def _timers(args: list[str]) -> list[str]:
+    if args:
+        raise _refuse("timers", args, "no arguments")
+    return [SYSTEMCTL, "--user", "list-units", "--type=timer", "--state=active",
+            "--plain", "--no-legend", "--no-pager"]
+
+
 def _linger(args: list[str]) -> list[str]:
     if len(args) != 1 or not _USER.fullmatch(args[0]):
         raise _refuse("linger", args, "one user name")
     return [LOGINCTL, "show-user", args[0], "-p", "Linger"]
+
+
+def _journal(args: list[str]) -> list[str]:
+    if (len(args) != 2 or not _SYSTEMD_UNIT.fullmatch(args[0])
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", args[1]) or int(args[1]) > JOURNAL_MAX):
+        raise _refuse("journal", args, f"one unit name and a count of 1 to {JOURNAL_MAX}")
+    return [JOURNALCTL, "--user", "-u", args[0], "-n", args[1], "-q", "--no-pager",
+            "-o", "json", "--output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT"]
 
 
 def _launchctl(verb: str, pattern: re.Pattern, *, head: tuple[str, ...] = (),
@@ -300,6 +335,12 @@ def _launchctl(verb: str, pattern: re.Pattern, *, head: tuple[str, ...] = (),
                           else f"one {pattern.pattern}")
         return [LAUNCHCTL, verb, *head, *args]
     return build
+
+
+def _boot_session(args: list[str]) -> list[str]:
+    if args:
+        raise _refuse("bootsession", args, "no arguments")
+    return [SYSCTL, "-n", "kern.bootsessionuuid"]
 
 
 def _task(args: list[str], verb: str) -> str:
@@ -350,16 +391,19 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
         "restart": _systemctl("restart"),
         "show": _systemctl("show", properties=True),
         "show-environment": _show_env,
+        "timers": _timers,
+        "journal": _journal,
         "linger": _linger,
     },
     "launchd": {
         "bootstrap": _launchctl("bootstrap", _DOMAIN, plist=True),
         "bootout": _launchctl("bootout", _TARGET),
+        "bootsession": _boot_session,
         "enable": _launchctl("enable", _TARGET),
         "disable": _launchctl("disable", _TARGET),
         "kickstart": _launchctl("kickstart", _TARGET, head=("-k",)),
         "kill": _launchctl("kill", _TARGET, head=("SIGTERM",)),
-        "print": _launchctl("print", _DOMAIN),
+        "print": _launchctl("print", _DOMAIN_OR_TARGET),
     },
     "schtasks": {
         "/create": _schtasks("/create"),

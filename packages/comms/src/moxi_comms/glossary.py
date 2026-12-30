@@ -11,10 +11,7 @@ tier table, the attribution rules, the frame line), compressed for an agent read
 mid-turn. When the protocol changes, the entry changes with it -- the table is the drift
 surface, and it is ONE table.
 
-The table is DATA, and this module owns it. The `render_agents()` precedent: the roster
-has exactly one rendering because the verb and the injected snapshot call the same
-function, so "verbatim" holds by construction rather than by discipline. Any other
-surface that ever quotes a glossary entry imports it from here for the same reason.
+This module owns the table. Callers that quote a glossary entry import it from here.
 
 Transport-free is a property of this surface, not a style preference: an agent
 must never learn transport vocabulary through comms. No entry says Discord, webhook,
@@ -84,7 +81,11 @@ TERMS: tuple[Entry, ...] = (
         "an agent: a module under a name it holds reserved (`console`, say), a program "
         "under a name it registered with `moxi comms send-only add` and sends under with "
         "`moxi comms send --as`. No session holds that name and nobody receives mail "
-        "under it, so the message carries `[no reply]`: a reply has nowhere to go. `moxi "
+        "under it, so the message carries `[no reply]`: a reply has nowhere to go. A "
+        "module may mark one message as taking replies until a time: it then carries "
+        "`[reply-optional]`, and a reply to it from the operator's own lane or from a "
+        "name it was sent to is kept with it and delivered to nobody, until the mark "
+        "ends. `moxi "
         "comms agents` lists such a name as `send-only, reserved for <module>` or "
         "`send-only, registered`. Mail that was already waiting for the name when it was "
         "reserved or registered is dropped, and `moxi comms explain` says `reserved`. A "
@@ -139,16 +140,18 @@ TERMS: tuple[Entry, ...] = (
     Entry(
         "held",
         "mail that waits instead of arriving at once. Mail is held when its recipient has "
-        "no session running, when its prompt cache has gone cold, or when the sender "
-        "passed `--held`. Held mail waits in one queue with no time limit and goes out at "
-        "the recipient's next chance: a new session starting, `/clear`, a compaction, or "
+        "no session running, when its prompt cache has gone cold, when a usage limit has "
+        "stopped its session, or when the sender passed `--held`. Held mail waits in one "
+        "queue with no time limit and goes out at the recipient's next chance: a new "
+        "session starting, `/clear`, a compaction, or "
         "the end of its next turn, since a turn warms a cold cache again. A Claude Code "
         "turn that ends with an answer has just used the cache, so its held mail goes out "
         "as the turn ends; after any other turn comms reads the cache first and sends the "
         "mail once it reads warm. `--held` mail "
         "to an agent whose cache is warm goes out after its next turn. A send prints a "
-        "`held:` line for each recipient whose cache is cold, `--held` or not, and with "
-        "the launcher installed, when you direct that agent's launch, one more line: the "
+        "`held:` line for each recipient whose cache is cold or whose session a usage "
+        "limit has stopped, `--held` or not, and with the launcher installed, when you "
+        "direct that agent's launch, one more line: the "
         "`moxi launcher relaunch` command that reaches it now from its handoff. A message "
         "that waited arrives marked `[held]`, with when it was sent and how long it "
         "waited.",
@@ -166,12 +169,15 @@ TERMS: tuple[Entry, ...] = (
         aliases=("no clock",),
     ),
     Entry(
-        "interrupt",
-        "`[interrupt]` on a frame line means the sender asked for the message to reach "
+        "steer",
+        "`[steered]` on a frame line means the sender asked for the message to reach "
         "you while you work, between the steps of a running turn, instead of after the "
-        "turn ends. Send one with `moxi comms send --interrupt`. It skips no hold: mail to "
-        "a session that is not running, or whose cache is cold, waits like any other. "
-        "Where the harness cannot take mail mid-turn, it arrives when the turn ends.",
+        "turn ends. Ask for it with `moxi comms send --steer`; the recipient's setup and "
+        "harness decide whether it comes then. It skips no hold: mail to a session that "
+        "is not running, or whose cache is cold, waits like any other. Where the harness "
+        "cannot take mail mid-turn, it arrives when the turn ends. A session that an "
+        "older comms runs shows the same mark as `[interrupt]`.",
+        aliases=("steered", "interrupt"),
     ),
     Entry(
         "expiry",

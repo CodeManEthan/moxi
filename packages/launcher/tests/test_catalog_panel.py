@@ -22,6 +22,10 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 ROW = ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
        'fork = "copy"\n')
@@ -33,7 +37,8 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd", "thinking", "variant",
                       "small_model"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "access_mode",
+                           "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
                            "session_mode",
                            "disable_approval", "disable_sandbox", "sandbox_network",
@@ -41,6 +46,8 @@ ASSIGNED = {
                            "auto_approve", "permission"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
+    ("access", "Tracker"): {"tracker_access"},
+    ("access", "Usage commands"): {"usage_cli"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools", "exclude_tools"},
     ("tools", None): {"subagents", "disable_request_user_input", "memory", "mcp_off"},
     ("tools", "MCP"): {
@@ -51,16 +58,19 @@ ASSIGNED = {
     ("tools", "Skills"): {"skill_discovery", "skills"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
-    ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
-    ("seat", "Instructions"): {"instructions", "instructions_file"},
+    ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors",
+                        "steered_by", "comms_tools", "posture"},
+    ("seat", "Instructions"): {"instructions", "instructions_file", "start_text_off",
+                               "writing_skill"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to", "instruction_files", "read_claude_code",
                      "steps", "subagent_depth"},
     ("runs-in", None): {"output_format", "emit_json", "minimal"},
     ("runs-in", "Remote"): {"remote_control"},
     ("lifecycle", None): {"max_turns", "max_model_steps"},
-    ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
-    ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
+    ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at", "stop_at_commit",
+                               "hand_in_root"},
+    ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry", "handoff_before_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {
@@ -71,7 +81,9 @@ ASSIGNED = {
         "session_dir",
         "settings",
     },
-    ("config", "Roots"): {"account", "profile_dir", "usage_state_home"},
+    ("config", "Roots"): {"account", "profile_dir", "usage_state_home", "memory_snapshot",
+                          "memory_snapshot_sandboxed",
+                          "memory_snapshot_session"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -82,6 +94,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     # keep-sorted start
+    "access_mode": "Access mode",
     "account": "Account",
     "add_dir": "Extra folders",
     "agent": "Agent role",
@@ -92,6 +105,7 @@ LABELS = {
     "auto_approve": "Auto-approve",
     "brief": "Brief",
     "brief_file": "Brief from a file",
+    "comms_tools": "Always gets comms' tools",
     "config": "Config overrides key=value",
     "context_files": "Context files",
     "cwd": "Folder",
@@ -104,7 +118,9 @@ LABELS = {
     "emit_json": "JSON events",
     "exclude_tools": "Tool denylist",
     "extra_flags": "Extra harness flags",
+    "hand_in_root": "Hand-in folder",
     "handoff": "Handoff file as first turn",
+    "handoff_before_expiry": "Handoff before cache expiry",
     "handoff_to": "Write hand-off to",
     "harness": "Harness",
     "headless_exit": "Headless exit",
@@ -122,6 +138,9 @@ LABELS = {
     "mcp_config": "MCP servers for this launch",
     "mcp_off": "MCP servers off",
     "memory": "Memory",
+    "memory_snapshot": "Memory snapshot",
+    "memory_snapshot_sandboxed": "Memory snapshot sandboxed",
+    "memory_snapshot_session": "Memory snapshot session",
     "minimal": "Minimal rendering",
     "mode": "Mode",
     "model": "Model",
@@ -157,8 +176,11 @@ LABELS = {
     "skip_permissions": "Skip permissions",
     "slot": "Slot",
     "small_model": "Small model",
+    "start_text_off": "Start texts left out",
+    "steered_by": "Who may steer it",
     "steps": "Step cap",
     "stop_at": "Stop mark",
+    "stop_at_commit": "Stop at commit",
     "strict_mcp_config": "Only launch MCP servers",
     "subagent_depth": "Subagent depth",
     "subagents": "Subagents",
@@ -170,10 +192,13 @@ LABELS = {
     "tool_limit": "Tool limit",
     "tool_limit_list": "Tool list",
     "tools": "Built-in tool set",
+    "tracker_access": "Tracker access",
     "trust_cwd": "Trust the launch folder",
+    "usage_cli": "Usage commands",
     "usage_state_home": "Usage state root",
     "variant": "Effort / reasoning",
     "warn_at": "Warn at context mark",
+    "writing_skill": "Writes in my name",
     # keep-sorted end
 }
 
@@ -305,7 +330,9 @@ def test_only_the_rows_another_control_owns_are_never_filled_from_an_earlier_lau
 def test_the_comms_rows_and_the_project_are_drawn_only_with_their_module():
     assert {row.name: row.shown_with for row in every_row() if row.shown_with} == {
         "identity": ("comms",), "scope": ("comms",), "director": ("comms",),
-        "takes_policy_directors": ("comms",), "headless_exit": ("comms",), "project": ("projects",)}
+        "takes_policy_directors": ("comms",), "steered_by": ("comms",),
+        "comms_tools": ("comms",),
+        "headless_exit": ("comms",), "project": ("projects",)}
     assert {row.name: row.typed_with for row in every_row() if row.typed_with} == {
         "posture": "comms"}
     # Drawing a row only with a module is no launch rule: the row stays offered without it.

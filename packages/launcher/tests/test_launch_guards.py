@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,15 +179,29 @@ def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, r
 
 
 def test_agy_without_a_trust_screen_ends_ready_unknown_at_the_watch_bound(work, rig,
-                                                                          caplog):
-    began = time.monotonic()
+                                                                          caplog,
+                                                                          monkeypatch):
+    # The watch runs on a clock that only its own sleeps move, so where it ended is read
+    # against the bound in the config, not against real time.
+    settings_file(wait_s=3)
+    moved = [0.0]
+    ended: list[startup.Watched] = []
+    watch = startup.watch
+
+    def on_the_clock(*args, **kwargs):
+        got = watch(*args, clock=lambda: moved[0],
+                    sleep=lambda s: moved.__setitem__(0, moved[0] + s), **kwargs)
+        ended.append(got)
+        return got
+
+    monkeypatch.setattr(startup, "watch", on_the_clock)
     started, now = direct(work, harness_name="antigravity")
-    elapsed_s = time.monotonic() - began
     assert (started.state, started.reason, started.exit_code) == (
         "started", targets.READY_UNKNOWN, exits.OK)
     assert (now.state, now.reason) == ("started", targets.READY_UNKNOWN)
     assert rig.calls("read_screen") and rig.calls("answer_screen") == []
-    assert 0.4 < elapsed_s < 2
+    assert [got.ended for got in ended] == ["bound"]
+    assert moved[0] == pytest.approx(3)
     assert "settings can't be read" not in caplog.text
 
 
@@ -215,6 +228,51 @@ def test_a_screen_whose_setting_is_off_fails_a_fresh_launch_at_once(work, harnes
     assert (seen.detail["screen"], seen.detail["outcome"], seen.detail["setting"]) == (
         name, startup.NOT_ANSWERED, setting)
     assert targets.exit_of(row()) == exits.ERROR
+
+
+#: The folder trust screen's rows in each wording, from slots' captures: the older one
+#: and Claude Code 2.1.353's.
+TRUST_ROWS = {
+    "older": [" Accessing workspace:", " /work/proj", " ❯ No, exit",
+              "   Yes, I trust this folder", " Enter to confirm · Esc to cancel"],
+    "2.1.353": [" Trust this folder?", " /work/proj",
+                " Files here can run code without asking. Learn more: "
+                "https://code.claude.com/docs/en/permissions",
+                " ❯ No, exit", "   Yes, I trust this folder",
+                " enter to confirm · esc to cancel"],
+}
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("wording", sorted(TRUST_ROWS))
+def test_the_trust_screen_in_either_wording_with_its_setting_off_fails_at_once(
+        work, harness, rig, turns, wording):
+    settings_file()
+    rows = TRUST_ROWS[wording]
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR", "rows": rows}])
+    got = api.launch(request(work, brief=BRIEF))
+    assert (got.state, got.reason, got.exit_code) == (
+        "failed", startup.SCREEN_NOT_ANSWERED, exits.ERROR)
+    assert "moxi config set launcher startup.trust_dialog true" in got.line
+    assert len(rig.calls("read_screen")) == 1 and no_key_sent(rig)
+    assert turns.calls("deliver") == []
+    [failed] = events(kind="start-failed")
+    assert failed.detail["rows"] == rows and failed.detail["screen"] == "CLAUDE_TRUST_DIR"
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("wording", sorted(TRUST_ROWS))
+def test_the_trust_screen_in_either_wording_with_its_setting_on_is_answered(
+        work, harness, rig, wording):
+    settings_file(trust_dialog=True)
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR", "rows": TRUST_ROWS[wording]},
+                     {"screen": None}],
+             answers=[{"outcome": "gone", "keys": ["Down", "Enter"]}])
+    got = api.launch(request(work))
+    assert (got.state, got.exit_code) == ("started", 0)
+    assert [a["screen"] for a in rig.calls("answer_screen")] == ["CLAUDE_TRUST_DIR"]
+    [seen] = events(kind=startup.EVENT)
+    assert (seen.detail["screen"], seen.detail["outcome"]) == ("CLAUDE_TRUST_DIR", "gone")
 
 
 @pytest.mark.slot_target
@@ -296,7 +354,7 @@ CHROME_HINT = ("answer Claude Code's Claude-in-Chrome question once in a termina
 
 def test_the_three_screens_are_on_the_startup_list_with_no_setting():
     assert [name for key, name in startup.SCREENS["claude"] if key is None] == \
-        list(NEVER_ANSWERED)
+        [startup.ADD_DIR_SCREEN, *NEVER_ANSWERED]
     on = {key: True for key, _ in startup.SCREENS["claude"] if key is not None}
     for entry in startup.listed("claude", fake, on):
         assert entry.answer is (entry.setting is not None), entry.name

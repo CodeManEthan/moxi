@@ -37,6 +37,7 @@ ELLIPSIS_SHARE = 0.25
 #: The most tiles, each a viewport high, one shot of a page is taken in; a longer page is
 #: shot to that depth and marked cut.
 SHOT_TILES = 3
+_SHOT_TAKES = 4
 #: The most characters of a page's name a shot's file name keeps (`shot_stem`).
 STEM_CHARS = 60
 #: A run of characters a shot's file name may not hold: any outside `[A-Za-z0-9._-]`.
@@ -270,17 +271,41 @@ const union = (rects) => {
   return { left: Math.min(...all.map((r) => r.left)), right: Math.max(...all.map((r) => r.right)),
            top: Math.min(...all.map((r) => r.top)), bottom: Math.max(...all.map((r) => r.bottom)) };
 };
-// How far `box` cuts `rect` off, across and down, or null where it cuts nothing.
+const scrolls = (overflow) => overflow === "auto" || overflow === "scroll";
+// The vertical extent a scroll box can show, in the coordinates of its current scroll.
+const scrollRange = (box, style, shown) => {
+  const horizontal = style.writingMode === "horizontal-tb";
+  const inlineUp = (style.direction === "rtl") !== (style.writingMode === "sideways-lr");
+  const flexReversed = style.display.endsWith("flex")
+    && style.flexDirection === (horizontal ? "column-reverse" : "row-reverse");
+  const upwards = (!horizontal && inlineUp) !== flexReversed;
+  const extent = box.scrollHeight - box.clientHeight;
+  const offset = box.scrollTop;
+  return {
+    top: shown.top - offset - (upwards ? extent : 0),
+    bottom: shown.bottom - offset + (upwards ? 0 : extent),
+  };
+};
+// How far `box` cuts `rect` off and what the next box up needs to contain.
 const cutBy = (box, rect) => {
   const style = getComputedStyle(box);
   if (style.display === "inline" || style.display === "contents") return null;
-  const across = style.overflowX !== "visible", down = style.overflowY === "hidden" || style.overflowY === "clip";
+  const across = style.overflowX !== "visible", scrollY = scrolls(style.overflowY);
+  const down = scrollY || style.overflowY === "hidden" || style.overflowY === "clip";
   if (!across && !down) return null;
   const shown = room(box);
   const x = across ? Math.max(0, shown.left - rect.left) + Math.max(0, rect.right - shown.right) : 0;
-  const y = down ? Math.max(0, shown.top - rect.top) + Math.max(0, rect.bottom - shown.bottom) : 0;
-  if (x <= 1 && y <= 1) return null;
-  return { box, style, shown, x: x > 1 ? x : 0, y: y > 1 ? y : 0 };
+  const outsideY = (range) => Math.max(0, range.top - rect.top) + Math.max(0, rect.bottom - range.bottom);
+  let y = down ? outsideY(shown) : 0;
+  let bounds = rect;
+  if (scrollY && y > 0) {
+    const remaining = outsideY(scrollRange(box, style, shown));
+    // Use this box's scrollport for outer clips when scrolling can reach the part
+    // outside, even at a fractional edge. Here the sideways check uses the element.
+    if (remaining < y && remaining <= 1) bounds = shown;
+    y = remaining;
+  }
+  return { style, shown, bounds, x: x > 1 ? x : 0, y: y > 1 ? y : 0 };
 };
 // The element `element` is drawn under at a point, through shadow roots.
 const hitAt = (x, y) => {
@@ -331,20 +356,31 @@ return async (share) => {
   const say = (element, what) => { if (!found.has(element)) found.set(element, `${name(element)} ${what}`); };
   const look = (element, rect, text, own) => {
     if (!rect) return;
+    let bounds = rect;
     for (const box of clippers(element, own)) {
-      const cut = cutBy(box, rect);
+      const atBox = bounds;
+      const cut = cutBy(box, atBox);
       if (!cut) continue;
+      bounds = cut.bounds;
+      if (!cut.x && !cut.y) continue;
       // A box a pixel or less across hides what it holds on purpose (a visually hidden label).
       if (cut.shown.width <= 1 || cut.shown.height <= 1) return;
       const ellipsis = cut.style.textOverflow === "ellipsis" && cut.x > 0 && cut.y === 0;
       const clamped = (cut.style.webkitLineClamp ?? "none") !== "none" && cut.y > 0 && cut.x === 0;
       if (ellipsis || clamped) {
-        const hidden = ellipsis ? cut.x / (rect.right - rect.left) : cut.y / (rect.bottom - rect.top);
-        if (hidden <= share) continue;
+        const hidden = ellipsis ? cut.x / (atBox.right - atBox.left) : cut.y / (atBox.bottom - atBox.top);
+        if (hidden <= share) {
+          // Outer boxes see the element's box once its own ellipsis or clamp hides text.
+          if (box === element) {
+            rect = element.getBoundingClientRect();
+            bounds = rect;
+          }
+          continue;
+        }
         say(element, `hides ${Math.round(hidden * 100)}% of "${short(text)}" under ${ellipsis ? "an ellipsis" : "a line clamp"} of ${name(box)}`);
         return;
       }
-      const how = cut.style.overflowX === "auto" || cut.style.overflowX === "scroll"
+      const how = scrolls(cut.style.overflowX) || (cut.y > 0 && scrolls(cut.style.overflowY))
         ? "past the shown edge of the scroll box" : "cut off by the overflow of";
       say(element, `"${short(text)}" is ${how} ${name(box)} (${Math.round(cut.x)} px across, ${Math.round(cut.y)} px down)`);
       return;
@@ -556,7 +592,7 @@ def check_component(page: Any, module: str, name: str,
             raise AssertionError(f"place() refused {module}'s {name}: {placed['error']}")
         if not placed["placed"]:
             raise AssertionError(f"the shell did not place {module}'s {name}: it is not "
-                                 "installed, not declared, refused (see the modules view), "
+                                 "installed, not declared, refused (see the Modules page), "
                                  "or its script did not load or define its element")
         try:
             page.wait_for_function(_JS_RENDERED, arg=mark, timeout=RENDER_MS)
@@ -668,10 +704,18 @@ def _flip_band(page: Any, *, show: bool) -> None:
     It reads the band only once the page has drawn a frame since the call: the shell
     shows or hides the band for a new width (`NARROW_BAND`) in a media query listener,
     which runs at the page's next frame, so a band read sooner still holds the old width's
-    state and, under load, gives way to the new one after the flip."""
+    state and, under load, gives way to the new one after the flip.
+
+    If the press leaves the band in the wrong state, let any reads that can move the
+    button finish. Press once more if the band still needs to move."""
     page.evaluate(_NEXT_FRAME)
     if _band_open(page) != show:
-        page.locator(_BAND_BUTTON).click()
+        button = page.locator(_BAND_BUTTON)
+        button.click()
+        if _band_open(page) != show:
+            settled(page)
+            if _band_open(page) != show:
+                button.click()
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
 
 
@@ -731,15 +775,18 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
     - a box that holds it and clips it (`overflow` other than `visible` across, or
       `hidden` or `clip` down; its own box too, for its own text) shows only part of it,
       or none: so text past the shown edge of a box that scrolls sideways counts, as
-      the part out of sight shows nothing until scrolled to; a box that scrolls only
-      down does not cut what is below its fold;
+      the part out of sight shows nothing until scrolled to. For text or controls off
+      the vertical edge of a scroll box, the check reports anything beyond its scroll
+      range. When scrolling can reach them, boxes farther out are checked against the
+      scroll box's shown area;
     - its box runs past the page's left or right edge; or
     - a layer placed `absolute` that is no overlay paints a background over part of it.
 
     An ellipsis (`text-overflow: ellipsis`) or a line clamp (`-webkit-line-clamp`) that
     hides `ellipsis_share` of its text or less (a quarter by default) is allowed; one that
-    hides more counts. A box a pixel or less across hides what it holds on purpose, as a
-    visually hidden label does, and counts nothing. So does an element not shown.
+    hides more counts. When the element itself hides an allowed share, outer boxes are
+    checked against its box. A box a pixel or less across hides what it holds on purpose,
+    as a visually hidden label does, and counts nothing. So does an element not shown.
 
     Cutting is read from the layout, never from what is drawn on top, so a deliberate
     overlay covering content is no cut: an open dropdown, menu, popover, dialog, sheet or
@@ -811,7 +858,7 @@ def _tiles(page: Any, width: int, height: int) -> tuple[list[bytes], bool]:
 
 
 def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[str, str],
-               again: bool = True,
+               again: bool = True, require_stable: bool = False,
                ellipsis_share: float = ELLIPSIS_SHARE) -> tuple[list[dict[str, Any]],
                                                                 list[dict[str, Any]]]:
     """Shoot `page`, already open on the page to shoot, at its viewport's size, into
@@ -825,12 +872,17 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
     only when it has more than one tile, and `-dark` when `theme` is `dark`.
 
+    With `require_stable`, each shot needs two consecutive takes with the same tile
+    bytes. It waits for the page to settle before each take and raises after four
+    takes without a match, naming the shot.
+
     `kept` maps a digest of a shot's bytes to the first file of the shot first kept with
     them, across every call for one page: a shot equal to one already kept writes no file
     and names that file as `same_as`.
 
-    Returns the shots, each with `width`, `band` (`shown`, `hidden` or `again`), `theme`,
-    `cut` and either `files` or `same_as`; and the elements `read_clipped` found cut off
+    Each returned shot has `width`, `band` (`shown`, `hidden` or `again`), `theme`,
+    `cut` and either `files` or `same_as`. A shot that needed more than two takes also
+    has `takes`. The second result lists the elements `read_clipped` found cut off
     at each shot, each with `width`, `band`, `theme` and its `text`.
     """
     from moxi.files import atomic_write
@@ -849,7 +901,21 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
             _flip_band(page, show=show)
         settled(page)
         tiles, cut = _tiles(page, width, height)
+        takes = 1
+        if require_stable:
+            for takes in range(2, _SHOT_TAKES + 1):
+                settled(page)
+                next_tiles, cut = _tiles(page, width, height)
+                if tiles == next_tiles:
+                    break
+                tiles = next_tiles
+            else:
+                raise AssertionError(
+                    f"{stem} ({page.url}) at {width} px, band {band}, {theme}: "
+                    f"no two consecutive takes matched in {_SHOT_TAKES} takes")
         shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
+        if takes > 2:
+            shot["takes"] = takes
         digest = hashlib.sha256()
         for tile in tiles:
             digest.update(hashlib.sha256(tile).digest())
@@ -961,3 +1027,22 @@ def tab(page: Any, *, back: bool = False) -> None:
     keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
     on macOS, Tab (Shift+Tab) elsewhere."""
     page.keyboard.press(_focus_keys(page)[1 if back else 0])
+
+
+#: How many more times `fetch_read` sends a read whose connection was reset.
+READ_RETRIES = 2
+#: The methods `fetch_read` sends: reads, which may go out more than once.
+_READS = ("GET", "HEAD")
+
+
+def fetch_read(route: Any, **fetch_args: Any) -> Any:
+    """`route.fetch(**fetch_args)` (Playwright's sync API) for a read, sent again, up to
+    `READ_RETRIES` more times, when its connection is reset before any answer
+    (`ECONNRESET`), and for no other error. Playwright keeps its connections to the shell
+    open, and the shell's listener closes one left idle for 5 s, so a read sent on it just
+    then meets the close. Raises `ValueError` for any method but GET and HEAD: an act goes
+    out once, through `route.fetch` itself."""
+    method = str(fetch_args.get("method") or route.request.method).upper()
+    if method not in _READS:
+        raise ValueError(f"fetch_read sends a read (GET or HEAD), not {method}")
+    return route.fetch(max_retries=READ_RETRIES, **fetch_args)

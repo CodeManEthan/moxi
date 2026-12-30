@@ -33,6 +33,12 @@ seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a 
 other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
 notes' folder for it, made at launch.
 
+`steered_by`, who may steer a session in the middle of its turn, and `comms_tools`, which
+gives it comms' message tools even where its shell can send, may stand in `[defaults]` as
+in a preset. comms' wrapper takes `director`, `scope`, `steered_by` and `comms_tools` only
+for a launch with an identity: one without that chose any of them is warned that it is
+ignored.
+
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
 most one preset, a seat or a project preset, and never draws values from a second. Where
@@ -52,6 +58,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -69,7 +76,10 @@ from moxi.paths import Layout
 from . import accounts
 from . import catalog
 from . import children
+from . import named_terminal
+from . import skills
 from . import slots
+from . import start_text
 from .catalog import BadValue
 from .catalog import NeedsModule
 from .catalog import Owned
@@ -91,7 +101,9 @@ PLACE = ("cwd", "project", "scratch", "inbox", HOME)
 #: The catalog rows of `PLACE`: every place but a seat's `home`.
 PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
-#: identity block and instructions pass it is warned about at check. turns gives the
+#: identity block and instructions pass it is warned about at check, where its
+#: instructions travel in the start context (`_codex_instructions_hosted` false). turns
+#: gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
 #: share each, and comms answers there too, so the launcher counts on half.
 CODEX_START_CEILING = 4500
@@ -109,7 +121,9 @@ COMMS_INTERFACE = 2
 #: undo the policy for every seat.
 PER_SEAT = MappingProxyType({
     catalog.TAKES_POLICY: "one line in [defaults] would opt every seat out of comms' "
-                          "policy directors"})
+                          "policy directors",
+    skills.WRITING_ROW: "writing in your name is approved one agent at a time",
+})
 #: The start postures every install takes; `with:<identity>` needs comms.
 POSTURES = ("operator", "go")
 WITH = "with:"
@@ -121,6 +135,10 @@ CHILD_PREFIX = "child."
 FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
 LEFT_OUT = "left-out"
+#: The values key that marks an ACP launch's mode row as the person's saved `[defaults]`
+#: mode where nothing asks, taken because a person started the launch
+#: (`Resolved.mode_from_defaults`). A replay asks again whether a person makes it.
+MODE_FROM_DEFAULTS = "mode_from_defaults"
 
 _SCHEMA_TEXT = """
 [defaults]
@@ -187,16 +205,43 @@ class BadPreset(Refused):
 
 
 class OffPosture(Refused):
-    """A posture row set off its effective default without `--off-posture`."""
+    """A posture row set off its effective default without `--off-posture`. `why` says,
+    for a mode in which the harness asks nobody, why the prompts-off grant doesn't let it
+    run (`prompts_off_refusal`). `taken` is given for an ACP launch's mode row that takes
+    fewer values there (`compose.acp.ACP_MODE_VALUES`): the values it does take, which the
+    hint then goes by, naming no `[defaults]`."""
 
     code = "off-posture"
 
-    def __init__(self, row: str, value: object, default: object, source: str):
-        self.value, self.default, self.source = value, default, source
+    def __init__(self, row: str, value: object, default: object, source: str, *,
+                 why: str | None = None, taken: tuple[str, ...] | None = None):
+        self.value, self.default, self.source, self.why = value, default, source, why
+        self.taken = taken
         whose = {TYPED: "typed", LEFT_OUT: "left out"}.get(source, "the preset's")
-        super().__init__(row, f"{row} {_show(value)} ({whose}) is off your default "
-                              f"{_show(default)}",
-                         "launch with --off-posture to allow it, or set it in [defaults]")
+        off = "your default" if taken is None else "the default over ACP,"
+        said = f"{row} {_show(value)} ({whose}) is off {off} {_show(default)}"
+        if why:
+            said += f", and it can't run with prompts off: {why}"
+        hint = "launch with --off-posture to allow it"
+        if taken is None:
+            hint += ", or set it in [defaults]"
+        elif value not in taken:
+            hint = f"over ACP {row} takes {', '.join(taken)}: choose one of these"
+        super().__init__(row, said, hint)
+
+
+class OffPostureFile(Refused):
+    """An ACP launch whose harness would take another permission posture from a file it
+    reads, without `--off-posture`."""
+
+    code = "off-posture"
+
+
+class GuardMissed(Refused):
+    """An ACP launch where a setting of the person's lets calls that a guard covers run
+    without asking, so the guard would not judge them. `--off-posture` does not lift it."""
+
+    code = "guard-missed"
 
 
 class OffSettings(OffPosture):
@@ -756,17 +801,20 @@ def _value_rules(preset: Preset, values: Mapping[str, object],
     """The rules between rows (`catalog.refuse_values`) over what a launch of the preset
     resolves to with nothing typed: the shipped defaults, `[defaults]`, then the preset,
     whose place, when it names one, replaces the one `[defaults]` names. As `resolve`
-    holds them: on a scratch launch a `[defaults]` relaunch holds `off`, a retired value
-    or row from `[defaults]` is left out (`defaults` as checked holds none; `left_out`
-    names those rows), so a `[defaults]` `recycle_at_limit = compact` the preset doesn't
-    override holds `off`, source `left-out`, and a seat or Codex launch that sets no
-    `warn_at` holds none, so a `stop_at` it sets is refused here as at its launch. A
-    `[defaults]` `stop_at` the preset doesn't override is left out where a launch of it
-    can't relaunch itself (`_no_way_out`), as `_settle_stop` leaves it out, before the
-    rules see it. A `stop_at` the preset sets on a launch that can't relaunch itself is
-    warned of (`_stop_way_out`)."""
+    holds them: a `[defaults]` relaunch holds `off` where a launch of the preset can't
+    recycle itself (`_no_way_out`), a retired value or row from `[defaults]`, and a
+    `warn_at` there that names no mark, is left out (`defaults` as checked holds none;
+    `left_out` names the retired rows), so a `[defaults]` `recycle_at_limit = compact`
+    the preset doesn't override holds `off`, source `left-out`, and a seat or Codex
+    launch that sets no `warn_at` holds none, so a `stop_at` it sets is refused here as
+    at its launch. A `[defaults]` `stop_at` the preset doesn't override is left out where
+    a launch of it can't relaunch itself (`_no_way_out`), as `_settle_stop` leaves it
+    out, before the rules see it. A `stop_at` the preset sets on a launch that can't
+    relaunch itself is warned of (`_stop_way_out`). The rows are those offered on that
+    launch's target: the preset's, else the one `[defaults]` names, else the shipped
+    one. A preset that sets `recycle_at_limit` itself is not left out."""
     harness = preset.harness if preset.harness in catalog.HARNESSES else base_harness
-    rows = catalog.offered(harness, avail)
+    rows = catalog.offered(harness, avail, _bare_target(values, defaults))
     effective = {name: row.default for name, row in rows.items()}
     effective.update({k: v for k, v in defaults.items() if k in rows})
     if [k for k in PLACE if catalog.is_set(values.get(k))]:
@@ -774,8 +822,8 @@ def _value_rules(preset: Preset, values: Mapping[str, object],
     effective.update({k: v for k, v in values.items() if k in rows})
     recycle_source = (LEFT_OUT if RECYCLE_AT_LIMIT in left_out
                       and RECYCLE_AT_LIMIT not in values else None)
-    if (effective.get("scratch") and RECYCLE_AT_LIMIT not in values
-            and effective.get(RECYCLE_AT_LIMIT) == "relaunch"):
+    if (RECYCLE_AT_LIMIT not in values and effective.get(RECYCLE_AT_LIMIT) == "relaunch"
+            and _no_way_out(harness, effective, DEFAULTS, avail) is not None):
         effective[RECYCLE_AT_LIMIT], recycle_source = "off", LEFT_OUT
     if (WARN_AT in effective and WARN_AT not in values and WARN_AT not in defaults
             and _no_default_mark(harness, preset, scratch=bool(effective.get("scratch")),
@@ -840,6 +888,15 @@ def defaults_problems(table: Mapping[str, object], *,
     return problems + _bare_launch(values, avail, env=env)
 
 
+def _bare_target(values: Mapping[str, object], defaults: Mapping[str, object]) -> object:
+    """The target a launch with nothing typed runs on: the one `values` (a preset's)
+    name, else the one `defaults` name, else the shipped one."""
+    for layer in (values, defaults):
+        if layer.get("target") is not None:
+            return layer["target"]
+    return catalog.launcher()["target"].default
+
+
 def _article(word: str) -> str:
     """The indefinite article before `word`: "an" before a vowel, else "a"."""
     return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
@@ -851,16 +908,16 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
     the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
     launch of it is refused for, the rules between rows as `_value_rules` lays them, each keyed by
-    the row its rule names; and, for a relaunch those rules let through, the first item
-    of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
-    `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
-    tells it. A harness that is not offered the key (its catalog's `links` leave the row
+    the row its rule names. A `[defaults]` relaunch is one warning, and only where no
+    launch on this machine can relaunch itself because slots does not run here
+    (`RELAUNCH_NOWHERE`); where slots run, the row's own description says which launches
+    leave it out. A harness that is not offered the key (its catalog's `links` leave the row
     out) meets nothing. One met on every harness offered the key says "a launch with no
     preset"; one met on some names the harness. A `REFUSED_UNCARRIED` row's line names
     every launch of the harness whose seat or project preset doesn't set the row, since
-    those are refused too (each such preset is also warned of at its own table)."""
-    from . import selfrecycle
-
+    those are refused too (each such preset is also warned of at its own table). The
+    rows offered are those on the target `defaults` set, else the shipped one."""
+    bare_target = _bare_target({}, defaults)
     met: dict[tuple, list[str]] = {}
     account_problems: dict[tuple[str, str], Problem] = {}
     for harness in catalog.HARNESSES:
@@ -891,20 +948,10 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
             met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
-                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail)):
-            continue
-        target = str(defaults.get("target") or catalog.launcher()["target"].default)
-        missing = selfrecycle.missing(
-            harness=harness, target=target, in_slot=target == "slot", cwd=None,
-            values=defaults, source=DEFAULTS, unplaced=True,
-            slots_here=lambda: avail(slots.MODULE) and catalog.slots_here())
-        if missing is not None:
-            met.setdefault((RECYCLE_AT_LIMIT, "relaunch", missing.problem, missing.hint,
-                            "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, outcome, problem, hint, code), harnesses in met.items():
-        takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        takers = [h for h in catalog.HARNESSES
+                  if key in catalog.offered(h, avail, bare_target)]
         name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"{_article(name)} {name} launch with no preset")
@@ -922,6 +969,12 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
         else:
             words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
+    if (defaults.get(RECYCLE_AT_LIMIT) == "relaunch"
+            and not (avail(slots.MODULE) and catalog.slots_here())
+            and any(RECYCLE_AT_LIMIT in catalog.offered(harness, avail, bare_target)
+                    for harness in catalog.HARNESSES)):
+        out.append(Problem("defaults", RECYCLE_AT_LIMIT, RELAUNCH_NOWHERE,
+                           RELAUNCH_NOWHERE_HINT, "relaunch-slots", WARNING))
     return [*account_problems.values(), *out]
 
 
@@ -929,9 +982,10 @@ def _check_defaults(table: Mapping[str, object], avail, *,
                     launching: bool = False) -> tuple[dict, list[Problem]]:
     """`[defaults]`: each key a launcher row or a row of some harness, its value checked
     against each such row; a row in `PER_SEAT` is refused by name (`per-seat`). A retired
-    row or value (code `retired`) is a warning, not an error: `[defaults]` serves every
-    launch, so it is left out of each launch with a warning naming the fix
-    (`layered`). `launching` is as in `_passed_on_problem`."""
+    row or value (code `retired`), and a `warn_at` text that passes its row's check and
+    names no mark (`catalog.refuse_warn_mark`, code `warn-mark`), is a warning, not an
+    error: `[defaults]` serves every launch, so it is left out of each launch with a
+    warning naming the fix (`layered`). `launching` is as in `_passed_on_problem`."""
     values: dict = {}
     problems: list[Problem] = []
     where = "defaults"
@@ -954,6 +1008,8 @@ def _check_defaults(table: Mapping[str, object], avail, *,
             if problem is not None:
                 break
             values[key] = _checked(row, value)
+        if problem is None and key == WARN_AT and key in values:
+            problem = _warn_mark_problem(where, values[key])
         if problem is None and key in values:
             # A default reaches every launch of each harness that takes the row; a
             # harness that passes nothing on leaves `extra_flags` out of its launches.
@@ -997,6 +1053,16 @@ def _check_defaults(table: Mapping[str, object], avail, *,
             problems.append(problem)
     problems += _check_place(where, values, allow_home=False)
     return values, problems
+
+
+def _warn_mark_problem(where: str, value: object) -> Problem | None:
+    """The warning of a `[defaults]` `warn_at` that names no mark
+    (`catalog.refuse_warn_mark`), which each launch leaves out; None for a good one."""
+    try:
+        catalog.refuse_warn_mark({WARN_AT: value})
+    except catalog.WarnMark as exc:
+        return Problem.of(where, WARN_AT, exc, WARNING)
+    return None
 
 
 def _judged_at_launch(where: str, key: str, value: object) -> list[Problem]:
@@ -1105,9 +1171,13 @@ def _contextual_default_problem(defaults: Mapping[str, object],
 
 def _check_preset(preset: Preset, base_harness: str, avail,
                   harness: str | None = None, *,
-                  launching: bool = False) -> tuple[dict, list[Problem]]:
+                  launching: bool = False,
+                  target: object = None) -> tuple[dict, list[Problem]]:
     """One preset's keys against its harness's rows and the launcher's. `harness`, when
-    given, is the harness the launch uses, which may differ from the preset's own.
+    given, is the harness the launch uses, which may differ from the preset's own;
+    `target`, when given, the target it runs on. A row is checked as offered on that
+    target, else on the one the preset sets, else on some launch target of the harness
+    (`catalog.Row.untaken`): a launch on another is refused it when it is laid.
     `launching` is as in `_passed_on_problem`."""
     where = preset.where
     problems: list[Problem] = []
@@ -1122,6 +1192,8 @@ def _check_preset(preset: Preset, base_harness: str, avail,
                                     "set it to one of "
                                     + ", ".join(map(repr, catalog.HARNESSES))))
             return {}, problems
+    if target is None:
+        target = preset.values.get("target")
     values: dict = {}
     for key, value in preset.values.items():
         if key == HOME and preset.kind == "seat":
@@ -1138,7 +1210,7 @@ def _check_preset(preset: Preset, base_harness: str, avail,
                                     "launcher row", f"moxi launcher catalog {harness} "
                                     f"lists them{extra}", "unknown-key"))
             continue
-        problem = _row_problem(where, key, row, value, avail, harness)
+        problem = _row_problem(where, key, row, value, avail, harness, target)
         if problem is not None:
             problems.append(problem)
             continue
@@ -1173,15 +1245,21 @@ def _check_preset(preset: Preset, base_harness: str, avail,
     return values, problems
 
 
-def _row_problem(where, key, row, value, avail, harness=None) -> Problem | None:
+def _row_problem(where, key, row, value, avail, harness=None,
+                 target=None) -> Problem | None:
+    """A row's problem in a preset: retired, owned, not offered on `target` (on no
+    launch target of `harness` when `target` is None), or a bad value.
+    `comms_tools` is checked even where a launch leaves it out."""
     if row.retired is not None:
         return Problem(where, key, f"{key} is retired", row.retired, "retired")
     if row.owned:
         return Problem(where, key, f"{key} is set by the launcher itself",
                        f"leave {key} out", "owned", ERROR, codes.REFUSED)
-    why = row.unoffered(avail, harness)
-    if why is not None:
-        return Problem.of(where, key, NeedsModule(row, *why))
+    if key != catalog.COMMS_TOOLS:
+        why = (row.untaken(avail, harness) if target is None
+               else row.unoffered(avail, harness, target))
+        if why is not None:
+            return Problem.of(where, key, NeedsModule(row, *why))
     try:
         row.check(value)
     except BadValue as exc:
@@ -1268,8 +1346,9 @@ def _posture_problem(where: str, posture: object, avail) -> Problem | None:
 def _effective_roots(harness: str, values: Mapping[str, object],
                      defaults: Mapping[str, object], avail) -> dict[str, object]:
     """The effective launch roots (`profile_dir`, `usage_state_home`) for a preset over
-    `defaults`, following the same layering and offered-row rules as `layered`."""
-    rows = catalog.offered(harness, avail)
+    `defaults`, following the same layering and offered-row rules as `layered`, on the
+    target a launch of it with nothing typed runs on."""
+    rows = catalog.offered(harness, avail, _bare_target(values, defaults))
     effective: dict[str, object] = {"harness": harness}
     for key in ("account", "profile_dir", "usage_state_home"):
         if key not in rows:
@@ -1335,7 +1414,8 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                         f"{harness}'s role files",
                                         "add the role's file to the harness's agents folder, "
                                         "or fix the name", "no-role", ERROR, codes.REFUSED))
-    if harness == "codex" and text is not None:
+    if harness == "codex" and text is not None and not _codex_instructions_hosted(
+            values, avail):
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:
             problems.append(Problem(where, "instructions", f"the identity block and "
@@ -1345,6 +1425,17 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                     "cuts what passes and marks the cut", "too-long",
                                     WARNING))
     return problems
+
+
+def _codex_instructions_hosted(values, avail) -> bool:
+    """Whether a Codex seat's instructions travel as the thread's developer instructions
+    here, outside the start context: turns' Codex host can start, and a seat with a comms
+    name has a comms whose wrapper takes the file (`comms_codex_instructions`). The
+    composer decides again at each launch (`compose.codex.carries_instructions`)."""
+    if not avail("turns") or codex_host() is None:
+        return False
+    named = bool(values.get("identity")) and avail("comms")
+    return not named or comms_codex_instructions()
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
@@ -1366,6 +1457,10 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: The rows whose text a preset may write inline. The page is never sent that text, so
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
+#: The one row a preset may hold as an empty list, `[]`: there an empty list says that
+#: the launch itself leaves nothing out, over a list `[defaults]` gives. What its
+#: project leaves out stays out.
+EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
 UNSPELLED = object()
@@ -1502,7 +1597,8 @@ class _Unchanged(Exception):
     """Raised inside the edit block when a save would change nothing."""
 
 
-def save(kind: str, name: str, values: Mapping[str, object],
+def save(kind: str, name: str | Callable[[Presets], tuple[str, Mapping[str, object]]],
+         values: Mapping[str, object] = MappingProxyType({}),
          cleared: Sequence[str] = (), was: Mapping[str, object] | None = None, *,
          create: bool = False, old_name: str | None = None,
          start_from: str | None = None,
@@ -1517,11 +1613,15 @@ def save(kind: str, name: str, values: Mapping[str, object],
     it: nothing from `[defaults]` or the shipped values is copied in, and a value the
     same as the layers under it is written all the same.
 
+    Instead of a name and values, an upsert can take a function that returns both
+    from the presets read under the lock. If the function raises, nothing is written.
+
     A value given as text is read as its row's type, as the command line reads it; a list
     goes as it is. An empty value (None, "" or []) is refused: a row cleared is named in
-    `cleared`. `create` asks for a new preset, refused `preset-exists` when the name is
-    taken; it starts with no rows set, or with `start_from`'s own keys (`seat.NAME` or
-    `project.NAME`), copied as that table writes them. Without `create`, a preset the
+    `cleared`; the one exception is `[]` for `EMPTY_LIST_ROW`, written as it is. `create`
+    asks for a new preset, refused `preset-exists` when the name is taken; it starts
+    with no rows set, or with `start_from`'s own keys (`seat.NAME` or `project.NAME`),
+    copied as that table writes them. Without `create`, a preset the
     file lacks is made, as `moxi launcher presets set` does. `old_name` renames: the
     table is renamed in its place and changed in the same locked edit, refused
     `preset-exists` when the new name is taken.
@@ -1556,15 +1656,17 @@ def save(kind: str, name: str, values: Mapping[str, object],
     cleared = list(dict.fromkeys(cleared))
     child_values = dict(child_values or {})
     detached_children = list(dict.fromkeys(detached_children))
-    _given_ok(values, cleared)
+    if not callable(name):
+        _given_ok(values, cleared)
     overlap = set(child_values) & set(detached_children)
     if overlap:
         child = sorted(overlap)[0]
         raise BadValue(f"child.{child}", f"child.{child} is both saved and detached",
                        "save it or detach it")
-    source = name if old_name is None else old_name
-    renamed = source != name
-    if create and (was is not None or renamed):
+    if callable(name) and (values or create or old_name is not None):
+        raise BadValue(None, "a prepared save chooses its own name and values",
+                       "give only the preparing function for a named upsert")
+    if create and (was is not None or old_name is not None and old_name != name):
         raise BadValue(None, "a new preset is read from nothing and renames nothing",
                        "drop was and old_name, or save without create")
     if start_from is not None and not create:
@@ -1578,6 +1680,11 @@ def save(kind: str, name: str, values: Mapping[str, object],
             entered = True
             before = doc.as_string()
             found = read(file, env=env)
+            if callable(name):
+                name, values = name(found)
+                _given_ok(values, cleared)
+            source = name if old_name is None else old_name
+            renamed = source != name
             table = found.table(kind)
             held = None if create else table.get(source)
             if (create or renamed) and name in table:
@@ -2133,11 +2240,14 @@ def _known_kind(kind: str) -> None:
 
 
 def _given_ok(values: Mapping[str, object], cleared: Sequence[str]) -> None:
-    """Refuse a row both set and cleared, and an empty value."""
+    """Refuse a row both set and cleared, and an empty value, but for `[]` in
+    `EMPTY_LIST_ROW`."""
     for key in cleared:
         if key in values:
             raise BadValue(key, f"{key} is both set and cleared", "set it or clear it")
     for key, value in values.items():
+        if key == EMPTY_LIST_ROW and isinstance(value, list) and not value:
+            continue
         if value is None or value == "" or value == []:
             raise BadValue(key, f"{key} is empty, and a preset holds no empty value",
                            f"clear {key} to leave it to the layers under the preset")
@@ -2192,10 +2302,6 @@ def _differ(held: Mapping[str, object], was: Mapping[str, object],
             if spelling(row, held[key]) != spelling(row, was[key]):
                 out.append(key)
     return out
-
-
-def _same_table(old: Mapping[str, object], new: Mapping[str, object]) -> bool:
-    return old.keys() == new.keys() and all(_same(old[key], new[key]) for key in old)
 
 
 def _same(old: object, new: object) -> bool:
@@ -2419,7 +2525,7 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
             continue
         for file in files:
             found.add(file.stem)
-            name = _front_matter_name(file)
+            name = skills.front_matter_value(file, "name")
             if name:
                 found.add(name)
     return frozenset(found)
@@ -2431,23 +2537,6 @@ def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
     except (ConfigError, OSError, KeyError, LookupError):
         return None
     return None if row is None else row.agents
-
-
-def _front_matter_name(file: Path) -> str | None:
-    try:
-        with open(file, encoding="utf-8") as fh:
-            if fh.readline().strip() != "---":
-                return None
-            for _ in range(40):
-                line = fh.readline()
-                if not line or line.strip() == "---":
-                    return None
-                head, sep, rest = line.partition(":")
-                if sep and head.strip() == "name":
-                    return rest.strip().strip("'\"") or None
-    except (OSError, UnicodeDecodeError):
-        return None
-    return None
 
 
 # -- projects -------------------------------------------------------------------------
@@ -2567,10 +2656,19 @@ class Request:
     extra: Sequence[str] = ()
     tail: Sequence[str] = ()
     off_posture: bool = False
+    #: Whether the launch comes from the launcher page (`api.LaunchRequest.from_page`).
+    from_page: bool = False
+    #: Whether `moxi launcher`'s own command line asks for it (`api.LaunchRequest.from_cli`).
+    from_cli: bool = False
     cwd: str | None = None
     left_out: Sequence[str] = ()
     #: The child presets `--child` turns on, by name.
     children: Sequence[str] = ()
+    #: Whether the queue made this launch. A `[defaults]` relaunch is left out of it.
+    queued: bool = False
+    #: The child mark when this launch is a child session; None otherwise. A
+    #: `[defaults]` relaunch is left out of it.
+    child: object | None = None
 
 
 @dataclass(frozen=True)
@@ -2621,12 +2719,32 @@ class Resolved:
     #: The launch's settings as they were read once and judged (`catalog.Settings`),
     #: which the composer builds the run file from; None when it gives none.
     settings: catalog.Settings | None = None
+    #: Whether the launch runs in a mode where nothing asks by the prompts-off grant
+    #: (`prompts_off_refusal`), so turns' ACP host gets `--needs-guards`.
+    needs_guards: bool = False
+    #: Whether the ACP launch's mode row holds the person's saved `[defaults]` mode where
+    #: nothing asks, as a launch a person started takes it (`MODE_FROM_DEFAULTS`). A
+    #: replay keeps the mark from its row whoever makes it.
+    mode_from_defaults: bool = False
+    #: Whether a person started the launch (`seat_names.is_persons_launch`), asked only
+    #: where the answer is used: an ACP launch of a harness in
+    #: `compose.acp.ACP_MODE_VALUES` with a saved mode where nothing asks, or a replay of
+    #: a row with the mark. With `mode_from_defaults` the host takes the mode unchosen.
+    persons_launch: bool = False
+    #: What the launch's project leaves out (`start_text.ProjectOff`), read when the launch
+    #: was resolved; None where nothing read it, and the composer reads it then.
+    project_off: object = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
-        `off_posture`, and `children` when a child is on. The composer adds what
+        `off_posture`, `needs_guards` when the grant let it run, `mode_from_defaults`
+        with its mark, and `children` when a child is on. The composer adds what
         `catalog.fit` leaves out."""
         out = {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        if self.needs_guards:
+            out["needs_guards"] = True
+        if self.mode_from_defaults:
+            out[MODE_FROM_DEFAULTS] = True
         if self.children:
             out["children"] = [c.as_json() for c in self.children]
         return out
@@ -2645,6 +2763,23 @@ def harness_of(request, *, presets: Presets | None = None,
     if found.defaults.get("harness") in catalog.HARNESSES:
         return str(found.defaults["harness"])
     return str(catalog.launcher()["harness"].default)
+
+
+def target_of(request, *, presets: Presets | None = None,
+              env: Mapping[str, str] | None = None) -> object:
+    """The target a request's layers launch on, its typed flags aside: the preset's,
+    else the one `[defaults]` names, else the shipped one, a `target` the request
+    leaves out taken out of the layers first. A caller with a target of its own lays the
+    rows for that one (`layered`'s `target`). A preset that can't be named reads as
+    none here: `layered` refuses it."""
+    found = presets if presets is not None else read(env=env)
+    try:
+        preset = _named(request, found)
+    except Refused:
+        preset = None
+    if "target" in (getattr(request, "left_out", None) or ()):
+        return catalog.launcher()["target"].default
+    return _bare_target(preset.values if preset is not None else {}, found.defaults)
 
 
 @dataclass(frozen=True)
@@ -2675,9 +2810,11 @@ class Layered:
     warnings: tuple[str, ...] = ()
 
 
-def layered(request, *, harness: str | None = None, presets: Presets | None = None,
+def layered(request, *, harness: str | None = None, target: object = None,
+            presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
-            available: Callable[[str], bool] | None = None) -> Layered:
+            available: Callable[[str], bool] | None = None,
+            some_target: bool = False) -> Layered:
     """Lay one launch's rows: the catalog's shipped default, then `[defaults]`, then the
     one preset named, then the flags typed, each later one winning; then the one-spelling
     rule and the place rule. A row the request leaves out (`left_out`) is taken out of
@@ -2685,6 +2822,18 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     against the harness, so it holds its shipped default, is not chosen, and neither rule
     sees it. `harness`, when given, is the harness laid for in place of the one the
     layers name; the `harness` row still holds the layers' value.
+
+    The rows laid are those offered on the launch's target, settled from the layers
+    before the rows are laid, as the harness is: typed, else the preset's, else
+    `[defaults]`', else the shipped one. A typed row, or one the preset sets, that this
+    target doesn't take is refused here, though the flags' parser took it for another
+    target. An unavailable `comms_tools` is checked and left out, with one warning
+    when typed or set by the preset. `target`, when given, is the target laid for in
+    place of the one the layers name; the `target` row still holds the layers' value.
+    With `some_target`, for a
+    reader that launches nothing, the rows laid are those some launch target of the
+    harness takes (`catalog.offered_somewhere`), and the preset is checked as `check`
+    checks it.
 
     Raises `UnknownPreset`, `BadPreset`, the catalog's `NeedsModule` for a typed row this
     install does not offer, and its `BadValue`: a left-out name that is no catalog row of
@@ -2705,7 +2854,7 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
     if errors:
         raise BadPreset(errors[0])
-    retired = [p for p in problems if p.code == RETIRED and p.key not in left_out]
+    retired = [p for p in problems if p.code in LEFT_OUT_CODES and p.key not in left_out]
     from_defaults = {k: v for k, v in defaults.items() if k not in left_out}
     if preset is not None and left_out:
         preset = Preset(preset.kind, preset.name, MappingProxyType(
@@ -2720,6 +2869,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    if target is None and not some_target:
+        target = _bare_target({**(preset.values if preset is not None else {}), **typed},
+                              from_defaults)
     contextual_left_out = _contextual_default_problem(from_defaults, harness)
     if contextual_left_out is not None:
         from_defaults.pop(contextual_left_out.key, None)
@@ -2729,29 +2881,37 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
         from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
-    warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
+    warnings: list[str] = [defaults_left_out_words(p) for p in retired]
     if contextual_left_out is not None:
         warnings.append(f"{contextual_left_out.key} is left out: "
                         f"{contextual_left_out.problem}; {contextual_left_out.hint}")
     if preset is not None:
         chosen_preset, problems = _check_preset(preset, defaults.get("harness")
                                                 or shipped_harness, avail, harness=harness,
-                                                launching=True)
+                                                launching=not some_target, target=target)
         errors = [p for p in problems if p.level == ERROR]
         if errors:
             raise BadPreset(errors[0])
         warnings += [f"{p.where}: {p.problem}" for p in problems if p.level == WARNING
                      and p.key != "identity"]
 
-    rows = catalog.offered(harness, avail)
+    rows = (catalog.offered_somewhere(harness, avail) if some_target
+            else catalog.offered(harness, avail, target))
+    if catalog.COMMS_TOOLS in typed:
+        catalog.launcher()[catalog.COMMS_TOOLS].check(typed[catalog.COMMS_TOOLS])
+    if (catalog.COMMS_TOOLS not in rows
+            and (catalog.COMMS_TOOLS in typed or catalog.COMMS_TOOLS in chosen_preset)):
+        warnings.append("comms_tools is ignored: comms is not available for this launch")
     for key, value in typed.items():
         row = catalog.row(harness, key)
         if row is not None and (row.retired is not None or (
                 isinstance(value, str) and value in row.retired_values)):
             row.check(value)  # raises `catalog.Retired`, with what to do instead
-        if key not in rows:
-            if row is not None and row.settable and not row.offered(avail, harness):
-                raise NeedsModule(row, *(row.unoffered(avail, harness) or ()))
+        if key not in rows and key != catalog.COMMS_TOOLS:
+            if row is not None and row.settable:
+                why = (row.untaken(avail, harness) if some_target
+                       else row.unoffered(avail, harness, target))
+                raise NeedsModule(row, *(why or ()))
             raise BadValue(key, f"{key} is not a {harness} row or a launcher row",
                            f"moxi launcher catalog {harness} lists them")
 
@@ -2794,6 +2954,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
 
 #: The code of a retired row or value.
 RETIRED = catalog.Retired.code
+#: The codes of a `[defaults]` value each launch leaves out with a warning: a retired
+#: row or value, and a `warn_at` that names no mark.
+LEFT_OUT_CODES = (RETIRED, catalog.WarnMark.code)
 
 
 def left_out_words(problem: str, hint: str) -> str:
@@ -2801,6 +2964,15 @@ def left_out_words(problem: str, hint: str) -> str:
     (`<what> is retired`) as `<what> is left out: <hint>`."""
     what = problem.removesuffix(" is retired")
     return f"{what} is left out: {hint}"
+
+
+def defaults_left_out_words(problem: Problem) -> str:
+    """The warning of a `[defaults]` value each launch leaves out (a problem with a code
+    in `LEFT_OUT_CODES`): a retired one's `left_out_words`, and for a `warn_at` that
+    names no mark `warn_at is left out: <problem>; <hint>`."""
+    if problem.code == catalog.WarnMark.code:
+        return f"{problem.key} is left out: {problem.problem}; {problem.hint}"
+    return left_out_words(problem.problem, problem.hint)
 
 
 def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[str]:
@@ -2825,25 +2997,38 @@ def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[st
 def resolve(request, *, presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
             available: Callable[[str], bool] | None = None,
-            draw_name: bool = True) -> Resolved:
+            draw_name: bool = True, read_only_log: bool = False) -> Resolved:
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
-    `warn_at` holds none (`_no_default_mark`). A scratch launch holds
-    `recycle_at_limit = off`, with the `SCRATCH_RECYCLE_OFF` warning, when `relaunch` came
-    from `[defaults]`; typed or set by the preset, the pair is refused
-    (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
+    `warn_at` holds none (`_no_default_mark`). A `recycle_at_limit = relaunch` from
+    `[defaults]` is left out (`off`, source `left-out`) when the session can't recycle
+    itself (`selfrecycle.missing`), with one line (`RELAUNCH_LEFT_OUT`); typed or set by
+    the preset, it is kept and warned of, and a scratch pair is refused
+    (`catalog.ScratchRecycle`). A queue run or a child session leaves that default out
+    and says nothing, in a slot too. A queued request's `sequence_identity` is the name it
     already drew from its project preset's sequence; resolution uses that name without
     drawing another. With `draw_name` False, resolution draws none: a probe that reads a
     launch's rows (its place, its account or its compared rows) leaves the one draw to
     the launch itself, and still records the sequence's key. It resolves as that launch
     will all the same: with no `sequence_identity` it fills no name, but every decision
     that turns on a comms name (the mode, the posture brief, the headless rows, the
-    children's parent name, the links) sees one (`_STAND_IN`).
-    Then `_settle_recycle`: a relaunch set for a launch that
-    can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
-    relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
-    a queued run's own stop (the request's `queue_stop`). Reads
+    children's parent name, the links) sees one (`_STAND_IN`). With `read_only_log`,
+    the sequence's name lookup reads the launch log without migrating it.
+    Then `_settle_recycle`, and `_settle_stop`: a `stop_at` on a launch that can't
+    relaunch itself is refused, or left out when it came from `[defaults]` (a queue run
+    or a child session says nothing about that), unless it is a queued run's own stop
+    (the request's `queue_stop`). Once the mode is known,
+    `_settle_handoff_prompt`: a `handoff_before_expiry` the launch can't use is left
+    out, with a line or, from `[defaults]` on a queue run or a child session, with
+    nothing said; then
+    `_settle_cache_rows`: a cache-timer row from `[defaults]` that the
+    composer would refuse here is left out with a warning. Over ACP, a saved
+    `[defaults]` mode where nothing asks, for a harness whose mode row takes fewer values
+    there (`compose.acp.ACP_MODE_VALUES`), is the launch's mode and effective default
+    where a person started the launch (`seat_names.is_persons_launch`, asked only then),
+    marked `mode_from_defaults`; elsewhere it is left out (`_settle_acp_mode`). Either
+    way the launch says so in one line. Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2867,18 +3052,27 @@ def resolve(request, *, presets: Presets | None = None,
     values["project"] = project.key if project is not None else ""
     if scratch and values.get("notes_dir"):
         _scratch_notes_dir(values, sources)
-    if (scratch and values.get(RECYCLE_AT_LIMIT) == "relaunch"
-            and sources.get(RECYCLE_AT_LIMIT) == DEFAULTS):
-        values[RECYCLE_AT_LIMIT], sources[RECYCLE_AT_LIMIT] = "off", LEFT_OUT
-        warnings.append(SCRATCH_RECYCLE_OFF)
     if _no_default_mark(harness, preset, scratch=scratch, source=sources.get(WARN_AT)):
         values[WARN_AT] = ""
-    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail)
+    quiet = _quiet_default(request)
+    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail,
+                                quiet=quiet)
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
+                             quiet=quiet,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
+    persons = _persons_acp(request, harness, values, laid.defaults, env)
+    warnings += _settle_acp_mode(harness, values, sources, off_posture=off_posture,
+                                 persons=persons)
+    mode_from_defaults = persons and _is_saved_mode(harness, values, laid.defaults)
+    if mode_from_defaults:
+        from .compose.acp import SAVED_APPLIED
+
+        warnings.append(_saved_line(harness, values, SAVED_APPLIED))
 
     given = _launch_settings(harness, values, request, cwd)
-    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, given=given)
+    needs_guards = _check_posture_rows(
+        harness, values, sources, laid.defaults, off_posture, given=given,
+        from_page=bool(getattr(request, "from_page", False)), env=env, persons=persons)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -2890,7 +3084,8 @@ def resolve(request, *, presets: Presets | None = None,
     identity = values.get("identity") or None
     scope = values.get("scope") or None
     target = str(values.get("target") or "terminal")
-    if identity and not avail("comms"):
+    # An ACP launch is refused its name without comms (`mode_of`), never run without it.
+    if identity and not avail("comms") and target != "acp":
         warnings.append(f"identity {identity} is ignored: comms is not installed")
         identity = scope = None
         values["identity"], values["scope"] = "", ""
@@ -2899,7 +3094,7 @@ def resolve(request, *, presets: Presets | None = None,
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail,
         sequence_identity=getattr(request, "sequence_identity", None),
-        draw_name=draw_name)
+        draw_name=draw_name, read_only_log=read_only_log)
     warnings += more
     identity = values.get("identity") or None
     # The name every decision below sees; the stand-in is never recorded or launched.
@@ -2910,12 +3105,17 @@ def resolve(request, *, presets: Presets | None = None,
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
-        for name in ("director", "scope"):
+        for name in ("director", "scope", catalog.STEERED_BY, catalog.COMMS_TOOLS):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
 
     _headless_rows(harness, target, named, values, chosen, warnings)
+    warnings += _settle_handoff_prompt(
+        harness, target, values, sources, cwd=cwd, quiet=quiet,
+        own_name=named or (preset.name if preset is not None and preset.kind == "seat"
+                           else None))
+    warnings += _settle_cache_rows(harness, mode, target, values, sources)
     catalog.refuse_wrapper_flags(harness, named, values.get(catalog.EXTRA) or ())
 
     from . import tool_limit
@@ -2940,7 +3140,10 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids), name_sequence=name_sequence, settings=given)
+        children=tuple(kids), name_sequence=name_sequence, settings=given,
+        needs_guards=needs_guards, mode_from_defaults=mode_from_defaults,
+        persons_launch=persons, project_off=start_text.project_off(
+            project.key if project is not None else None))
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,
@@ -2986,6 +3189,7 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
         sequence_identity: str | None = None,
         draw_name: bool = True,
+        read_only_log: bool = False,
 ) -> tuple[str, bool, list[str], str | None, bool]:
     """Fill a comms name for a fresh project preset launch that sets none: the request's
     already-drawn `sequence_identity`, else the next free name, checked in the scope the
@@ -2994,13 +3198,13 @@ def _settle_identity_and_mode(
     With `draw_name` False and no `sequence_identity` no name is drawn or filled: the
     mode is computed, and the key returned, as for the name the launch will draw, and
     the last value, True only then, tells the caller to decide as for a named launch.
-    A harness whose `catalog.traits` identity is `none` takes no name.
+    A launch whose harness takes no name on its target (`catalog.names_by`) gets none.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
-    if (identity is None and catalog.traits(harness).identity != "none" and preset is not None
+    if (identity is None and catalog.names_by(harness, target) != "none" and preset is not None
             and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
@@ -3015,7 +3219,8 @@ def _settle_identity_and_mode(
         candidate = sequence_identity
         if candidate is None and draw_name:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
-                                                 available=available, scope=scope)
+                                                 available=available, scope=scope,
+                                                 read_only_log=read_only_log)
         if candidate is not None or not draw_name:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate or _STAND_IN,
@@ -3055,26 +3260,42 @@ def _settings_left_out() -> list[str]:
 
 #: The row that recycles a launch at its context limit.
 RECYCLE_AT_LIMIT = "recycle_at_limit"
-#: The warning of a scratch launch whose `recycle_at_limit = relaunch` came from
-#: `[defaults]`: a scratch launch can't recycle itself, so that launch holds `off`.
-SCRATCH_RECYCLE_OFF = ("recycle_at_limit relaunch is left out: a scratch launch can't "
-                       "recycle itself, so the default relaunch holds off here")
+#: The line of a `[defaults]` relaunch left out of a launch that can't recycle itself.
+#: `{problem}` is the item `selfrecycle.missing` names.
+RELAUNCH_LEFT_OUT = ("recycle_at_limit relaunch, your default, is left out: this launch "
+                     "{problem}")
+#: The one warning at `[defaults]` where no launch on this machine can relaunch itself.
+RELAUNCH_NOWHERE = ("recycle_at_limit relaunch is left out of every launch: slots does "
+                    "not run here")
+RELAUNCH_NOWHERE_HINT = "relaunch runs where slots run"
 
-#: The warning of a launch set to relaunch itself by a flag, its preset or `[defaults]`
+#: The warning of a launch set to relaunch itself by a flag, the page or its preset
 #: whose session can't (`selfrecycle.missing`): what it fails, and what would let it.
 RELAUNCH_NOT_APPLIED = ("recycle_at_limit relaunch does nothing on this launch: it "
                         "{problem}; {hint}")
 
 
+def _quiet_default(request) -> bool:
+    """Whether a `[defaults]` relaunch is left out of this launch with nothing said: the
+    queue made it, or it is a child session. Something else ends a queue run or carries
+    a child on, so the default is no part of either even where the session could use it."""
+    return (bool(getattr(request, "queued", False))
+            or getattr(request, "child", None) is not None)
+
+
 def _settle_recycle(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                    available: Callable[[str], bool]) -> list[str]:
+                    available: Callable[[str], bool], quiet: bool = False) -> list[str]:
     """Settle `recycle_at_limit = relaunch` before the values are checked, and return
     the warnings. `recycle_at_limit` ships `off`, so a relaunch here was set by a flag,
-    the page, the preset or `[defaults]`. A relaunch whose session can't recycle itself
-    (`selfrecycle.missing`) is kept, and warned of with the item it fails
-    (`RELAUNCH_NOT_APPLIED`), so a value set for the launch is never silently without
-    effect; `catalog.refuse_values` then refuses the pairs it refuses. A relaunch with no
-    warn-at mark is armed and never told, and says nothing: that is what was set."""
+    the page, the preset or `[defaults]`. One from `[defaults]` whose session can't
+    recycle itself (`selfrecycle.missing`) is left out: the launch holds `off`, source
+    `left-out`, and says so in one line (`RELAUNCH_LEFT_OUT`). A queue run or a child
+    session (`quiet`) leaves that default out even where the session could recycle
+    itself, and says nothing. A relaunch typed, set on the page or by the preset is
+    kept, and warned of with the item it fails (`RELAUNCH_NOT_APPLIED`), so a value set
+    for the launch is never silently without effect; `catalog.refuse_values` then
+    refuses the pairs it refuses. A relaunch with no warn-at mark is armed and never
+    told, and says nothing: that is what was set."""
     from . import selfrecycle
 
     if values.get(RECYCLE_AT_LIMIT) != "relaunch":
@@ -3085,9 +3306,32 @@ def _settle_recycle(harness: str, values: dict, sources: dict, *, cwd: str | Non
         harness=harness, target=str(target or ""), in_slot=target == "slot", cwd=cwd,
         values=values, source=source,
         slots_here=lambda: available(slots.MODULE) and catalog.slots_here())
-    warnings = []
+    if source == DEFAULTS and (quiet or found is not None):
+        values[RECYCLE_AT_LIMIT], sources[RECYCLE_AT_LIMIT] = "off", LEFT_OUT
+        if quiet or found is None:
+            return []
+        return [RELAUNCH_LEFT_OUT.format(problem=found.problem)]
     if found is not None:
-        warnings.append(RELAUNCH_NOT_APPLIED.format(problem=found.problem, hint=found.hint))
+        return [RELAUNCH_NOT_APPLIED.format(problem=found.problem, hint=found.hint)]
+    return []
+
+
+def apply_fork_defaults(harness: str, values: dict, *, cwd: str | None, target: str,
+                        warn_at: str | None, env: Mapping[str, str] | None) -> list[str]:
+    """Apply the two lifecycle defaults a fork made by hand takes, and say what it
+    leaves out. A warning mark given to the fork wins."""
+    offered = catalog.offered(harness, slots.links, target)
+    names = (WARN_AT, RECYCLE_AT_LIMIT) if warn_at is None else (RECYCLE_AT_LIMIT,)
+    defaults = {name: value for name, value in read(env=env).defaults.items()
+                if name in names and name in offered}
+    taken, problems = _check_defaults(defaults, slots.links, launching=True)
+    for problem in problems:
+        if problem.level == ERROR:
+            raise BadPreset(problem)
+    warnings = [defaults_left_out_words(problem) for problem in problems]
+    values.update(taken)
+    sources = dict.fromkeys(taken, DEFAULTS)
+    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=slots.links)
     return warnings
 
 
@@ -3102,14 +3346,16 @@ STOP_NO_WAY_OUT = ("stop_at needs a launch that can relaunch itself, its one way
 
 
 def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                 available: Callable[[str], bool], queue_stop: bool = False) -> list[str]:
+                 available: Callable[[str], bool], quiet: bool = False,
+                 queue_stop: bool = False) -> list[str]:
     """Settle `stop_at` before the values are checked, and return the warnings. A stop
     leaves a session only wrap-up, the self relaunch last, so it is taken only where the
     session can relaunch itself (`selfrecycle.missing`, armed). Chosen for the launch (a
     flag, the page or its preset), a `stop_at` is checked by `catalog.refuse_stop_mark`
     first, then refused (`catalog.StopMark`) where the launch can't relaunch itself. One
     from `[defaults]`, which serves every launch, is left out of such a launch, with a
-    warning; `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
+    warning; a queue run or a child session (`quiet`) says nothing about that leave-out.
+    `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
     the request's `queue_stop` set) leaves by the queue's next run, so only
     `catalog.refuse_stop_mark` checks it."""
     from . import selfrecycle
@@ -3130,6 +3376,8 @@ def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
         return []
     if from_defaults:
         values[STOP_AT], sources[STOP_AT] = "", LEFT_OUT
+        if quiet:
+            return []
         return [STOP_AT_LEFT_OUT.format(problem=found.problem)]
     raise catalog.StopMark(STOP_AT, STOP_NO_WAY_OUT.format(problem=found.problem),
                            found.hint)
@@ -3205,6 +3453,155 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
         warnings.append(COLD_GAP)
 
 
+#: The line of a `handoff_before_expiry` left out of a launch that can't use it:
+#: `{why}` is one of the `HANDOFF_PROMPT_NO_*` reasons.
+HANDOFF_PROMPT_LEFT_OUT = "handoff_before_expiry on is left out: {why}"
+HANDOFF_PROMPT_NO_DIR = "this launch has no handoff folder"
+HANDOFF_PROMPT_NO_NAME = "this launch has no name of its own"
+HANDOFF_PROMPT_ASKS = "this launch asks before it writes a file"
+HANDOFF_PROMPT_REFUSES = "this launch refuses a file write no rule allows"
+HANDOFF_PROMPT_HEADLESS = ("a headless session ends by its own exit rule, and a headless "
+                           "start shows no handoff")
+#: The permission modes in which a Claude session writes any file with nobody there, and
+#: the one that writes unasked only inside its working folder and the added ones.
+_WRITES_UNASKED = ("auto", "bypassPermissions")
+_WRITES_IN_REACH = "acceptEdits"
+#: The permission mode that refuses what no rule allows, which a tool limit runs in.
+_REFUSES_UNALLOWED = "dontAsk"
+
+
+def _settle_handoff_prompt(harness: str, target: str, values: dict, sources: dict, *,
+                           cwd: str | None, own_name: str | None,
+                           quiet: bool = False) -> list[str]:
+    """Settle `handoff_before_expiry = on` once the launch's target and name are known,
+    and return the warnings. The row ships `off`. One from `[defaults]` on a queue run
+    or a child session (`quiet`) is left out with nothing said. On any other launch that
+    can't use it, the row is left out whoever set it (`off`, source `left-out`), with one
+    line (`HANDOFF_PROMPT_LEFT_OUT`) naming the first of these the launch fails
+    (`handoff_prompt_problem`): a headless launch of any harness; then, for Claude in a
+    terminal or a slot, no handoff folder, no name of its own, and a permission mode
+    that can't write the handoff with nobody there. A launch of another harness in a
+    window, and an ACP launch, is left for `_settle_cache_rows` and its composer, which
+    leave the row out of `[defaults]` and refuse it chosen, as they do `keep_warm`."""
+    from .handoff_prompt import ROW
+
+    if values.get(ROW) != "on":
+        return []
+    if sources.get(ROW) == DEFAULTS and quiet:
+        values[ROW], sources[ROW] = "off", LEFT_OUT
+        return []
+    why = handoff_prompt_problem(harness, target, values, cwd=cwd, own_name=own_name)
+    if why is None:
+        return []
+    values[ROW], sources[ROW] = "off", LEFT_OUT
+    return [HANDOFF_PROMPT_LEFT_OUT.format(why=why)]
+
+
+def handoff_prompt_problem(harness: str, target: str, values: Mapping[str, object], *,
+                           cwd: str | None, own_name: str | None) -> str | None:
+    """Why a launch leaves `handoff_before_expiry` out (one of the `HANDOFF_PROMPT_*`
+    reasons), or None: it takes the row, or its composer decides (another harness in a
+    window, any ACP launch). `own_name` is the launch's comms name or its seat's name,
+    None for a launch with neither. The launch's own `permission_mode` and tool limit
+    alone decide whether it writes unasked: no allow rule, saved rule or later change of
+    mode is read."""
+    from . import handoffs
+    from . import tool_limit
+
+    if target == "headless":
+        return HANDOFF_PROMPT_HEADLESS
+    if harness != "claude" or target not in ("slot", "terminal"):
+        return None
+    handoff_dir = None
+    if not values.get("scratch"):
+        try:
+            handoff_dir = handoffs.handoff_dir(
+                str(cwd or "."), notes_dir=str(values.get("notes_dir") or "") or None,
+                create=False, create_own=False, warn=False)
+        except handoffs.NoNotesDir:
+            pass
+    if handoff_dir is None:
+        return HANDOFF_PROMPT_NO_DIR
+    if own_name is None or (own_name != _STAND_IN and handoffs.check_key(
+            own_name.split("@", 1)[0], warn=False) is None):
+        return HANDOFF_PROMPT_NO_NAME
+    permission_mode = str(values.get("permission_mode") or "default")
+    if tool_limit.is_limited(values) or permission_mode == _REFUSES_UNALLOWED:
+        return HANDOFF_PROMPT_REFUSES
+    if permission_mode in _WRITES_UNASKED:
+        return None
+    if permission_mode == _WRITES_IN_REACH and _in_reach(handoff_dir, cwd, values):
+        return None
+    return HANDOFF_PROMPT_ASKS
+
+
+def _in_reach(handoff_dir: Path, cwd: str | None, values: Mapping[str, object]) -> bool:
+    """Whether `handoff_dir` lies in the launch's working folder `cwd` or in one of its
+    `add_dir` folders, a relative one read from `cwd`."""
+    if cwd is None:
+        return False
+    base = Path(cwd)
+    wanted = _real(handoff_dir)
+    added = values.get("add_dir") or ()
+    for one in (base, *(base / str(entry) for entry in added  # type: ignore[union-attr]
+                        if str(entry))):
+        if wanted.is_relative_to(_real(one)):
+            return True
+    return False
+
+
+def _real(path: Path) -> Path:
+    """`path` with its links followed where it exists, as given where it can't be read."""
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+#: The warning of a cache-timer row from `[defaults]` that the launch's composer would
+#: refuse: the row, its value, and the composer's problem.
+CACHE_ROW_LEFT_OUT = "{row} {value} is left out: {problem}"
+
+
+def _cache_row_rule(harness: str,
+                    mode: str) -> Callable[[str, str, str], tuple[str, str] | None] | None:
+    """The composer's rule for where the cache-timer rows can act (`cache_row_problem`),
+    for a launch whose composer refuses them by it: an ACP launch's, whatever its harness,
+    which takes neither row; a Codex or OpenCode launch's on any other target; None for
+    any other."""
+    from .compose import acp, codex, opencode
+
+    if mode == acp.MODE:
+        return lambda row, _mode, _target: acp.cache_row_problem(row, harness)
+    return {"codex": codex.cache_row_problem,
+            "opencode": opencode.cache_row_problem}.get(harness)
+
+
+def _settle_cache_rows(harness: str, mode: str, target: str, values: dict,
+                       sources: dict) -> list[str]:
+    """Leave out each cache-timer row set in `[defaults]` that the launch's composer
+    would refuse (`_cache_row_rule`): it goes back to `off`, with a warning
+    (`CACHE_ROW_LEFT_OUT`). `[defaults]` serves every launch, so a value there must not
+    stop a windowed one; a value chosen for the launch (a flag, the page or its preset)
+    stays, for the composer to refuse."""
+    from .compose import common
+
+    rule = _cache_row_rule(harness, mode)
+    if rule is None:
+        return []
+    warnings = []
+    for row in common.cache_rows_set(values):
+        if sources.get(row) != DEFAULTS:
+            continue
+        found = rule(row, mode, target)
+        if found is None:
+            continue
+        warnings.append(CACHE_ROW_LEFT_OUT.format(row=row, value=values[row],
+                                                  problem=found[0]))
+        values[row], sources[row] = "off", LEFT_OUT
+    return warnings
+
+
 def _one_spelling(layers, rows, values: dict, sources: dict) -> None:
     """Each text given inline or from a file (`TWO_SPELLINGS`) is taken from the latest
     layer that gives it either way, so `instructions` typed on the command line
@@ -3231,10 +3628,14 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     with an identity runs comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
-    installed, or headless where Python has no Unix sockets (Windows), runs as one without
-    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
-    turns' host, so it is `host` and refused where the host can't start or comms has no
-    such wrapper. A headless launch with an identity runs comms' wrapper with its
+    installed, or headless beside a turns too old to say whether its host can start where
+    Python has no Unix sockets (`headless_without_sockets`), runs as one without turns,
+    with a warning. Where turns gives a reason its host can't start on this system
+    (`codex_host_refusal`), a launch in a window is refused (`NotYet`) when turns' codex
+    extra is installed, and a headless one is `exec` with the reason as its warning. A
+    Codex launch with an identity runs comms' Codex wrapper, which execs
+    turns' host, so it is `host` and refused where the host can't start, turns gives such a
+    reason, or comms has no such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
     for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
     composer's `mode_of` (`compose.opencode`): `host` with turns when turns'
@@ -3244,7 +3645,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     `host` and refused where comms offers no such wrapper or the host can't start. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
-    not plain raises `ValueError`, as `compose.compose` does."""
+    not plain raises `ValueError`, as `compose.compose` does. On the `acp` target, a launch
+    with an identity runs comms' ACP wrapper, and is refused (`NotYet`) where comms is not
+    installed or offers no such wrapper with the host's options (`comms_acp_flags`)."""
     if target == "acp":
         avail = _avail(available)
         if not avail("turns"):
@@ -3257,6 +3660,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
         if acp_host() is None:
             raise NotYet("target", f"turns' ACP host ({ACP_HOST}) is not installed",
                          f"install {needed('turns')}, or launch with another target")
+        if identity and comms_acp_flags(comms_api() if avail("comms") else None) is None:
+            raise NotYet("identity", "an ACP launch with a comms name needs comms' ACP "
+                         "wrapper (moxi comms acp) with the host's options, which "
+                         + ("this comms does not offer" if avail("comms")
+                            else "is not installed"),
+                         ("upgrade moxi-comms" if avail("comms")
+                          else f"install {needed('comms')}") + ", or leave the identity out")
         return "acp", True, []
     if catalog.plain(harness):
         from .compose import plain
@@ -3299,11 +3709,16 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
                          f"{target} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
+    from .compose import codex
+
+    refusal = codex_host_refusal() if turns else None
     if identity:
         if not comms_codex():
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or launch without an identity")
+        if refusal is not None:
+            raise _refused(codex.refused(refusal, named=True))
         if not turns or not _host_installed():
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          f"Codex host ({CODEX_HOST}), which can't start here",
@@ -3312,12 +3727,16 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
         return "host", True, []
     if not turns:
         return ("exec" if headless else "interactive"), False, []
+    if refusal is not None and headless:
+        return "exec", False, [codex.refused_warning(refusal)]
+    if refusal is not None and _codex_extra_installed():
+        raise _refused(codex.refused(refusal, named=False))
     if not _host_installed():
         return ("exec" if headless else "interactive"), False, [
             f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
             "or turns lacks its codex extra: launching codex without turns"
             + (", so no steer reaches its turn" if headless else "")]
-    if headless and not unix_sockets():
+    if headless and headless_without_sockets():
         return "exec", False, [
             f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
             "system has no Unix sockets for it: launching codex exec without turns, so no "
@@ -3338,12 +3757,16 @@ def comms_api() -> object | None:
 def comms_wrapper(harness: str, api: object | None = None) -> bool:
     """Whether comms offers its wrapper for `harness`, `moxi comms <harness>`: its API
     names the harnesses in `WRAPPERS`. A comms older than that name offers only its
-    Codex wrapper, which every comms that speaks the launcher's interface has. False
-    with no comms. `api` is comms' API when the caller has read it, else it is read."""
+    Codex wrapper, which every comms that speaks the launcher's interface has. For Grok
+    and Muse it is the terminal wrapper, `moxi comms terminal`, which comms offers with
+    `TERMINAL_WRAPPER` true. False with no comms. `api` is comms' API when the caller has
+    read it, else it is read."""
     if api is None:
         api = comms_api()
     if api is None:
         return False
+    if harness in named_terminal.HARNESSES:
+        return bool(getattr(api, "TERMINAL_WRAPPER", False))
     value = getattr(api, "WRAPPERS", None)
     if value is None or isinstance(value, str):
         return harness == "codex"
@@ -3368,6 +3791,16 @@ def comms_codex_resume() -> bool:
     return api is not None and bool(getattr(api, "CODEX_RESUME", False))
 
 
+def comms_codex_instructions() -> bool:
+    """Whether comms' Codex wrapper takes its caller's instructions file
+    (`moxi comms codex --name N --instructions-file F`) and joins F's text after its own
+    in the thread's developer instructions: its API says so with
+    `CODEX_INSTRUCTIONS_FILE` set true. An older comms has no such constant, and its
+    wrapper takes no file."""
+    api = comms_api()
+    return api is not None and bool(getattr(api, "CODEX_INSTRUCTIONS_FILE", False))
+
+
 def comms_bind_wait(api: object | None) -> float | None:
     """How long, in seconds, comms' wrappers wait for their adapter to bind the name:
     `BIND_WAIT` in comms' API, the longest of their waits. None with no comms, or from a
@@ -3377,6 +3810,20 @@ def comms_bind_wait(api: object | None) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         return None
     return float(value)
+
+
+def comms_acp_flags(api: object | None) -> frozenset[str] | None:
+    """The host options comms' ACP wrapper (`moxi comms acp`) hands on to turns' ACP host,
+    so an ACP launch with a comms name runs under it: `ACP_WRAPPER_FLAGS` in comms' API.
+    None with no comms, and from a comms older than that name, whose wrapper takes fewer
+    of the host's options than a launch may need."""
+    value = getattr(api, "ACP_WRAPPER_FLAGS", None) if api is not None else None
+    if value is None or isinstance(value, str):
+        return None
+    try:
+        return frozenset(str(flag) for flag in value)
+    except TypeError:
+        return None
 
 
 def comms_ends_on_bind_timeout(api: object | None) -> frozenset[str]:
@@ -3411,6 +3858,50 @@ def comms_has_policy(api: object | None) -> bool:
     its API offers `policy_directors`. False with no comms, and from a comms older than
     that call, whose wrappers refuse the flag."""
     return api is not None and getattr(api, "policy_directors", None) is not None
+
+
+def comms_steered_by(api: object | None) -> frozenset[str]:
+    """The comms wrappers, by the word after `moxi comms`, that take `--steered-by` and
+    `--lead`: `STEERED_BY_WRAPPERS` in comms' API. Empty with no comms, from a comms older
+    than that name, and for a value of another kind, so a launch beside such a comms
+    passes neither flag."""
+    return _comms_wrappers(api, "STEERED_BY_WRAPPERS")
+
+
+def comms_tools_now(kind: str | None, name: str | None, *,
+                    env: Mapping[str, str] | None = None) -> bool:
+    """Whether a new launch of the preset `name` of `kind` (neither: of none) gets
+    `comms_tools` from the presets file: the preset's value, else that of `[defaults]`.
+    For a replay of a launch recorded before the row was there. A preset that is gone
+    leaves `[defaults]`; a file that can't be read, or a value that is no bool, is off,
+    so no replay fails on it."""
+    try:
+        found = read(env=env)
+    except (ConfigError, OSError):
+        return False
+    own = found.table(kind).get(name) if kind in KINDS and name else None
+    for layer in (own.values if own is not None else {}, found.defaults):
+        if catalog.COMMS_TOOLS in layer:
+            return layer[catalog.COMMS_TOOLS] is True
+    return False
+
+
+def comms_tools_wrappers(api: object | None) -> frozenset[str]:
+    """The comms wrappers, by the word after `moxi comms`, that take `--comms-tools`:
+    `COMMS_TOOLS_WRAPPERS` in comms' API. Empty with no comms, from a comms older than
+    that name, and for a value of another kind, so a launch beside such a comms passes
+    no `--comms-tools`."""
+    return _comms_wrappers(api, "COMMS_TOOLS_WRAPPERS")
+
+
+def _comms_wrappers(api: object | None, name: str) -> frozenset[str]:
+    """The set of wrapper names comms' API holds as `name`: empty with no comms, without
+    the name, and for a value that is no set, tuple or list; names that are no text are
+    left out."""
+    value = getattr(api, name, None) if api is not None else None
+    if not isinstance(value, (frozenset, set, tuple, list)):
+        return frozenset()
+    return frozenset(word for word in value if isinstance(word, str))
 
 
 def codex_host() -> str | None:
@@ -3516,6 +4007,43 @@ def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str
     return command
 
 
+def _refused(refusal: Refused) -> NotYet:
+    """The composer's refusal of a Codex launch, raised as the resolver's `NotYet`."""
+    return NotYet(refusal.row, refusal.problem, refusal.hint)
+
+
+def codex_host_refusal() -> str | None:
+    """turns' reason its Codex host can't start on this system (its `codex_host_refusal`),
+    or None: no reason, no turns at the interface the launcher calls, or a turns older
+    than that call, beside which every Codex launch is composed as before it."""
+    from . import first
+
+    api = first.turns_api(quiet=True)
+    ask = getattr(api, "codex_host_refusal", None) if api is not None else None
+    reason = ask() if ask is not None else None
+    return str(reason) if reason else None
+
+
+def _codex_extra_installed() -> bool:
+    """Whether turns' Codex host script and its codex extra are installed, whether or not
+    the host can start on this system (turns' `codex_extra_installed`; a turns without
+    that call answers `codex_host_available`)."""
+    from moxi import paths
+
+    from . import first
+
+    try:
+        paths.script(CODEX_HOST)
+    except FileNotFoundError:
+        return False
+    api = first.turns_api(quiet=True)
+    if api is None:
+        return False
+    ask = getattr(api, "codex_extra_installed", None) or \
+        getattr(api, "codex_host_available", None)
+    return bool(ask is not None and ask())
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
 
@@ -3525,12 +4053,29 @@ def _opencode_host_installed() -> bool:
 
 
 def unix_sockets() -> bool:
-    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
-    app-server. Python has none on Windows, so there the host can't run a headless launch,
-    and a headless Codex launch stays `codex exec`."""
+    """Whether this Python has Unix sockets. Python has none on Windows. Two questions
+    ask it: beside a turns that has no `codex_host_refusal`, whether a headless Codex
+    launch without a comms name stays `codex exec` (`headless_without_sockets`); and,
+    whatever turns says, whether a Codex launch takes `keep_warm` and `recycle_on_expiry`
+    (`compose.codex.cache_row_problem`)."""
     import socket
 
     return hasattr(socket, "AF_UNIX")
+
+
+def headless_without_sockets() -> bool:
+    """Whether a headless Codex launch without a comms name stays `codex exec` for want of
+    Unix sockets: beside a turns that has no `codex_host_refusal`, whose host can't run
+    such a launch where this Python has no Unix sockets (`unix_sockets`). Beside a turns
+    that answers `codex_host_refusal`, that answer alone says whether the host can start,
+    so this is False. `mode_of`, the composer's `mode` and `rotation.steer_unreachable`
+    ask it, so the three agree."""
+    from . import first
+
+    api = first.turns_api(quiet=True)
+    if api is not None and getattr(api, "codex_host_refusal", None) is not None:
+        return False
+    return not unix_sockets()
 
 
 def _named(request, found: Presets) -> Preset | None:
@@ -3650,19 +4195,130 @@ def _home_path(home: str, what: str, problems: list | None) -> str | None:
 def off_posture_rows(harness: str, values: Mapping[str, object],
                      sources: Mapping[str, str],
                      defaults: Mapping[str, object], *,
-                     given: catalog.Settings | None = None) -> list[str]:
+                     given: catalog.Settings | None = None,
+                     persons: bool = False) -> list[str]:
     """The rows of a `harness` launch that need `off_posture`: each posture row whose
     value, from the preset, typed or left out, differs from its effective default
     (`defaults`' value (`Layered.defaults`), else the shipped one), and the row that
     gives the launch's settings when what they hold is off posture (`given`,
     `catalog.Settings`), whichever layer they come from. A launch without `off_posture`
-    is refused on the first."""
+    is refused on the first. Over ACP, a mode row that takes fewer values there
+    (`compose.acp.ACP_MODE_VALUES`) is measured against the saved `[defaults]` value
+    only in a launch a person started (`persons`) and only where the mode takes that
+    value; otherwise against its shipped default (`_acp_defaults`)."""
+    defaults = _acp_defaults(harness, values, defaults, persons=persons)
     rows = [row.name for row in catalog.load(harness)
             if row.name in values
             and sources[row.name] in (PRESET, TYPED, LEFT_OUT)
             and row_off_posture(harness, row, values[row.name],
                                 _posture_default(row, defaults))]
     return rows + ([given.row] if given is not None and given.off_posture else [])
+
+
+def _acp_defaults(harness: str, values: Mapping[str, object],
+                  defaults: Mapping[str, object], *,
+                  persons: bool = False) -> Mapping[str, object]:
+    """`defaults` as an ACP launch of `harness` measures its mode row against
+    (`compose.acp.ACP_MODE_VALUES`): whole in a launch a person started (`persons`) whose
+    saved value the mode takes, so that value is the effective default; without the mode
+    row anywhere else, so its effective default is the shipped one and a mode chosen where
+    nothing asks needs `off_posture` whatever `[defaults]` holds."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    if values.get("target") != "acp" or name not in defaults:
+        return defaults
+    if persons and defaults[name] in taken:
+        return defaults
+    return {key: value for key, value in defaults.items() if key != name}
+
+
+def _acp_mode_taken(harness: str, values: Mapping[str, object],
+                    row: str) -> tuple[str, ...] | None:
+    """The values `row` takes on an ACP launch of `harness` where it takes fewer than on
+    the harness's other targets (`compose.acp.ACP_MODE_VALUES`); None for any other row
+    or target."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    return taken if values.get("target") == "acp" and row == name else None
+
+
+def _saved_acp_mode(harness: str, values: Mapping[str, object],
+                    defaults: Mapping[str, object]) -> object | None:
+    """The saved `[defaults]` value of an ACP launch's mode row
+    (`compose.acp.ACP_MODE_VALUES`) where it is one in which the harness asks nobody: a
+    value the mode takes other than the row's shipped default. None for any other value,
+    harness or target."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    if values.get("target") != "acp" or name is None or name not in defaults:
+        return None
+    saved = defaults[name]
+    if saved not in taken or saved == catalog.load(harness)[name].default:
+        return None
+    return saved
+
+
+def _is_saved_mode(harness: str, values: Mapping[str, object],
+                   defaults: Mapping[str, object]) -> bool:
+    """Whether an ACP launch's mode row holds its saved mode where nothing asks
+    (`_saved_acp_mode`), from `[defaults]` or typed or set by the preset at that value."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    saved = _saved_acp_mode(harness, values, defaults)
+    return saved is not None and values.get(ACP_MODE_VALUES[harness][0]) == saved
+
+
+def _persons_acp(request, harness: str, values: Mapping[str, object],
+                 defaults: Mapping[str, object],
+                 env: Mapping[str, str] | None) -> bool:
+    """Whether a person started `request`, asked (`seat_names.is_persons_launch`) only for
+    an ACP launch with a saved mode where nothing asks (`_saved_acp_mode`), the one launch
+    the answer changes; False for every other launch, which walks no process for it."""
+    if _saved_acp_mode(harness, values, defaults) is None:
+        return False
+    from . import seat_names
+
+    return seat_names.is_persons_launch(request, env=env)
+
+
+def _saved_line(harness: str, values: Mapping[str, object], case: str) -> str:
+    """`compose.acp.saved_mode_line` for the launch's mode row's value."""
+    from .compose.acp import ACP_MODE_VALUES, saved_mode_line
+
+    value = values.get(ACP_MODE_VALUES[harness][0])
+    return saved_mode_line(harness, value, case) or ""
+
+
+def _settle_acp_mode(harness: str, values: dict, sources: dict, *,
+                     off_posture: bool, persons: bool = False) -> list[str]:
+    """The line of an ACP launch's mode row whose value only `[defaults]` gives, where
+    the harness takes fewer values there (`compose.acp.ACP_MODE_VALUES`), for a value
+    the launch leaves out: one the mode doesn't take, whoever started it, and one where
+    nothing asks in a launch nobody can be shown to have started (not `persons`). With
+    `off_posture` that one is set to the row's shipped default (`LEFT_OUT`) too: the
+    composer would take it, and a default never takes the asking off for a launch nobody
+    watches. A launch a person started takes its saved mode (`resolve`), and the row's
+    shipped default says nothing."""
+    from .compose.acp import ACP_MODE_VALUES, SAVED_NOT_TAKEN, SAVED_UNWATCHED
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    if values.get("target") != "acp" or name is None or sources.get(name) != DEFAULTS:
+        return []
+    row = catalog.load(harness)[name]
+    value = values.get(name)
+    if value in (None, row.default):
+        return []
+    if value not in taken:
+        return [_saved_line(harness, values, SAVED_NOT_TAKEN)]
+    if persons:
+        return []
+    line = _saved_line(harness, values, SAVED_UNWATCHED)
+    if off_posture:
+        values[name], sources[name] = row.default, LEFT_OUT
+    return [line]
 
 
 def row_off_posture(harness: str, row: catalog.Row, value: object,
@@ -3679,20 +4335,159 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
-                        given: catalog.Settings | None = None) -> None:
+                        given: catalog.Settings | None = None, from_page: bool = False,
+                        env: Mapping[str, str] | None = None,
+                        persons: bool = False) -> bool:
+    """Refuse a launch whose posture rows are off their defaults without `off_posture`,
+    but for the one row the prompts-off grant lets through (`no_ask_row`,
+    `prompts_off_refusal`). `persons` says a person started it, which makes a saved ACP
+    mode the effective default (`_acp_defaults`). Returns whether the grant let it
+    through."""
     if values.get("target") == "acp":
         _check_launch_rule(harness, values)
     in_row = given if given is not None and given.row == "settings" else None
     if in_row is not None and in_row.posture:
         in_row.refuse(harness)
     if off_posture:
-        return
-    for name in off_posture_rows(harness, values, sources, defaults)[:1]:
+        return False
+    rows = off_posture_rows(harness, values, sources, defaults, persons=persons)
+    no_ask = no_ask_row(harness, values)
+    granted, why = False, None
+    if no_ask in rows:
+        why = prompts_off_refusal(harness, no_ask, sources, from_page=from_page, env=env)
+        if why is None:
+            rows.remove(no_ask)
+            granted = True
+    for name in rows[:1]:
         raise OffPosture(name, values[name],
-                         _posture_default(catalog.load(harness)[name], defaults),
-                         sources[name])
+                         _posture_default(catalog.load(harness)[name],
+                                          _acp_defaults(harness, values, defaults,
+                                                        persons=persons)),
+                         sources[name], why=why if name == no_ask else None,
+                         taken=_acp_mode_taken(harness, values, name))
     if in_row is not None and in_row.unjudged:
         raise OffSettings(in_row, sources["settings"])
+    return granted
+
+
+#: The turns interface that gives the call-step guards an ACP host would load
+#: (`acp_call_guards`) and the profile's `prompts_off_proved` and `no_ask_modes`.
+ACP_GRANT_INTERFACE = 9
+
+
+def no_ask_row(harness: str, values: Mapping[str, object]) -> str | None:
+    """The ACP launch's mode row, the one turns' ACP host takes as `--mode`, when its value
+    is a mode in which the harness asks nobody before a tool runs (the profile's
+    `no_ask_modes`); None for any other launch."""
+    if values.get("target") != "acp":
+        return None
+    modes = tuple(getattr(acp_profile(harness), "no_ask_modes", ()) or ())
+    for row in catalog.load(harness):
+        spelling = row.modes.get("acp")
+        if spelling is not None and spelling.flag == "--mode" and row.name in values:
+            return row.name if values[row.name] in modes else None
+    return None
+
+
+def prompts_off_refusal(harness: str, row: str, sources: Mapping[str, str], *,
+                        from_page: bool, env: Mapping[str, str] | None = None
+                        ) -> str | None:
+    """Why the prompts-off grant doesn't let an ACP launch of `harness` set its mode row
+    `row` to a mode in which nothing asks without `--off-posture`, or None when it does.
+    The grant needs, in this order: the profile's `pre_tool_complete` and
+    `prompts_off_proved`, a hook path that runs on this system, the row's value from the
+    preset (`sources`), a launch not from the launcher page (`from_page`), and a call-step
+    guard on that judges the harness's calls at its hook (turns' `acp_call_guards`, read
+    in `env`). Where a harness condition fails and a guard covers its calls, the reason
+    adds that those guards wouldn't see every call. A profile not proved that names a way
+    past its guards (`prompts_off_gap`) is refused in those words."""
+    profile = acp_profile(harness)
+    hooks = getattr(profile, "hooks", None)
+    systems = getattr(hooks, "systems", None)
+    harness_why = (
+        f"{harness}'s pre-tool hook wasn't shown to see every call"
+        if not getattr(profile, "pre_tool_complete", False)
+        else _unproved(harness, profile)
+        if not getattr(profile, "prompts_off_proved", False)
+        else f"{harness} has no hook path on this system"
+        if hooks is None or (systems is not None and sys.platform not in systems)
+        else None)
+    if harness_why is not None:
+        found = _call_guards(harness, env)
+        named = () if found is None else (*found.judging, *found.asks_only)
+        if named:
+            harness_why += (f", so the guards that cover its calls ({', '.join(named)}) "
+                            "wouldn't see every call")
+        return harness_why
+    source = sources.get(row)
+    if source != PRESET:
+        whose = {TYPED: "typed", LEFT_OUT: "left out"}.get(str(source), "not set")
+        return f"the mode is {whose}, and only a preset's mode can"
+    if from_page:
+        return "it is launched from the launcher page, where the checkbox is the consent"
+    found = _call_guards(harness, env)
+    if found is None:
+        return "turns gives no guard table the launcher can read"
+    if not found.judging:
+        if found.asks_only:
+            return (f"{', '.join(found.asks_only)} name only ACP kinds of call, and "
+                    f"{harness}'s hook gives no kind, so no guard would judge its calls")
+        return f"no call-step guard covers {harness}'s calls, so nothing would deny one"
+    return None
+
+
+def _unproved(harness: str, profile) -> str:
+    """Why the grant doesn't hold for a profile not proved for prompts off: its own words
+    where it names a way past the guards (`prompts_off_gap`, which an older turns lacks)."""
+    gap = getattr(profile, "prompts_off_gap", None)
+    if isinstance(gap, str) and gap:
+        return f"{harness}'s guards can't see every call with its prompts off: {gap}"
+    return f"tests haven't shown {harness}'s guards still see every call with its prompts off"
+
+
+def _call_guards(harness: str, env: Mapping[str, str] | None):
+    """turns' `acp_call_guards` for `harness`, or None when no installed turns gives it."""
+    if not modules.available("turns"):
+        return None
+    found = modules.load("turns", interface=ACP_GRANT_INTERFACE)
+    if not found.ok or found.api is None:
+        return None
+    return found.api.acp_call_guards(harness, env=env)
+
+
+def check_posture_files(harness: str, cwd: str, env: Mapping[str, str]) -> None:
+    """Refuse an ACP launch in `cwd`, with the launch's environment, whose profile's
+    `off_posture` names a file that gives the harness another permission posture than its
+    default."""
+    check = getattr(acp_profile(harness), "off_posture", None)
+    if not callable(check):
+        return
+    reason = check(cwd, env)
+    if reason:
+        raise OffPostureFile("target", f"{harness} over ACP can't be shown to run in its "
+                             f"default permission posture: {reason}",
+                             "launch with --off-posture to allow it, or change that file")
+
+
+def check_acp_guards(harness: str, cwd: str, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The lines an ACP launch in `cwd` shows for the guards that miss some of the harness's
+    calls, as its profile's `reach` says them. Refuses the launch where a setting of the
+    person's keeps calls from a guard that is on."""
+    read = getattr(acp_profile(harness), "reach", None)
+    reach = read(cwd, env) if callable(read) else None
+    if reach is None:
+        return ()
+    if reach.refuse:
+        raise GuardMissed("target", reach.refuse,
+                          "change the setting it names, turn the guard off, or launch with "
+                          "another target")
+    return (reach.said,) if reach.said else ()
+
+
+def acp_takes_off_posture(harness: str) -> bool:
+    """Whether the ACP host checks this harness's files before each session it opens, so a
+    launch that allows another posture has to tell it."""
+    return callable(getattr(acp_profile(harness), "off_posture", None))
 
 
 def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
@@ -3735,14 +4530,17 @@ __all__ = [
     # keep-sorted start
     "Agent",
     "BadPreset",
+    "CACHE_ROW_LEFT_OUT",
     "CACHE_TIMER_ROWS",
     "CODEX_START_CEILING",
     "COLD_GAP",
     "COMMS_INTERFACE",
     "ChildSaved",
     "ChildTable",
+    "EMPTY_LIST_ROW",
     "ERROR",
     "FILLED",
+    "GuardMissed",
     "HEADLESS_EXIT",
     "INBOX",
     "INLINE_TEXT",
@@ -3750,10 +4548,12 @@ __all__ = [
     "LEFT_OUT",
     "LaunchRule",
     "Layered",
+    "MODE_FROM_DEFAULTS",
     "NeedsProjects",
     "NotYet",
     "NotesUnreadable",
     "OffPosture",
+    "OffPostureFile",
     "PER_SEAT",
     "PLACE",
     "PLACE_ROWS",
@@ -3775,28 +4575,40 @@ __all__ = [
     "UnknownProject",
     "Unsaved",
     "WARNING",
+    "acp_takes_off_posture",
     "check",
+    "check_acp_guards",
+    "check_posture_files",
     "check_preset",
     "check_resume_brief",
+    "codex_host_refusal",
+    "comms_acp_flags",
     "comms_api",
     "comms_bind_wait",
     "comms_codex",
+    "comms_codex_instructions",
     "comms_codex_resume",
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
     "comms_headless",
+    "comms_steered_by",
+    "comms_tools_now",
+    "comms_tools_wrappers",
     "comms_wrapper",
     "defaults_problems",
     "harness_of",
+    "headless_without_sockets",
     "inbox_dir",
     "layered",
     "make_inbox",
     "mode_of",
     "needed",
+    "no_ask_row",
     "off_posture_rows",
     "path",
     "project_agents",
     "projects_api",
+    "prompts_off_refusal",
     "read",
     "remove",
     "remove_child",
@@ -3806,6 +4618,7 @@ __all__ = [
     "save_child",
     "schema",
     "spelling",
+    "target_of",
     "typed_child_values",
     # keep-sorted end
 ]

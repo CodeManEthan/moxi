@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from moxi_dev.testing import need_symlinks
-from moxi_repo import added
+from moxi_repo import added, push_scan
 
 
 def raw_git(
@@ -32,10 +33,12 @@ def raw_git(
     return done
 
 
-def reader(repo: Path, commands: list[tuple[str, ...]] | None = None):
-    def run(*args: str, stdin_data=None, binary: bool = True):
+def reader(repo: Path, commands: list[tuple[str, ...]] | None = None, limits=None):
+    def run(*args: str, stdin_data=None, binary: bool = True, **more):
         if commands is not None:
             commands.append(args)
+        if limits is not None:
+            limits.append(more)
         return raw_git(repo, *args, stdin_data=stdin_data, binary=binary)
 
     return run
@@ -455,7 +458,7 @@ def test_an_octopus_is_compared_with_every_parent(repo):
 # -- pre-push and index sources ------------------------------------------------------------
 
 
-def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(repo):
+def test_ref_updates_union_several_tips_and_skip_a_delete(repo):
     base = oid(repo)
     first = commit(repo, "first", {"first.md": b"first\n"})
     second = commit(repo, "second", {"second.md": b"second\n"})
@@ -470,18 +473,11 @@ def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(re
     batches = added.read_added(
         reader(repo), remote="", updates=updates, want=("message",)
     )
-    expected = [second]
-    for commit_id in (
-        raw_git(repo, added.NO_REPLACE, "rev-list", side, check=True)
-        .stdout.decode()
-        .split()
-    ):
-        if commit_id not in expected:
-            expected.append(commit_id)
-    assert [batch.commit for batch in batches] == expected
+    # The deleted ref's old tip was given too: what it reaches is there.
+    assert sorted(batch.commit for batch in batches) == sorted([side])
 
 
-def test_updates_use_the_remote_and_fall_back_from_an_unknown_tip(repo):
+def test_updates_without_a_configured_remote_ask_nothing(repo, tmp_path):
     base = oid(repo)
     raw_git(repo, "update-ref", "refs/remotes/origin/main", base, check=True)
     first = commit(repo, "first", {"first.md": b"first\n"})
@@ -489,16 +485,55 @@ def test_updates_use_the_remote_and_fall_back_from_an_unknown_tip(repo):
     empty = oid(repo)
     unknown = "1" * 40
     updates = (SimpleNamespace(local_sha=empty, remote_sha=unknown),)
+    # origin is no configured remote and no url is given: nothing is asked.
+    commands: list = []
     batches = added.read_added(
-        reader(repo), remote="origin", updates=updates, want=("message",)
+        reader(repo, commands), remote="origin", updates=updates, want=("message",)
     )
-    assert [batch.commit for batch in batches] == [empty, first]
+    assert sorted(batch.commit for batch in batches) == sorted([empty, first, base])
+    assert not any("ls-remote" in args for args in commands)
 
     known = (SimpleNamespace(local_sha=empty, remote_sha=first),)
     [batch] = added.read_added(
         reader(repo), remote="origin", updates=known, want=("message",)
     )
     assert batch.commit == empty and batch.message == "empty\n"
+
+
+def test_url_asks_that_address_alone_with_a_limit(repo, tmp_path):
+    listed = tmp_path / "listed.git"
+    raw_git(tmp_path, "init", "-q", "--bare", str(listed), check=True)
+    raw_git(repo, "push", "-q", str(listed), "main", check=True)
+    raw_git(repo, "remote", "add", "origin", str(tmp_path / "empty.git"), check=True)
+    tip = commit(repo, "more", {"more.md": b"more\n"})
+    updates = (SimpleNamespace(local_sha=tip, remote_sha="0" * 40),)
+    commands: list = []
+    limits: list = []
+    [batch] = added.read_added(
+        reader(repo, commands, limits), remote="origin", updates=updates,
+        url=str(listed), want=("message",),
+    )
+    assert batch.commit == tip
+    asked = [i for i, args in enumerate(commands)
+             if "ls-remote" in args and "--get-url" not in args]
+    assert [commands[i][-1] for i in asked] == [str(listed)]
+    assert all("timeout_s" in limits[i] for i in asked)
+    with pytest.raises(ValueError, match="url is only for the updates source"):
+        added.read_added(reader(repo), commits=(tip,), url=str(listed))
+
+
+def test_without_url_the_callable_gets_no_limit(repo, tmp_path):
+    listed = tmp_path / "listed.git"
+    raw_git(tmp_path, "init", "-q", "--bare", str(listed), check=True)
+    raw_git(repo, "remote", "add", "origin", str(listed), check=True)
+    tip = oid(repo)
+    limits: list = []
+    batches = added.read_added(
+        reader(repo, limits=limits), remote="origin",
+        updates=(SimpleNamespace(local_sha=tip, remote_sha="0" * 40),), want=(),
+    )
+    assert [batch.commit for batch in batches] == [tip]
+    assert limits and all(more == {} for more in limits)
 
 
 def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tmp_path):
@@ -792,3 +827,171 @@ def test_the_source_and_want_are_checked_before_a_read(repo):
         added.read_added(reader(repo), commits=(), index=True, want=())
     with pytest.raises(ValueError, match="does not know part"):
         added.read_added(reader(repo), commits=(), want=("policy",))
+
+
+# -- the push scan -------------------------------------------------------------------------
+
+
+def scan_marks(text, place):
+    """A small caller's scan. The hit describes the match without holding its text."""
+    hits = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if "marker" in line:
+            hits.append(push_scan.ScanMatch("marked", number, matched="marker"))
+    return hits, "unfinished" in text
+
+
+def test_push_scan_reads_whole_files_messages_and_new_names(repo):
+    commit(repo, "older", {"plan.md": b"marker\n"})
+    pushed = commit(repo, "subject\n\nmarker", {
+        "plan.md": b"marker\nlast line\n",
+        "marker.md": b"marker\n",
+    })
+
+    result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks)
+
+    assert [(f.commit, f.kind, f.place, f.hit) for f in result.findings] == [
+        (pushed, "file", f"path 1 of {pushed[:12]}", "marked"),
+        (pushed, "file", "plan.md", "marked"),
+        (pushed, "message", f"message line 3 of {pushed[:12]}", "marked"),
+        (pushed, "name", f"path 1 of {pushed[:12]}", "marked"),
+    ]
+    assert all(f.matched == "marker" for f in result.findings)
+    assert "marker" not in repr(result)
+    assert all("marker" not in f.place for f in result.findings)
+    assert replace(result.findings[0], matched="other") == result.findings[0]
+
+
+def test_push_scan_reports_incomplete_without_a_hit(repo):
+    pushed = commit(repo, "unfinished", {"plan.md": b"clean\n"})
+    result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks)
+    assert result.incomplete and not result.findings
+
+
+def test_push_scan_reports_an_unfinished_file_and_an_unfinished_new_name(repo):
+    in_file = commit(repo, "change a file", {"plan.md": b"unfinished\n"})
+    in_name = commit(repo, "add a file", {"unfinished.md": b"clean\n"})
+    finished = commit(repo, "add another", {"notes.md": b"clean\n"})
+    for pushed, incomplete in ((in_file, True), (in_name, True), (finished, False)):
+        result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks)
+        assert result.incomplete is incomplete
+        assert not result.findings
+
+
+def test_push_scan_caps_blob_reads_and_can_read_uncapped(repo):
+    pushed = commit(repo, "change", {"big.md": b"marker\n"})
+    commands = []
+    git = reader(repo, commands)
+    capped = push_scan.scan_push(git, [pushed], "origin", scan_marks, max_bytes=6)
+    assert [(item.commit, item.place, item.size_bytes) for item in capped.oversized] == [
+        (pushed, "big.md", 7),
+    ]
+    assert not capped.findings
+    # The only --batch read was for the commit message.
+    assert sum("cat-file" in cmd and "--batch" in cmd for cmd in commands) == 1
+
+    commands.clear()
+    uncapped = push_scan.scan_push(git, [pushed], "origin", scan_marks)
+    assert [item.place for item in uncapped.findings] == ["big.md"]
+    assert not uncapped.oversized
+    assert not any(any(arg.startswith("--batch-check") for arg in cmd) for cmd in commands)
+
+
+def test_push_scan_numbers_an_oversized_file_whose_name_has_a_hit(repo):
+    pushed = commit(repo, "change", {"a.md": b"clean\n", "marker.md": b"too long\n"})
+    result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks, max_bytes=6)
+    place = f"path 2 of {pushed[:12]}"
+    assert [(item.commit, item.place, item.size_bytes, item.path) for item in result.oversized] == [
+        (pushed, place, 9, "marker.md"),
+    ]
+    assert [(f.kind, f.place) for f in result.findings] == [("name", place)]
+    assert "marker" not in repr(result)
+
+
+def test_push_scan_reads_a_repeated_blob_once_and_judges_both_paths(repo):
+    first = commit(repo, "first", {"one.md": b"marker\n", "two.md": b"marker\n"})
+    commit(repo, "second", {"one.md": b"other\n"})
+    third = commit(repo, "third", {"one.md": b"marker\n"})
+    oid_one = oid(repo, "HEAD:one.md")
+    counts = []
+    actual = reader(repo)
+
+    def git(*args, **kw):
+        data = kw.get("stdin_data")
+        if "cat-file" in args and "--batch" in args and isinstance(data, bytes):
+            counts.extend(data.decode("ascii").splitlines())
+        return actual(*args, **kw)
+
+    result = push_scan.scan_push(git, [first, third], "origin", scan_marks)
+    assert [(f.commit, f.place) for f in result.findings] == [
+        (first, "one.md"), (first, "two.md"),
+    ]
+    assert counts.count(oid_one) == 1
+
+
+def test_push_scan_reads_both_parents_of_a_merge(repo):
+    base = oid(repo)
+    branch(repo, "side", base)
+    commit(repo, "side", {"side.md": b"marker\n"})
+    branch(repo, "main", base)
+    commit(repo, "main", {"main.md": b"marker\n"})
+    raw_git(repo, "merge", "-q", "--no-edit", "side", check=True)
+    merged = oid(repo)
+
+    result = push_scan.scan_push(reader(repo), [merged], "origin", scan_marks)
+    assert sorted((f.kind, f.place) for f in result.findings) == [
+        ("file", "main.md"), ("file", "side.md"),
+    ]
+
+
+def test_push_scan_chunks_across_200_commits_and_remembers_judged_blobs(repo, capsys):
+    first = commit(repo, "first", {"plan.md": b"marker\n"})
+    stream = ""
+    blob = oid(repo, "HEAD:plan.md")
+    for number in range(1, 201):
+        parent = f"from {first}\n" if number == 1 else ""
+        message = "marker\n" if number == 200 else "change\n"
+        change = {1: "D plan.md\n",
+                  200: f"M 100644 {blob} plan.md\n"}.get(number, "")
+        stream += (f"commit refs/heads/main\ncommitter A <a@example.test> {number} +0000\n"
+                   f"data {len(message)}\n{message}{parent}{change}\n")
+    raw_git(repo, "fast-import", "--quiet", stdin_data=stream, check=True)
+    ordered = raw_git(repo, "rev-list", "--reverse", "HEAD", f"^{first}^", "--",
+                      check=True).stdout.decode("ascii").splitlines()
+    sizes = []
+    actual = reader(repo)
+
+    def git(*args, **kw):
+        if "diff-tree" in args:
+            sizes.append(len(kw["stdin_data"].splitlines()))
+        return actual(*args, **kw)
+
+    result = push_scan.scan_push(git, ordered, "origin", scan_marks)
+    assert sizes == [200, 1]
+    assert [(f.commit, f.kind) for f in result.findings] == [
+        (first, "file"), (ordered[-1], "message"),
+    ]
+    assert "checking 201 commits for origin" in capsys.readouterr().err
+
+
+def test_push_scan_reports_git_read_failure(repo):
+    missing = "a" * len(oid(repo))
+    with pytest.raises(added.ReadError, match="git cat-file"):
+        push_scan.scan_push(reader(repo), [missing], "origin", scan_marks)
+    with pytest.raises(push_scan.BlobReadError, match="git has no object"):
+        push_scan.read_blobs(reader(repo), [missing], max_bytes=1)
+
+
+def test_push_scan_distinguishes_special_places_from_paths_named_the_same(repo):
+    pushed = commit(repo, "change", {"@message": b"message\n", "@path": b"name\n"})
+    calls = []
+
+    def scan(text, place):
+        calls.append((text, place))
+        return [], False
+
+    push_scan.scan_push(reader(repo), [pushed], "origin", scan)
+    assert [(text, type(place)) for text, place in calls] == [
+        ("message\n", str), ("name\n", str), ("change", push_scan.ScanPlace),
+        ("@message", push_scan.ScanPlace), ("@path", push_scan.ScanPlace),
+    ]

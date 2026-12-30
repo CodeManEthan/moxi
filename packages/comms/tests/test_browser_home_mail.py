@@ -1,6 +1,6 @@
 """comms' row on Home in a browser, through real shells that start comms' real page server,
 asking the rig's daemon: mail for a standing name nobody runs shows as a count and the
-name, never the message's text; the row rises above a filling Usage row and Health; a
+name, never the message's text, and the count goes to Home as a figure; the row rises above a filling Usage row and Health; a
 click opens comms' page; and on a phone, through the gateway, the row shows from
 `/api/mail`, the one comms route the gateway reaches.
 
@@ -51,12 +51,15 @@ finally:
 """
 
 #: Keeps the last `needs` each row component reported to Home, by its element's name, in
-#: `window.homeNeeds` (null for a report of nothing). Home stops the event at the row's
-#: host, so it is heard on its way down, at the window.
+#: `window.homeNeeds` (null for a report of nothing), and the whole report in
+#: `window.homeReports`. Home stops the event at the row's host, so it is heard on its way
+#: down, at the window.
 NEEDS = """window.homeNeeds = {};
+window.homeReports = {};
 window.addEventListener("moxi-home-row", (event) => {
   const from = event.composedPath()[0];
   window.homeNeeds[from.localName] = event.detail === null ? null : (event.detail.needs ?? 0);
+  window.homeReports[from.localName] = event.detail;
 }, true);"""
 
 
@@ -65,6 +68,13 @@ def _clear_claims() -> None:
     and the daemon would try it."""
     for path in claimfile.claim_dir().glob(f"{claimfile.PREFIX}*{claimfile.SUFFIX}"):
         path.unlink()
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options():
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    look at Home's rows."""
+    return {"leave_out": ["launcher"]}
 
 
 @pytest.fixture(autouse=True)
@@ -138,6 +148,10 @@ def test_mail_for_a_name_nobody_runs_shows_its_count_and_name_and_never_its_text
     _expect_mail_line(page)
     assert TEXT not in _home(page).inner_text()
     assert page.evaluate("window.homeNeeds")["moxi-comms-mail"] == 20
+    # The count goes to Home as the figure `waiting`, with no item: the line is the need.
+    report = page.evaluate("window.homeReports")["moxi-comms-mail"]
+    assert report["figures"] == [{"label": "waiting", "value": 1}]
+    assert "items" not in report
     ui_times.check(target=_line(page, COMMS))
 
 
@@ -147,7 +161,7 @@ def test_a_click_on_the_comms_row_opens_comms_page(shell, rig, ui_contexts, ui_t
     _line(page, COMMS).click()
     expect(page).to_have_url(f"{shell.url}/m/comms/")
     expect(page.locator("#moxi-panel > moxi-comms-page [data-part=foot]")).to_be_visible()
-    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_count(0)
+    expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_text("Comms")
     ui_times.check(target=page.locator("#moxi-panel > moxi-comms-page"))
 
 

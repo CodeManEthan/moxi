@@ -11,7 +11,10 @@ session's VM). Then, one line per piece, each `done` or `skipped` with the reaso
 3. `project`: the session's project, the one the session record holds, else the one
    clone whose repo is no data repo the VM config names, which it records
    (`work_out_project`); then `attach: <owner/name> (not attached)` for each data repo
-   the session needs and has no clone of;
+   the session needs and has no clone of; and when the project's row names a
+   `sessions_repo`, the one line `past sessions: moxi cloud past-sessions lists this
+   project's from the last <days> days`, with no `attach:` line for that repo
+   (`sessions_line`): the command prints one when a session wants it;
 4. `loadout`: sets loadout's `source` to the loadout folder in its clone, runs `moxi
    loadout install --user`, prints loadout's own line for each item it placed or didn't,
    then installs the global file in loadout's global mode (`moxi loadout global mode
@@ -21,7 +24,10 @@ session's VM). Then, one line per piece, each `done` or `skipped` with the reaso
    only when that file was placed;
 5. `notes`: a session gets no notes;
 6. `memory`: hands the clone of the project's `memory_repo` to `moxi memory import`;
-7. `cloud`: the installed modules with their versions, the script's made time, the
+7. `guards`: whether your guards decide in this session, from turns' `cloud_hook`
+   (interface 11): `deciding here` with how many guards, `refusing only` with why, or `not
+   placed` where no hook is or no turns can say (`guards_line`); it never fails the run;
+8. `cloud`: the installed modules with their versions, the script's made time, the
    project and how many repos are still to attach.
 
 It exits 0 whatever is skipped, and is safe to run again: the block is gone, the project
@@ -65,11 +71,23 @@ class Project:
 
 def data_repos(cloud: Cloud, rows: Iterable[repos.Row]) -> set[str]:
     """Every data repo the VM config names, lower-cased: `loadout_repo`, and each row's
-    `memory_repo` and `loadout_repo`."""
+    `memory_repo`, `loadout_repo` and `sessions_repo`."""
     out = {cloud.loadout_repo.lower()} if cloud.loadout_repo else set()
     for row in rows:
-        out |= {r.lower() for r in (row.memory_repo, row.loadout_repo) if r}
+        out |= {r.lower() for r in (row.memory_repo, row.loadout_repo, row.sessions_repo)
+                if r}
     return out
+
+
+def sessions_line(project: str | None, rows: list[repos.Row]) -> str | None:
+    """The line that tells the session of `moxi cloud past-sessions`, when the project's
+    readable row names a `sessions_repo`; else None."""
+    row = next((r for r in rows if project and r.name.lower() == project.lower()
+                and not r.problem), None)
+    if row is None or not row.sessions_repo:
+        return None
+    return (f"past sessions: moxi cloud past-sessions lists this project's from the last "
+            f"{repos.days(row)} days")
 
 
 def work_out_project(found: Iterable[clones.Clone], cloud: Cloud, rows: list[repos.Row],
@@ -113,7 +131,7 @@ def _moxi(args: list[str], *, timeout_s: float) -> tuple[int | None, str, str]:
     from moxi import proc
 
     try:
-        done = proc.run([sys.executable, "-m", "moxi", *args], timeout_s=timeout_s)
+        done = proc.run([sys.executable, "-P", "-m", "moxi", *args], timeout_s=timeout_s)
     except subprocess.TimeoutExpired:
         return None, "", f"moxi {' '.join(args[:2])} took longer than {timeout_s:g} s"
     except OSError as exc:
@@ -283,6 +301,37 @@ def _memory(say, project: Project, memory_repo: str, clone: clones.Clone | None)
         say(f"memory: skipped ({line})")
 
 
+#: turns' interface that says whether the guards decide in this session.
+TURNS_INTERFACE = 11
+#: The guards line where no hook is placed, or no turns can say.
+GUARDS_NOT_PLACED = "guards: not placed; Claude Code asks as usual"
+
+
+def guards_line(state) -> str:
+    """The guards line for turns' `CloudHook` `state`, or for None where turns can't say."""
+    if state is None or not state.is_placed:
+        return GUARDS_NOT_PLACED
+    if state.is_deciding:
+        return (f"guards: deciding here ({state.guards} "
+                f"{'guard' if state.guards == 1 else 'guards'})")
+    why = " ".join(str(state.why).split()) or "the seal doesn't hold"
+    return (f"guards: refusing only ({why}). Claude Code asks as usual. Put the setting "
+            "back, or print and paste the script again.")
+
+
+def _hook_state(env: Mapping[str, str] | None):
+    """turns' `cloud_hook` for this session, or None where turns can't say."""
+    from moxi import modules
+
+    try:
+        found = modules.load("turns", interface=TURNS_INTERFACE)
+        if not found.ok or found.api is None:
+            return None
+        return found.api.cloud_hook(env=env)
+    except Exception:  # noqa: BLE001 - the line never fails setup
+        return None
+
+
 def _versions() -> str:
     from importlib import metadata
 
@@ -409,6 +458,7 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
     except (ConfigError, OSError, ValueError) as exc:
         say(f"project: skipped (cloud's config in this session can't be read: {exc})")
         say(NOTES_LINE)
+        say(guards_line(_hook_state(env)))
         say(f"cloud: {_versions()}; setup stopped at cloud's config")
         return 0
     try:
@@ -425,6 +475,9 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
                if r and clones.by_repo(found, r) is None]
     for repo in missing:
         say(f"attach: {repo} (not attached)")
+    past = sessions_line(project.repo, rows)
+    if past:
+        say(past)
     placed = _loadout(say, clones.by_repo(found, loadout_repo) if loadout_repo else None,
                       loadout_repo, record.loadout_path)
     if placed:
@@ -432,11 +485,13 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
     _notes(say, project, record, env, cwd or os.getcwd(), no_own_notes=no_own_notes)
     _memory(say, project, memory_repo,
             clones.by_repo(found, memory_repo) if memory_repo else None)
+    say(guards_line(_hook_state(env)))
     say(f"cloud: {_versions()}; script made {_script_made(record)}; project "
         f"{project.repo or 'unknown'}; {len(missing)} "
         f"{'repo' if len(missing) == 1 else 'repos'} to attach")
     return 0
 
 
-__all__ = ["ATTACH_THEN", "BY", "IMPORT_TIMEOUT_S", "LOADOUT_TIMEOUT_S", "NOTES_LINE",
-           "Project", "data_repos", "needed", "run", "work_out_project"]
+__all__ = ["ATTACH_THEN", "BY", "GUARDS_NOT_PLACED", "IMPORT_TIMEOUT_S", "LOADOUT_TIMEOUT_S",
+           "NOTES_LINE", "Project", "TURNS_INTERFACE", "data_repos", "guards_line", "needed",
+           "run", "sessions_line", "work_out_project"]

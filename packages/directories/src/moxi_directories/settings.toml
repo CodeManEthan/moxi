@@ -18,3 +18,21 @@ doc = "Also run a backup pass every 15 minutes, outside agent sessions, for file
 read = "use"
 label = "Back up on a timer"
 line = "Every 15 minutes, outside agent sessions, as well."
+
+[archives.answer_wait_s]
+type = "float"
+default = 5.0
+doc = "How many seconds a command, doctor or show waits for a directory kind's archive folders, all tested together. A folder that does not answer in time is offline."
+read = "use"
+label = "Wait for archive folders"
+line = "How long a command waits for a directory kind's archive folders."
+unit = "seconds"
+
+[archives.start_wait_ms]
+type = "int"
+default = 500
+doc = "How many milliseconds the start row waits for a directory kind's archive folders, all tested together. A negative is read as 0."
+read = "use"
+label = "Start row wait for archives"
+line = "How long the start row waits for a directory kind's archive folders. A negative is read as 0."
+unit = "milliseconds"

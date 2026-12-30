@@ -68,11 +68,22 @@ def shell_rows(found: health.Probe) -> list[Row]:
                     "which applies when the shell next starts, or after `moxi install ui` "
                     "under a socket unit")
             detail = f"{row.detail}; {warn}" if row.detail else warn
+            fix_words = ("Stop the shell with moxi ui stop, run moxi install ui if it uses "
+                         "a socket service, then reopen Moxi with moxi ui open")
+            if row.fix_words:
+                fix_words = f"{row.fix_words}. {fix_words}"
             rows[0] = Row(MODULE, "shell", "fail" if row.state == "fail" else "warn", detail,
-                          row.fix or "moxi ui stop; under a socket unit, moxi install ui")
+                          problem="The browser shell is listening on a different port than configured",
+                          fix_words=fix_words)
     if health._platform() == "win32" and found.state in ("held", "error"):
         task = health.shell_row(health.Probe("down", task=found.task))
-        rows.append(Row(MODULE, "logon task", task.state, task.detail, task.fix))
+        if found.info is not None and found.task is None:
+            task = task._replace(
+                problem="Moxi could not verify the browser shell and did not check its Windows logon task",
+                fix_words="Check the browser shell's logon task in Windows Task Scheduler",
+                fix_command=None,
+            )
+        rows.append(task._replace(name="logon task"))
     return rows
 
 
@@ -100,22 +111,28 @@ def page_row(data: Mapping[str, Any], *, now: float | None = None,
     module = str(data.get("module"))
     name = f"page:{module}"
     log = data.get("log") if isinstance(data.get("log"), str) else log
+    fix_words = f"Read the page server's log at {log}" if log else None
     reason = data.get("reason") if isinstance(data.get("reason"), str) else None
     in_row = data.get("failed_in_row") if isinstance(data.get("failed_in_row"), int) else 0
     if in_row >= FAILED_IN_ROW:
         detail = f"the last {in_row} starts failed" + (f": {reason}" if reason else "")
         if log:
             detail += f"; its log is {log}"
-        return Row(MODULE, name, "fail", detail, f"read {log}" if log else None)
+        return Row(MODULE, name, "fail", detail,
+                   problem="The page server has failed to start several times in a row",
+                   fix_words=fix_words)
     warns = []
     crashed = _at(data.get("last_crash_at"))
-    if crashed is not None and now - crashed <= CRASH_WINDOW:
+    crashed_recently = crashed is not None and now - crashed <= CRASH_WINDOW
+    if crashed_recently:
         warns.append(f"crashed at {times.moment(data['last_crash_at'])}"
                      + (f" ({reason})" if reason and not in_row else ""))
     sample = data.get("sample") if isinstance(data.get("sample"), Mapping) else None
-    warns += health.over_budget(sample, data.get("budget"))
+    over = health.over_budget(sample, data.get("budget"))
+    warns += over
     state = data.get("state")
-    if state in ("running", "starting", "draining") and data.get("pid") is not None:
+    running = state in ("running", "starting", "draining") and data.get("pid") is not None
+    if running:
         detail = f"{state}: pid {data['pid']}"
         if isinstance(data.get("uptime_s"), (int, float)):
             detail += f", up {health._uptime(data['uptime_s'])}"
@@ -125,14 +142,17 @@ def page_row(data: Mapping[str, Any], *, now: float | None = None,
         if isinstance(opened, Mapping):
             detail += (f", {opened.get('requests', 0)} open requests, "
                        f"{opened.get('streams', 0)} streams")
-        ok = "ok"
     else:
         detail = f"not running (idle); {_counts(data)}"
-        ok = "off"
     if warns:
-        fix = f"read {log}" if log else None
-        return Row(MODULE, name, "warn", f"{detail}; " + "; ".join(warns), fix)
-    return Row(MODULE, name, ok, detail)
+        if crashed_recently:
+            problem = ("The page server crashed recently and now exceeds its resource limits"
+                       if over else "The page server crashed recently")
+        else:
+            problem = "The page server is using more resources than its limit"
+        return Row(MODULE, name, "warn", f"{detail}; " + "; ".join(warns),
+                   problem=problem, fix_words=fix_words)
+    return Row(MODULE, name, "ok" if running else "off", detail)
 
 
 def page_rows(found: health.Probe, *, now: float | None = None) -> list[Row]:

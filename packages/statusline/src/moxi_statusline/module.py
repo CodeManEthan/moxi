@@ -5,6 +5,7 @@ API = None
 CLI = "moxi_statusline.cli:main"
 SUMMARY = ("A Claude Code status line: your directory, branch, model and context, with the "
            "figures installed modules add.")
+SHORT_SUMMARY = "a status line for Claude Code"
 OPTIONAL = {"ui": "the status line page: pick, order and preview the line"}
 GATED = {}
 INTERNAL_ENV = {}
@@ -12,11 +13,13 @@ SETTINGS = "settings.toml"
 #: The whole check of the config file's text: the schema, then the rules of `show` and the
 #: two context bands.
 CONFIG_CHECK = "moxi_statusline.settings:check"
-#: After each install: keep Claude Code's line on this environment's render, or ask once
-#: whether to use it.
+#: Set Moxi's line on a first install if Claude Code has none. Ask before previewing
+#: or replacing a line of your own. Point an existing Moxi line at this environment.
 SETUP = "moxi_statusline.setup:setup"
 #: Before an uninstall: put back the line Moxi's replaced, or remove Moxi's line.
 TEARDOWN = "moxi_statusline.setup:teardown"
+#: Whose line Claude Code shows, read from its settings.
+CHOICES = "moxi_statusline.install_choices:lines"
 SEGMENT = None
 #: Its doctor rows: what `moxi doctor` adds for statusline.
 DOCTOR = "moxi_statusline.doctor:rows"

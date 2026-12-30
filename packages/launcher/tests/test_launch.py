@@ -4,6 +4,7 @@ the scratch directory and the run-log sweep."""
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import shlex
@@ -11,20 +12,22 @@ import sqlite3
 import stat
 import sys
 import time
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import config, exit as exits
-from moxi import modules, proc, terminal
+from moxi import modules, proc, terminal, units
 from moxi.config import ConfigError
 from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, cli, first, presets, skills, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, children, cli, first, pagehandlers, presets, scratch, skills,
+                           slots, store, targets)
 from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
@@ -339,8 +342,13 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     assert (got.state, got.pid, got.target) == ("started", run["pid"], "terminal")
     assert got.pid_started is not None and got.session_id == SID
     assert got.argv == seen["preview"]
-    assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1",
-                       claude.DISABLE_AUTO_COMPACT_ENV: "1"}
+    expected = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CLI": "off",
+                "MOXI_LAUNCHER_REQUEST": "r1", claude.DISABLE_AUTO_COMPACT_ENV: "1",
+                "MOXI_LAUNCHER_SCRATCH": str(scratch.place_of("r1"))}
+    if "MOXI_TRACKER_ACCESS" in modules.load("tracker").session_env:
+        expected["MOXI_TRACKER_ACCESS"] = "off"
+        assert run["env"]["MOXI_TRACKER_ACCESS"] == "off"
+    assert got.env == expected
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
     if os.name == "posix":
@@ -433,6 +441,152 @@ def no_exec(monkeypatch):
     here = os.getcwd()
     yield seen
     os.chdir(here)
+
+
+@pytest.mark.parametrize(("unit", "queued"), [
+    ("launcher/queue", True),
+    ("demo/daemon", False),
+])
+def test_a_launch_records_the_asking_runs_unit(
+        work, harness, no_exec, monkeypatch, unit, *, queued):
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "different-caller")
+    env = {key: value for key, value in os.environ.items() if key != "MOXI_LAUNCHER_REQUEST"}
+    env["MOXI_RUN_UNIT"] = f"{unit} 42 100.0"
+    env["INVOCATION_ID"] = "systemd-owned"
+    monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
+
+    api.launch(replace(request(work), queued=queued), env=env)
+
+    [started] = no_exec
+    assert started["row"].values["run_unit"] == unit
+    assert "MOXI_RUN_UNIT" not in started["env"]
+    assert started["env"]["INVOCATION_ID"] == "systemd-owned"
+    assert env["MOXI_RUN_UNIT"] == f"{unit} 42 100.0"
+
+
+def test_a_queue_reuse_fork_records_the_asking_runs_unit(
+        work, harness, monkeypatch, recyclable_slot):
+    monkeypatch.setattr(targets.Headless, "start",
+                        lambda self, launch: targets.Started("started", 0))
+    write_presets('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n')
+    parent = replace(request(work, target="headless", brief="Build the base."),
+                     stable_prefix=True, queued=True)
+    api.launch(parent)
+    fork = replace(parent, request_id="r2", session_id=None, actor="queue",
+                   queued=True, reuse=api.Reuse(SID, "fork"))
+    env = {key: value for key, value in os.environ.items() if key != "MOXI_LAUNCHER_REQUEST"}
+    env["MOXI_RUN_UNIT"] = "launcher/queue 42 100.0"
+    monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
+
+    result = api.launch(fork, env=env)
+
+    launched = row("r2")
+    assert launched.fork_of == SID
+    assert launched.values.get("run_unit") == "launcher/queue"
+    assert launched.values["warn_at"] == "30%"
+    assert launched.values["recycle_at_limit"] == "off"
+    assert launched.values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
+    assert not any(line.startswith("recycle_at_limit") for line in result.warnings)
+
+
+@pytest.mark.parametrize("parent", ["parent-request", ""])
+def test_a_launch_from_a_session_does_not_look_up_the_unit(
+        work, harness, no_exec, monkeypatch, parent):
+    def unexpected(env):
+        pytest.fail("a launch from a session asked for the unit")
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    env = {**os.environ, "MOXI_LAUNCHER_REQUEST": parent, "MOXI_RUN_UNIT": "demo/run 42 100.0"}
+    api.launch(request(work), env=env)
+
+    assert "run_unit" not in row().values
+    assert "MOXI_RUN_UNIT" not in no_exec[0]["env"]
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork", "replay"])
+def test_a_replay_neither_copies_nor_looks_up_the_unit(
+        work, harness, no_exec, monkeypatch, kind):
+    monkeypatch.setattr(units, "run_unit", lambda env: "demo/run")
+    api.launch(request(work))
+    original = row()
+    assert original.values["run_unit"] == "demo/run"
+    with closing(store.connect()) as conn:
+        store.set_facts(conn, "r1", pid_started=1.0)
+
+    def unexpected(env):
+        pytest.fail("the replay asked for the unit")
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    options = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+        "replay": {},
+    }
+    api.launch(ReplayRequest(original, request_id="r2", actor="ann", **options[kind]),
+               env={**os.environ, "MOXI_RUN_UNIT": "demo/other 42 100.0"})
+
+    assert "run_unit" not in row("r2").values
+    assert "MOXI_RUN_UNIT" not in no_exec[-1]["env"]
+    assert row().values["run_unit"] == "demo/run"
+
+
+def test_a_launch_from_another_machine_does_not_look_up_the_receiving_units_run(
+        work, harness, monkeypatch):
+    def unexpected(env):
+        pytest.fail("the remote launch asked for the receiving unit")
+
+    seen = []
+
+    def start(self, launch):
+        seen.append(launch.env)
+        return targets.Started("started", 0)
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    monkeypatch.setattr(api, "_remote_signin",
+                        lambda composition, env: SimpleNamespace(
+                            state="signed-in", as_dict=dict))
+    monkeypatch.setattr(targets.Headless, "start", start)
+    asked = request(work, target="headless", brief=BRIEF, cwd=str(work))
+    api.launch(replace(asked, remote=api.Remote("far")),
+               env={**os.environ, "MOXI_RUN_UNIT": "demo/receiver 42 100.0"})
+
+    assert row().values["from_machine"] == "far"
+    assert "run_unit" not in row().values
+    assert "MOXI_RUN_UNIT" not in seen[0]
+
+
+def test_a_failed_unit_read_leaves_the_launch_running(work, harness, no_exec, monkeypatch):
+    def unreadable(env):
+        raise OSError("unit read failed")
+
+    monkeypatch.setattr(units, "run_unit", unreadable)
+    api.launch(request(work), env={**os.environ, "MOXI_RUN_UNIT": "demo/run 42 100.0"})
+
+    assert len(no_exec) == 1
+    assert "run_unit" not in row().values
+
+
+def test_an_older_core_without_unit_names_still_launches(work, harness, no_exec, monkeypatch):
+    monkeypatch.delattr(units, "run_unit")
+    monkeypatch.delattr(units, "RUN_UNIT_ENV")
+
+    api.launch(request(work))
+
+    assert len(no_exec) == 1
+    assert "run_unit" not in row().values
+
+
+def test_attribution_without_either_mark_does_not_load_process_readers(monkeypatch):
+    importing = builtins.__import__
+
+    def checked(name, global_ns=None, local_ns=None, fromlist=(), level=0):
+        if name == "psutil" or "proc" in (fromlist or ()):
+            pytest.fail(f"attribution without a mark tried to import {name} {fromlist}")
+        return importing(name, global_ns, local_ns, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", checked)
+    assert api._asking_run_unit({}) is None
 
 
 @pytest.fixture
@@ -945,6 +1099,92 @@ def test_a_fork_made_by_hand_keeps_the_children_its_source_launch_recorded(
     api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
                              actor="ann"))
     assert row("r2").values["children"] == original.values["children"]
+
+
+@pytest.fixture
+def recyclable_slot(monkeypatch):
+    links = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name in {"slots", "turns", "usage"}
+                        or links(name))
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "notes" and available(name))
+
+
+@pytest.mark.parametrize(("target", "defaults", "override", "mark", "relaunch"), [
+    ("slot", True, None, "30%", "relaunch"),
+    ("slot", False, None, "", "off"),
+    ("terminal", True, None, "30%", "off"),
+    ("terminal", False, None, "", "off"),
+    ("headless", True, None, "30%", "off"),
+    ("headless", True, "1.5x", "1.5x", "off"),
+])
+def test_a_hand_fork_uses_the_two_launch_defaults(
+        work, harness, no_exec, recyclable_slot, target, defaults, override, mark, relaunch):
+    api.launch(request(work, warn_at="1x"))
+    if defaults:
+        write_presets('[defaults]\nwarn_at = "30%"\nrecycle_at_limit = "relaunch"\n')
+    asked = ReplayRequest(row(), fork_of=SID, request_id="r2", target=target,
+                          warn_at=override, brief=BRIEF if target == "headless" else None,
+                          handoff_to=str(work / "handoff.md") if target == "headless" else None)
+
+    got = api.preview(asked)
+
+    assert (got.values["warn_at"], got.values["recycle_at_limit"]) == (mark, relaunch)
+    assert got.env.get("MOXI_USAGE_WARN_AT", "") == mark
+    if relaunch == "relaunch":
+        assert got.env["MOXI_USAGE_CROSSING_AT"] == mark
+    lines = [line for line in got.warnings if line.startswith("recycle_at_limit")]
+    assert len(lines) == int(defaults and target != "slot")
+    if lines:
+        assert lines[0] == presets.RELAUNCH_LEFT_OUT.format(
+            problem=f"runs in its {target}, and only a slot launch is relaunched")
+    if target == "terminal":
+        api.launch(asked)
+        assert row("r2").values["recycle_at_limit"] == "off"
+        assert "sources" not in row("r2").values
+        assert api.REQUESTED_LEFT_OUT not in row("r2").values
+
+
+def test_a_helper_fork_only_uses_its_own_marks(work, harness, no_exec, recyclable_slot):
+    api.launch(request(work, warn_at="1x"))
+    write_presets('[defaults]\nwarn_at = "30%"\nrecycle_at_limit = "relaunch"\n')
+    child = api.ChildMark(of=SID, name="helper", lifetime="until-report",
+                          rows={"warn_at": "1.5x"})
+    asked = ReplayRequest(row(), fork_of=SID, request_id="r2", target="slot", child=child)
+
+    got = api.preview(asked)
+
+    assert (got.values["warn_at"], got.values["recycle_at_limit"]) == ("1.5x", "off")
+    assert not any(line.startswith("recycle_at_limit") for line in got.warnings)
+
+
+@pytest.mark.parametrize("left_out", [(), ("recycle_at_limit",)])
+def test_run_again_in_a_slot_reconsiders_defaults_the_launcher_left_out(
+        work, harness, no_exec, recyclable_slot, monkeypatch, left_out):
+    write_presets('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "2x"\n'
+                  'stop_at = "3x"\n')
+    api.launch(replace(request(work, target="terminal"), left_out=left_out))
+    recorded = row()
+    assert recorded.values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
+    assert recorded.values["sources"]["stop_at"] == presets.LEFT_OUT
+    assert recorded.values[api.REQUESTED_LEFT_OUT] == list(left_out)
+
+    handed = pagehandlers.request_of(recorded, slots.links)
+    assert handed["leave_out"] == list(left_out)
+    older = replace(recorded, values_json=json.dumps({
+        k: v for k, v in recorded.values.items() if k != api.REQUESTED_LEFT_OUT}))
+    assert pagehandlers.request_of(older, slots.links)["leave_out"] == [
+        "recycle_at_limit", "stop_at"]
+
+    # The page resolves the slot it was asked to use. Stub the live slot check only.
+    monkeypatch.setattr(targets.Slot, "check", lambda *args, **kwargs: [])
+    again = pagehandlers._again_on(handed, "slot", None, slots.links)
+    assert not isinstance(again, dict), again
+    _, _, resolved, composition, _, _ = again
+    assert resolved.values["recycle_at_limit"] == ("off" if left_out else "relaunch")
+    assert resolved.values["stop_at"] == ("" if left_out else "3x")
+    assert composition.env.get("MOXI_USAGE_CROSSING_AT") == (None if left_out else "2x")
 
 
 @pytest.mark.parametrize("reason, code", [
@@ -1640,7 +1880,9 @@ def test_a_scratch_launch_holds_a_defaults_relaunch_off(harness, tmp_path, monke
     req = scratch_request(tmp_path)
     assert api.check(req) == []
     result = api.launch(req)
-    assert presets.SCRATCH_RECYCLE_OFF in result.warnings
+    assert presets.RELAUNCH_LEFT_OUT.format(
+        problem="is a codex launch, and only a Claude session can be exited and "
+                "relaunched") in result.warnings
     assert row("r9").values["recycle_at_limit"] == "off"
     assert row("r9").values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
 
@@ -1899,3 +2141,54 @@ def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path
         argv = list(composition.argv)
         assert str(given) not in argv
         assert composition.settings_file.path in argv
+
+
+# -- the rows a launch takes on its target ------------------------------------------------
+
+@pytest.fixture
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, turns and cache,
+    with comms, slots and projects installed."""
+    from test_catalog_fields import ACP_MODE, no_acp_reads
+
+    import launcher_plain_kit as kit
+
+    meta = ACP_MODE.replace('"projects", "comms"]', '"projects", "comms", "turns", "cache"]')
+    kit.install(monkeypatch, meta=meta)
+    no_acp_reads(monkeypatch)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects", "slots"})
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+
+
+def toy_request(work: Path, *argv: str) -> LaunchRequest:
+    parsed = catalog.parse(["--harness", "toy", *argv], "toy")
+    return LaunchRequest(typed=dict(parsed.values), cwd=str(work), request_id="r1",
+                         actor="ann")
+
+
+def test_a_preview_refuses_a_slot_launch_the_rows_its_target_doesnt_take(toy_acp, work):
+    from moxi_launcher.compose import plain
+
+    with pytest.raises(catalog.NeedsModule) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--director", "d"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "director is not taken by toy launches",
+        "leave director out: a toy launch uses slots, projects")
+    with pytest.raises(plain.NotCarried) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--identity", "x"))
+    assert caught.value.problem == ("toy launches take no comms name here: only a "
+                                    "session on Moxi's own screen (--target acp) takes it")
+    assert nothing_written()
+
+
+def test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target(monkeypatch,
+                                                                        toy_acp):
+    # `director`, since no ACP launch takes a cache-timer row, whatever its links.
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    values = {"director": "ann"}
+    assert api._unoffered_option("toy", "acp", values, "director") is None
+    assert values == {"director": "ann"}
+    said = api._unoffered_option("toy", "slot", values, "director")
+    assert said == "director ann is not applied: director is not taken by toy launches"
+    assert values == {"director": catalog.row("toy", "director").default}

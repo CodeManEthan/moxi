@@ -52,10 +52,11 @@ MISSING = _Missing()
 #: How far in the future a last request may be stamped before the read is `unknown`.
 SKEW_LIMIT = 5.0
 
-#: The backward read's block, and how much of a record it reads before it gives up. A
+#: The backward read's block, and how much of a record it reads before it gives up: at
+#: most the limit plus one block, whatever the file's size or the length of its lines. A
 #: read that reaches the limit without the line it needs is `unknown`, never `fresh`: a
-#: long tail with no request is not evidence of no request. Read at each call, so a test
-#: may lower them.
+#: long tail with no request is not evidence of no request, and the reason says how much
+#: was read. Read at each call, so a test may lower them.
 CLOCK_BLOCK = 64 * 1024
 CLOCK_SCAN_LIMIT = 64 * 1024 * 1024
 
@@ -89,6 +90,10 @@ NO_RECORD = "no-record"
 UNREADABLE = "unreadable"
 #: `unknown`: the read reached its byte limit before the evidence it needs.
 SCAN_LIMIT = "scan-limit"
+#: `unknown`: a Claude read reached its byte limit, and every request of the main
+#: conversation it passed was one Claude Code made up itself, as it does for each turn of
+#: a session a usage limit or an API error has stopped.
+LIMIT_BLOCKED = "limit-blocked"
 #: `unknown`: the last request has no readable time.
 NO_STAMP = "no-stamp"
 #: `unknown`: lines that will not parse, and no request that can be read.
@@ -136,6 +141,7 @@ CODES = frozenset({
     UNREADABLE, SCAN_LIMIT, NO_STAMP, MALFORMED, FUTURE_STAMP, CONFIG_ERROR,
     TABLE_NOT_LOADED, UNRECOGNISED, NOT_WHOLE, SPLIT, NOT_OWN, OLDER_HARNESS, NO_REQUEST,
     NO_PAIR, OTHER_THREAD, REVERT, NO_DRIFT_RECORD, DRIFT_HELD, SUBAGENTS_UNREADABLE,
+    LIMIT_BLOCKED,
     CHANGED, COMPRESSED,
 })
 

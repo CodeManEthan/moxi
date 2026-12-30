@@ -268,12 +268,12 @@ def test_the_joiner_knows_nothing_of_a_plain_launch():
 
 
 def test_a_plain_slot_launch_has_no_ready_wait_and_no_seed(conn):
-    comp = SimpleNamespace(harness="toy", mode="interactive")
+    comp = SimpleNamespace(harness="toy", mode="interactive", env={})
     launch = SimpleNamespace(composition=comp)
     turns = SimpleNamespace(wait_ready=lambda **kw: pytest.fail("asked turns"))
     assert targets._ready(turns, launch, toy_row(session_id=SID), 42) is None
     assert targets._seed(conn, "r1", launch, None) == {}
-    assert targets._startup_list("toy", object(), {}) == []
+    assert targets._startup_list(comp, object(), {}) == []
 
 
 # -- the lists --------------------------------------------------------------------------------
@@ -292,7 +292,7 @@ def everything(module: str) -> bool:
     return True
 
 
-@pytest.mark.parametrize("harness", ["toy", "grok"])
+@pytest.mark.parametrize("harness", ["toy", "antigravity"])
 def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     # Home's options panel reads `/api/catalog`'s fields and drops a row marked
     # needs_absent.
@@ -305,8 +305,25 @@ def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     assert got["director"]["needs_absent"] is True
     assert got["director"]["note"] == f"director is not taken by {harness} launches"
     assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
-    assert catalog.describe(catalog.launcher()["posture"], everything,
-                            harness)["unoffered"] == got["posture"]["note"]
+    described = catalog.describe(catalog.launcher()["posture"], everything, harness)
+    if harness == "toy":
+        assert described["unoffered"] == got["posture"]["note"]
+        return
+    # Grok's acp mode links comms: a launch there carries the posture, as the catalog
+    # command and the form's answer for that target both say.
+    assert described["offered"] is True and described["targets"] == ["acp"]
+    assert got["posture"]["targets"]["acp"]["needs_absent"] is False
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_form_shows_comms_rows_on_terminal_and_slot(harness):
+    # A named launch in the tool's own terminal or a slot runs behind comms' wrapper, and
+    # one on acp behind comms' ACP wrapper.
+    got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
+    for name in ("identity", "scope", "posture", "instructions", "director"):
+        assert set(got[name]["targets"]) == {"acp", "slot", "terminal"}, name
+        assert got[name]["targets"]["terminal"]["shown"] is True, name
+    assert got["skills"]["needs_absent"] is True
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -329,8 +346,8 @@ def test_a_shared_row_line_names_the_harnesses_that_have_it():
 
 
 @pytest.mark.parametrize("meta, hint", [
-    ("", "nothing to do now: an unknown flag needs --off-posture"),
-    ("passthrough = false\n", "nothing to do now: an unknown flag is refused")])
+    ("", "Nothing to do now: an unknown flag needs --off-posture"),
+    ("passthrough = false\n", "Nothing to do now: an unknown flag is refused")])
 def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
     kit.install(monkeypatch, meta=meta)
     gone = SimpleNamespace(command="toy --help", added=("--new",), gone=(), removed=(),
@@ -339,7 +356,19 @@ def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
                            version=None, problems=(), not_found=False)
     monkeypatch.setattr(doctor, "_version", lambda d: "")
     row = doctor.catalog_row(diff)
-    assert row.state == "warn" and row.fix == hint
+    assert row.state == "warn"
+    assert row.problem == "toy has flags the launcher's catalog does not know yet"
+    assert row.fix_words == hint and row.fix == hint and row.fix_command is None
+    gone_only = SimpleNamespace(command="toy --help", added=(), gone=("--old",),
+                                removed=(), mismatched=(), error=None)
+    gone_diff = SimpleNamespace(harness="toy", missing=False, errors=(),
+                                helps=(gone_only,), version=None, problems=(),
+                                not_found=False)
+    gone_row = doctor.catalog_row(gone_diff)
+    assert gone_row.problem == ("toy no longer has a flag the launcher's catalog "
+                                "lists, one no launch sets")
+    assert gone_row.fix_words == "Nothing to do now"
+    assert gone_row.fix == "Nothing to do now" and gone_row.fix_command is None
 
 
 def test_the_page_offers_no_resume_for_a_plain_launch(conn):

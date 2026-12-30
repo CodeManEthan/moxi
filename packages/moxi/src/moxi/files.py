@@ -7,6 +7,9 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   never half of either.
 - `replace` renames one file over another, as `os.replace` does, trying again for up to
   a second on Windows while something holds the target open.
+- `windows_retry` calls a step and, on Windows, tries it again for up to a second while
+  it raises `PermissionError`, so a read of a file another process is replacing waits
+  out the replace.
 - `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
 - `open_onward` reads one file forward from a kept `Mark`, returning raw complete lines
   and checking the file's identity, size, head and optional tail before it resumes.
@@ -178,7 +181,7 @@ class Onward:
         self._digest = digest
         self._head = head
         self._given = mark
-        self._last_tail: tuple[int, str] | None = None
+        self._last_line: bytes | None = None
         self.stat = st
         self.end = end
         self.same = self._checks(mark)
@@ -232,7 +235,7 @@ class Onward:
             start = self.position
             self.position += len(raw)
             taken += len(raw)
-            self._last_tail = (len(raw), self._digest(raw).hexdigest())
+            self._last_line = raw
             yield start, raw
 
     def line_at(self, position: int) -> bytes:
@@ -248,12 +251,14 @@ class Onward:
         return raw if raw.endswith(b"\n") else b""
 
     def mark(self, *, position: int | None = None) -> Mark:
-        """A `Mark` for this read, at its position or at the supplied earlier one."""
+        """A `Mark` for this read, at its position or at the supplied earlier one. Its
+        tail is the last line `lines` yielded, hashed here: a read hashes no other line."""
         position = self.position if position is None else position
         tail_bytes, tail = 0, ""
         if position == self.position:
-            if self._last_tail is not None:
-                tail_bytes, tail = self._last_tail
+            if self._last_line is not None:
+                tail_bytes = len(self._last_line)
+                tail = self._digest(self._last_line).hexdigest()
             elif self.same and self._given is not None:
                 tail_bytes, tail = self._given.tail_bytes, self._given.tail
         head_bytes = min(HEAD_BYTES, self.end)
@@ -325,12 +330,13 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
         _fsync_dir(path.parent)
 
 
-def _windows_retry[T](step: Callable[[], T]) -> T:
+def windows_retry[T](step: Callable[[], T]) -> T:
     """Call `step`, retrying `PermissionError` on Windows for `REPLACE_RETRY`.
 
-    This lets a transient sharing violation clear. A real access denial on Windows is
-    therefore raised after `REPLACE_RETRY`, rather than at once. Elsewhere `step` is
-    called once and every error is raised at once.
+    This lets a transient sharing violation clear: a read of a file another process is
+    replacing with `replace` is refused there for a moment. A real access denial on
+    Windows is therefore raised after `REPLACE_RETRY`, rather than at once. Elsewhere
+    `step` is called once and every error is raised at once.
     """
     if not _WINDOWS:
         return step()
@@ -344,12 +350,16 @@ def _windows_retry[T](step: Callable[[], T]) -> T:
             time.sleep(POLL)
 
 
+#: The name `paths.py` calls `windows_retry` by.
+_windows_retry = windows_retry
+
+
 def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """`os.replace(src, dst)`, which on Windows is tried again for up to `REPLACE_RETRY`
     seconds while it raises `PermissionError`: another process holding `dst` open without
     delete sharing (a reader, a virus scanner, another write of the same file) makes a
     replace fail there for a moment. Elsewhere one `os.replace`; its errors are raised."""
-    _windows_retry(lambda: os.replace(src, dst))
+    windows_retry(lambda: os.replace(src, dst))
 
 
 def _fsync_dir(target_dir: Path) -> None:
@@ -1065,12 +1075,12 @@ def _append(path: Path, line: bytes, *, durable: bool = False) -> None:
         # A first try with O_EXCL tells whether this write makes the file, so its
         # directory entry is flushed too.
         try:
-            fd = _windows_retry(lambda: os.open(path, flags | os.O_EXCL, 0o600))
+            fd = windows_retry(lambda: os.open(path, flags | os.O_EXCL, 0o600))
             made = True
         except FileExistsError:
-            fd = _windows_retry(lambda: os.open(path, flags, 0o600))
+            fd = windows_retry(lambda: os.open(path, flags, 0o600))
     else:
-        fd = _windows_retry(lambda: os.open(path, flags, 0o600))
+        fd = windows_retry(lambda: os.open(path, flags, 0o600))
     try:
         if _WINDOWS:
             _append_held(fd, line)
@@ -1357,6 +1367,7 @@ __all__ = [
     "shared_lock",
     "toml_item",
     "update",
+    "windows_retry",
     "writable",
     # keep-sorted end
 ]

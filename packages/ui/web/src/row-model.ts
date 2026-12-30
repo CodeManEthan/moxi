@@ -1,12 +1,13 @@
 // The parts of `<moxi-ui-row>` that need no document: its attributes, the pieces each
-// line holds for a set of them, and the key that toggles a row.
+// line holds for a set of them, what the table form draws, and the key that toggles a row.
 
-/** The attributes that carry text. One that is unset or blank draws nothing. */
+/** The attributes that carry text. One that is unset or blank draws nothing. `layout`
+ * picks the form: `table` for a row of a table, any other value the two lines. */
 export const TEXT_ATTRIBUTES = [
-  "name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note",
+  "name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note", "layout",
 ] as const;
 /** The attributes that are on when present, whatever their value. */
-export const FLAG_ATTRIBUTES = ["fact-heavy", "lead-heavy", "rest-strong", "toggles", "open"] as const;
+export const FLAG_ATTRIBUTES = ["fact-heavy", "fact-strong", "lead-heavy", "rest-strong", "toggles", "open"] as const;
 /** Every attribute the row reads. */
 export const ROW_ATTRIBUTES: readonly string[] = [...TEXT_ATTRIBUTES, ...FLAG_ATTRIBUTES];
 
@@ -16,6 +17,10 @@ export const ROW_ATTRIBUTES: readonly string[] = [...TEXT_ATTRIBUTES, ...FLAG_AT
  */
 export const ACT_SLOTS = ["acts-one", "acts"] as const;
 export type ActSlot = (typeof ACT_SLOTS)[number];
+
+/** The slot a row of the table form takes its cells in, each a child of the page's with
+ * `slot="cell"` and `role="cell"`, one per column, in column order. */
+export const CELL_SLOT = "cell";
 
 /** The event a row with `toggles` sends for a click, Enter or Space on its lines. */
 export const TOGGLE_EVENT = "moxi-row-toggle";
@@ -30,6 +35,9 @@ export interface Piece {
   text: string;
   /** Set in the text colour (`rest`), at weight 600 too (`fact`, `lead`). */
   strong?: true;
+  /** Set in the text colour at normal weight (`fact` with `fact-strong` and no
+   * `fact-heavy`). */
+  lit?: true;
 }
 
 /**
@@ -76,7 +84,10 @@ export function rowPlan(get: (name: string) => string | null): RowPlan {
   const fact = text("fact");
   if (name !== null) one.push(piece("name", name));
   if (where !== null) one.push(piece("where", where));
-  if (fact !== null) one.push(piece("fact", fact, flag("fact-heavy")));
+  if (fact !== null) {
+    const heavy = flag("fact-heavy");
+    one.push(!heavy && flag("fact-strong") ? { kind: "fact", text: fact, lit: true } : piece("fact", fact, heavy));
+  }
 
   const phrases: Piece[][] = [];
   const lead = text("lead");
@@ -130,3 +141,47 @@ export function isToggleKey(event: { key: string; altKey?: boolean; ctrlKey?: bo
   return (event.key === "Enter" || event.key === " ") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
     && !event.repeat;
 }
+
+/** Whether a row's attributes pick the table form: `layout="table"`. */
+export function isTable(get: (name: string) => string | null): boolean {
+  return get("layout") === "table";
+}
+
+/**
+ * What a row of the table form draws for its attributes. Its cells are the page's; the
+ * row reads only these. The two lines' attributes and the act slots draw nothing in it.
+ */
+export interface TablePlan {
+  /** The problem line under the row, or null. */
+  note: string | null;
+  toggles: boolean;
+  open: boolean;
+  /** The chevron, the row's one control, while the row toggles: its accessible name, and
+   * whether it points up, as it does while the row is open. Null without `toggles`. */
+  chevron: { name: string; up: boolean } | null;
+}
+
+/** The plan of a row of the table form whose attributes `get` reads. The chevron is named
+ * `Open <name>` at rest and `Close <name>` while open, or `Open` and `Close` alone for a
+ * row with no `name`. */
+export function tablePlan(get: (name: string) => string | null): TablePlan {
+  const text = (name: string): string | null => {
+    const value = get(name);
+    return value === null || value.trim() === "" ? null : value;
+  };
+  const toggles = get("toggles") !== null;
+  const open = get("open") !== null;
+  const name = text("name");
+  const verb = open ? "Close" : "Open";
+  return {
+    note: text("note"),
+    toggles,
+    open,
+    chevron: toggles ? { name: name === null ? verb : `${verb} ${name}`, up: open } : null,
+  };
+}
+
+/** The elements a click may start on inside a cell and stay theirs: a click that starts on
+ * one, or inside one, sends no toggle. */
+export const CELL_CONTROLS =
+  "a[href], button, input, select, textarea, label, summary, [contenteditable], [role=button], [role=link]";

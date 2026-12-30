@@ -4,10 +4,12 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  BUCKETS, bucketOf, commandWords, counts, countsLine, FACTS, FALLBACK, filtered, grouped, lastReadLine, lastRunLine,
-  listShape, MOXI, named, NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, OTHER, pageState,
-  problemLines, projectKeys, READING, READING_AFTER_MS, risen, rowFact, servicesLabel, STORE_UNREAD, systemWord,
-  timingWords, whereOf, YOURS,
+  BUCKETS, bucketOf, COLUMNS, commandWords, counts, countsLine, FACTS, FALLBACK, filtered, grouped, headerOf,
+  kindCounts, kindOf, lastReadLine, lastRunLine, listShape, matchesFind, matchesKind, MOXI, named, narrowRows,
+  nextRunWords, NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, noticeOf, OTHER,
+  pageState,
+  problemLines, projectKeys, READING, READING_AFTER_MS, risen, rowFact, rowMark, servicesLabel, STORE_UNREAD,
+  rowView, systemWord, tileOf, tilesOf, timingWords, whatOf, whereOf, YOURS,
 } from "../src/list-model.ts";
 import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
@@ -254,8 +256,10 @@ test("the list's shape: the first group, its risen rows or sentence and counts, 
   assert.equal(quiet.counts, "2 running");
   assert.equal(quiet.read, "read 11:58");
   assert.deepEqual(quiet.groups.map((g) => g.group.label), ["atlas-api", MOXI]);
-  assert.deepEqual(quiet.groups[0].rows[0], { row: up, name: "atlas-dev", where: "serves the api",
-                                              fact: "running since 08:19", weight: "dim", line: null });
+  assert.deepEqual(quiet.groups[0].rows[0], {
+    row: up, name: "atlas-dev", mark: "running", need: false, what: "serves the api", kind: "daemon",
+    where: "serves the api", fact: "running since 08:19", weight: "dim", line: null,
+  });
 
   // A risen row replaces the sentence, the counts and the time of the read, leaves its
   // group, and reads its project key and line two.
@@ -364,4 +368,235 @@ test("times and schedules follow a shown zone and clock opposite to the process"
   assert.equal(timing, "Mondays at 9:00 AM and 5:30 PM machine time");
   assert.equal(timingWords({ every: null, at: ["17:30"], days: null }, WHEN), "daily at 17:30");
   for (const text of [fact, timing]) noRawTimes(text, "12-hour");
+});
+
+// -- kit table columns, marks, tiles, header, toolbar and notices ----------------------------
+
+test("the table columns, What it does and Kind", () => {
+  assert.deepEqual(COLUMNS.map((c) => [c.key, c.label]), [
+    ["service", "Service"], ["what", "What it does"], ["kind", "Kind"], ["state", "State"], ["act", ""],
+  ]);
+  const plain = { projects: true, risen: false };
+  const up = { projects: true, risen: true };
+  assert.equal(whatOf(row(), plain), "serves the docs");
+  assert.equal(whatOf(row({ doc: null }), plain), "python3 -m http.server");
+  assert.equal(whatOf(row({ project: "atlas-api" }), up), "atlas-api");
+  assert.equal(whatOf(moduleRow({ module: "cache" }), plain), "cache");
+  assert.equal(whatOf(timer({ doc: null, launches_session: true }), plain), "python3 -m http.server · spends usage");
+  assert.equal(whatOf(row({ doc: null, argv: null }), plain), null);
+  assert.equal(kindOf(row(), WHEN), "daemon");
+  assert.equal(kindOf(timer(), WHEN), "timer · every 5 minutes");
+  assert.equal(kindOf(timer({ timing: null }), WHEN), "timer");
+  assert.equal(kindOf(triggered(), WHEN), "triggered");
+});
+
+test("every verdict pair and approval state has its plain mark", () => {
+  assert.deepEqual(rowMark(of("running", "ok"), WHEN), { mark: "running", need: false });
+  assert.deepEqual(rowMark(of("listening", "ok"), WHEN), { mark: "idle", need: false });
+  assert.deepEqual(rowMark(of("idle", "ok"), WHEN), { mark: "idle", need: false });
+  assert.deepEqual(rowMark(of("armed", "ok", { kind: "timer" }), WHEN), { mark: "scheduled", need: false });
+  assert.deepEqual(rowMark(of("paused", "warn", { kind: "timer" }), WHEN), { mark: "held", need: false });
+  assert.deepEqual(rowMark(of("stopped", "warn"), WHEN), { mark: "off", need: false });
+  assert.deepEqual(rowMark(of("off", "off"), WHEN), { mark: "off", need: false });
+  assert.deepEqual(rowMark(of("switched-off", "off"), WHEN), { mark: "off", need: false });
+  assert.deepEqual(rowMark(of("not-running", "fail"), WHEN), { mark: "failed", need: true });
+  assert.deepEqual(rowMark(of("health", "fail"), WHEN), { mark: "failed", need: true });
+  assert.deepEqual(rowMark(of("last-run", "warn", { kind: "timer" }), WHEN), { mark: "failed", need: false });
+  assert.deepEqual(rowMark(of("unknown", "warn"), WHEN), { mark: "idle", need: false });
+  const waiting = of("off", "off", { approval: { state: "waiting", reason: null, request: "r1", digest: "d1" } });
+  assert.deepEqual(rowMark(waiting, WHEN), { mark: "yours", need: true });
+  const failingWaiting = of("not-running", "fail", { approval: { state: "waiting", reason: null, request: "r1", digest: "d1" } });
+  assert.deepEqual(rowMark(failingWaiting, WHEN), { mark: "failed", need: true });
+});
+
+test("every verdict counts in exactly one tile or untold, and the four tiles sum with untold to all rows", () => {
+  const list = [
+    ...TABLE.map(([cause, state, fields], i) => of(cause, state, { id: `services/r${i}`, name: `r${i}`, ...fields })),
+    of("idle", "ok", { id: "services/idle-trig", name: "idle-trig", kind: "triggered" }),
+    of("paused", "warn", { id: "services/paused-t", name: "paused-t", kind: "timer" }),
+    ...["fail", "warn", "ok", "off"].map((state) => of("new-word", state, { id: `services/n-${state}`, name: `n-${state}` })),
+  ];
+  const { tiles, untold } = tilesOf(list, WHEN);
+  assert.deepEqual(tiles.map((t) => [t.key, t.mark, t.label]), [
+    ["running", "running", "Running"],
+    ["scheduled", "scheduled", "On schedule"],
+    ["off", "off", "Off"],
+    ["down", "failed", "Down"],
+  ]);
+  const summed = tiles.reduce((total, tile) => total + tile.n, 0);
+  assert.equal(summed + untold, list.length);
+  // unknown warn (1 in TABLE) + fallback warn (1) = 2 untold
+  assert.equal(untold, 2);
+  assert.equal(tileOf(of("running", "ok"), WHEN), "running");
+  assert.equal(tileOf(of("listening", "ok"), WHEN), "running");
+  assert.equal(tileOf(of("armed", "ok", { kind: "timer" }), WHEN), "scheduled");
+  assert.equal(tileOf(of("off", "off"), WHEN), "off");
+  assert.equal(tileOf(of("stopped", "warn"), WHEN), "off");
+  assert.equal(tileOf(of("not-running", "fail"), WHEN), "down");
+  assert.equal(tileOf(of("last-run", "warn", { kind: "timer" }), WHEN), "down");
+  assert.equal(tileOf(of("unknown", "warn"), WHEN), null);
+});
+
+test("the header summary names Nothing is down, how many are down, untold rows and read time", () => {
+  const AT = "2026-11-03T11:58:00Z";
+  const up = of("running", "ok", { id: "services/a", name: "a" });
+  const down = of("not-running", "fail", { id: "services/b", name: "b" });
+  const untold = of("unknown", "warn", { id: "services/c", name: "c" });
+  const shell = moduleRow({ verdict: verdict("ok", "running") });
+
+  assert.deepEqual(headerOf([up, shell], AT, WHEN), {
+    mark: "done", lead: NOTHING_DOWN, down: 0, total: 2, untold: 0, more: null, read: "read 11:58",
+  });
+  assert.deepEqual(headerOf([shell], AT, WHEN), {
+    mark: "done", lead: NOTHING_DOWN, down: 0, total: 1, untold: 0, more: NOTHING_ADDED, read: "read 11:58",
+  });
+  assert.deepEqual(headerOf([down, up, untold], AT, WHEN), {
+    mark: "failed", lead: "1 is down.", down: 1, total: 3, untold: 1, more: null, read: "read 11:58",
+  });
+  assert.deepEqual(headerOf([down, of("health", "fail", { id: "services/d", name: "d" })], null, WHEN), {
+    mark: "failed", lead: "2 are down.", down: 2, total: 2, untold: 0, more: null, read: null,
+  });
+  assert.deepEqual(headerOf([up, untold], AT, WHEN), {
+    mark: null, lead: null, down: 0, total: 2, untold: 1, more: null, read: "read 11:58",
+  });
+  assert.deepEqual(headerOf([untold], AT, WHEN, { quiet: true }), {
+    mark: null, lead: null, down: 0, total: 1, untold: 1, more: null, read: "read 11:58",
+  });
+});
+
+test("find and the kind control narrow rows without losing any field", () => {
+  const list = [
+    of("running", "ok", { id: "services/web", name: "web", project: "atlas", doc: "serves docs",
+                          argv: ["/usr/bin/python3", "-m", "http.server"] }),
+    timer({ id: "services/backup", name: "backup", project: "beta", doc: "nightly backup",
+            argv: ["/usr/bin/restic", "backup"] }),
+    moduleRow({ id: "cache/watch", module: "cache", name: "watch" }),
+    triggered({ id: "services/after", name: "after" }),
+  ];
+  assert.deepEqual(kindCounts(list), { all: 4, daemon: 2, timer: 1 });
+  assert.equal(matchesKind(list[0], "all"), true);
+  assert.equal(matchesKind(list[0], "daemon"), true);
+  assert.equal(matchesKind(list[0], "timer"), false);
+  assert.equal(matchesKind(list[1], "timer"), true);
+  assert.equal(matchesFind(list[0], ""), true);
+  assert.equal(matchesFind(list[0], "ATLAS"), true);
+  assert.equal(matchesFind(list[0], "http.server"), true);
+  assert.equal(matchesFind(list[2], "cache"), true);
+  assert.equal(matchesFind(list[0], "restic"), false);
+  assert.deepEqual(narrowRows(list, "timer", "restic").map((r) => r.name), ["backup"]);
+  assert.deepEqual(narrowRows(list, "daemon", "atlas").map((r) => r.name), ["web"]);
+  assert.deepEqual(narrowRows(list, "all", "backup").map((r) => r.name), ["backup"]);
+});
+
+test("notices by page state", () => {
+  assert.equal(noticeOf(pageState(read(null), 0, false, WHEN)), null);
+  assert.equal(noticeOf(pageState(read(rows([row()])), 0, false, WHEN)), null);
+  assert.deepEqual(noticeOf(pageState(read(rows([row()]), { failure: LOST }), 0, false, WHEN)), {
+    kind: "failure", state: "down", summary: NOT_ANSWERING,
+    cause: "Last read 10:05. It may have changed since.",
+  });
+  const error = rows([], { state: "error", detail: "store too new", at: null });
+  assert.deepEqual(noticeOf(pageState(read(error), 0, false, WHEN)), {
+    kind: "failure", state: "error", summary: "store too new", cause: null,
+  });
+  const why = { verdict: verdict("warn", "unknown", { reason: "supervisor stuck" }) };
+  assert.deepEqual(noticeOf(pageState(read(rows([row(why)])), 0, false, WHEN)), {
+    kind: "failure", state: "unread", summary: NO_SUPERVISOR, cause: "supervisor stuck",
+  });
+  assert.deepEqual(noticeOf(pageState(read(null, { gone: true }), 0, false, WHEN))?.state, "gone");
+});
+
+// -- down since, the exit code and a timer's next run ------------------------------------
+
+const down = (fields = {}) => of("not-running", "fail", { state: "failed", pid: null, since: null, ...fields });
+const armedTimer = (fields = {}) => timer({ verdict: verdict("ok", "armed"), state: "active", ...fields });
+
+test("a down daemon reads down since when it ended, and line two its exit code, each only when known", () => {
+  const both = rowFact(down({ ended: "2026-11-03T08:19:00Z", exit: 1 }), WHEN);
+  assert.deepEqual([both.fact, both.line], ["down since 08:19", "It exited with code 1 and is not running."]);
+  const signal = rowFact(down({ ended: "2026-11-02T22:10:00Z", exit: 137 }), WHEN);
+  assert.deepEqual([signal.fact, signal.line], ["down since yesterday 22:10", "It exited with code 137 and is not running."]);
+  const codeOnly = rowFact(down({ exit: 0, state: "inactive" }), WHEN);
+  assert.deepEqual([codeOnly.fact, codeOnly.line], ["down", "It exited with code 0 and is not running."]);
+  const timeOnly = rowFact(down({ ended: "2026-11-03T08:19:00Z" }), WHEN);
+  assert.deepEqual([timeOnly.fact, timeOnly.line], ["down since 08:19", "It failed and is not running."]);
+  const neither = rowFact(down({ state: "inactive" }), WHEN);
+  assert.deepEqual([neither.fact, neither.line], ["down", "It is not running."]);
+  const unparsed = rowFact(down({ ended: "not a time" }), WHEN);
+  assert.equal(unparsed.fact, "down");
+});
+
+test("a down daemon's time follows the clock setting and the zone", () => {
+  const twelve = { ...WHEN, times: timesFor({ zone: "America/Chicago", clock: "12-hour" }) };
+  assert.equal(rowFact(down({ ended: "2026-11-03T08:19:00Z" }), twelve).fact, "down since 2:19 AM");
+  noRawTimes(rowFact(down({ ended: "2026-11-03T08:19:00Z" }), twelve).fact, "12-hour");
+});
+
+test("an armed timer reads its last run and its next one, the next only when known and still ahead", () => {
+  const next = "2026-11-03T13:00:00Z";
+  assert.equal(rowFact(armedTimer({ next_run: next }), WHEN).fact, "last ran 10:00 · next 13:00");
+  assert.equal(rowFact(armedTimer({ last_run: null, next_run: next }), WHEN).fact, "no run yet · next 13:00");
+  assert.equal(rowFact(armedTimer({ next_run: "2026-11-04T03:15:00Z" }), WHEN).fact, "last ran 10:00 · next tomorrow 03:15");
+  assert.equal(rowFact(armedTimer({ next_run: null }), WHEN).fact, "last ran 10:00");
+  assert.equal(rowFact(armedTimer({ last_run: null, next_run: null }), WHEN).fact, "no run yet");
+  // A next run that has passed is not drawn, and none is made up in its place.
+  assert.equal(rowFact(armedTimer({ next_run: "2026-11-03T11:59:00Z" }), WHEN).fact, "last ran 10:00");
+  assert.equal(nextRunWords(armedTimer({ next_run: "2026-11-03T12:00:00Z" }), WHEN), null);
+  const twelve = { ...WHEN, times: timesFor({ zone: "UTC", clock: "12-hour" }) };
+  assert.equal(rowFact(armedTimer({ next_run: next }), twelve).fact, "last ran 10:00 AM · next 1:00 PM");
+});
+
+test("an active timer with unknown enablement keeps its warning and shows a known future run", () => {
+  const next = "2026-11-03T13:00:00Z";
+  const unknown = timer({ state: "active", enabled: null, verdict: verdict("warn", "unknown"), next_run: next });
+  const view = (row) => rowView(row, { projects: false, risen: true }, WHEN);
+  const shown = view(unknown);
+  assert.equal(shown.fact, "can't tell · next 13:00");
+  assert.equal(shown.line, "the reason");
+  assert.equal(shown.mark, "idle");
+  for (const next_run of [null, "not a time", "2026-11-03T11:59:00Z", "2026-11-03T12:00:00Z"]) {
+    assert.equal(view({ ...unknown, next_run }).fact, "can't tell");
+  }
+  assert.equal(view({ ...unknown, flag: false }).fact, "can't tell");
+  assert.equal(view({ ...unknown, flag: null }).fact, "can't tell");
+  assert.equal(view({ ...unknown, state: "inactive" }).fact, "can't tell");
+  assert.equal(view({ ...unknown, last_run: { ...unknown.last_run, failed: true } }).fact, "can't tell");
+  const disabled = { ...unknown, enabled: false, verdict: verdict("fail", "not-armed") };
+  assert.equal(view(disabled).fact, "not scheduled");
+});
+
+test("a timer that is off, paused or failing shows no next run in the list", () => {
+  const next = "2026-11-03T13:00:00Z";
+  for (const [cause, state] of [["off", "off"], ["switched-off", "off"], ["paused", "off"], ["paused", "warn"],
+                                ["armed-off", "warn"]]) {
+    const row = timer({ verdict: verdict(state, cause), next_run: next });
+    const { fact } = rowView(row, { projects: false, risen: true }, WHEN);
+    assert.equal(fact.includes("next"), false, `${cause} ${state}`);
+  }
+  const failing = timer({ verdict: verdict("warn", "last-run"), next_run: next,
+                          last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 } });
+  assert.equal(rowView(failing, { projects: false, risen: true }, WHEN).fact, "last run failed at 02:00");
+});
+
+test("the failed rows rise by when they went down, the oldest first, those with no time after them by name", () => {
+  const list = [
+    down({ id: "services/late", name: "late", ended: "2026-11-03T09:00:00Z" }),
+    of("missing", "fail", { id: "services/gone", name: "gone" }),
+    down({ id: "services/early", name: "early", ended: "2026-11-02T09:00:00Z" }),
+    down({ id: "services/also-late", name: "also-late", ended: "2026-11-03T09:00:00Z" }),
+    down({ id: "services/blank", name: "blank" }),
+    timer({ id: "services/run", name: "run", verdict: verdict("warn", "last-run"),
+            last_run: { failed: true, text: "exit 1", at: "2026-11-01T09:00:00Z", exit: 1 } }),
+  ];
+  assert.deepEqual(risen(list, WHEN).map((r) => r.name), ["early", "also-late", "late", "blank", "gone", "run"]);
+});
+
+test("an open row keeps the place it had when it opened, whatever its time of going down", () => {
+  const opened = down({ id: "services/b", name: "b", ended: "2026-11-03T09:00:00Z" });
+  const older = down({ id: "services/a", name: "a", ended: "2026-11-03T08:00:00Z" });
+  const before = of("running", "ok", { id: "services/b", name: "b", since: SINCE });
+  const { risen: up, groups } = grouped([opened, older], false, WHEN, false, before);
+  assert.deepEqual(up.map((r) => r.name), ["a"]);
+  assert.deepEqual(groups[0].rows.map((r) => r.name), ["b"]);
+  assert.deepEqual(grouped([opened, older], false, WHEN).risen.map((r) => r.name), ["a", "b"]);
 });

@@ -19,7 +19,8 @@ Lines (endpoint to runner)
 The first line, always first, before the runner sends anything:
 
     {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "stop_wait_ms": n,
-     "listen_wait_ms": n, "prompt_wait_ms": n, "endpoint_version": "…",
+     "listen_wait_ms": n, "first_ready_wait_ms": n, "prompt_wait_ms": n,
+     "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
      "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...},
@@ -28,10 +29,21 @@ The first line, always first, before the runner sends anything:
 A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
 table never holds question mode.
 
+`moxi_command` names the absolute Moxi command if the launcher is installed. With no
+command the runner leaves `/relaunch` unregistered.
+
 `stop_wait_ms` is the session's Stop bound (`Endpoint.stop_bound_s`), decided at the
 endpoint's start: `stop_handler.wait_ms`, plus `report.await_wait_ms` for a reporting
 child that awaits a reply, held within the harness's `stop_ceiling_s` (the Claude runner's
 `STOP_CEILING_S`). The runner waits that plus its margin for `/ask/stop`.
+
+`first_ready_wait_ms` bounds the first `ready` of the endpoint's life that is not late
+(`Endpoint.first_ready_wait_s`): 6 s on Windows, where that first ask loads the listeners'
+code, unless the user set `listen.wait_ms`; else `listen_wait_ms`. Every later `ready`, a
+late one and every other event keep their own bounds, and a late one leaves the first
+bound for the next. The runner waits that plus its margin for that ready's context; a
+runner that finds no `first_ready_wait_ms` waits `listen_wait_ms`. The runner itself waits
+for this first line up to 12 s on Windows and 2 s elsewhere.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -48,14 +60,16 @@ in its own process (`moxi_turns.guards.run` states the rule). Each entry:
     {"id": "<module>.<name>", "calls": ["<pattern>", ...], "who": "any" | "main" | "agents",
      "match": {"<input field>": "<regex>"} | null, "match_flags": "" | "i",
      "judge": bool, "deny": "<text>", "wants": ["prompts"]?, "on_error": "allow" | "deny",
-     "deadline_ms": n, "step": "call" | "ask"}
+     "deadline_ms": n, "step": "call" | "ask", "log_only": bool}
 
 `guards_ok` says whether turns' config read when the table was made; a table made while
 it didn't holds no guard of the list, and the runner keeps refusing by the record of the
 last table. `stand_in` names the record's facts (`removal`, `no_nested_agents`,
 `ask_step`) whose stand-ins apply: a guard configured on that stands for the fact didn't
 load, so the runner refuses what that guard covers by its own copy of the cover rule. A
-runner that finds no `guards_ok` reads it as true, and no `stand_in` as empty.
+runner that finds no `guards_ok` reads it as true, no `stand_in` as empty, and no
+`log_only` as false. A `log_only` entry's break gives no line the model reads, whether the
+endpoint or the runner found it: its `broken` leaves it out, and so does the runner.
 
 `deadline_ms` is already clamped to `guards.max_wait_ms`. A covering entry with no judge
 refuses with its `deny` and no trip; covering judge entries are asked on `/ask/guard`.
@@ -273,6 +287,19 @@ own count from 1 for this load, and `kind`:
                                                     `shells: {stopped: [id], left: [{id,
                                                     why}], complete}`, sent once the
                                                     stop is done
+    asks           {asks: [{ask, kind, title, detail: {kind, rawInput}, agent_id,
+                    opened_at}]}
+                                                    the whole set of the session's open
+                                                    permission prompts and questions,
+                                                    each time it changes: the endpoint
+                                                    opens an interaction for each id that
+                                                    is new and closes each one gone
+    relaunch.asked {session_id, origin, asked_at, expires_at, prompt_agent}
+                                                    a typed /relaunch, at epoch seconds,
+                                                    runs only for the composer origin.
+                                                    The report returns {taken, reason}
+                                                    without waiting for the handoff
+                                                    prompt the endpoint may place.
 
 The endpoint caches report responses by `seq`; a resend gets the same decision without
 checking or placing the answer twice. Reports are keyed by their window's delivery: an
@@ -286,7 +313,10 @@ A report is applied once, in `seq` order. One whose `seq` the endpoint has alrea
 applied is answered `ok` and changes nothing, so the runner may send a report again when
 its answer missed the runner's bound. A `seq` past the next one expected means a report
 was lost: the endpoint fails the open submit window (its delivery reads `Lost`, reason
-`untied: …`) rather than tie a delivery from a partial record, then applies it. Answer:
+`untied: …`) rather than tie a delivery from a partial record, and closes every open ask,
+since a lost `asks` may have changed the set; then it applies the report. The runner
+sends `asks` again with the whole set after any report it drops, so what is open comes
+back with it. A new session id (`/clear`) closes every ask of the old one. Answer:
 `{"ok": true}`.
 
 `/live` — `{ask, agents, draft, box}` (or `{ask, error}`), the answer to a `live` line.
@@ -318,12 +348,14 @@ open (`block`), null lets it end. The endpoint answers within the first line's
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's), and `late: true` when the runner makes it after its SessionStart passed (its
-context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
-prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
-origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
-can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
-hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
+input's), `is_interactive`, the `isInteractive` the runner's first `session.start` carried,
+as it came (left out when that carried none; the endpoint reads only true or false, as
+whether a person is at the prompt), and `late: true` when the runner makes it after its
+SessionStart passed (its context goes nowhere, so the endpoint keeps a reporting child's
+duty line for the next prompt's answer); a `prompt` carries `text`, the prompt as the hook
+got it, `origin`, its origin's kind as the runner's `prompt.submit` hook recorded it, or
+null when the runner can't tie the two, and `opens`, true when no main-loop turn was open
+in the runner as the hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
@@ -331,8 +363,8 @@ runs the event once. While it is unfinished, it answers
 cancelled ask, or one its abandon timer drops, puts back any wake items its answer had
 taken. The final answer is `{"ok": true, "context": "<text>" | null}`, the event's
 `additionalContext`. One request waits no more than 20 seconds, below Claude Code's
-30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
-whole prompt wait inside `prompt_wait_ms`.
+30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`
+(`first_ready_wait_ms` for the first), and the whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the
@@ -383,7 +415,7 @@ per guard that broke and let the call through) go after the tool's result, in th
 A trip that fails or overruns breaks every entry it asked: the runner refuses with
 "turns could not check this call with guard <id> (<why>)" when one declared `on_error`
 `deny`, else adds the line "[turns] guard <id> could not check this call (<why>); it ran
-unchecked." per entry.
+unchecked." per entry that is not `log_only`.
 
 `/hook-times` — `{samples: [{event, ms}]}` from the runner or the gate, each at most
 once a minute: how long each of its hook handlers took, entry to return less the time in
@@ -399,6 +431,13 @@ body's. Answer `{}`.
 `/gate/command` — `{request, agents, draft}` from the gate, for a command its runner
 queued, as it comes off the queue. The endpoint re-checks it and records its decision
 before it answers, as `/gate/entry` does.
+
+`/ask/previous` — `{}` from `/previous`'s plugin (`moxi-turns-previous`), not the
+runner, at each session start once the runner's mod.sock path is in its `$.state`. Answer
+`{moxi_command, launcher, memory, sessions}`: the absolute Moxi command when the sessions
+module is installed, else null, and whether each of the three modules is installed. The
+plugin registers `/previous` only with a command, and starts that command, by its path,
+for each read. An older endpoint has no such path; the plugin then registers nothing.
 
 `/ask/hold` and `/report/hold-release` are Pi's alone (below); Claude's runner asks
 neither.
@@ -464,12 +503,14 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import os
+import socket
 import socketserver
 import threading
 from collections.abc import Callable
 from typing import Any, BinaryIO
 
-from . import hooktimes
+from . import hooktimes, unix_link
 
 log = logging.getLogger("moxi.turns.claude")
 
@@ -510,10 +551,15 @@ PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
 #: Pi's two paths: the prompt's hold, asked and let go.
 PATH_HOLD = "/ask/hold"
 PATH_HOLD_RELEASE = "/report/hold-release"
+#: Claude Code's session ends (its session-end hook, on Windows): a report the session
+#: holds is settled before the answer.
+PATH_SESSION_END = "/report/session-end"
+#: What `/previous`'s plugin asks once the runner's endpoint is up.
+PATH_PREVIOUS = "/ask/previous"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
          PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
          PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
-         PATH_HOLD_RELEASE)
+         PATH_HOLD_RELEASE, PATH_SESSION_END, PATH_PREVIOUS)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -523,9 +569,11 @@ R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", 
 R_COMMAND_DONE = "command.done"
 R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
+R_ASKS = "asks"
+R_RELAUNCH_ASKED = "relaunch.asked"
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
            R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
-           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST, R_ASKS)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -571,7 +619,13 @@ class LineWriter:
         return self._broken
 
     def write(self, obj: dict[str, Any]) -> bool:
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+        return self._write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
+
+    def write_blank(self) -> bool:
+        """A blank line, which the runner skips: a write that fails says nobody reads."""
+        return self._write(b"\n")
+
+    def _write(self, data: bytes) -> bool:
         with self._lock:
             if self._broken:
                 return False
@@ -588,19 +642,66 @@ class LineWriter:
         return False
 
 
-#: Windows' socketserver has no Unix server, so there no `mod.sock` is served and
-#: `LegServer` refuses; the module's other names import on any system.
-_Server = None
+_WINDOWS = os.name == "nt"
+
+#: Why `LegServer` refuses on a Windows whose Winsock has no Unix sockets.
+NO_UNIX_SOCKETS = ("this Windows has no Unix sockets; Windows 10 version 1803 is the "
+                   "first with them")
+
+
+class _WinsockServer(socketserver.ThreadingMixIn, socketserver.BaseServer):
+    """The leg's server on Windows, where socketserver has no Unix one: the same threads
+    and handler over `unix_link.listen`. A file already at the path fails the listen; it
+    is never removed."""
+
+    daemon_threads = True
+    #: The listen backlog, socketserver's own for its Unix server.
+    request_queue_size = 5
+
+    def __init__(self, path, handler):
+        super().__init__(path, handler)
+        self.socket = unix_link.listen(path, self.request_queue_size)
+
+    def fileno(self) -> int:
+        return self.socket.fileno()
+
+    def get_request(self):
+        return self.socket.accept()
+
+    def server_close(self) -> None:
+        self.socket.close()
+        super().server_close()
+
+    def shutdown_request(self, request) -> None:
+        try:
+            request.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        self.close_request(request)
+
+    def close_request(self, request) -> None:
+        request.close()
+
+
 if hasattr(socketserver, "UnixStreamServer"):
-    class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
         allow_reuse_address = False
 
 
+#: The leg's server class, or None where this Python has none: the Winsock one on
+#: Windows, socketserver's Unix server elsewhere. The module's other names import on any
+#: system.
+_Server = _WinsockServer if _WINDOWS else globals().get("_UnixServer")
+
+
 def serves() -> bool:
-    """Whether this Python serves `mod.sock`: it has a Unix socket server. Where it has
-    none (Windows), `LegServer` refuses."""
-    return _Server is not None
+    """Whether `mod.sock` is served here: this Python has a Unix socket server, and on
+    Windows Winsock opens a Unix socket (`unix_link.has_unix_sockets`). Where not,
+    `LegServer` refuses."""
+    if _Server is None:
+        return False
+    return not _WINDOWS or unix_link.has_unix_sockets()
 
 
 class LegServer:
@@ -614,6 +715,8 @@ class LegServer:
         self.times = hooktimes.Recorder("claude") if times is None else times
         handler = _handler_for(_with_hook_times(handle, self.times))
         if not serves():
+            if _WINDOWS and _Server is not None:
+                raise OSError(NO_UNIX_SOCKETS)
             raise OSError("the Claude leg's mod.sock is a Unix socket, which this Python "
                           "has no server for")
         self._server = _Server(path, handler)
@@ -704,10 +807,12 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_REPLY", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
-           "PATH_HOLD", "PATH_HOLD_RELEASE",
-           "PATHS", "R_SESSION",
+           "PATH_HOLD", "PATH_HOLD_RELEASE", "PATH_SESSION_END",
+           "PATHS",
+           "R_RELAUNCH_ASKED",
+           "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
-           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
-           "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",
+           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "R_ASKS", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
+           "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY", "NO_UNIX_SOCKETS",
            "BadRequest", "LineWriter", "LegServer", "serves"]

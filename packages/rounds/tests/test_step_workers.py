@@ -9,12 +9,14 @@ import json
 
 import pytest
 
-from moxi_rounds import (builds, commissioning, dropping, log, opening, rendering,
-                         showing, sizing, step_workers)
+from moxi_rounds import (builds, commissioning, dropping, log, marking, on_hold,
+                         opening, rendering, showing, sizing, step_workers)
+from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadBlock, Refused
 
 ROUND = "proj-a/a-round"
+PTR = "comms:1234567"
 SLICES = [{"id": "1a", "what": "core work", "minutes": 30},
           {"id": "1b", "what": "oversized", "minutes": 60}]
 
@@ -134,6 +136,17 @@ def test_build_step_later_worker_replaces_queued_and_drops_brief_and_harness(
     assert "builder alice;" in text and "queued:" not in text
     note = (round_env / rendering.NOTE_FILE).read_text(encoding="utf-8")
     assert "builder alice;" in note and "queued:" not in note
+
+
+def test_a_person_can_mark_a_held_build_queued(round_env):
+    brief = write_brief(round_env, 'stage = "B1"', 'slice = "1a"', name="b1-1a.md")
+    marking.set_hold(ROUND, "B1", held=True, record=PTR, by="lead-a")
+
+    marked = step_workers.mark(
+        ROUND, "build", stage="B1", queued=True, brief=brief, by="lead-a")
+
+    assert marked.queued is True
+    assert on_hold.of(states.fold(events(round_env)), states.State(), "B1") is not None
 
 
 def test_worker_named_queued_is_a_worker_name_not_the_queue_flag(round_env, capsys):

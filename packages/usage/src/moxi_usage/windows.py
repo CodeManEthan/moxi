@@ -25,12 +25,14 @@ ANTIGRAVITY = "antigravity"
 CLAUDE = "claude"
 CODEX = "codex"
 GROK = "grok"
+MUSE = "muse"
 
 #: A Codex reading that names no limit id is the account's main limit, `codex`; Claude's
 #: plan windows are limit `plan`.
 ANTIGRAVITY_LIMIT = "gemini"
 CODEX_LIMIT = "codex"
 GROK_LIMIT = "credits"
+MUSE_LIMIT = "allowance"
 PLAN_LIMIT = "plan"
 
 FIVE_HOUR = 300
@@ -48,7 +50,7 @@ UNAVAILABLE = "unavailable"
 ROW_STATES = (FRESH, RESET, UNAVAILABLE)
 
 #: Each harness's main limit; its reader's declared windows are always shown.
-MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT, GROK: GROK_LIMIT,
+MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT, MUSE: MUSE_LIMIT, GROK: GROK_LIMIT,
               ANTIGRAVITY: ANTIGRAVITY_LIMIT}
 #: Labels by duration; any other duration is labelled by its minutes.
 LABELS = {FIVE_HOUR: "5h", SEVEN_DAY: "7d"}
@@ -60,14 +62,14 @@ DISABLED = ("the harness says this window does not apply now; it applies again "
 
 #: The main windows each reader can give. A harness absent from here has no reader.
 #: A reader added later adds its harness to this map and nothing else.
-READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d"), GROK: ("7d",),
+READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d"), MUSE: ("7d",), GROK: ("7d",),
            ANTIGRAVITY: ("5h", "7d")}
 
 #: The harnesses that choose their shorter window's length, which can change between
 #: reports or be left unsaid. Each gets one shorter row of its main limit, from its
 #: newest reading's length (`limits.harness_rows`). Such a window is never a room key:
 #: `READERS` names only `5h` and `7d`.
-CHOSEN_LENGTH: frozenset[str] = frozenset()
+CHOSEN_LENGTH: frozenset[str] = frozenset({MUSE})
 
 
 def claude_window(kind: str) -> tuple[str, int | None]:
@@ -130,7 +132,8 @@ def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
 
 
 __all__ = ["ANTIGRAVITY", "ANTIGRAVITY_LIMIT",
-           "CLAUDE", "CODEX", "GROK", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
+           "CLAUDE", "CODEX", "GROK", "MUSE", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
+           "MUSE_LIMIT",
            "FIVE_HOUR", "SEVEN_DAY",
            "CHOSEN_LENGTH",
            "CLAUDE_KINDS", "DISABLED", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",

@@ -10,23 +10,31 @@
 //   its `Sessions` lines and its running `stays` line, and the report's `activity`;
 // - `/api/presets`: the `Launch` line's preset clause, the project's presets by name;
 // - `/api/last`: that line's `last launched` clause;
-// - `/api/name`: the `Launch` row's second line.
+// - `/api/name`: the `Launch` row's second line;
+// - `/api/agents`: the `Agents here` row, its states worded by `stateWord` and ordered by
+//   `ordered`, with a link to All agents filtered to the project.
 //
 // The words are Home's for the same facts: `runWords` for where a launch runs,
 // `runsWhere` and `clock` for a running session's line, `paletteOrder` for the order of a
-// project's presets and `lastWhen` for when the last launch was made.
+// project's presets, `lastWhen` for when the last launch was made, and `stateWord` for an
+// agent's state.
 //
 // Every string here goes into the page as text.
 
 import type { TimeAt, Times } from "/m/ui/client.js";
 
+import { agentsAddress, worksInProject } from "./agents-address.ts";
+import { ordered, stateWord } from "./agents-model.ts";
+import type { Agent, Agents } from "./agents-model.ts";
 import type { Preset, Presets } from "./panel.ts";
 import { paletteOrder, presetPlace } from "./preset-model.ts";
 import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
 import { runWords } from "./prompt-model.ts";
-import { clock, runsWhere } from "./running-model.ts";
+import { claimOf, clock, runsWhere } from "./running-model.ts";
+
+export { claimOf };
 import type { Running, RunningEntry, Where } from "./running-model.ts";
 
 /** The event a facts component dispatches, with its report as the `detail`. */
@@ -43,8 +51,19 @@ export const TEXT_MAX_CHARS = 200;
 export const LINES_MAX = 6;
 
 /** The opened project's rows. */
+export const AGENTS_HERE = "Agents here";
 export const LAUNCH = "Launch";
 export const SESSIONS = "Sessions";
+/** The `Agents here` row's line when no agent works in the project and `more` is 0. */
+export const NO_AGENTS_HERE = "no agents work here";
+/** The `Agents here` row's line when none of the listed agents work in the project and
+ * `/api/agents` left older log-only names out (`more > 0`). */
+export const NO_SAVED_AGENTS_HERE = "no running or saved agents here";
+/** The `Agents here` row's link to Home's All agents view filtered to the project. */
+export const ALL_AGENTS = "All agents";
+/** The `Agents here` row's link text when agents are shown and `/api/agents` left older
+ * log-only names out (`more > 0`). */
+export const OLDER_IN_ALL_AGENTS = "Older ones are in All agents";
 /** What an agent with a running launch is, in `agents`. */
 export const RUNNING_NOW = "running now";
 /** The `Launch` line's clause for a project with no preset of its own. */
@@ -78,9 +97,16 @@ export interface Line {
   runs?: true;
 }
 
+export interface Link {
+  text: string;
+  module: string;
+  route: string;
+}
+
 export interface Section {
   label: string;
   lines: Line[];
+  link?: Link;
 }
 
 /** What the launcher says of an agent: only that it runs, and where when it knows. */
@@ -107,14 +133,15 @@ export interface Report {
 
 /**
  * The last good value of each route, null where the last read failed, was refused or
- * answered a `state` other than `up`, or where there was none. `last` and `name` are the
- * reads for the opened project only.
+ * answered a `state` other than `up`, or where there was none. `last`, `name` and
+ * `agents` are the reads for the opened project only.
  */
 export interface Reads {
   running: Running | null;
   presets: Presets | null;
   last: Last | null;
   name: Named | null;
+  agents: Agents | null;
 }
 
 /** What the times are worded against: the shared formatter and now. */
@@ -176,26 +203,18 @@ export function epochOf(iso: string | null): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-/**
- * The session a running launch names, as the contract spells a claim: `<harness>/<session
- * id>`, the harness as Moxi names it and the id the harness wrote. A launch whose session
- * id isn't known yet claims itself, `request/<request id>`, which matches no other
- * module's claim.
- */
-export function claimOf(entry: RunningEntry): string {
-  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== ""
-    ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
-}
-
 /** A slot's number as a preset or a running launch spells it; null when it is none. */
 function slotNumber(text: string | null): number | null {
   return text !== null && /^\d+$/.test(text) ? Number(text) : null;
 }
 
-/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`;
- * null for a slot with no number or a target the launcher doesn't name. */
+/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`,
+ * `on the Sessions page`; null for a slot with no number or a target the launcher doesn't
+ * name. */
 export function runningWhere(where: Where): string | null {
-  if (where.target === "terminal" || where.target === "headless") return runWords({ target: where.target });
+  if (where.target === "terminal" || where.target === "headless" || where.target === "acp") {
+    return runWords({ target: where.target });
+  }
   if (where.target !== "slot") return null;
   const slot = slotNumber(where.slot);
   return slot === null ? null : runWords({ target: "slot", slot, named: true });
@@ -229,6 +248,38 @@ export function lastClause(last: Last, when: When): string | null {
 export function nameLine(name: Named): string | null {
   if (name.from !== "project") return "names sessions with the template for every project";
   return name.name === null || name.name === "" ? null : clip(`names sessions like ${name.name}, its own template`);
+}
+
+/** One agent's line in `Agents here`: its name and its state from `stateWord`. */
+export function agentLine(agent: Agent): Line {
+  return { parts: [{ text: clip(agent.name) }, { text: clip(stateWord(agent, {})) }] };
+}
+
+/** The `Agents here` row: the agents that work in `key` in All agents' order, at most
+ * `LINES_MAX` lines (past six, the first five and `<n> more`), with a link to All agents
+ * filtered to `key`. When `/api/agents` left older log-only names out (`more > 0`), the
+ * link reads `Older ones are in All agents` after shown agents, and a project with none in
+ * the answer reads `no running or saved agents here` and keeps its `All agents` link. When
+ * `more` is 0 and no agent works there it says `no agents work here` with no link, since
+ * All agents filtered to `key` would show none. Null when `/api/agents` has not been read
+ * or failed. */
+export function agentsHereSection(agents: Agents | null, key: string): Section | null {
+  if (agents === null) return null;
+  const here = ordered(agents.agents).filter((agent) => worksInProject(agent, key));
+  const hasMore = agents.more > 0;
+  const route = agentsAddress(key);
+  const canLink = Array.from(route).length <= TEXT_MAX_CHARS;
+  if (!here.length) {
+    const line = { parts: [{ text: hasMore ? NO_SAVED_AGENTS_HERE : NO_AGENTS_HERE }] };
+    if (!hasMore || !canLink) return { label: AGENTS_HERE, lines: [line] };
+    return { label: AGENTS_HERE, lines: [line], link: { text: ALL_AGENTS, module: "ui", route } };
+  }
+  const lines = here.length <= LINES_MAX
+    ? here.map(agentLine)
+    : [...here.slice(0, LINES_MAX - 1).map(agentLine),
+       { parts: [{ text: `${here.length - (LINES_MAX - 1)} more` }] }];
+  if (!canLink) return { label: AGENTS_HERE, lines };
+  return { label: AGENTS_HERE, lines, link: { text: hasMore ? OLDER_IN_ALL_AGENTS : ALL_AGENTS, module: "ui", route } };
 }
 
 /** The `Launch` row, or null when neither of its lines has a part. */
@@ -294,15 +345,15 @@ export function agentsOf(entries: readonly RunningEntry[], project: Given): Reco
  * What the component reports for `reads`, with `given` the Projects page's projects and
  * `open` the opened key: null when every route failed, or `/api/running` failed with no
  * project opened. Each given project with a launch running gets its `at` and its count,
- * and the opened one its `agents`, its `Launch` and `Sessions` rows and its `stays` line,
- * each from the routes that feed it.
+ * and the opened one its `agents`, its `Agents here`, `Launch` and `Sessions` rows and
+ * its `stays` line, each from the routes that feed it.
  */
 export function factsReport(reads: Reads, given: readonly Given[], open: string | null, when: When): Report | null {
   const running = reads.running;
   const opened = open === null ? undefined : given.find((project) => project.key === open);
   if (running === null && opened === undefined) return null;
   if (running === null && reads.presets === null && reads.last === null
-      && reads.name === null) return null;
+      && reads.name === null && reads.agents === null) return null;
   const keys = new Set(given.map((project) => project.key));
   const by = new Map<string, RunningEntry[]>();
   for (const entry of running?.sessions ?? []) {
@@ -324,6 +375,8 @@ export function factsReport(reads: Reads, given: readonly Given[], open: string 
     const facts = projects[opened.key] ?? {};
     const list = by.get(opened.key) ?? [];
     const sections: Section[] = [];
+    const agentsHere = agentsHereSection(reads.agents, opened.key);
+    if (agentsHere !== null) sections.push(agentsHere);
     const launch = launchSection(reads, opened.key, when);
     if (launch !== null) sections.push(launch);
     const sessions = sessionsSection(list, when.times);

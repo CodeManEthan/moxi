@@ -21,6 +21,12 @@ Besides the three named marks, a threshold may be asked for at any multiple `<k>
 decimal of at most two places and at least 1 (`2.5x`, `3x`), on the same equation
 (`multiple`); the named marks are the multiples 1, 1.5 and 2.
 
+A warning mark (`is_mark`) is one of the named marks or a **percent mark** `<n>%`, n a
+whole number from 1 to 90 in ASCII digits with no leading zero (`window_percent`): n% of
+the context window `moxi usage context` measures the session against. It rests on no
+restart point, so `point` leaves it unavailable, with a reason that says it is a share of
+the window, and `moxi_usage.mark.bound_thresholds` works it out from the window.
+
 The exact coefficients are used, not the rounded ones. A mark's threshold is the smallest
 whole token count at or above the exact C (`ceil`), so `tokens >= threshold.tokens` on an
 integer count is the same comparison as `tokens >= C` on the real number.
@@ -29,12 +35,20 @@ integer count is the same comparison as `tokens >= C` on the real number.
 from its own calls (`Fold`, `point`): S, P and the 1-hour share from its own cycle, g
 blended from the shipped starting growth (`STARTING_GROWTH_TOKENS`) and its own
 differences, r and w from its newest model's prices. So a fresh install, with no history
-of any session, warns from its first session.
+of any session, warns from its first session. The point keeps the newest call's model id
+as the call names it (`model_id`), which a percent mark's window is looked up by.
 
 **Unavailable is an answer, not a fallback.** A mark needs a model the table can price
 with a cache-read price of its own, a call that states its cache read, and inputs that
-give a restart point. Without them the answer is `unavailable` with the reason, and no
-mark is computed.
+give a restart point. Without them `point` answers `unavailable` with the reason, and
+computes no mark: `moxi usage restart-point` says so. A model the table can't price (it
+doesn't know it, or its row lacks an input or a cache-read price of its own; an input
+price of 0 is a price) keeps the reader's S, P, g and 1-hour share in the point's
+`estimate` (an `Estimate`) when its calls state a cache read. From those the places that
+fire or show a mark work out an estimated one (`moxi_usage.estimates`, through
+`moxi_usage.mark.bound_thresholds`), on the price ratios of the model's previous version
+in the table, else on `ESTIMATED_READ_RATIO` and `ESTIMATED_WRITE_RATIO`, and say that it
+is an estimate. `point` itself never estimates.
 
 `threshold(model, mark, population)` and `restart_point()`, which answered from a
 measure of past sessions, are unavailable: that measure is retired, and a session's own
@@ -61,6 +75,9 @@ MARK_MULTIPLES = {
 }
 MARKS = tuple(MARK_MULTIPLES)
 OFF = "off"
+#: The least and the most n of a percent mark `<n>%`.
+PERCENT_MIN = 1
+PERCENT_MAX = 90
 #: The most decimal places the k of a multiple `<k>x` may have.
 MULTIPLE_PLACES = 2
 
@@ -74,9 +91,12 @@ class Threshold:
     `model` is the base model (a bracket suffix and a date suffix taken off), `mark` one
     of `MARKS` or a multiple `<k>x`, `population` None for a reader's live mark. `tokens`
     is the threshold, None exactly when the mark is unavailable, and then `reason` says
-    why. `exact` is C as a real number."""
+    why. `exact` is C as a real number. For a percent mark `<n>%` `mark` is that and
+    `words` say, once `moxi_usage.mark.bound_thresholds` has worked it out from a borrowed
+    or assumed window, that it is an estimate; None otherwise, and `as_dict` leaves it
+    out."""
 
-    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact")
+    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact", "words")
 
     def __init__(self, model: str | None, mark: str, population: str | None,
                  tokens: int | None, reason: str | None = None,
@@ -87,6 +107,7 @@ class Threshold:
         self.tokens = tokens
         self.reason = reason
         self.exact = exact
+        self.words: str | None = None
 
     @property
     def available(self) -> bool:
@@ -202,6 +223,25 @@ def cost_multiple(mark: object) -> float | None:
     return k if math.isfinite(k) and k >= 1.0 else None
 
 
+def window_percent(mark: object) -> int | None:
+    """n of a percent mark `<n>%`: ASCII digits with no leading zero, from `PERCENT_MIN`
+    to `PERCENT_MAX`, then `%`, and nothing else. None for anything else; never raises."""
+    if not isinstance(mark, str) or not mark.endswith("%"):
+        return None
+    digits = mark[:-1]
+    if not (digits.isascii() and digits.isdigit()) or digits[0] == "0":
+        return None
+    n = int(digits)
+    return n if PERCENT_MIN <= n <= PERCENT_MAX else None
+
+
+def is_mark(value: object) -> bool:
+    """Whether `value` is a warning mark: one of `MARKS` or a percent mark
+    (`window_percent`). False for anything else: `off`, None, a multiple such as `3x`, a
+    number."""
+    return isinstance(value, str) and (value in MARKS or window_percent(value) is not None)
+
+
 def multiple(mark: object) -> float | None:
     """The multiple of N* at which `mark` sits: a named mark's (`MARK_MULTIPLES`), or for
     a mark `<k>x`, `k + sqrt(k^2 - 1)`; None for anything that is not a mark."""
@@ -247,6 +287,19 @@ PREFIX_SHARE = 0.5
 #: its context. On the same sample the first calls' read share splits in two, with none
 #: between a tenth and a fifth.
 WARM_READ_SHARE = 0.1
+#: r for a model the table can't price whose previous version it doesn't price either:
+#: the median of every shipped row with a cache-read price of its own and an input price
+#: above 0 (1,660 rows of the table of 2026-10-30; 1,560 of them with a window, 1,390 with
+#: one of 200,000 or more, and the median is 0.1 in each).
+ESTIMATED_READ_RATIO = 0.1
+#: w for such a model: the median of every shipped row with a cache-write price of its own
+#: (its 5-minute one, else its 1-hour one) and an input price above 0 (530 rows of the
+#: same table).
+ESTIMATED_WRITE_RATIO = 1.25
+#: The window assumed for such a model when neither the harness, its own row nor its
+#: previous version's gives one: the window of most of the 1,560 rows above with one
+#: (1,390 hold 200,000 or more). It caps the notice and the crossing, never the stop.
+ASSUMED_WINDOW_TOKENS = 200_000
 #: A call whose context is below this share of the call before starts a new cycle (a
 #: compaction, or a clear that keeps the session id).
 CYCLE_RATIO = 0.6
@@ -396,6 +449,34 @@ def fold(calls: Any) -> Fold:
     return state
 
 
+class Estimate:
+    """What an estimated mark needs from a reader whose model the table can't price: the
+    fold's `s`, `p`, `g` and `share_1h` (its 1-hour share of cache writes, None when no
+    call stated it), and `table`, the model table the point read. Once a mark is
+    estimated from it (`moxi_usage.estimates`), `words` say so and `row` names the table
+    row its ratios came from, None for the standing ratios; both are None until then.
+    `window` is then the window, in tokens, the marks are capped to, and `assumed`
+    whether that is the assumed one (`ASSUMED_WINDOW_TOKENS`); None and False until
+    then."""
+
+    __slots__ = ("s", "p", "g", "share_1h", "table", "row", "words", "window", "assumed")
+
+    def __init__(self, s: float, p: float, g: float, share_1h: float | None, table: Any):
+        self.s = s
+        self.p = p
+        self.g = g
+        self.share_1h = share_1h
+        self.table = table
+        self.row: str | None = None
+        self.words: str | None = None
+        self.window: int | None = None
+        self.assumed = False
+
+    def __repr__(self) -> str:
+        return "Estimate(" + ", ".join(f"{name}={getattr(self, name)!r}"
+                                       for name in self.__slots__ if name != "table") + ")"
+
+
 class Point:
     """A reader's restart point: its inputs and each mark's `Threshold`.
 
@@ -404,10 +485,13 @@ class Point:
     `calls` the calls folded, `cycle` the cycle's number from 1 and `cycle_calls` its
     calls so far; `s`, `p` and `g` in tokens, `g_calls` the differences g counts besides
     the starting growth, `w` and `r` the multipliers, `n_star` the restart interval in
-    calls."""
+    calls. `estimate` is an `Estimate` when the model is one the table can't price and the
+    calls state a cache read, else None. `model_id` is the newest named model's id as its
+    call names it, bracket suffix and date kept (`model` is its base id). `as_dict`
+    leaves both out."""
 
     __slots__ = ("model", "context", "calls", "cycle", "cycle_calls", "s", "p", "g",
-                 "g_calls", "w", "r", "n_star", "marks", "reason")
+                 "g_calls", "w", "r", "n_star", "marks", "reason", "estimate", "model_id")
 
     def __init__(self, **values: Any):
         for name in self.__slots__:
@@ -454,6 +538,9 @@ def _inputs(state: Fold, table: Any) -> tuple[dict[str, Any], str | None]:
     try:
         r, why = read_multiplier(base, table=table)
         if r is None:
+            if state.reads_stated and unpriced(table.lookup(base)):
+                values["estimate"] = Estimate(state.s, state.p, state.growth(),
+                                              state.share_1h, table)
             return values, why
         w, why = write_multiplier(table.lookup(base), state.share_1h)
     except Exception as exc:                 # a config or table that cannot be read
@@ -477,9 +564,11 @@ def _inputs(state: Fold, table: Any) -> tuple[dict[str, Any], str | None]:
 
 def point(state: Fold, *, table: Any = None, marks: Any = MARKS,
           env: Mapping[str, str] | None = None) -> Point:
-    """The restart point a fold gives: each of `marks` (named marks or multiples `<k>x`)
-    as a `Threshold`, or unavailable with the reason. `table` is the model table; left
-    out, the table in effect."""
+    """The restart point a fold gives: each of `marks` (named marks, multiples `<k>x` or
+    percent marks `<n>%`) as a `Threshold`, or unavailable with the reason. A percent mark
+    is always unavailable here, with a reason that says it is a share of the window
+    (`NO_CONTEXT` with no call folded): `moxi_usage.mark.bound_thresholds` works it out.
+    `table` is the model table; left out, the table in effect."""
     if table is None and state.calls:
         try:
             from .models import table as current
@@ -495,12 +584,17 @@ def point(state: Fold, *, table: Any = None, marks: Any = MARKS,
                          cycle_calls=state.cycle_calls, context=state.last_context,
                          model=base_model(state.model), reason=reason,
                          marks={mark: Threshold(base_model(state.model), mark, None, None,
-                                                reason) for mark in marks})
+                                                _percent_reason(state, mark) or reason)
+                                for mark in marks},
+                         model_id=state.model)
     values, reason = _inputs(state, table)
     model = values.get("model")
     found: dict[str, Threshold] = {}
     for mark in marks:
-        if multiple(mark) is None:
+        share = _percent_reason(state, mark)
+        if share is not None:
+            found[mark] = Threshold(model, mark, None, None, share)
+        elif multiple(mark) is None:
             found[mark] = Threshold(model, mark, None, None, f"{mark!r} is not a mark")
         elif reason is not None:
             found[mark] = Threshold(model, mark, None, None, reason)
@@ -508,15 +602,29 @@ def point(state: Fold, *, table: Any = None, marks: Any = MARKS,
             exact = mark_exact(values["s"], values["p"], values["g"], values["w"],
                                values["r"], mark)
             found[mark] = Threshold(model, mark, None, math.ceil(exact), None, exact)
-    return Point(**values, marks=found, reason=reason)
+    return Point(**values, marks=found, reason=reason, model_id=state.model)
+
+
+def _percent_reason(state: Fold, mark: Any) -> str | None:
+    """Why `point` leaves a percent mark unavailable; None for any other mark."""
+    if window_percent(mark) is None:
+        return None
+    if state.calls == 0:
+        return NO_CONTEXT
+    return f"{mark} is a share of the context window, not of the restart point"
 
 
 def floor_of(found: Threshold, state: Fold) -> int | None:
     """The mark's threshold worked out at a quarter of the fold's g, halfway from S to
-    the mark, in whole tokens rounded down; None when the mark is unavailable."""
+    the mark, in whole tokens rounded down; None when the mark is unavailable. A percent
+    mark can sit below S, where halfway is above it: its floor is the lower of halfway and
+    its threshold."""
     if found.exact is None:
         return None
-    return math.floor(state.s + (found.exact - state.s) / 2.0)
+    halfway = math.floor(state.s + (found.exact - state.s) / 2.0)
+    if window_percent(found.mark) is not None and found.tokens is not None:
+        return min(halfway, found.tokens)
+    return halfway
 
 
 # --- model ids --------------------------------------------------------------------------
@@ -568,6 +676,20 @@ def stamp(env: Mapping[str, str] | None = None) -> tuple:
     return tuple((str(path), _stat(path)) for path in _paths(env))
 
 
+def unpriced(facts: Any) -> bool:
+    """Whether a model-table answer `facts` leaves its model one the table can't price:
+    it is unknown, or its row has no input price or no cache-read price of its own. An
+    input price of 0 is a price, whatever else the row lacks."""
+    from moxi_sessions.api import UNKNOWN
+
+    base = facts.input
+    if not facts.known or base is UNKNOWN:
+        return True
+    if not base > 0:
+        return False
+    return facts.cache_read is UNKNOWN or "cache_read" in facts.provenance.filled
+
+
 def read_multiplier(model: Any, *, table: Any = None,
                     env: Mapping[str, str] | None = None) -> tuple[float | None, str | None]:
     """r, the model's cache-read price over its input price, from the model table in
@@ -609,10 +731,12 @@ def threshold(model: Any, mark: str, population: str = "main", *, table: Any = N
     return Threshold(base, mark, population, None, RETIRED)
 
 
-__all__ = ["STARTING_GROWTH_TOKENS", "STARTING_WEIGHT_CALLS", "PREFIX_SHARE",
+__all__ = ["ASSUMED_WINDOW_TOKENS", "ESTIMATED_READ_RATIO", "ESTIMATED_WRITE_RATIO",
+           "Estimate", "STARTING_GROWTH_TOKENS", "STARTING_WEIGHT_CALLS", "PREFIX_SHARE",
            "WARM_READ_SHARE", "CYCLE_RATIO", "SETTLE_CALL", "NO_CONTEXT", "NO_MODEL",
            "NO_READS", "NO_POINT", "RETIRED", "Call", "call_of", "Fold", "fold", "Point",
            "point", "floor_of", "MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES",
-           "cost_multiple", "multiple", "Threshold", "RestartPoint", "restart_point",
+           "PERCENT_MAX", "PERCENT_MIN", "cost_multiple", "is_mark", "multiple",
+           "window_percent", "Threshold", "RestartPoint", "restart_point",
            "write_multiplier", "restart_cost", "optimum_calls", "mark_exact", "base_model",
-           "stamp", "read_multiplier", "threshold"]
+           "stamp", "read_multiplier", "threshold", "unpriced"]

@@ -470,6 +470,30 @@ def test_signout_with_no_shell_clears_the_store_holding_page_lock(monkeypatch, c
 # --- end to end ----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_open_records_the_person_test_in_its_ticket(monkeypatch, marked):
+    from types import SimpleNamespace
+
+    seen = []
+
+    class TicketStore:
+        def __init__(self, path):
+            seen.append(path)
+
+        def mint(self, *, person=False):
+            seen.append(person)
+            return "t" * 43
+
+    monkeypatch.setattr(cli.config, "port", lambda: 8460)
+    monkeypatch.setattr(cli, "ensure_shell", lambda port, **kw: None)
+    monkeypatch.setattr(cli.terminal, "person", lambda: marked)
+    monkeypatch.setattr(cli.session, "Tickets", TicketStore)
+    monkeypatch.setattr(cli, "hand_over", lambda url, **kw: seen.append(url))
+    args = SimpleNamespace(no_browser=False, print=True)
+    assert cli.cmd_open(args, lambda line: None) == 0
+    assert seen[1] is marked
+
+
 def test_open_print_starts_a_shell_and_its_ticket_signs_in(monkeypatch, capsys):
     import json
     import signal

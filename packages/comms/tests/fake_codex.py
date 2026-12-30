@@ -339,18 +339,22 @@ def control_call(records_dir: Path, op: dict, timeout: float = 5.0) -> dict:
             return json.loads(f.readline())
 
 
-def events(records_dir: Path) -> list:
-    path = records_dir / "events.jsonl"
+def _written(path: Path) -> list:
+    """The rows of a log the stand-in may still be writing: a last line with no line end
+    is only half there, and the next read has it."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    text = path.read_text()
+    whole = text[:text.rfind("\n") + 1]
+    return [json.loads(line) for line in whole.splitlines() if line.strip()]
+
+
+def events(records_dir: Path) -> list:
+    return _written(records_dir / "events.jsonl")
 
 
 def calls(records_dir: Path, method: str | None = None) -> list:
-    path = records_dir / "calls.jsonl"
-    if not path.exists():
-        return []
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = _written(records_dir / "calls.jsonl")
     return [r for r in rows if method is None or r["method"] == method]
 
 

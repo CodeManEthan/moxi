@@ -9,20 +9,23 @@ import ast
 import dataclasses
 import json
 import os
+import re
 import stat
 import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
+from moxi import modules, terminal
 from test_page import get, post, write_presets
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, cli, first, job, page, pagehandlers, presets, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, cli, first, job, key_helper, page, pagehandlers, presets,
+                           slots, store, targets)
 from moxi_dev.testing import toml_string
 
 BRIEF = "Read the design and start the build."
@@ -220,14 +223,18 @@ def filled(preset: dict) -> dict:
     """The request a form filled from `/api/form` for `preset` sends untouched, as the
     panel builds it: each field with a value in `values`, each empty one in `leave_out`
     (an unticked bool among them, unless its default is true: that one sends "false"), a
-    withheld text kept and in neither."""
+    withheld text kept and in neither. A row the launch's target doesn't take sends
+    nothing, as the panel draws it off for that target (`fieldsFor`, `formValues`)."""
     said = form_of(preset)
     harness = said["harness"]
     values: dict = {"harness": harness}
     leave_out = []
+    target = next((found["value"] for found in said["rows"] if found["name"] == "target"),
+                  None) or "terminal"
+    taken = catalog.offered(harness, slots.links, target)
     for found in said["rows"]:
         name = found["name"]
-        if name == "harness" or found["withheld"]:
+        if name == "harness" or found["withheld"] or name not in taken:
             continue
         row = catalog.row(harness, name)
         if found["items"] is not None:
@@ -584,6 +591,9 @@ def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, di
         return str(work), {}
     if row.type == "float":
         return 2.5, {}
+    if row.name == "warn_at":
+        # A text that takes only a mark: one other than the shipped 2x.
+        return "1.5x", {}
     return f"x-{row.name}", {}
 
 
@@ -675,6 +685,84 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
     assert "--no-takes-policy-directors" in command
 
 
+def test_always_gets_comms_tools_round_trips_through_the_form(work, monkeypatch):
+    # A bool off by default: a seat's true fills the form, a ticked box is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'comms_tools = true\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["comms_tools"] == "true"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "comms_tools" not in request.typed
+    assert presets.resolve(request, available=slots.links).values["comms_tools"] is True
+    unticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "false"}, []), "r2")
+    assert unticked.typed["comms_tools"] is False
+    assert "--no-comms-tools" in command
+    body = filled({"seat": "t"})
+    assert body["values"].get("comms_tools", "false") == "false"
+    ticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "true"}, []), "r3")
+    assert ticked.typed["comms_tools"] is True
+    assert "--comms-tools" in command
+
+
+def test_who_may_steer_it_round_trips_through_the_form(work, monkeypatch):
+    # An enum unset by default: a seat's value fills the form, a chosen one is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'steered_by = "nobody"\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["steered_by"] == "nobody"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "steered_by" not in request.typed and request.from_page
+    assert presets.resolve(request, available=slots.links).values["steered_by"] == "nobody"
+    chosen, command = pagehandlers.launch_request(
+        edited(body, {"steered_by": "anyone"}, []), "r2")
+    assert chosen.typed["steered_by"] == "anyone"
+    assert "--steered-by=anyone" in command
+    body = filled({"seat": "t"})
+    assert "steered_by" in body["leave_out"] and "steered_by" not in body["values"]
+
+
+def test_a_headless_grok_or_muse_form_drops_the_policy_switch_its_named_launch_takes(
+        work, monkeypatch):
+    # The switch is taken in a terminal, a slot and on acp; a headless form sends it on,
+    # its default, which says nothing; turned off it is refused.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n')
+    for harness in ("grok", "muse"):
+        body = {"seat": "", "values": {"harness": harness, "target": "headless",
+                                       "brief": "go", "takes_policy_directors": "true"},
+                "leave_out": []}
+        request, command = pagehandlers.launch_request(body, "r1")
+        assert "takes_policy_directors" not in request.typed, harness
+        assert "takes-policy-directors" not in " ".join(command), harness
+        with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+            pagehandlers.launch_request(
+                edited(body, {"takes_policy_directors": "false"}, []), "r2")
+
+
+def test_a_form_drawn_with_no_target_sends_a_terminal_antigravity_launch_its_policy_switch(
+        work, monkeypatch):
+    # The switch is taken on acp alone; a form with no target draws it on, as its default.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nharness = "antigravity"\n')
+    body = {"seat": "s", "values": {"harness": "antigravity", "target": "terminal",
+                                    "takes_policy_directors": "true"}, "leave_out": []}
+    request, command = pagehandlers.launch_request(body, "r1")
+    assert "takes_policy_directors" not in request.typed
+    assert "takes-policy-directors" not in " ".join(command)
+    # Turned off, it says something a terminal launch can't carry: refused.
+    with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+        pagehandlers.launch_request(
+            edited(body, {"takes_policy_directors": "false"}, []), "r2")
+    # On acp it is taken as typed.
+    on_acp, _ = pagehandlers.launch_request(
+        edited(body, {"target": "acp", "takes_policy_directors": "false"}, []), "r3")
+    assert on_acp.typed["takes_policy_directors"] is False
+
+
 # --- groups of rows that exclude each other ---
 
 def test_a_typed_cwd_with_the_presets_project_carried_is_refused_naming_both(work, tmp_path):
@@ -755,7 +843,8 @@ def test_the_presets_file_is_written_only_through_the_preset_api():
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
+               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values",
+               "target_of"}
     writers = {"save", "remove", "save_child", "remove_child"}
     here = f"{Path(__file__).name}::test_the_presets_file_is_written_only_through_the_preset_api"
     for module in (page, pagehandlers):
@@ -822,7 +911,7 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
 def test_a_preview_names_what_the_launch_takes_out_of_the_harness_env(work):
     grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
     assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
-    assert grok["removes"] == ["GROK_SANDBOX"]
+    assert grok["removes"] == ["GROK_SANDBOX", "GROK_LEADER_SOCKET"]
     claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
     assert claude["harness"] == "claude" and claude["removes"] == []
 
@@ -878,6 +967,24 @@ def test_a_harness_not_on_the_servers_path_is_refused_naming_that_path(work, tmp
     assert refused["problem"] == pagehandlers.NOT_ON_PATH.format(command="claude",
                                                                  path=str(empty))
     assert said["argv"][:2] == ["claude", "-p"] and said["ticket"] is None
+
+
+def test_a_key_helper_beside_a_credential_the_server_holds_is_refused(work, harness,
+                                                                     monkeypatch):
+    for name in ("ANTHROPIC_AUTH_TOKEN", *key_helper.common.PROVIDER_SWITCHES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "credential")
+    helper = {"settings": '{"apiKeyHelper": "helper-command"}'}
+    said = previewed(headless(work, **helper))
+    [refused] = said["refused"]
+    assert refused["row"] == "settings" and "ANTHROPIC_API_KEY" in refused["problem"]
+    assert said["argv"][:2] == ["claude", "-p"] and said["ticket"] is None
+    # A terminal launch runs in the terminal's environment, not the server's.
+    terminal = previewed({"values": {"harness": "claude", "target": "terminal",
+                                     "cwd": str(work), **helper}})
+    assert terminal["refused"] == [] and terminal["command"]
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert previewed(headless(work, **helper))["refused"] == []
 
 
 def test_the_preview_shows_every_refusal_check_finds(tmp_path, harness):
@@ -1079,6 +1186,60 @@ def _uuid(word: str) -> bool:
     return True
 
 
+# -- the rows a page launch takes on its target --------------------------------------------
+
+@pytest.fixture
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, with comms,
+    slots and projects installed."""
+    from test_catalog_fields import install_acp
+
+    install_acp(monkeypatch)
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects", "slots"})
+
+
+TOY_DIRECTOR_NOT_TAKEN = ("director is not taken by toy launches",
+                          "leave director out: a toy launch uses slots, projects")
+
+
+def test_a_page_launch_takes_a_row_its_own_target_takes(toy_acp, work):
+    values = {"harness": "toy", "target": "acp", "director": ["d"], "cwd": str(work)}
+    request, command = pagehandlers.launch_request({"values": values}, "r1")
+    assert request.typed["director"] == ["d"] and request.typed["target"] == "acp"
+    assert "--director=d" in command
+    with pytest.raises(catalog.NeedsModule) as caught:
+        pagehandlers.launch_request({"values": {**values, "target": "slot"}}, "r1")
+    assert (caught.value.problem, caught.value.hint) == TOY_DIRECTOR_NOT_TAKEN
+
+
+@pytest.mark.parametrize("table", ['[seat.s]\nharness = "toy"\ntarget = "{target}"\n',
+                                   '[defaults]\nharness = "toy"\ntarget = "{target}"\n'
+                                   '[seat.s]\n'])
+def test_a_page_launch_reads_the_target_its_layers_set(toy_acp, work, table):
+    body = {"seat": "s", "values": {"director": ["d"], "cwd": str(work)}}
+    write_presets(table.format(target="acp"))
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert request.typed["director"] == ["d"] and "target" not in request.typed
+    write_presets(table.format(target="slot"))
+    with pytest.raises(catalog.NeedsModule) as caught:
+        pagehandlers.launch_request(body, "r1")
+    assert (caught.value.problem, caught.value.hint) == TOY_DIRECTOR_NOT_TAKEN
+    # The request's own target wins over the layers'.
+    request, _ = pagehandlers.launch_request(
+        {"seat": "s", "values": {**body["values"], "target": "acp"}}, "r1")
+    assert request.typed["director"] == ["d"] and request.typed["target"] == "acp"
+
+
+def test_a_launch_made_again_keeps_a_row_its_acp_launch_took(toy_acp):
+    stored = {"director": ["d"], "target": "acp",
+              "sources": {"director": presets.TYPED, "target": presets.TYPED}}
+    launched = store.LaunchRow(**{**dict.fromkeys(store.COLUMNS), "request_id": "r1",
+                                  "harness": "toy", "target": "acp",
+                                  "values_json": json.dumps(stored)})
+    handed = pagehandlers.request_of(launched, pagehandlers._available())
+    assert handed["values"]["director"] == ["d"] and handed["not_offered"] == []
+
+
 # --- the launch job --------------------------------------------------------------------------
 
 def request_file(request_id: str = "r1", **data) -> Path:
@@ -1101,6 +1262,41 @@ def test_a_second_request_file_for_one_id_is_refused():
     request_file()
     with pytest.raises(FileExistsError):
         request_file()
+
+
+def test_a_request_file_is_written_through_a_temp_name_shorter_than_its_own(monkeypatch):
+    request_id = str(uuid.uuid4())
+    handed: list[str] = []
+    real = job.files.atomic_write
+
+    def atomic_write(path, *args, **kwargs):
+        handed.append(Path(path).name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(job.files, "atomic_write", atomic_write)
+    path = request_file(request_id)
+    assert len(handed) == 1 and re.fullmatch(r"\.[0-9a-f]{8}\.tmp", handed[0]), handed
+    # atomic_write's own temp beside it: `.<name>.<8 hex>.tmp`.
+    assert len(f".{handed[0]}.{'0' * 8}.tmp") < len(path.name)
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+def test_a_request_file_whose_path_is_just_inside_windows_limit_is_written(tmp_path,
+                                                                           monkeypatch):
+    request_id = str(uuid.uuid4())
+    # A folder deep enough that the request file's path is 255 characters, under the
+    # 260 of a Windows without long paths.
+    left = 255 - len(f"{request_id}{targets.REQUEST_FILE}") - 1 - len(str(tmp_path))
+    if left < 2:
+        pytest.skip(f"the temp folder {tmp_path} is too deep for this test")
+    deep = tmp_path
+    while left > 52:
+        deep, left = deep / ("d" * 50), left - 51
+    deep = deep / ("e" * (left - 1))
+    monkeypatch.setattr(targets, "runs_dir", lambda env=None: deep)
+    path = request_file(request_id)
+    assert len(str(path)) == 255
+    assert json.loads(path.read_text(encoding="utf-8"))["request_id"] == request_id
 
 
 @pytest.mark.parametrize("typed,code", [
@@ -1137,6 +1333,32 @@ def test_the_job_launches_without_the_rows_its_request_leaves_out(work, harness)
     assert job.main(["launch", "r1"]) == 0
     assert row("r1").state == "started" and row("r1").values["model"] == ""
     assert "opus" not in harness.one()["argv"]
+
+
+@pytest.mark.parametrize("table", ["[defaults]", "[seat.planner]"])
+def test_a_page_launch_job_refuses_changed_values_after_the_request_was_accepted(
+        work, harness, monkeypatch, table):
+    def save(model: str):
+        write_presets(f'{table}\ncwd = {toml_string(work)}\nmodel = "{model}"\n')
+
+    save("opus")
+    body = {"values": {"target": "headless", "brief": BRIEF}}
+    if table == "[seat.planner]":
+        body["seat"] = "planner"
+    body["form_version"] = pagehandlers.form(seat=body.get("seat"))["form_version"]
+    shown = previewed(body)
+    assert not shown["refused"], shown
+    assert "opus" in shown["argv"], shown
+    spawned = Spawned()
+    monkeypatch.setattr(pagehandlers, "_spawn", spawned)
+    status, _ = post("/api/launch", {**body, "ticket": shown["ticket"],
+                                     "resolution": shown["resolution"]})
+    assert status == 202
+    request_id = shown["request_id"]
+    save("sonnet")
+    assert job.run_request(request_id) == "refused"
+    assert requested(request_id)["refused"]["code"] == "resolution-changed"
+    assert row(request_id) is None and harness.runs() == []
 
 
 def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):
@@ -1206,3 +1428,123 @@ def test_a_terminal_launchs_command_names_the_terminal_where_the_defaults_pin_an
     # Pasted, the command starts in the terminal: the pinned target does not take it.
     _, composition = command_line_preview(said["command"].split()[3:])
     assert composition.target == "terminal"
+
+
+# --- a seat's name typed on Home -------------------------------------------------------------
+
+class _NoProject(Exception):
+    def __init__(self, key):
+        self.key, self.fix = key, f"moxi projects add {key}"
+        super().__init__(f"no project is named {key!r}")
+
+
+@pytest.fixture
+def seat_named(tmp_path, monkeypatch, harness):
+    """comms and projects installed as stand-ins: comms answers every name free and takes a
+    headless Claude launch's name, projects holds project `proj-a` and agent home `scout`;
+    seat `planner` takes the comms name `planner`."""
+    table = {key: SimpleNamespace(key=key, root=str(tmp_path / key), kind=kind, lead=None,
+                                  associated=(), agents=(), notes_root=None)
+             for key, kind in (("proj-a", "project"), ("scout", "agent"))}
+    for project in table.values():
+        Path(project.root).mkdir()
+
+    def get_project(key):
+        if key in table:
+            return table[key]
+        raise _NoProject(key)
+
+    def for_path(path):
+        return next((p for p in table.values()
+                     if path == p.root or path.startswith(p.root + os.sep)), None)
+
+    found = modules.Found(name="projects", state=modules.PRESENT, interfaces=frozenset({1}),
+                          api=SimpleNamespace(get=get_project, for_path=for_path,
+                                              NotFound=_NoProject))
+    real_available, real_load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "projects" or real_available(name))
+    monkeypatch.setattr(modules, "load", lambda name, interface=None: found
+                        if name == "projects" else real_load(name, interface=interface))
+    asked: list = []
+
+    def identity_state(name, scope=None, *, timeout_s: float = 2.0):
+        asked.append((name, scope))
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None, registered=False)
+
+    comms = SimpleNamespace(identity_state=identity_state,
+                            HEADLESS=frozenset({"claude", "codex"}), CODEX_RESUME=True,
+                            BIND_WAIT=5.0, ENDS_ON_BIND_TIMEOUT=frozenset({"claude", "codex"}))
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects"})
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    write_presets('[seat.planner]\nharness = "claude"\nidentity = "planner"\n')
+    return SimpleNamespace(projects=table, asked=asked)
+
+
+@pytest.fixture(params=["person", "agent"])
+def asker(request, monkeypatch):
+    """Who the page server and the job run under: a person, or an agent (a harness above
+    them, and the queue's stamp on a command job). The core's agent test names no harness
+    inside a test run, so it is stood in for."""
+    if request.param == "agent":
+        monkeypatch.setattr(terminal, "agent", lambda view=None, run=None: "claude")
+        monkeypatch.setenv(api.QUEUE_RUN_ENV, "q-1")
+    else:
+        monkeypatch.setattr(terminal, "agent", lambda view=None, run=None: None)
+        monkeypatch.delenv(api.QUEUE_RUN_ENV, raising=False)
+    return request.param
+
+
+def _goes_through_on_home(body: dict, monkeypatch) -> None:
+    """`body` previews with no refusal, and its launch job's request meets none."""
+    said = previewed(body)
+    assert codes(said) == [], said["refused"]
+    assert said["identity"] == "planner"
+    spawned = Spawned()
+    monkeypatch.setattr(pagehandlers, "_spawn", spawned)
+    status, _ = post("/api/launch", {**body, "ticket": said["ticket"]})
+    assert status == 202 and len(spawned.calls) == 1
+    checked = []
+
+    def launch(request, **kw):
+        assert request.from_page
+        checked.append(api.check(request))
+        if checked[-1]:
+            raise checked[-1][0]
+        return SimpleNamespace(state="started")
+
+    assert job.run_request(said["request_id"], launch=launch) == "started"
+    assert checked == [[]]
+
+
+@pytest.mark.parametrize("place", ["proj-a", "scout"], ids=["project", "agent-home"])
+def test_a_launch_from_home_under_a_seats_name_goes_through(seat_named, asker, place,
+                                                            monkeypatch):
+    body = {"values": {"harness": "claude", "target": "headless", "project": place,
+                       "identity": "planner", "brief": BRIEF}}
+    _goes_through_on_home(body, monkeypatch)
+
+
+def test_a_recent_launch_under_a_seats_name_goes_through(seat_named, asker, monkeypatch):
+    body = {"values": {"harness": "claude", "target": "headless", "project": "proj-a",
+                       "identity": "planner", "brief": BRIEF}}
+    request, _ = pagehandlers.launch_request(body, "r0")
+    resolved = presets.resolve(request)
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r0", by="ann", harness="claude", target="headless",
+                     cwd=str(resolved.cwd), project_key=resolved.project_key,
+                     values={**resolved.values, "sources": dict(resolved.sources),
+                             "filled": []},
+                     argv=["claude"], env={}, posture="", identity="planner", brief=BRIEF,
+                     session_id=str(uuid.uuid4()))
+        store.set_state(conn, "r0", "started")
+        recent = store.get(conn, "r0")
+    finally:
+        conn.close()
+    handed = pagehandlers.request_of(recent, pagehandlers._available())
+    assert handed["values"]["identity"] == "planner"
+    again = pagehandlers.body_of(handed)
+    again["values"] = {**again["values"], "target": "headless"}
+    _goes_through_on_home(again, monkeypatch)

@@ -13,6 +13,8 @@ its caller everything a reader of either harness uses, and decides nothing:
   yielded, `limit` when the byte limit stopped it with lines left, None while lines remain
   or when the caller stopped first.
 
+A line that spans blocks is carried as pieces and joined once.
+
 Which line counts, and what each ending means, are the caller's. A read that hit the
 limit is not a read of the whole file, and only the caller knows what that costs it.
 """
@@ -28,6 +30,10 @@ START = "start"
 LIMIT = "limit"
 
 _DONE = object()
+
+
+def _join_line(parts: list[bytes]) -> bytes:
+    return b"".join(parts)
 
 
 def read_back(path: str | Path, *, block: int, limit: int, read_head: bool = False,
@@ -146,7 +152,7 @@ class Reader:
         f = self._file
         pos = self._size
         scanned = 0
-        carry = b""
+        carry: list[bytes] = []
         at_end = True                     # the next piece is the one that ends the file
         while pos > stop:
             if scanned >= self.limit:
@@ -155,9 +161,33 @@ class Reader:
             step = min(self.block, pos - stop)
             pos -= step
             f.seek(pos)
-            data = f.read(step) + carry
+            data = f.read(step)
             scanned += step
-            pieces = data.split(b"\n")
+            newline = data.rfind(b"\n")
+            if newline < 0:
+                if pos > stop:
+                    carry.append(data)
+                    continue
+                raw = data if not carry else _join_line([data, *reversed(carry)])
+                if raw.strip():
+                    yield raw, at_end and self._unterminated, pos
+                at_end = False
+                continue
+
+            open_line = data[newline + 1:]
+            if not carry:
+                raw = open_line
+            elif not open_line and len(carry) == 1:
+                raw = carry[0]
+            else:
+                raw = _join_line([open_line, *reversed(carry)])
+            carry = []
+            last = at_end
+            at_end = False
+            if raw.strip():
+                yield raw, last and self._unterminated, pos + newline + 1
+
+            pieces = data[:newline].split(b"\n")
             starts = []
             here = pos
             for piece in pieces:
@@ -165,10 +195,9 @@ class Reader:
                 here += len(piece) + 1
             if pos > stop:
                 # The first piece may be the tail of a line that starts in an earlier block.
-                carry = pieces[0]
+                carry = [pieces[0]]
                 first = 1
             else:
-                carry = b""
                 first = 0
             for index in range(len(pieces) - 1, first - 1, -1):
                 raw = pieces[index]

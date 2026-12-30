@@ -25,8 +25,9 @@ from moxi_turns import listeners, protocol
 from moxi_turns import results as results
 from moxi_turns.results import Passed, StopFacts
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe server comes later")
+#: The tests that make a Unix socket with Python's own `socket`, which has none on Windows.
+_POSIX_SOCKET = pytest.mark.skipif(sys.platform == "win32",
+                                   reason="Python's socket has no AF_UNIX on Windows")
 
 
 def runtime() -> Path:
@@ -82,9 +83,10 @@ def started(client, answer: dict) -> results.Started:
 def test_the_dir_the_address_and_hello_json(make_endpoint):
     ep, fake = make_endpoint()
     assert ep.dir == runtime() / "v2" / f"fake-{ep.nonce}"
-    assert stat.S_IMODE(ep.dir.stat().st_mode) == 0o700
     assert ep.address == ipc.address("turns", f"fake-{ep.nonce}")
-    assert stat.S_IMODE(os.stat(ep.address).st_mode) == 0o600
+    if sys.platform != "win32":                 # Windows keeps no mode bits
+        assert stat.S_IMODE(ep.dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(ep.address).st_mode) == 0o600
     hello = json.loads(ep.hello_path.read_text())
     assert hello == {"address": ep.address, "protocol": 2, **ep.session()}
     assert hello["session_id"] == "s-1" and hello["pid"] == fake.pid
@@ -125,6 +127,7 @@ def test_stop_takes_the_dir_the_socket_and_its_lock(make_endpoint):
         ipc.connect(ep.address, timeout_s=1)
 
 
+@_POSIX_SOCKET
 def test_framing_is_moxi_ipcs(make_endpoint, connect):
     ep, _ = make_endpoint()
     # A version 1 line gets no version 1 answer: nothing at a version 2 address speaks it.
@@ -156,6 +159,7 @@ def test_a_by_or_senders_of_the_wrong_shape_is_invalid(make_endpoint, connect):
         assert caught.value.code == -32602
 
 
+@_POSIX_SOCKET
 def test_probe(turns_env):
     # The hosts' internal legs still judge their own sockets by a probe.
     assert protocol.probe(turns_env / "nothing")[0] == protocol.STALE
@@ -192,17 +196,20 @@ def _v1_scan(root: Path) -> list[Path]:
 
 def _dead_v2(name: str = "fake-dead") -> tuple[Path, str]:
     """A version 2 directory left by an endpoint that died: its `hello.json`, a socket
-    file nothing listens on, and no lock holder."""
+    file nothing listens on (none on Windows, where the address is a pipe), and no lock
+    holder."""
     endpoint_dir = runtime() / "v2" / name
     endpoint_dir.mkdir(parents=True, mode=0o700)
     address = ipc.address("turns", name)
-    with socket.socket(socket.AF_UNIX) as s:
-        s.bind(address)
+    if sys.platform != "win32":
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(address)
     (endpoint_dir / "hello.json").write_text(json.dumps(
         {"address": address, "protocol": 2, "session_id": "s-dead", "pid": 1}))
     return endpoint_dir, address
 
 
+@_POSIX_SOCKET
 def test_version_1s_scan_finds_and_removes_nothing_of_version_2(make_endpoint):
     ep, _ = make_endpoint()
     dead, dead_address = _dead_v2()
@@ -216,6 +223,7 @@ def test_version_1s_scan_finds_and_removes_nothing_of_version_2(make_endpoint):
 
 # -- sweeping a version 2 directory -----------------------------------------------------
 
+@_POSIX_SOCKET
 def test_a_dead_dir_goes_on_sweeps_word(turns_env):
     dead, address = _dead_v2()
     with pytest.raises(ipc.NotServing):
@@ -225,6 +233,7 @@ def test_a_dead_dir_goes_on_sweeps_word(turns_env):
     assert not os.path.lexists(address + ".lock")
 
 
+@_POSIX_SOCKET
 def test_a_dir_whose_socket_is_gone_goes_too(turns_env):
     dead, address = _dead_v2("fake-nosock")
     os.unlink(address)
@@ -232,12 +241,16 @@ def test_a_dir_whose_socket_is_gone_goes_too(turns_env):
     assert not dead.exists()
 
 
-def test_a_live_endpoint_is_never_swept(make_endpoint):
+def test_a_live_endpoint_is_never_swept(make_endpoint, connect):
     ep, _ = make_endpoint()
     assert protocol.sweep(ep.dir, ep.address) == "live"
-    assert protocol.read_hello(ep.dir) is not None and os.path.lexists(ep.address)
+    assert protocol.read_hello(ep.dir) is not None
+    # Asked by a connect, which waits its turn: while a Windows pipe has no free instance,
+    # a look at its name finds nothing.
+    connect(ep)
 
 
+@_POSIX_SOCKET
 def test_a_refused_connect_with_the_lock_held_removes_nothing(turns_env):
     # A server that holds its lock but refuses connects (its backlog, a slow start)
     # is live: the connect probe never decides.
@@ -313,11 +326,30 @@ def test_a_live_endpoints_moved_sockets_are_never_swept(long_root, make_endpoint
         os.unlink(p)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no Unix socket paths on Windows")
 def test_a_short_root_keeps_every_internal_socket_in_the_dir(
         turns_env, short_runtime):
     dead, address = _dead_v2("fake-short")
     for name in protocol.INTERNAL_SOCKS:
         assert protocol.endpoint_socket(dead, name) == str(dead / name)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a pipe's lock files are Windows' alone")
+def test_an_older_turns_dead_endpoint_goes_with_both_its_pipe_lock_files(turns_env):
+    """A dead endpoint an older turns left on Windows has a `hello.json`, no life lock
+    file, and the free lock files of its pipe and of its `-hooks` pipe. The list sweeps
+    the folder and both lock files."""
+    from moxi_turns.codex_hooks import HOOKS_SUFFIX
+
+    dead, address = _dead_v2("fake-older")
+    locks = [ipc.lock_path(address),
+             ipc.lock_path(ipc.address("turns", "fake-older" + HOOKS_SUFFIX))]
+    for lock in locks:
+        Path(lock).write_text("")
+    assert not os.path.lexists(protocol.life_lock(dead))
+    assert turns.sessions() == []
+    assert not dead.exists()
+    assert [lock for lock in locks if os.path.lexists(lock)] == []
 
 
 def test_a_starting_dir_has_no_hello_and_is_listed_as_such(turns_env):
@@ -338,7 +370,6 @@ _PREPARED = ("import sys\nsys.path.insert(0, sys.argv[1])\n"
              "print(ep.dir, flush=True)\nsys.stdin.read()\n")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="no sweep on Windows")
 def test_a_dir_left_with_no_hello_goes_once_its_endpoint_is_gone(turns_env):
     child = subprocess.Popen([sys.executable, "-c", _PREPARED, str(Path(__file__).parent)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -352,7 +383,15 @@ def test_a_dir_left_with_no_hello_goes_once_its_endpoint_is_gone(turns_env):
         child.wait(PROC_WAIT_S)
         child.stdin.close()
         child.stdout.close()
-    assert turns.sessions() == []
+    # A venv's python.exe on Windows starts the real Python as a child of its own, which
+    # can hold the life lock a moment longer than the process killed here.
+    deadline = time.monotonic() + PROC_WAIT_S
+    while True:
+        assert turns.sessions() == []
+        if sys.platform != "win32" or not left.exists():
+            break
+        assert time.monotonic() < deadline, f"{left} was never swept"
+        time.sleep(0.05)
     assert not left.exists()
     assert list((runtime() / "v2").iterdir()) == []
 
@@ -397,6 +436,7 @@ class V1Endpoint:
         self.server.close()
 
 
+@_POSIX_SOCKET
 def test_a_live_version_1_endpoint_answers_version_1s_hello(turns_env):
     v1 = V1Endpoint(runtime() / "claude-old", "s-old")
     try:
@@ -409,6 +449,7 @@ def test_a_live_version_1_endpoint_answers_version_1s_hello(turns_env):
         v1.close()
 
 
+@_POSIX_SOCKET
 def test_a_dead_version_1_dir_reads_as_no_answer_and_stays(turns_env):
     v1 = V1Endpoint(runtime() / "claude-gone", "s-gone")
     v1.close()                                   # its socket file stays, nothing listens

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from moxi_dev import release
+from moxi_publishing.release import bump
 
 CLASSIFIERS = ('classifiers = [\n'
                '    "Operating System :: POSIX :: Linux",\n'
@@ -30,7 +31,8 @@ def release_files(package: Path, version: str = "0.1.0") -> None:
     package.mkdir(parents=True, exist_ok=True)
     (package / "README.md").write_text(f"# {package.name}\n\nWhat it is.\n")
     (package / "CHANGELOG.md").write_text(
-        f"# Changelog\n\n## {version} (2026-01-01)\n\n- The first release.\n")
+        f"# Changelog\n\n## Unreleased\n\n## {version} (2026-01-01)\n\n"
+        "- The first release.\n")
 
 
 def catalogue(*lines: tuple[str, str]) -> str:
@@ -93,7 +95,18 @@ def test_a_module_the_catalogue_does_not_list_fails(ws):
         'packages/beta: project.entry-points."moxi.modules": declares the module beta, '
         "which the catalogue doesn't list; add a [[module]] line to "
         'packages/moxi/src/moxi/catalogue.toml with name = "beta", distribution = '
-        "\"Moxi_Beta\" and a one-line summary, and raise the catalogue's version"]
+        '"Moxi_Beta", a one-line summary and requires = ["alpha"], and raise the '
+        "catalogue's version"]
+
+
+def test_the_line_a_missing_module_needs_requires_what_its_dependencies_name(ws):
+    edit(ws / "packages/beta/pyproject.toml", '"moxi-alpha>=0.2,<0.3", ',
+         '"Moxi_Gamma>=1", "moxi-alpha>=0.2,<0.3", "moxi-dev>=0.1", ')
+    with (ws / "packages/beta/pyproject.toml").open("a") as fh:
+        fh.write('\n[project.entry-points."moxi.modules"]\nbeta = "x"\n')
+    found = [p for p in problems(ws) if "catalogue doesn't list" in p]
+    # Sorted and normalized; the core, moxi-dev and an extra's module left out.
+    assert len(found) == 1 and 'requires = ["alpha", "gamma"], and raise' in found[0]
 
 
 def test_a_catalogue_line_no_member_declares_fails(ws):
@@ -261,33 +274,20 @@ def test_a_missing_changelog_fails(ws):
         "and a line on what the package does"]
 
 
-def test_an_unswept_changelog_behind_the_version_fails_without_asking_for_a_heading(ws):
-    edit(ws / "packages/alpha/pyproject.toml", 'version = "0.2.0"', 'version = "0.2.1"')
+@pytest.mark.parametrize("text", [
+    "## 0.2.0 (2026-01-01)\n\n- The first release.\n",
+    "## 0.2.0 (unreleased)\n\n- next\n\n## 0.1.9 (2026-01-01)\n",
+    "## [Unreleased]\n\n- next\n\n## 0.2.0 (2026-01-01)\n",
+    "```\n## Unreleased\n```\n\n## 0.2.0 (2026-01-01)\n",
+    "- What it is.\n",
+], ids=["dated", "undated-heading", "another-spelling", "in-a-fence", "no-heading"])
+def test_a_changelog_with_no_unreleased_heading_fails(ws, text):
+    (ws / "packages/alpha/CHANGELOG.md").write_text("# Changelog\n\n" + text)
     assert problems(ws) == [
-        "packages/alpha: CHANGELOG.md: its first version heading is 0.2.0, but "
-        "project.version is 0.2.1; a build adds no version heading: move the first "
-        "heading's lines under the heading below it, remove it, and leave the version "
-        "alone"]
-
-
-def test_an_unswept_changelog_whose_first_heading_is_the_version_passes(ws):
-    (ws / "packages/alpha/CHANGELOG.md").write_text(
-        "# Changelog\n\n## 0.2.0 (unreleased)\n\n- next\n\n## 0.1.9 (2026-01-01)\n")
-    assert problems(ws) == []
-
-
-def test_a_changelog_with_no_version_heading_and_no_unreleased_fails(ws):
-    (ws / "packages/alpha/CHANGELOG.md").write_text("# Changelog\n\n- What it is.\n")
-    assert problems(ws) == [
-        "packages/alpha: CHANGELOG.md: has no version heading; add ## Unreleased above its "
-        "entries; the release names the version"]
-
-
-@pytest.mark.parametrize("heading", ["## [0.2.0] - 2026-01-01", "## v0.2.0", "### 0.2.0"])
-def test_the_old_reading_finds_the_first_version_heading_past_others(ws, heading):
-    (ws / "packages/alpha/CHANGELOG.md").write_text(
-        f"# Changelog\n\n## [Unreleased]\n\n```\n## 9.9.9\n```\n\n{heading}\n\n## 0.1.0\n")
-    assert problems(ws) == []
+        "packages/alpha: CHANGELOG.md: has no ## Unreleased heading; add ## Unreleased "
+        "above the first version heading, move under it the lines of every version heading "
+        "above the newest dated one, and remove those headings; the release names the "
+        "version"]
 
 
 def test_a_relative_readme_link_fails_and_names_the_absolute_one(ws):
@@ -316,11 +316,10 @@ def test_a_link_into_the_repo_names_this_versions_release_tag(ws):
         f"link to {base}/blob/moxi-alpha-v0.2.0/CONTRIBUTING.md instead"]
 
 
-def test_the_heading_reader_and_the_scheme_are_publishings():
+def test_the_changelog_reader_and_the_scheme_are_publishings():
     from moxi_publishing import tags
 
     assert release.tags is tags
-    assert release._first_version_heading("## Unreleased\n\n## 1.2 (2026-01-01)\n") == "1.2"
 
 
 def test_a_missing_readme_file_fails(ws):
@@ -485,12 +484,10 @@ def test_a_version_below_the_newest_dated_fails(ws):
         "set it back to the version main has, and leave it to the release"]
 
 
-def test_the_repo_s_own_changelogs_pass_and_moxi_dev_s_is_swept():
+def test_the_repo_s_own_changelogs_pass():
     root = Path(__file__).resolve().parents[3]
     assert [str(p) for p in problems(root) if "CHANGELOG" in p or "project.version" in p] \
         == []
-    text = (root / "packages/moxi-dev/CHANGELOG.md").read_text(encoding="utf-8")
-    assert release.tags.read_changelog(text).unreleased
 
 
 # -- no version or floor raised outside a release ----------------------------------------------
@@ -511,13 +508,9 @@ def commit(root: Path) -> str:
     return git(root, "rev-parse", "HEAD").strip()
 
 
-@pytest.fixture(params=["unswept", "swept"])
-def fork(request, ws):
-    """`ws` committed as the fork point, with every CHANGELOG in the old shape or with
-    its `## Unreleased`; the fork's commit."""
-    if request.param == "swept":
-        for path in ws.glob("packages/*/CHANGELOG.md"):
-            edit(path, "\n## ", "\n## Unreleased\n\n## ")
+@pytest.fixture
+def fork(ws):
+    """`ws` committed as the fork point; the fork's commit."""
     return commit(ws)
 
 
@@ -633,3 +626,175 @@ def test_a_fork_that_can_not_be_read_fails(ws, fork):
     [said] = raised(ws, "0" * 40)
     assert said.startswith("pyproject.toml: tool.uv.workspace.members: the workspace at "
                            "the fork point 000000000000 can't be read")
+
+
+@pytest.fixture
+def released(ws):
+    """The fork, and on it the commit `moxi publishing bump` makes for alpha and beta:
+    both versions raised, and beta's floors on the core and alpha, in its dependencies
+    and its extra. gamma needs the core too, and the run leaves gamma and the core out."""
+    edit(ws / "pyproject.toml", '"packages/beta"', '"packages/beta", "packages/gamma"')
+    member(ws, "gamma", "moxi-gamma", extra='dependencies = ["moxi>=0.1.6,<0.2"]\n')
+    for name in ("alpha", "beta"):
+        edit(ws / f"packages/{name}/CHANGELOG.md", "## Unreleased\n",
+             "## Unreleased\n\n- next\n")
+    fork = commit(ws)
+    git(ws, "tag", "-a", "-m", "moxi 0.1.7", "moxi-v0.1.7")
+    done = bump(str(ws), ["moxi-alpha", "moxi-beta"], today="2026-02-01", lock=False)
+    assert done.code == 0, done.lines
+    commit(ws)
+    return fork
+
+
+def test_the_commit_bump_makes_passes_with_the_versions_and_floors_it_raises(ws, released):
+    beta = (ws / "packages/beta/pyproject.toml").read_text()
+    assert 'version = "0.1.1"' in beta
+    assert '"moxi>=0.1.7,<0.2", "moxi-alpha>=0.2.1,<0.3"' in beta
+    assert 'more = ["moxi-alpha[x]>=0.2.1"]' in beta
+    found, _ = release.audit(ws, fork=released)
+    assert [str(problem) for problem in found] == []
+
+
+def test_a_floor_raised_by_hand_beside_a_release_fails(ws, released):
+    edit(ws / "packages/gamma/pyproject.toml", "moxi>=0.1.6,<0.2", "moxi>=0.1.7,<0.2")
+    commit(ws)
+    found, _ = release.audit(ws, fork=released)
+    assert [str(problem) for problem in found] == [
+        "packages/gamma: project.dependencies: moxi>=0.1.6,<0.2 at the fork, "
+        "moxi>=0.1.7,<0.2 here, which raises its floor from 0.1.6 to 0.1.7; a build leaves "
+        "floors on other packages alone and the release sets it (moxi publishing bump); set "
+        "the floor back to 0.1.6"]
+
+
+# -- a CHANGELOG line that lands under a version the target released ----------------------------
+
+@pytest.fixture
+def landing(ws):
+    """`ws` with the repo's merge rule for CHANGELOGs and a line under alpha's
+    `## Unreleased`, committed on main as the fork point; the fork's commit. The work
+    tree is left on the branch `build`, at the fork."""
+    (ws / ".gitattributes").write_text("packages/*/CHANGELOG.md merge=union\n")
+    edit(ws / "packages/alpha/CHANGELOG.md", "## Unreleased\n", "## Unreleased\n\n- landed\n")
+    fork = commit(ws)
+    git(ws, "checkout", "-q", "-b", "build")
+    return fork
+
+
+def on_main(root: Path, change) -> str:
+    """`change(root)` committed on main, the target, past the fork; its commit. The work
+    tree is back on `build` after it."""
+    git(root, "checkout", "-q", "main")
+    change(root)
+    target = commit(root)
+    git(root, "checkout", "-q", "build")
+    return target
+
+
+def release_alpha_with_bump(root: Path) -> None:
+    done = bump(str(root), ["moxi-alpha"], today="2026-02-01", lock=False)
+    assert done.code == 0, done.lines
+
+
+def add_line(root: Path, line: str) -> None:
+    """A build's line at the top of alpha's `## Unreleased`."""
+    edit(root / "packages/alpha/CHANGELOG.md", "## Unreleased\n\n", f"## Unreleased\n\n{line}\n")
+
+
+def placed(root: Path, fork: str, target: str | None) -> list[str]:
+    found, _ = release.audit(root, fork=fork, target=target)
+    return [str(problem) for problem in found]
+
+
+def test_a_line_that_lands_under_a_version_the_target_released_fails(ws, landing):
+    target = on_main(ws, release_alpha_with_bump)
+    add_line(ws, "- built")
+    commit(ws)
+    assert placed(ws, landing, target) == [
+        "packages/alpha: CHANGELOG.md: the line '- built' lands under ## 0.2.1 (2026-02-01) "
+        f"once merged with the target {target[:12]}, which released that version; the line "
+        "belongs under ## Unreleased of the target: merge the target in and move the line up "
+        "under its ## Unreleased"]
+
+
+def test_an_uncommitted_line_that_would_land_under_a_release_fails(ws, landing):
+    target = on_main(ws, release_alpha_with_bump)
+    add_line(ws, "- built")
+    commit(ws)
+    add_line(ws, "- not yet committed")
+    found = placed(ws, landing, target)
+    assert [said.split(" lands under ")[0] for said in found] == [
+        "packages/alpha: CHANGELOG.md: the line '- not yet committed'",
+        "packages/alpha: CHANGELOG.md: the line '- built'"]
+    assert all("lands under ## 0.2.1 (2026-02-01)" in said for said in found)
+
+
+def test_a_line_beside_another_builds_with_no_release_meanwhile_passes(ws, landing):
+    target = on_main(ws, lambda root: add_line(root, "- theirs"))
+    add_line(ws, "- built")
+    commit(ws)
+    assert placed(ws, landing, target) == []
+
+
+def test_a_release_commit_dates_its_own_heading_and_passes(ws, landing):
+    release_alpha_with_bump(ws)
+    commit(ws)
+    assert placed(ws, landing, landing) == []
+
+
+def test_with_no_target_the_step_reads_the_tree_as_it_stands(ws, landing):
+    on_main(ws, release_alpha_with_bump)
+    add_line(ws, "- built")
+    commit(ws)
+    assert placed(ws, landing, None) == []
+    assert placed(ws, landing, "0" * 40) == []
+    assert problems(ws) == []
+
+
+def test_a_line_only_removed_under_a_released_version_passes(ws, landing):
+    target = on_main(ws, release_alpha_with_bump)
+    edit(ws / "packages/alpha/CHANGELOG.md", "- The first release.\n", "")
+    assert placed(ws, landing, target) == []
+
+
+RELEASED = "## 0.2.0 (2026-01-01)\n\n"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("- The first release.", "- The first one."),
+    ("- The first release.", "- The first release,\n  now told in two lines."),
+    ("- The first release.\n", "- The first release.\n  With a word on Windows.\n"),
+    ("- The first release.", "- The first one.\n- An entry beside the corrected one."),
+], ids=["changed", "wrapped", "gone on with", "doubtful"])
+def test_a_line_corrected_under_a_released_version_passes(ws, landing, old, new):
+    target = on_main(ws, release_alpha_with_bump)
+    edit(ws / "packages/alpha/CHANGELOG.md", old, new)
+    assert placed(ws, landing, target) == []
+    assert placed(ws, landing, landing) == []
+
+
+def test_a_line_moved_between_released_versions_passes(ws, landing):
+    log = ws / "packages/alpha/CHANGELOG.md"
+    older = "\n## 0.1.9 (2025-12-01)\n\n- Older.\n"
+    target = on_main(ws, lambda root: edit(log, "- The first release.\n",
+                                           f"- The first release.\n{older}"))
+    git(ws, "merge", "-q", "--ff-only", "main")
+    edit(log, "- The first release.\n", "- Another line.\n")
+    edit(log, "- Older.\n", "- Older.\n\n- The first release.\n")
+    assert placed(ws, target, target) == []
+
+
+def test_a_correction_both_sides_made_passes(ws, landing):
+    def correct(root, words):
+        edit(root / "packages/alpha/CHANGELOG.md", "- The first release.", words)
+
+    target = on_main(ws, lambda root: correct(root, "- Their words."))
+    correct(ws, "- Our words.")
+    assert placed(ws, landing, target) == []
+
+
+@pytest.mark.parametrize("line", ["- added", "A paragraph added."])
+def test_an_entry_added_under_a_released_version_fails(ws, landing, line):
+    edit(ws / "packages/alpha/CHANGELOG.md", RELEASED, f"{RELEASED}{line}\n\n")
+    [said] = placed(ws, landing, landing)
+    assert said.startswith(f"packages/alpha: CHANGELOG.md: the line {line!r} lands under "
+                           "## 0.2.0 (2026-01-01)")

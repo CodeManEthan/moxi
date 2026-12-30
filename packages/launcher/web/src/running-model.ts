@@ -1,5 +1,6 @@
-// What Home's Sessions row says of the launches running now, worked out with no DOM so the
-// Node tests can drive it. running.ts draws it.
+// What the phone's Sessions row says of the launches running now, and the words and places
+// the desk's tool boxes (`tools-model.ts`) take from the same answer, worked out with no
+// DOM so the Node tests can drive it. running.ts draws the phone's row.
 //
 // One entry gives one of three cases. A session that waits on agents, subagents or open
 // holds while its cache is warm is `covered` when keep-warm will nudge it before the cache goes cold,
@@ -7,15 +8,22 @@
 // other session is `ordinary`, among them a waiting session whose cache is already cold
 // or was not read.
 //
-// The row's line counts the sessions. An uncovered one, closed at the desk, takes the
-// line's fact and the count moves to the right end. Opened, the list shows the first four
-// in order (uncovered first, the soonest cold first; then the latest activity first) and
-// a link to all of them. Each row is led by the mark of its harness, with its model after
-// its name.
+// The phone's row counts the sessions beside its label and is held open: the list shows the
+// first four in order (uncovered first, the soonest cold first; then the latest activity
+// first) and a link to all of them. Each row is led by the mark of its harness, with its
+// model after its name. Its report carries an item per uncovered session, at `needs` 20, and
+// a count per harness.
+//
+// Home may hand the row facts about sessions, by each session's claim
+// (`<harness>/<session id>`): a name, and whether the session is in a turn, `working`
+// or `idle`. A saved title comes first, then the name typed in the harness, then the
+// launcher's own. The turn state marks a session with no state of the launcher's own
+// and contributes to the working count.
 //
 // Every string here goes into the page as text.
 
 import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+import { hasReportedLaunchName } from "./reported-launch-names.ts";
 
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
 import type { Times } from "/m/ui/client.js";
@@ -48,6 +56,20 @@ export interface Activity {
   text: string | null;
 }
 
+/** The round's step a launch was made for, as its row records it: `stage` is null for a
+ * round's own step. */
+export interface RoundStep {
+  round: string;
+  stage: string | null;
+  step: string;
+}
+
+/** A harness whose program the page server finds, and the name a person knows it by. */
+export interface InstalledHarness {
+  harness: string;
+  harness_name: string;
+}
+
 /** One launch running now, as `/api/running` and the topic `running` send it. */
 export interface RunningEntry {
   request_id: string;
@@ -56,6 +78,8 @@ export interface RunningEntry {
   harness_name: string;
   session_id: string | null;
   name: string;
+  /** Whether the launch log records a name for this launch. */
+  has_recorded_name: boolean;
   identity: string | null;
   /** The seat preset the launch was made from; null for none. */
   seat: string | null;
@@ -68,6 +92,13 @@ export interface RunningEntry {
   waits: Waits | null;
   covered: boolean;
   activity: Activity | null;
+  /** The round's step it was made for; null for none, and from a launcher that sends none. */
+  round_step: RoundStep | null;
+  /** Its warning mark as its row records it (`1x`, `1.5x`, `2x`, `30%`, `off`); null for none. */
+  warn_at: string | null;
+  /** The title the user gave its session on its row; null for none, and from a launcher
+   * that sends none. */
+  title: string | null;
 }
 
 /** The value of `/api/running` and of the topic `running`. */
@@ -76,17 +107,53 @@ export interface Running {
   detail: string | null;
   count: number;
   sessions: RunningEntry[];
+  /** The harnesses whose program is found, in the catalog's order; empty from a launcher
+   * that sends none. */
+  installed_harnesses: InstalledHarness[];
 }
 
 export type Case = "ordinary" | "covered" | "uncovered";
 
-/** The row's line, as the `detail` of a `moxi-home-row` event. */
+/** What Home hands the row about one session, from other modules' facts. */
+export interface SessionFact {
+  /** A name typed for the session in its harness, else the launcher's own. */
+  name?: string;
+  mark?: "working" | "idle";
+  /** The state's word. */
+  words?: string;
+}
+
+/** The facts Home hands the row, by each session's claim (`claimOf`). */
+export type Facts = Record<string, SessionFact>;
+
+/** One thing that needs the user, in Home's shape: an uncovered session. */
+export interface RowItem {
+  key: string;
+  title: string;
+  words: string;
+  harness: string;
+  harness_label: string;
+  model?: string;
+  detail: string;
+}
+
+/** One of the row's numbers in Home's shape: how many sessions one harness runs. */
+export interface RowFigure {
+  label: string;
+  value: number;
+  harness: string;
+  harness_label: string;
+}
+
+/** The phone's row, as the `detail` of a `moxi-home-row` event. */
 export interface RowReport {
   parts: Array<{ text: string; heavy?: boolean }>;
-  time?: string;
+  time: string;
   needs: number;
   opens: true;
-  open?: true;
+  open: true;
+  items: RowItem[];
+  figures: RowFigure[];
 }
 
 /** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set;
@@ -146,6 +213,17 @@ function parseActivity(value: unknown): Activity | null {
   return { at: value.at, by, text: text(value.text) };
 }
 
+function parseRoundStep(value: unknown): RoundStep | null {
+  if (!isTable(value) || typeof value.round !== "string" || typeof value.step !== "string") return null;
+  return { round: value.round, stage: text(value.stage), step: value.step };
+}
+
+function parseInstalled(value: unknown): InstalledHarness[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((one) => (isTable(one) && typeof one.harness === "string" && one.harness !== ""
+    ? [{ harness: one.harness, harness_name: text(one.harness_name) || one.harness }] : []));
+}
+
 function parseEntry(value: unknown): RunningEntry | null {
   if (!isTable(value) || typeof value.request_id !== "string" || typeof value.name !== "string") return null;
   const where = isTable(value.where) ? value.where : {};
@@ -156,6 +234,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     harness_name: text(value.harness_name) || harness,
     session_id: text(value.session_id),
     name: value.name,
+    has_recorded_name: value.has_recorded_name === true,
     identity: text(value.identity),
     seat: text(value.seat),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
@@ -167,6 +246,9 @@ function parseEntry(value: unknown): RunningEntry | null {
     waits: parseWaits(value.waits),
     covered: value.covered === true,
     activity: parseActivity(value.activity),
+    round_step: parseRoundStep(value.round_step),
+    warn_at: text(value.warn_at) || null,
+    title: text(value.title) || null,
   };
 }
 
@@ -178,7 +260,47 @@ export function parseRunning(data: unknown): Running | null {
   }
   const sessions = data.sessions.map(parseEntry).filter((entry): entry is RunningEntry => entry !== null);
   const count = typeof data.count === "number" && Number.isInteger(data.count) ? data.count : sessions.length;
-  return { state: data.state, detail: text(data.detail), count: Math.max(count, sessions.length), sessions };
+  return { state: data.state, detail: text(data.detail), count: Math.max(count, sessions.length), sessions,
+           installed_harnesses: parseInstalled(data.installed_harnesses) };
+}
+
+/** The `facts` property as Home sets it, read: each key's `name` when it is one line, its
+ * `mark` when it is `working` or `idle`, its `words` when it is text. Anything else reads
+ * as no facts. */
+export function readHanded(value: unknown): Facts {
+  const facts: Facts = Object.create(null) as Facts;
+  if (!isTable(value)) return facts;
+  for (const key of Object.keys(value)) {
+    const raw = value[key];
+    if (!isTable(raw)) continue;
+    const fact: SessionFact = {};
+    if (typeof raw.name === "string" && raw.name.trim() !== "" && !/[\r\n]/.test(raw.name)) fact.name = raw.name;
+    if (raw.mark === "working" || raw.mark === "idle") fact.mark = raw.mark;
+    if (typeof raw.words === "string" && raw.words.trim() !== "") fact.words = raw.words;
+    facts[key] = fact;
+  }
+  return facts;
+}
+
+/** Whether the launcher has learned `entry`'s session, so that its claim names one. */
+export function knowsSession(entry: RunningEntry): boolean {
+  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== "";
+}
+
+/**
+ * The session a running launch names, as the contract spells a claim: `<harness>/<session
+ * id>`, the harness as Moxi names it and the id the harness wrote. A launch whose session
+ * id isn't known yet claims itself, `request/<request id>`, which matches no other
+ * module's claim.
+ */
+export function claimOf(entry: RunningEntry): string {
+  return knowsSession(entry) ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
+}
+
+/** The fact Home handed for `entry`'s session, by its claim; none for a launch whose
+ * session the launcher hasn't learned. */
+export function factFor(entry: RunningEntry, facts: Facts): SessionFact | undefined {
+  return knowsSession(entry) ? facts[claimOf(entry)] : undefined;
 }
 
 /** `at` as the time of day in the shown zone and clock; "" when it is no time. */
@@ -285,21 +407,46 @@ function isFolderAndTime(naming: Naming): boolean {
   return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
 }
 
-/** What a launch is called on Home: its comms identity; else its launch name without the
- * date and time it leads with; else, when that leaves nothing or the launch has no name of
- * its own, its folder and the time it started in the shown zone and clock
- * (`moxi · 04:13 PM`). */
-export function shownName(naming: Naming, times: Times): string {
+/** The name a launch has of its own: its comms identity; else its launch name without the
+ * date and time it leads with; "" when that leaves nothing or it was given no name. */
+export function ownName(naming: Naming): string {
   if (naming.identity) return naming.identity;
-  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+  return isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+}
+
+/** What a launch is called on Home: its `ownName`; else its folder and the time it started
+ * in the shown zone and clock (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
+  const named = ownName(naming);
   if (named !== "") return named;
   return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
 }
 
-/** What a running session is called on its row (`shownName`). */
-export function sessionName(entry: RunningEntry, times: Times): string {
-  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
-                     started_at: entry.started_at }, times);
+/** What names a running launch. */
+export function namingOf(entry: RunningEntry): Naming {
+  return { name: entry.name, identity: entry.identity, folder: entry.where.folder, started_at: entry.started_at };
+}
+
+/** The longest title a session is given on its row, in characters: the page server's
+ * own limit (`names.TITLE_MAX_CHARS`), which the field holds too. */
+export const TITLE_MAX_CHARS = 80;
+
+/** What a session is called wherever Home lists it, its running row and its launch alike:
+ * the title the user gave it (`title`); else the name typed for it in its harness (`typed`),
+ * when one is known; else `shownName`. */
+export function titledName(title: string | null, typed: string | undefined, naming: Naming,
+                           times: Times): string {
+  if (title) return title;
+  if (typed !== undefined) return typed;
+  return shownName(naming, times);
+}
+
+/** What a running session is called on its row (`titledName`). A handed name counts
+ * as typed unless the launcher reported it for this claim, possibly for an earlier launch. */
+export function sessionName(entry: RunningEntry, times: Times, fact?: SessionFact): string {
+  const name = fact?.name;
+  const typed = name !== undefined && !hasReportedLaunchName(claimOf(entry), name) ? name : undefined;
+  return titledName(entry.title, typed, namingOf(entry), times);
 }
 
 /** The last segment of a folder's path, either separator; "" for none. */
@@ -343,32 +490,83 @@ export function ordered(sessions: RunningEntry[]): RunningEntry[] {
   return [...loud.sort((a, b) => coldAt(a) - coldAt(b)), ...rest.sort((a, b) => lastAt(b) - lastAt(a))];
 }
 
-/** The line Home draws for the row: null when nothing runs (or the read failed, which
- * leaves nothing to count). `desk` is false on the phone, where the row is always open and
- * the count sits beside the label; `open` is whether Home has it opened at the desk. */
-export function rowReport(value: Running | null, times: Times, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
-  if (value === null || value.state !== "up" || value.count === 0) return null;
-  const count = `${value.count} running`;
-  const loud = ordered(value.sessions).find((entry) => caseOf(entry) === "uncovered");
-  const needs = loud ? WAITING : 0;
-  if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
-  if (loud && !open) {
-    return { parts: [{ text: `${sessionName(loud, times)} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
-             time: count, needs, opens: true };
-  }
-  return { parts: [{ text: count }], needs, opens: true };
+/** What the phone's report is worked out with beside the answer: `facts` what Home handed
+ * the row. */
+export interface ReportOptions {
+  facts?: Facts;
 }
 
-/** One session's row. At the desk: its name (`sessionName`), its model and where it
- * runs, the case's fact and lead, the time of its latest message (else of its launch) and
+/** One item per uncovered session, in the list's order: its launch id, its name, when it
+ * goes cold, its harness and model, and where it runs. */
+export function rowItems(value: Running, times: Times, { facts = {} }: ReportOptions = {}): RowItem[] {
+  return ordered(value.sessions).filter((entry) => caseOf(entry) === "uncovered").map((entry) => {
+    const cache = entry.cache as Cache;
+    const item: RowItem = {
+      key: entry.request_id, title: sessionName(entry, times, factFor(entry, facts)),
+      words: `${goesCold(cache, times)}${estimated(cache)}`,
+      harness: entry.harness, harness_label: entry.harness_name, detail: runsWhere(entry.where),
+    };
+    if (entry.model !== null) item.model = entry.model;
+    return item;
+  });
+}
+
+/** One count per harness that runs a session, labelled with its display name: the most
+ * sessions first, then in the order the harnesses first come. */
+export function harnessFigures(value: Running): RowFigure[] {
+  const found = new Map<string, RowFigure>();
+  for (const entry of value.sessions) {
+    const figure = found.get(entry.harness);
+    if (figure !== undefined) figure.value += 1;
+    else found.set(entry.harness, { label: entry.harness_name, value: 1, harness: entry.harness,
+                                    harness_label: entry.harness_name });
+  }
+  return [...found.values()].sort((a, b) => b.value - a.value);
+}
+
+/** How many sessions a fact says are in a turn. */
+export function workingCount(value: Running, facts: Facts): number {
+  return value.sessions.filter((entry) => factFor(entry, facts)?.mark === "working").length;
+}
+
+/** The count the row says: `3 running`, then `2 working` when facts say so. */
+export function countText(value: Running, facts: Facts): string {
+  const parts = [`${value.count} running`];
+  const working = workingCount(value, facts);
+  if (working > 0) parts.push(`${working} working`);
+  return parts.join(" · ");
+}
+
+/** The phone's row as Home draws it: null when nothing runs (or the read failed, which
+ * leaves nothing to count). The row is held open, the count beside the label, with an item
+ * per uncovered session and a count per harness. */
+export function rowReport(value: Running | null, times: Times, { facts = {} }: ReportOptions = {}): RowReport | null {
+  if (value === null || value.state !== "up" || value.count === 0) return null;
+  const loud = ordered(value.sessions).some((entry) => caseOf(entry) === "uncovered");
+  return { parts: [], time: countText(value, facts), needs: loud ? WAITING : 0, opens: true, open: true,
+           items: rowItems(value, times, { facts }), figures: harnessFigures(value) };
+}
+
+/** The mark a fact gives a session's row: whether it is in a turn, with the fact's words
+ * (else `working` or `idle`) as its name. None when the launcher's own state says more:
+ * an uncovered, kept warm or cold session keeps its own fact. */
+export function markOf(entry: RunningEntry, fact?: SessionFact): { mark: "working" | "idle"; words: string } | null {
+  if (fact?.mark === undefined || caseOf(entry) !== "ordinary" || entry.cache?.state === "cold") return null;
+  return { mark: fact.mark, words: fact.words ?? fact.mark };
+}
+
+/** One session's row. At the desk: its name (`sessionName`), its
+ * model and where it runs, the case's fact and lead (or, for a session `markOf` marks, the
+ * mark's words, dim), the time of its latest message (else of its launch) and
  * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,
  * the lead, and its model and where it runs on line two, with no time and no message. The
  * tooltip is `sessionTitle`. */
-export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowAttrs {
+export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean, handed?: SessionFact): RowAttrs {
   const fact = factOf(entry, times, !desk);
   const lead = leadOf(entry);
-  const base = { name: sessionName(entry, times), title: sessionTitle(entry), fact: fact?.text ?? null,
-                 factHeavy: fact?.heavy ?? false, lead, leadHeavy: lead !== null };
+  const shown = markOf(entry, handed);
+  const base = { name: sessionName(entry, times, handed), title: sessionTitle(entry), fact: fact?.text ?? null,
+                 factHeavy: fact?.heavy ?? false, lead: lead ?? shown?.words ?? null, leadHeavy: lead !== null };
   if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: modelAndWhere(entry) || null };
   const activity = entry.activity;
   return {
@@ -382,7 +580,8 @@ export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowA
 
 /** The rows the opened list shows: the first `SHOWN` in order. */
 export function shownSessions(value: Running | null): RunningEntry[] {
-  return value === null ? [] : ordered(value.sessions).slice(0, SHOWN);
+  if (value === null) return [];
+  return ordered(value.sessions).slice(0, SHOWN);
 }
 
 /** The link under the list. */

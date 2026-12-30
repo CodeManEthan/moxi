@@ -5,13 +5,23 @@ so every file and database read here runs off the loop. All are reads: they call
 `find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
 `shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
-**The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
-process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
+**The list.** `listing`, `more`, `session`, `work_dirs`, `projects` and `names` read
+through the process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
 the server's life and lets several threads ask at once. Each but `work_dirs` reads the
 setting `list.recent_s` when it is called, so a change shows in the next answer. A reply
 is cut here, at `TEXT_MAX` bytes with `truncated` set, and a subagent's last message at
 300 bytes. The newest thing said on a row and the prompt come cut from the catalog, which
 keeps no more of either than is sent.
+
+**The prompts a person typed.** With `typed=1`, `listing`, `more` and `work_dirs` ask
+`typedfind.shared()` for the sessions whose typed prompts hold the words of `find` (the
+blanks at its ends taken off, in the case it was typed; the empty text for `listing`
+without `find`; nothing for the other two without it), before the list is read, and
+hand the matches to the list's functions; `work_dirs` hands one answer to both of its
+passes. Each waits 0.5 s at most from its own start. `listing` adds `finds_typed` and
+`typed_late`, the other two `typed_late`. A `find` the list refuses for its length is
+asked nothing. Without `typed=1` nothing is asked and no answer changes. The words looked
+for are never logged.
 
 **Projects.** `projects` loads projects' read API through the core's loader at
 interface 2, whose `for_paths` says which project holds each folder; this module never
@@ -39,8 +49,11 @@ does, so the header over a transcript can say a time's day from that one answer.
 environment and sessions' config give it; the page server runs in the browser shell's
 environment, not the user's terminal's. A Codex thread can have several candidate files:
 the first one sessions can read is taken, and a compressed one only when there is no
-other, so its answer says why it cannot be read. A Claude Code subagent (`agent`) is the
-entry of its session's subagent listing with that id.
+other, so its answer says why it cannot be read. A Claude Code, Muse or Copilot subagent
+(`agent`) is the entry of its session's subagent listing with that id, a Copilot helper's
+helper found down its helper's listing; the other harnesses' subagents are sessions of
+their own, opened by their own id. A Copilot session's `subagents` answer holds every
+helper of its file, each helper's own after it, as its listings give them.
 
 **Refusals.** A session no root holds, a root that cannot be read, a subagent the listing
 does not hold, an `agent` for a harness whose subagents are sessions of their own, a
@@ -66,19 +79,22 @@ import logging
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import catalog, find as finding, lists, settings, shells as shell_records
+from . import (catalog, cloud, find as finding, lists, settings, shells as shell_records,
+               typedfind)
 from .catalog import ACTIVITY_BYTES, cut
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
+from .page import TYPED_ASKED
 from .read import window as read_window
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, COPILOT, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
@@ -125,9 +141,36 @@ def _source(harness: str, session: str) -> Source:
     return hit.source
 
 
-def _subagent(source: Source, agent: str) -> Any:
-    """The Claude Code subagent `agent` of the session `source` reads."""
+# The harnesses whose subagent opens under its parent's session, by its agent id.
+_UNDER_PARENT = frozenset({CLAUDE, COPILOT, MUSE})
+
+
+def _listing(source: Source) -> Any:
+    """The session's subagent listing; for Copilot, whose listing holds an agent's direct
+    helpers only, each helper's own listing is walked too, its helpers after it, and
+    every part a listing couldn't read is kept, once."""
     listing = finding.subagents(source)
+    if source.harness != COPILOT:
+        return listing
+    entries = list(listing.entries)
+    parts = list(listing.unreadable_parts)
+    pending = list(entries)
+    seen = {entry.agent_id for entry in entries}
+    while pending:
+        below = finding.subagents(pending.pop(0))
+        for entry in below.entries:
+            if entry.agent_id not in seen:
+                seen.add(entry.agent_id)
+                entries.append(entry)
+                pending.append(entry)
+        parts.extend(part for part in below.unreadable_parts if part not in parts)
+    return replace(listing, entries=tuple(entries), unreadable_parts=tuple(parts),
+                   state=LISTED if entries else listing.state)
+
+
+def _subagent(source: Source, agent: str) -> Any:
+    """The Claude Code, Muse or Copilot subagent `agent` of the session `source` reads."""
+    listing = _listing(source)
     for entry in listing.entries:
         if entry.agent_id == agent:
             return entry
@@ -165,7 +208,7 @@ def window(call: Any) -> dict[str, Any]:
     turns = query.get("turns", TURNS_DEFAULT)
     if turns < 1:
         raise lb.Refused("turns is a number of turns, 1 or more")
-    if agent is not None and harness != CLAUDE:
+    if agent is not None and harness not in _UNDER_PARENT:
         raise lb.Refused(f"a {harness} subagent is a session of its own: open it by its "
                          "own id, with no agent")
     before = _before(harness, query.get("before"))
@@ -196,6 +239,7 @@ def window(call: Any) -> dict[str, Any]:
         "has_earlier": read.has_earlier,
         "before": None if read.before is None else str(read.before),
         "ended": read.ended,
+        "lacks": cloud.lacks_of(session) if harness == CLAUDE else [],
         "records": rows,
     }
 
@@ -211,10 +255,11 @@ def _route(harness: str, session: str, agent: str | None) -> str:
 
 
 def _entry(harness: str, session: str, entry: Any) -> dict[str, Any]:
-    if harness == CLAUDE:
+    if harness in _UNDER_PARENT:
         opens, agent = session, entry.agent_id
     else:
-        # An OpenCode child session and a Codex subagent thread are sessions of their own.
+        # An OpenCode or Grok child session and a Codex subagent thread are sessions of
+        # their own.
         opens, agent = entry.source.session_id or entry.agent_id, None
     row: dict[str, Any] = {"agent_id": entry.agent_id, "session": opens, "agent": agent,
                            "route": _route(harness, opens, agent),
@@ -235,7 +280,7 @@ def subagents(call: Any) -> dict[str, Any]:
     harness, session = call.query["harness"], call.query["session"]
     source = _source(harness, session)
     try:
-        listing = finding.subagents(source)
+        listing = _listing(source)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
     times = catalog.shared().subagent_times(listing)
@@ -315,6 +360,22 @@ def _filters(query: Any, *, work_dir: bool = True) -> dict[str, Any]:
     return out
 
 
+def _ask_typed(query: Any, started: float, *, ask_empty: bool) -> typedfind.Found | None:
+    """The prompt matches a request with `typed=1` gets (`typedfind`), None for one
+    without it. The text asked is `find` without the blanks at its ends, in the case it
+    was typed; without `find`, the empty text when `ask_empty`, else nothing is asked. A
+    `find` the list refuses is asked nothing."""
+    if query.get("typed") != TYPED_ASKED:
+        return None
+    find = query.get("find")
+    if find is None and not ask_empty:
+        return typedfind.NOTHING
+    text = "" if find is None else find.strip()
+    if find is not None and len(text) < lists.FIND_MIN:
+        return typedfind.NOTHING
+    return typedfind.shared().find(text, started=started)
+
+
 def _for_paths() -> Any:
     """projects' `for_paths`, for the `project` filter; a refusal with `PROJECTS_OFF`
     when projects is not installed or offers no interface 2. When projects raises, the
@@ -369,9 +430,15 @@ def _group(group: dict[str, Any]) -> dict[str, Any]:
 
 
 def listing(call: Any) -> dict[str, Any]:
-    """`GET /api/list[?harness=][&since=][&until=][&folder=][&find=][&project=]`: the
-    list's counts and its groups, with the first rows of each."""
+    """`GET /api/list[?harness=][&since=][&until=][&folder=][&find=][&project=][&typed=1]`:
+    the list's counts and its groups, with the first rows of each. With `typed=1`, also
+    `finds_typed`, `typed_late`, the group `typed` with `find`, and each row's
+    `typed`."""
+    started = time.monotonic()
     recent_s, filters = _recent_s(), _filters(call.query)
+    prompts = _ask_typed(call.query, started, ask_empty=True)
+    if prompts is not None:
+        filters["typed"] = prompts.matches or {}
     try:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
@@ -380,17 +447,26 @@ def listing(call: Any) -> dict[str, Any]:
 
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
-    return {"shape": SHAPE,
-            "harness_names": {name: display_name(name) for name in HARNESSES},
-            **answer, "home": _home(), "groups": groups}
+    out = {"shape": SHAPE,
+           "harness_names": {name: display_name(name) for name in HARNESSES},
+           **answer, "home": _home(), "groups": groups}
+    if prompts is not None:
+        out["finds_typed"], out["typed_late"] = prompts.finds_typed, prompts.is_late
+    return out
 
 
 def more(call: Any) -> dict[str, Any]:
     """`GET /api/more?group=[&kind=][&before=][&now=]` and the list's filters: the next
     rows of a group, or the next older days of `earlier`. `now` is the `now` of the list
-    being paged, so a session stays in the group that list put it in."""
+    being paged, so a session stays in the group that list put it in. With `typed=1`,
+    also `typed_late`, the group `typed` with `find`, and each row's `typed`."""
+    started = time.monotonic()
     query = call.query
     recent_s, filters = _recent_s(), _filters(query)
+    prompts = _ask_typed(query, started, ask_empty=False)
+    if prompts is not None:
+        filters["typed"] = prompts.matches or {}
+    late = {} if prompts is None else {"typed_late": prompts.is_late}
     try:
         answer = lists.more_sessions(group=query["group"], kind=query.get("kind"),
                                      before=query.get("before"),
@@ -401,10 +477,10 @@ def more(call: Any) -> dict[str, Any]:
     if "groups" in answer:
         groups = [_group(group) for group in answer["groups"]]
         _place(_rows_of(groups))
-        return {"shape": SHAPE, **answer, "groups": groups}
+        return {"shape": SHAPE, **answer, "groups": groups, **late}
     group = _group(answer)
     _place(group["rows"])
-    return {"shape": SHAPE, **group}
+    return {"shape": SHAPE, **group, **late}
 
 
 def session(call: Any) -> dict[str, Any]:
@@ -432,11 +508,16 @@ def session(call: Any) -> dict[str, Any]:
 
 
 def work_dirs(call: Any) -> dict[str, Any]:
-    """`GET /api/folders[?harness=][&since=][&until=][&find=][&project=]`: the folders the
-    sessions under the filters ran in, newest change first, and the projects they ran in
-    (`projects`, null without projects or when it raises, `projects_detail` then saying
-    which)."""
+    """`GET /api/folders[?harness=][&since=][&until=][&find=][&project=][&typed=1]`: the
+    folders the sessions under the filters ran in, newest change first, and the projects
+    they ran in (`projects`, null without projects or when it raises, `projects_detail`
+    then saying which). With `typed=1`, `find` counts the prompt matches in, from one ask
+    for both, and the answer carries `typed_late`."""
+    started = time.monotonic()
     filters = _filters(call.query, work_dir=False)
+    prompts = _ask_typed(call.query, started, ask_empty=False)
+    if prompts is not None:
+        filters["typed"] = prompts.matches or {}
     try:
         answer = lists.list_work_dirs(**filters)
     except ValueError as exc:
@@ -451,7 +532,10 @@ def work_dirs(call: Any) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - an optional module's failure
             _log_once(exc, "sessions' page couldn't fold the sessions into projects")
             detail = PROJECTS_UNREADABLE
-    return {"shape": SHAPE, **answer, "projects": held, "projects_detail": detail}
+    out = {"shape": SHAPE, **answer, "projects": held, "projects_detail": detail}
+    if prompts is not None:
+        out["typed_late"] = prompts.is_late
+    return out
 
 
 def projects(call: Any) -> dict[str, Any]:
@@ -486,6 +570,13 @@ def projects(call: Any) -> dict[str, Any]:
         _log_unread_once(unread)
         return {**out, "state": ERROR, "detail": SESSIONS_UNREADABLE}
     return {**out, **folded}
+
+
+def names(call: Any) -> dict[str, Any]:
+    """`GET /api/names`: the names typed for the newest Claude Code sessions, by claim
+    (`lists.named_sessions`), which Home shows over a running session's own name. A
+    session that cannot be read has no name; nothing is refused."""
+    return {"shape": SHAPE, "now": time.time(), "names": lists.named_sessions()}
 
 
 def _first(key: Any) -> bool:

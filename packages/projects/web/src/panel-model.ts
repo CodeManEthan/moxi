@@ -1,12 +1,13 @@
 // The words and the bodies of the page's panel, worked out with no DOM so the Node tests
 // can read them: what the Add panel says under its folder field, the name it fills from
-// the folder, the `More` fold's line, the questions it shows and the answers it sends, the
+// the folder, the `More` fold's line, the questions both forms show and the answers they send, the
 // body `/api/add` is sent, and what an add came to;
 // what the Edit panel holds, the requests a save sends and in what order, and what a save
 // that stopped part way says.
 
 import type { Acted } from "./views.ts";
 import { DEFAULT_KIND, kindOf, notAskedLine, warningLine } from "./views.ts";
+import { parseQuestions } from "./feed.ts";
 import type { Added, Kinds, Listed, Project, Question } from "./feed.ts";
 import { joinNames } from "./opened-model.ts";
 import { homeForm, kindPhrase } from "./words.ts";
@@ -25,6 +26,9 @@ export interface AtPath {
   path: string | null;
   exists: boolean | null;
   has_git: boolean | null;
+  /** Whether the directory holds nothing; null when the path is no directory, or it
+   * couldn't be listed or didn't answer in time. */
+  is_empty: boolean | null;
   project: string | null;
   how: How | null;
   key: string | null;
@@ -40,9 +44,10 @@ const HOWS: ReadonlySet<unknown> = new Set(["root", "inside", "worktree", null])
 /** `/api/folder`'s value, or null when it isn't one. */
 export function parseAtPath(data: unknown): AtPath | null {
   if (!isObj(data) || !isStrOrNull(data.path) || !isBoolOrNull(data.exists) || !isBoolOrNull(data.has_git)
-      || !isStrOrNull(data.project) || !HOWS.has(data.how) || !isStrOrNull(data.key)
+      || !isBoolOrNull(data.is_empty) || !isStrOrNull(data.project) || !HOWS.has(data.how) || !isStrOrNull(data.key)
       || !isBoolOrNull(data.taken)) return null;
-  return { path: data.path, exists: data.exists, has_git: data.has_git, project: data.project, how: data.how as How | null,
+  return { path: data.path, exists: data.exists, has_git: data.has_git, is_empty: data.is_empty,
+           project: data.project, how: data.how as How | null,
            key: data.key, taken: data.taken };
 }
 
@@ -167,15 +172,27 @@ export function addPanelBody(form: AddPanel, { notesInstalled, canCreate, answer
   return body;
 }
 
-// -- the questions an add puts ---------------------------------------------------------------
+// -- the questions an add or edit puts --------------------------------------------------------
 
-/** The route that lists the questions an add of `form` would put, or null while the folder
- * is empty. `create` goes only while the box is offered (`canCreate`) and ticked. */
-export function questionsRoute(form: AddPanel, { canCreate }: { canCreate: boolean }): string | null {
+interface QuestionFields {
+  folder: string;
+  name: string;
+  kind: string;
+  lead: string;
+  create?: boolean;
+  changed?: readonly string[];
+}
+
+/** The route for the typed fields, or null while no folder is known. `changed` selects
+ * a set preview. For an add, `canCreate` says whether the form offers to make the folder. */
+export function questionsRoute(form: QuestionFields, { canCreate = false }: { canCreate?: boolean } = {}): string | null {
   if (form.folder.trim() === "") return null;
   let route = `api/questions?path=${encodeURIComponent(form.folder)}`;
   if (form.kind !== "") route += `&kind=${encodeURIComponent(form.kind)}`;
-  if (canCreate && form.create) route += "&create=true";
+  if (form.name.trim() !== "") route += `&key=${encodeURIComponent(form.name.trim())}`;
+  if (form.lead.trim() !== "") route += `&lead=${encodeURIComponent(form.lead.trim())}`;
+  if (form.changed !== undefined) route += `&changed=${encodeURIComponent(form.changed.join(","))}`;
+  else if (canCreate && form.create) route += "&create=true";
   return route;
 }
 
@@ -211,6 +228,110 @@ export function answersSent(questions: readonly Question[], answers: Readonly<Re
   return shownQuestions(questions, answers)
     .filter((q) => q.choices.length === 0 || answerOf(q, answers) !== "")
     .map((q) => `${questionId(q)}=${answerOf(q, answers)}`);
+}
+
+type QuestionPress = { action: "send"; answers: string[] } | { action: "show" } | { action: "stale" };
+
+/** Holds a form's latest preview. The view calls `rendered` after putting its fields in
+ * the DOM. A press before then can read and show fields, but cannot send their answers. */
+export class QuestionPreview {
+  #route: string | null = null;
+  #version = 0;
+  #settled = true;
+  #shown = false;
+  #pending: Promise<void> | null = null;
+  #cancel = (): void => {};
+  #questions: Question[] = [];
+  #answers: Record<string, string> = {};
+  #read: (route: string) => Promise<{ status: number; data: unknown }>;
+  #later: (read: () => Promise<void>, waitMs: number) => () => void;
+  #update: () => void;
+
+  constructor(
+    read: (route: string) => Promise<{ status: number; data: unknown }>,
+    later: (read: () => Promise<void>, waitMs: number) => () => void,
+    update: () => void,
+  ) {
+    this.#read = read;
+    this.#later = later;
+    this.#update = update;
+  }
+
+  change(route: string | null): void {
+    if (route === this.#route) return;
+    this.#cancel();
+    this.#route = route;
+    const version = ++this.#version;
+    this.#settled = route === null;
+    this.#shown = false;
+    this.#pending = null;
+    if (route === null) {
+      this.#questions = [];
+      this.#answers = {};
+    } else {
+      this.#cancel = this.#later(() => this.#start(route, version), FOLDER_WAIT_MS);
+    }
+  }
+
+  #start(route: string, version: number): Promise<void> {
+    if (this.#pending === null) {
+      this.#cancel();
+      this.#pending = this.#load(route, version);
+    }
+    return this.#pending;
+  }
+
+  async #load(route: string, version: number): Promise<void> {
+    let questions: Question[] | null = null;
+    try {
+      const answer = await this.#read(route);
+      if (answer.status === 200) questions = parseQuestions(answer.data);
+    } catch {
+      // The write reports questions for which it received no answer.
+    }
+    if (version !== this.#version) return;
+    const before = new Map(this.#questions.map((q) => [questionId(q), q]));
+    this.#questions = questions ?? [];
+    this.#answers = Object.fromEntries(this.#questions.flatMap((q) => {
+      const id = questionId(q);
+      const old = before.get(id);
+      const answer = this.#answers[id];
+      const same = old !== undefined && old.text === q.text && old.suggested === q.suggested
+        && old.choices.length === q.choices.length && old.choices.every((choice, i) => choice === q.choices[i]);
+      return same && answer !== undefined ? [[id, answer]] : [];
+    }));
+    this.#settled = true;
+    this.#update();
+  }
+
+  get fields(): Question[] {
+    return this.#settled ? shownQuestions(this.#questions, this.#answers) : [];
+  }
+
+  answer(q: Question): string {
+    return answerOf(q, this.#answers);
+  }
+
+  pick(id: string, value: string): void {
+    const before = this.fields;
+    this.#answers = { ...this.#answers, [id]: value };
+    const after = this.fields;
+    if (after.some((q) => !before.includes(q))) this.#shown = false;
+  }
+
+  rendered(): void {
+    this.#shown = this.#settled;
+  }
+
+  async press(route: string | null): Promise<QuestionPress> {
+    this.change(route);
+    const version = this.#version;
+    const shown = this.#shown;
+    if (route !== null && !this.#settled) await this.#start(route, version);
+    if (version !== this.#version) return { action: "stale" };
+    if (!shown && this.fields.length > 0) return { action: "show" };
+    return { action: "send", answers: answersSent(this.#questions, this.#answers) };
+  }
 }
 
 /** What the panel says under its button after an act: its lines, and whether it was

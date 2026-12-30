@@ -10,12 +10,14 @@ mints for the fork; turns' hosts get `--fork <session id>`, which forks the sess
 where `--resume` resumes it. What the fork copies is each catalog row's `fork` class
 (`catalog.forked`): the rows that shape the request the harness sends are copied as the
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
-the rows about who the session is, what its first turn says and how it lives and ends are
-dropped, since a fork is a short reader of its own; the rows the launcher composes for
-each launch are composed again. So a fork has no start posture and no preset, and a
-headless fork may carry its own brief. A fork made by hand of a session with a comms name
-takes a name of its own, the session's with `-fork-` and a tag of its request id
-(`api._fork_name`), so the children it keeps start as in any session; a child's fork
+the fork drops the parent's name, first turn and lifecycle settings. The launcher
+composes the fork's own rows again. A fork made by hand takes `warn_at` and
+`recycle_at_limit` from `[defaults]` when set there. Its own `--warn-at` wins. If the fork
+can't relaunch itself, it leaves a default relaunch out and says why. A fork has no start
+posture and no preset, and a headless fork may carry its own brief. A fork made by hand
+of a session with a comms name takes a name of its own, the session's with `-fork-` and
+a tag of its request id (`api._fork_name`), so the children it keeps start as in any
+session; a child's fork
 takes one only when a child its own preset turns on reports to it, so the report has a
 name to reach. Its row records `fork_of`, the session id it
 copies, which makes its launch kind `fork`.
@@ -32,8 +34,8 @@ launcher's settings, never from the process that asked for the fork, so the comm
 and claim socket of the session it copies never reach it. A caller of `api.fork` may add
 `stamps`, variables set on the fork after the scrub. Each must be one a module owns and
 lists in its `SESSION_ENV`; its own prefix (`MOXI_<MODULE>_`) says which module owns it.
-The launcher's and turns' are refused, since the launch stamps those itself
-(`stamp_refusal`).
+The launcher's and turns' are refused, since the launch stamps those itself, and so is
+comms' stamp of the operator, which no session may hold (`stamp_refusal`).
 
 **Where it runs** is the verb's own choice, `target`: this terminal (the default), a
 slot, `slot` naming one (the lowest free one when unset), or a headless Claude launch.
@@ -103,6 +105,11 @@ CODEX_FORK_TURNS = "0.2.6"
 #: The modules whose variables a fork's caller may not stamp: the launch stamps them
 #: itself.
 UNSTAMPED = ("launcher", "turns")
+#: Variables a module lists in its `SESSION_ENV` so that every launch removes them, which
+#: no caller may stamp either: name to what it is.
+NEVER_STAMPED = {
+    "MOXI_COMMS_OPERATOR": "the operator's own stamp, which no session holds",
+}
 #: The longest a Pi fork waits for its parent's session file to hold a conversation, in
 #: seconds, and how often it looks.
 PARENT_FILE_WAIT_S = 30.0
@@ -325,8 +332,12 @@ def _pi_parent(row: store.LaunchRow, parent: str, path: str | None,
 def stamp_refusal(stamps: Mapping[str, str]) -> catalog.BadValue | None:
     """The refusal the fork's `stamps` meet, or None. Each name must be listed in the
     `SESSION_ENV` of the module its prefix names (a key ending in `_` lists every name
-    under it), that module must be present, and it must not be the launcher or turns."""
+    under it), that module must be present, and it must not be the launcher or turns. A
+    name in `NEVER_STAMPED` is refused though its module lists it."""
     for name in sorted(stamps):
+        if name in NEVER_STAMPED:
+            return catalog.BadValue("stamps", f"{name} is {NEVER_STAMPED[name]}",
+                                    "leave it out of the stamps")
         stamper = next((module for module in UNSTAMPED
                         if name.startswith(moxi_names.env_prefix(module))), None)
         if stamper is not None:

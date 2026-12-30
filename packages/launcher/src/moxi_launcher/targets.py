@@ -90,9 +90,19 @@ none was running (a fresh launch or a resume) ends `failed` with it, exit 1. A r
 already exited the session it replaces, so the new one is the seat now: the finding only
 flags it. Its row stays `started`, the finding goes on the row as a `flagged` event with its
 code and line, the launch's line says it, and `Started.finding` carries the code; a
-relaunch held on a screen sends no first turn. Neither a failure nor a flag stops the
-session: it stays in its slot for a person to attach to. A session that died during the
-watch fails every kind of launch (`exited`).
+relaunch held on a screen sends no first turn. In a launch the run queue did not make,
+neither a failure nor a flag stops the session: it stays in its slot for a person to attach
+to. A session that died during the watch fails every kind of launch (`exited`).
+
+**A slot launch the run queue made** (`Launch.queued`) does not wait for a person at a
+startup screen, since its job fails with the launch. With `startup.trust_dialog` off, a
+Claude one reads whether Claude Code already trusts its folder (`seed.read_trust`), records
+a `trust-check` event, and ends `failed`, `folder-untrusted` (exit 3), before slots starts
+anything when it does not. One that fails while a screen on the startup list shows, at the
+watch or at the last read of a session that never got ready, has its process tree ended
+once the failure is stored, a relaunch included. Its pane dies, so its slot takes the next
+launch. A `screen-ended` event records what came of the end, and the launch's line says it.
+One not ready with no such screen showing keeps its session and its slot.
 
 **The sweep.** A launch's run files (its run log, its system prompt file and its
 settings run file) and the hash-named settings files of launches that keep skills
@@ -124,10 +134,11 @@ from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import catalog, first, identity, seed, skills, slots, startup, store
+from . import catalog, first, identity, scratch, seed, skills, slots, startup, store
 from .compose import Composition
-from .compose.common import SETTINGS_SUFFIX
+from .compose.common import CODEX_INSTRUCTIONS_SUFFIX, SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
+from .compose.plain import TERMINAL_WRAPPER
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -147,7 +158,7 @@ REQUEST_FILE = ".request.json"
 TURN_RESULT_FILE = ".turn.json"
 #: The suffixes of a launch's run files, after its request id.
 RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX,
-             TURN_RESULT_FILE)
+             TURN_RESULT_FILE, CODEX_INSTRUCTIONS_SUFFIX)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"
@@ -193,6 +204,11 @@ READY_UNKNOWN = "ready-unknown"
 FLAGGED = "flagged"
 #: The event of a slot launch for which slots made a new slot, with its number.
 SLOT_MADE = "slot-made"
+#: The reason a Claude slot launch the run queue made ends `failed` with, before it takes
+#: a slot, when Claude Code does not trust its folder and `startup.trust_dialog` is off.
+NOT_TRUSTED = "folder-untrusted"
+#: The event of a queued slot launch's end at a startup screen, with what came of it.
+SCREEN_ENDED = "screen-ended"
 #: The startup watch's findings that flag a relaunch: its session is running, held on a
 #: screen. `exited` is not here: a session that died fails every launch.
 FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
@@ -209,15 +225,31 @@ _spawn = proc.spawn
 # -- refusals ---------------------------------------------------------------------------
 
 class NoCommand(catalog.Refused):
-    """The command a launch runs is not found. Nothing is written."""
+    """The command a launch runs is not found. Nothing is written. Given the folder
+    `cwd` it runs in, on Windows the refusal names a program of that name lying there and
+    the `.\\name` that runs it."""
 
     code = "not-found"
     exit_code = exits.ERROR
 
-    def __init__(self, command: str, what: str = "the harness"):
+    def __init__(self, command: str, what: str = "the harness", *,
+                 cwd: str | None = None):
         self.command = command
-        super().__init__(None, f"{command} is not found on PATH; {what} can't be started",
-                         f"install {command}, or put it on PATH")
+        problem = f"{command} is not found on PATH; {what} can't be started"
+        hint = f"install {command}, or put it on PATH"
+        here = _in_cwd(command, cwd)
+        if here is not None:
+            problem = f"{problem}; write .\\{command} to run {here}"
+            hint = f"write .\\{command} to run the one in its folder"
+        super().__init__(None, problem, hint)
+
+
+def _in_cwd(command: str, cwd: str | None) -> str | None:
+    """On Windows, the program a bare `command` names in folder `cwd`, which a bare name
+    doesn't run; None elsewhere, for a name with a folder, or when none lies there."""
+    if not WINDOWS or cwd is None or os.path.dirname(command):
+        return None
+    return shutil.which(os.path.join(cwd, command))
 
 
 #: The endings of a Windows batch file, which `cmd.exe` runs: such a command can't take
@@ -226,37 +258,123 @@ BATCH_ENDINGS = (".cmd", ".bat")
 
 
 class BatchPrompt(catalog.Refused):
-    """A plain launch whose first turn goes on the command line of a command found as a
-    Windows batch file. Nothing is written."""
+    """A launch whose first turn goes on the command line of a command found as a Windows
+    batch file that the launcher can't run otherwise: a plain harness's, or, for a
+    harness whose traits let its first turn ride a batch file (`batch_prompt`), one that
+    is not npm's cmd-shim (`npm_shim`). Nothing is written."""
 
     code = "batch-prompt"
 
-    def __init__(self, harness: str, command: str):
+    def __init__(self, harness: str, command: str, *, shim_read: bool = False):
         cat = catalog.load(harness)
         files_at = [name for name, mode in cat.modes.items()
                     if mode.prompt == "file"]
         targets = sorted({t for name in files_at
                           for t in cat.modes[name].targets})
+        name = cat.command or harness
         hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
                 "first turn in a file" if targets
-                else f"install a non-batch {cat.command or harness} command to pass the "
-                     "first turn safely")
-        super().__init__("target", f"on this system {harness} is the batch file "
-                                   f"{command}, which can't take free text on its command "
-                                   "line safely", hint)
+                else f"install a non-batch {name} command to pass the first turn safely")
+        problem = (f"on this system {harness} is the batch file {command}, which can't "
+                   "take free text on its command line safely")
+        if shim_read:
+            problem += (", and it is not an npm shim whose own program the launcher can "
+                        "run itself")
+            hint = f"install {name} with npm, or put a non-batch {name} first on PATH"
+        super().__init__("target", problem, hint)
+
+
+#: The line of npm's cmd-shim that runs its script: node (`"%_prog%"`, or in an older
+#: shim `"%~dp0\node.exe"` or `node`), the script under the shim's folder, then every
+#: argument (`%*`).
+_SHIM_RUN = re.compile(
+    r'(?:"%_prog%"|"%~?dp0%?\\node\.exe"|(?:^|\s)node)\s+'
+    r'"%~?dp0%?\\(?P<script>[^"%\r\n]+)"\s+%\*\s*$', re.IGNORECASE | re.MULTILINE)
+#: The line of npm's cmd-shim that makes `node` its program when no `node.exe` is beside
+#: it; a shim for another program (`sh`) sets another.
+_SHIM_NODE = re.compile(r'SET\s+"_prog=node"', re.IGNORECASE)
+#: The line of npm's cmd-shim for a package whose command is a Windows program: the
+#: program under the shim's folder, then every argument.
+_SHIM_PROGRAM = re.compile(
+    r'^\s*@?"%~?dp0%?\\(?P<program>[^"%\r\n]+\.exe)"\s+%\*\s*$',
+    re.IGNORECASE | re.MULTILINE)
+#: The most of a batch file read to tell whether it is npm's cmd-shim; the shim is a few
+#: hundred bytes.
+_SHIM_READ_CHARS = 16384
+
+
+def npm_shim(command: str, env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """The words npm's cmd-shim `command` puts before its arguments, as the shim finds
+    them: for a script, its node (the `node.exe` beside the shim, else `node` on `env`'s
+    `PATH`) and the script; for a Windows program, the program alone. None when `command`
+    can't be read, is not such a shim (another batch file, or a shim for a script of a
+    program other than node), or what it runs is not there."""
+    try:
+        with open(command, encoding="utf-8") as fh:
+            text = fh.read(_SHIM_READ_CHARS)
+    except (OSError, UnicodeDecodeError):
+        return None
+    shim_dir = os.path.dirname(os.path.abspath(command))
+    native = _SHIM_PROGRAM.search(text)
+    if native is not None:
+        program = os.path.join(shim_dir, *native.group("program").split("\\"))
+        return (program,) if os.path.isfile(program) else None
+    found = _SHIM_RUN.search(text)
+    if found is None or ("%_prog%" in found.group(0) and not _SHIM_NODE.search(text)):
+        return None
+    script = os.path.join(shim_dir, *found.group("script").split("\\"))
+    beside = os.path.join(shim_dir, "node.exe")
+    node = beside if os.path.isfile(beside) else shutil.which(
+        "node", path=env.get("PATH", os.defpath))
+    if node is None or not os.path.isfile(script):
+        return None
+    return node, script
+
+
+def _batch_cuts(composition: Composition) -> bool:
+    """Whether a batch file's command line would carry free text that `cmd.exe` cuts:
+    the first turn, or a word with a line break, where `cmd.exe` ends the line."""
+    return composition.prompt is not None or any(
+        "\n" in word or "\r" in word for word in composition.argv[1:])
+
+
+def runnable(composition: Composition, env: Mapping[str, str]) -> Composition:
+    """`composition` as it runs: where the child's `PATH` finds its command as npm's
+    cmd-shim (`npm_shim`) for a harness whose traits let its first turn ride a batch
+    file (`catalog.traits`, `batch_prompt`: Claude and Codex), its argv runs what the
+    shim runs, its node and script or its program, in the shim's place, so that no word
+    passes through `cmd.exe`, which ends the command line at the first line break and
+    reads `%` and `&` itself. Any other composition is given back as it is; a command
+    that is not found is left for `prepare` to refuse."""
+    if not composition.argv or not catalog.traits(composition.harness).batch_prompt:
+        return composition
+    try:
+        command = find(composition.argv[0], env)
+    except NoCommand:
+        return composition
+    shim = npm_shim(command, env) if command.lower().endswith(BATCH_ENDINGS) else None
+    if shim is None:
+        return composition
+    return replace(composition, argv=(*shim, *composition.argv[1:]))
 
 
 def command_of(composition: Composition, env: Mapping[str, str]) -> str:
     """The command `composition` runs as the child's PATH finds it (`find`). Raises
-    `BatchPrompt` when what is found is a batch file and the first turn rides the
-    command line of a harness whose traits don't let it (`catalog.traits`,
-    `batch_prompt`), a plain harness's among them; a Claude or Codex launch is never
-    refused for it."""
+    `BatchPrompt` when what is found is a batch file and the first turn rides its
+    command line, for a harness whose traits don't let it (`catalog.traits`,
+    `batch_prompt`), a plain harness's among them. A harness whose traits let it (Claude,
+    Codex) is refused when the batch file is not npm's cmd-shim (`npm_shim`) and its
+    command line carries the first turn or a word with a line break; what npm's shim
+    runs is run in its place (`runnable`)."""
     command = find(composition.argv[0], env)
-    if (composition.prompt is not None
-            and not catalog.traits(composition.harness).batch_prompt
-            and command.lower().endswith(BATCH_ENDINGS)):
-        raise BatchPrompt(composition.harness, command)
+    if not command.lower().endswith(BATCH_ENDINGS):
+        return command
+    if not catalog.traits(composition.harness).batch_prompt:
+        if composition.prompt is not None:
+            raise BatchPrompt(composition.harness, command)
+        return command
+    if _batch_cuts(composition) and npm_shim(command, env) is None:
+        raise BatchPrompt(composition.harness, command, shim_read=True)
     return command
 
 
@@ -336,7 +454,8 @@ class Launch:
     For the slot target: `hold` is the slot hold the launch comes with, which lets it into
     the slot it holds and ends with its start; `respawn` starts it in the slot's ended run
     pane, keeping the pane; `chain` is the first request id of its chain of relaunches,
-    kept in the slot's `meta` (None reads as the launch's own id)."""
+    kept in the slot's `meta` (None reads as the launch's own id); `queued` says the run
+    queue made it, so it is refused or ended at a startup screen, never left there."""
 
     conn: sqlite3.Connection
     request_id: str
@@ -350,6 +469,10 @@ class Launch:
     respawn: bool = False
     chain: str | None = None
     desktop: bool = False
+    queued: bool = False
+    #: Called with the pid the harness keeps just before this terminal execs it (Linux
+    #: and macOS); the reason it returns ends the row `failed` with nothing started.
+    before_exec: Callable[[int], str | None] | None = None
 
     @property
     def first_owed(self) -> bool:
@@ -428,7 +551,22 @@ class Terminal(Target):
                             f"{launch.argv[0]} was not started: {exc}")
             command = shutil.which(argv[0], path=launch.env.get("PATH")) or argv[0]
         pid = os.getpid()
-        _on_started(launch.conn, rid, pid)
+        if launch.before_exec is not None:
+            why = launch.before_exec(pid)
+            if why is not None:
+                return fail(launch.conn, rid, SPAWN_FAILED,
+                            f"{launch.argv[0]} was not started: {why}")
+        if made is None:
+            _on_started(launch.conn, rid, pid)
+        else:
+            from . import jobcap
+
+            cgroup = jobcap.planned_cgroup(made, launch.deliverer_env)
+            with store.writing(launch.conn):
+                store.add_values(launch.conn, rid, **{jobcap.CAP: {
+                    **jobcap.described(made), "cgroup": cgroup, "pid": pid,
+                    "started_at": store.now()}})
+                _on_started(launch.conn, rid, pid)
         if launch.first_owed or _wrapped(launch.composition):
             failed = _start_deliverer(launch, pid)
             if failed is not None:
@@ -473,6 +611,14 @@ class Terminal(Target):
             # The harness ran, but its first turn had no deliverer: the row says failed,
             # and so does the launch, with the code a retry of it would give.
             return replace(failed, pid=child.pid)
+        if made is not None:
+            from . import jobcap, waiter
+
+            row = store.get(launch.conn, rid)
+            if jobcap.job_limit_ended(row, code):
+                store.add_event(launch.conn, waiter.ENDED,
+                                {"at": store.now(), "cause": jobcap.MEMORY, "status": code},
+                                request_id=rid)
         return Started("started", code, pid=child.pid)
 
 class Headless(Target):
@@ -544,7 +690,10 @@ class Acp(Target):
     When a first turn is owed it is sent then through turns (`first.send`), as a slot
     launch's is; the session goes on after it. A host that is not ready in time, or with
     turns not loadable here, gets SIGTERM, which ends its session, and the row ends
-    `failed`."""
+    `failed`. A launch with a comms name runs comms' ACP wrapper, which binds the name
+    before it becomes the host: the bind is waited for first (`settle_bind`), and a
+    wrapper that ended before it ends the row `failed` with comms' cause, its exit status
+    read from the waiter's `ended` event, and no first turn is sent."""
 
     name = "acp"
 
@@ -571,6 +720,11 @@ class Acp(Target):
             return Started("failed", failed_exit(reason), reason=reason,
                            line=f"launch {rid} failed: {why}")
         here = f"launch {rid} started on turns' ACP host, pid {pid}; its output goes to {output}"
+        if _wrapped(launch.composition):
+            ended = settle_bind(conn, rid, pid=pid,
+                                status=lambda: _waiter_status(conn, rid))
+            if ended is not None:
+                return replace(ended, pid=pid)
         turns = first.turns_api(quiet=True)
         if turns is None:
             _end_process(pid)
@@ -740,6 +894,9 @@ class Slot(Target):
         relaunch = bool(row is not None and row.relaunch_of)
         current = _settings()
         notes = _seed(conn, rid, launch, current)
+        untrusted = _trust_check(conn, rid, launch, current)
+        if untrusted is not None:
+            return untrusted
         meta = {"request_id": rid, "session_id": row.session_id if row else None,
                 "chain": launch.chain or rid}
         # Codex ends with status 0 on SIGHUP and SIGTERM alike, so its exit status can't
@@ -809,25 +966,30 @@ class Slot(Target):
         if made:
             here += f"; {_made_words(slot)}"
 
-        screens = _startup_list(launch.composition.harness, api, current)
+        screens = _startup_list(launch.composition, api, current)
         is_ready = False
         if screens:
             bound = None if current is not None else _number(None, "startup.wait_s")
             watched = startup.watch(conn, rid, slot, screens, api=api, ready=ready,
-                                    wait_s=bound, notes=notes)
+                                    wait_s=bound, notes=notes,
+                                    queued=launch.queued)
             if watched.failed:
                 capture = f"; the screen is saved at {watched.capture}" \
                     if watched.capture else ""
                 more = {"capture": watched.capture, "screen": watched.screen,
                         "rows": list(watched.rows) or None}
-                if relaunch and watched.reason in FLAGGED_AT_SCREENS:
+                at_screen = watched.reason in FLAGGED_AT_SCREENS
+                if relaunch and at_screen and not launch.queued:
                     return _flag(conn, rid, watched.reason, watched.why + capture,
                                  Started("started", exits.OK, reason, pid, pane_id,
                                          str(slot), here), **more)
                 done = fail(conn, rid, watched.reason or startup.EXITED, watched.why,
                             **more)
-                return Started(done.state, done.exit_code, done.reason, pid, pane_id,
-                               str(slot), done.line + capture)
+                failed = Started(done.state, done.exit_code, done.reason, pid, pane_id,
+                                 str(slot), done.line + capture)
+                if launch.queued and at_screen:
+                    return _end_at_screen(conn, rid, slot, watched.screen, failed)
+                return failed
             is_ready = watched.ended == "ready"
 
         if ready is None:
@@ -840,7 +1002,14 @@ class Slot(Target):
             why = ("not ready: turns never reported the session ready; a screen the "
                    "launcher does not know may be waiting, or turns may not be running in "
                    f"the session; attach to slot {slot}")
-            rows = _rows(api, slot, screens)
+            rows, held_on = _last_read(api, slot, screens)
+            if launch.queued and held_on is not None:
+                done = fail(conn, rid, first.NO_READY,
+                            startup.held_words(held_on, slot, queued=True),
+                            screen=held_on.name, rows=rows)
+                return _end_at_screen(conn, rid, slot, held_on.name,
+                                      Started(done.state, done.exit_code, done.reason, pid,
+                                              pane_id, str(slot), done.line))
             if relaunch:
                 return _flag(conn, rid, first.NO_READY, why,
                              Started("started", exits.OK, reason, pid, pane_id, str(slot),
@@ -855,9 +1024,15 @@ class Slot(Target):
         outcome = first.send(conn, rid, pid=pid, turns=turns)
         line = f"{here}; {outcome.line()}"
         now = store.get(conn, rid)
-        return Started(now.state if now else "started", outcome.exit_code,
+        sent = Started(now.state if now else "started", outcome.exit_code,
                        now.reason if now else outcome.reason, pid, pane_id, str(slot),
                        line, outcome)
+        if launch.queued and ready is None and sent.state == "failed":
+            # No ready wait read the pane after the watch, so it is read here.
+            _, held_on = _last_read(api, slot, screens)
+            if held_on is not None:
+                return _end_at_screen(conn, rid, slot, held_on.name, sent)
+        return sent
 
 
 #: The targets by the `target` row's values.
@@ -884,9 +1059,11 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
     """`command` as the child finds it; `NoCommand` when it is not there.
 
     With `cwd`, relative program paths and PATH entries start there, and the result is
-    absolute. Without it, lookup keeps the launcher's process-relative behavior.
+    absolute; a bare name is looked up on `PATH` alone, on Windows too, where an empty
+    entry is skipped and an `env` with no `PATH` searches nothing. Without it, lookup
+    keeps the launcher's process-relative behavior.
     """
-    path = env.get("PATH", os.defpath)
+    path = env.get("PATH", "" if WINDOWS and cwd is not None else os.defpath)
     if cwd is None:
         found = shutil.which(command, path=path)
     else:
@@ -897,17 +1074,16 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
             found = shutil.which(candidate, path=path)
         else:
             found = None
-            path_dirs = path.split(os.pathsep)
-            if sys.platform == "win32":
-                found = shutil.which(os.path.join(cwd, command), path=path)
-            for path_dir in path_dirs if found is None else ():
+            for path_dir in path.split(os.pathsep):
+                if WINDOWS and not path_dir:
+                    continue
                 if not os.path.isabs(path_dir):
                     path_dir = os.path.join(cwd, path_dir)
                 found = shutil.which(os.path.join(path_dir, command), path=path)
                 if found is not None:
                     break
     if found is None:
-        raise NoCommand(command)
+        raise NoCommand(command, cwd=cwd)
     return (found if os.path.isabs(found) else os.path.join(cwd, found)) \
         if cwd is not None else found
 
@@ -1062,7 +1238,9 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     or has ended, and record an end before the bind as the launch's failure.
 
     The bind is through once comms says the name is held (by this launch's session, when
-    both ids are known) or the row has moved past `started` (the session is ready). An end
+    both ids are known; on the `acp` target, until they are, once turns also finds the
+    launch's own ACP host, `_held_here`) or the row has moved past `started`
+    (the session is ready). An end
     of the process (`pid`, default the row's) before that is the wrapper's, since it starts
     the harness only after the bind: the row ends `failed` with the cause
     (`_wrapper_ended`), read from the process's exit status when `status` can give it (a
@@ -1086,7 +1264,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     if row is None or not row.identity:
         return None
     if where is None:
-        where = ("in its run log" if row.target == "headless"
+        where = ("in its run log" if row.target in ("headless", "acp")
                  else "in the terminal it ran in")
     pid = row.pid if pid is None else pid
     comms = _comms()
@@ -1097,6 +1275,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     ident = (proc.ProcId(pid, row.pid_started) if pid == row.pid and row.pid_started
              else proc.identity(pid))
     wait_s = bind_wait(comms) if wait_s is None else wait_s
+    hosted = _host_seen(pid) if row.target == "acp" else None
     deadline = clock() + wait_s
     while True:
         if ident is None or not proc.alive(ident):
@@ -1110,7 +1289,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
             state = identity.ask(row.identity, row.scope, comms)
         except Exception:  # noqa: BLE001  (an unanswered ask is not a bind; the wait goes on)
             state = None
-        if state is not None and _held_here(row, state):
+        if state is not None and _held_here(row, state, hosted=hosted):
             return None
         if out:
             return _ran_out(conn, row, comms, state, wait_s)
@@ -1129,18 +1308,59 @@ def bind_wait(comms: Any) -> float:
 
 def ends_on_bind_timeout(comms: Any) -> frozenset[str]:
     """The harnesses whose comms wrapper ends the launch when its bind isn't answered in
-    time, as comms' API lists them; empty with a comms that doesn't list them, or none."""
-    from . import presets
+    time, as comms' API lists them, and, with a comms that offers its terminal wrapper,
+    the harnesses a named launch runs behind it (`named_terminal.HARNESSES`), since that
+    wrapper always does; empty with a comms that lists none and has no terminal wrapper,
+    or none."""
+    from . import named_terminal, presets
 
-    return presets.comms_ends_on_bind_timeout(comms)
+    listed = presets.comms_ends_on_bind_timeout(comms)
+    if getattr(comms, "TERMINAL_WRAPPER", False) is True:
+        listed |= frozenset(named_terminal.HARNESSES)
+    return listed
+
+
+def _ends_unbound(row: store.LaunchRow, comms: Any) -> bool:
+    """Whether the launch's wrapper ends the launch (exit 75) when its bind isn't answered
+    in its wait, so it never starts the harness without the name: comms' ACP wrapper, on
+    the `acp` target, for every harness; elsewhere the harnesses comms lists
+    (`ends_on_bind_timeout`)."""
+    return row.target == "acp" or row.harness in ends_on_bind_timeout(comms)
 
 
 def _wrapped(composition: Composition) -> bool:
-    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`): it has a
-    comms identity."""
+    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`, on the `acp`
+    target `moxi comms acp`, or for a named Grok or Muse launch in a terminal or a slot
+    `moxi comms terminal`): it has a comms identity."""
     argv = composition.argv
+    wrapper = "acp" if getattr(composition, "target", None) == "acp" \
+        else getattr(composition, "harness", None)
     return bool(composition.values.get("identity")) and len(argv) > 2 and \
-        tuple(argv[1:3]) == ("comms", composition.harness)
+        tuple(argv[1:3]) in (("comms", wrapper), TERMINAL_WRAPPER)
+
+
+#: How long the `acp` target looks for the waiter's `ended` event of a wrapper it saw end.
+ENDED_WAIT_S = 2.0
+
+
+def _waiter_status(conn: sqlite3.Connection, request_id: str, *,
+                   wait_s: float = ENDED_WAIT_S, poll_s: float = BIND_POLL_S
+                   ) -> int | None:
+    """The exit status the waiter wrote in the launch's `ended` event, looked for up to
+    `wait_s`, since it writes it just after the process ends; None when it wrote none, or
+    the process ended by a signal."""
+    from . import waiter
+
+    deadline = time.monotonic() + wait_s
+    while True:
+        event = waiter.ended_event(conn, request_id)
+        if event is not None:
+            status = event.detail.get("status")
+            return status if isinstance(status, int) and not isinstance(status, bool) \
+                else None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_s)
 
 
 def _comms() -> Any:
@@ -1149,13 +1369,44 @@ def _comms() -> Any:
     return presets.comms_api()
 
 
-def _held_here(row: store.LaunchRow, state: Any) -> bool:
+def _held_here(row: store.LaunchRow, state: Any, *,
+               hosted: Callable[[], bool] | None = None) -> bool:
     """Whether comms' `state` of the launch's name says it is held, and not by another
-    session."""
+    session.
+
+    On the `acp` target a new launch's row learns its session id only once its session
+    is ready, and a holder that has found no session yet reports none, so a hold without
+    both ids can't be told apart from another session's: it counts as this launch's only
+    when `hosted()` says turns finds the launch's own ACP host, since comms' ACP wrapper
+    starts the host only after it has bound the name. A resume knows both from the bind
+    on (its row's id is the session it resumes, which its holder reports at once). With
+    no `hosted` (turns can't be loaded, and the launch then ends without a session) the
+    hold counts as on any other target."""
     if state.state != "held":
         return False
     holder = getattr(getattr(state, "holder", None), "session_id", None)
-    return not (holder and row.session_id and holder != row.session_id)
+    if not (holder and row.session_id):
+        return hosted() if hosted is not None and row.target == "acp" else True
+    return holder == row.session_id
+
+
+def _host_seen(pid: int) -> Callable[[], bool] | None:
+    """For an `acp` launch whose process is `pid`: whether turns finds its ACP host now,
+    by that process as the ready wait looks for it (`first.host_where`), with no wait;
+    None when turns can't be loaded. A turns read that fails finds nothing."""
+    turns = first.turns_api(quiet=True)
+    find = getattr(turns, "find", None) if turns is not None else None
+    if find is None:
+        return None
+    where = first.host_where(pid)
+
+    def seen() -> bool:
+        try:
+            return find(**where) is not None
+        except Exception:  # noqa: BLE001  (a read that fails is no host seen; the wait goes on)
+            return False
+
+    return seen
 
 
 def _comms_words(row: store.LaunchRow, state: Any) -> str:
@@ -1172,7 +1423,7 @@ def _ran_out(conn: sqlite3.Connection, row: store.LaunchRow, comms: Any, state: 
     """The bind wait ran out with the wrapper alive, and comms' last answer (`state`,
     None when it gave none) is not a bind of this launch: end the row `COMMS_FAILED` when
     the wrapper is one that never starts the harness without the name, else None."""
-    if state is None or row.harness not in ends_on_bind_timeout(comms):
+    if state is None or not _ends_unbound(row, comms):
         return None
     name = identity.shown(row.identity, row.scope)
     why = (f"comms' wrapper neither bound {name} nor ended in {wait_s:g} s: "
@@ -1198,7 +1449,7 @@ def _wrapper_ended(conn: sqlite3.Connection, row: store.LaunchRow, comms: Any,
         said = None if state is None else _comms_words(row, state)
     offline = state is not None and state.state == "offline"
     if status == exits.TEMPFAIL:
-        ends = row.harness in ends_on_bind_timeout(comms)
+        ends = _ends_unbound(row, comms)
         reason = COMMS_NO_ANSWER if ends and not offline else COMMS_OFFLINE
     elif status is not None:
         reason = WRAPPER_EXITS.get(status, COMMS_FAILED)
@@ -1366,24 +1617,31 @@ def _number(current: Any | None, key: str) -> float:
     return float(settings.schema().keys[key].default)
 
 
-def _startup_list(harness: str, api: Any, current: Any | None) -> list[startup.Listed]:
-    """The startup list of a slot launch of `harness`; with the settings unreadable, every
-    screen on it unanswered."""
+def _startup_list(composition: Composition, api: Any, current: Any | None
+                  ) -> list[startup.Listed]:
+    """The startup list of the slot launch `composition`, with the scratch folder the
+    launcher made for it; with the settings unreadable, every screen with a setting
+    unanswered."""
+    harness = composition.harness
     if current is None:
         current = {key: False for key, _ in startup.SCREENS.get(harness, ())
                    if key is not None}
-    return startup.listed(harness, api, current)
+    return startup.listed(harness, api, current,
+                          scratch_dir=composition.env.get(scratch.SCRATCH_ENV))
 
 
 def _seed(conn: sqlite3.Connection, request_id: str, launch: Launch,
           current: Any | None) -> dict[str, dict[str, Any]]:
     """Seed a Claude launch's folder trust when `startup.trust_dialog` is on, recording a
     `trust-seed` event, and give the notes the startup watch adds to each screen's events:
-    the folder and file the trust screen is about (and the seed's outcome), and the
-    settings file Claude Code writes after the bypass warning is answered."""
+    the folder and file the trust screen is about (and the seed's outcome), the scratch
+    folder the question about an added directory is answered for, and the settings file
+    Claude Code writes after the bypass warning is answered."""
     if launch.composition.harness != "claude":
         return {}
     notes: dict[str, dict[str, Any]] = {
+        startup.ADD_DIR_SCREEN: {
+            "scratch_dir": launch.composition.env.get(scratch.SCRATCH_ENV)},
         "CLAUDE_BYPASS_WARNING": {"file": str(seed.settings_file(launch.env))}}
     if current is None or not current["startup.trust_dialog"]:
         notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),
@@ -1398,6 +1656,54 @@ def _seed(conn: sqlite3.Connection, request_id: str, launch: Launch,
     return notes
 
 
+def _trust_check(conn: sqlite3.Connection, request_id: str, launch: Launch,
+                 current: Any | None) -> Started | None:
+    """Fail a Claude launch the run queue made, before slots starts anything, when its
+    folder is one Claude Code does not trust and `startup.trust_dialog` is off (or the
+    settings can't be read). Records a `trust-check` event; None lets the launch go on."""
+    if not launch.queued or launch.composition.harness != "claude" \
+            or (current is not None and current["startup.trust_dialog"]):
+        return None
+    found = seed.read_trust(launch.cwd, launch.env)
+    store.add_event(conn, seed.CHECK_EVENT, {**found.detail(), "queued": True},
+                    request_id=request_id)
+    if found.verdict != seed.UNTRUSTED:
+        return None
+    # Trust given in a terminal lasts only that session in the home folder.
+    once = "" if found.why == seed.HOME_WHY else \
+        "; or trust the folder once in a terminal session"
+    return fail(conn, request_id, NOT_TRUSTED,
+                f"the folder {found.root_dir} is not trusted by Claude Code ({found.file}) "
+                "and startup.trust_dialog is off, so this queued launch was refused before "
+                f"it took a slot: {startup.HINTS['CLAUDE_TRUST_DIR']}{once}")
+
+
+def _end_at_screen(conn: sqlite3.Connection, request_id: str, slot: Any, screen: str | None,
+                   failed: Started) -> Started:
+    """End the session of a launch the run queue made that failed while startup screen
+    `screen` showed, once its row is `failed`, so its slot is free for the next launch.
+    Records a `screen-ended` event and returns `failed` with what came of the end on its
+    line. Nothing tries a failed end again."""
+    from . import exits as launcher_exits
+
+    row = store.get(conn, request_id)  # read again: the start wrote its process
+    assert row is not None
+    try:
+        data = launcher_exits.end_process_tree(conn, row).data or {}
+        outcome, why = str(data["outcome"]), str(data["detail"])
+    except catalog.Refused as exc:
+        outcome, why = exc.code, exc.problem
+    if outcome == "exited":
+        words = f"its session was ended, so slot {slot} is free"
+    else:
+        words = (f"its session could not be ended ({why}); moxi slots list shows slot "
+                 f"{slot}")
+    store.add_event(conn, SCREEN_ENDED,
+                    {"screen": screen, "reason": failed.reason, "outcome": outcome,
+                     "outcome_why": words, "queued": True}, request_id=request_id)
+    return replace(failed, line=f"{failed.line}; {words}")
+
+
 def _came_ready(ready: Callable[[float], Any], wait_s: float) -> bool:
     """Whether the session says it is ready within `wait_s`."""
     try:
@@ -1406,17 +1712,19 @@ def _came_ready(ready: Callable[[float], Any], wait_s: float) -> bool:
         return False
 
 
-def _rows(api: Any, slot: Any, screens: list[startup.Listed]) -> list[str] | None:
-    """The rows one more read of the pane shows, for a launch whose session is not ready.
-    slots reads a pane only against screens, so a harness with none on the startup list
-    gets none."""
+def _last_read(api: Any, slot: Any, screens: list[startup.Listed]
+               ) -> tuple[list[str] | None, startup.Listed | None]:
+    """The rows one more read of the pane shows, for a launch whose session is not ready,
+    and the startup screen it shows, if its pane is alive. slots reads a pane only against
+    screens, so a harness with none on the startup list gets neither."""
     if not screens:
-        return None
+        return None, None
     try:
         seen = api.read_screen(slot, screens=[entry.screen for entry in screens])
     except api.SlotsError:
-        return None
-    return list(seen.rows or ()) or None
+        return None, None
+    shown = None if seen.dead else startup.named(seen.screen, screens)
+    return list(seen.rows or ()) or None, shown
 
 
 def _flag(conn: sqlite3.Connection, request_id: str, code: str, why: str,
@@ -1562,5 +1870,6 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "STARTED", "SlotsFailed", "SlotsUnsupported", "Started", "Swept", "Target",
            "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
            "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
-           "failed_exit", "find", "get", "named_slot",
-           "request_file", "run_log", "runs_dir", "settle_bind", "skills_dir", "sweep"]
+           "failed_exit", "find", "get", "named_slot", "npm_shim",
+           "request_file", "run_log", "runnable", "runs_dir", "settle_bind", "skills_dir",
+           "sweep"]

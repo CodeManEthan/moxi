@@ -176,6 +176,11 @@ class Connection:
             self._incoming(frame)
             return
         request_id = frame.get("id")
+        if isinstance(request_id, str):
+            # This client numbers its requests, so a response with a string id answers
+            # none of them (Grok sends one for its own skills reload): it is left unread,
+            # as a response to an unknown number is.
+            return
         if not isinstance(request_id, int) or isinstance(request_id, bool):
             raise ProtocolError("a response has no integer id")
         with self._lock:

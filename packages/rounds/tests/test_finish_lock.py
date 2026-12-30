@@ -5,13 +5,18 @@ else at the ref left alone, `lock_ref` honoured, and the doctor's row for an old
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
+from unittest.mock import Mock
 
 import pytest
+from moxi.terminal import pasted_line
 from moxi import times as moxi_times
+from moxi.cli import main as moxi_main
 from moxi.doctor import Row
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_rounds import doctor, events, finish_lock, places, settings, showing
 from moxi_rounds.errors import Refused
@@ -293,6 +298,20 @@ def test_a_blob_in_no_holders_format_is_not_cleared(git_repo, text):
     assert points_at(git_repo, REF) == held
 
 
+def test_a_blob_that_is_not_utf_8_holds_no_holders_line_and_is_not_cleared(git_repo):
+    done = subprocess.run(["git", "-C", str(git_repo.root), "hash-object", "-w", "--stdin"],
+                          input=b"caf\xe9 " + dead_line().encode(), capture_output=True,
+                          env=git_repo.env(), check=True)
+    held = done.stdout.decode().strip()
+    git_repo.git("update-ref", REF, held)
+    with pytest.raises(Refused) as refused:
+        finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
+    (unmet,) = refused.value.unmet
+    assert f"a blob {held} that holds no holder's line" in unmet.reason
+    assert points_at(git_repo, REF) == held
+    assert finish_lock.stale(git_repo.root, []) == []
+
+
 def test_a_lock_taken_by_hand_at_a_commit_excludes_finish_and_is_not_cleared(
         git_repo, write_config):
     write_config("""
@@ -382,8 +401,51 @@ def test_the_doctor_names_a_lock_older_than_an_hour_with_its_holder_and_command(
     assert row.name == "finish lock proj-a refs/rounds/finishing/release%2F1.0"
     assert (f"coder pid=4321 host=box-1 {moxi_times.moment('2026-01-02T03:04:05Z')}"
             in row.detail)
-    assert row.fix.endswith(f"git -C {repo_project.root} update-ref -d "
-                            f"refs/rounds/finishing/release%2F1.0 {blob}")
+    assert_finish_lock_remedy(row, repo_project.root, "refs/rounds/finishing/release%2F1.0", blob)
+
+
+def assert_finish_lock_remedy(row, root, ref, oid):
+    command = pasted_line(["git", "-C", str(root), "update-ref", "-d", ref, oid])
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A build finish has held its lock for over an hour",
+        f"Ask the holder whether their finish is still running. Once it has stopped, "
+        f"clear the lock with {command}",
+        None)
+
+
+@pytest.mark.parametrize(("repo_name", "path_char"), [
+    pytest.param("repo-backslash" if sys.platform == "win32" else r"repo\backslash",
+                 "\\", id="backslash"),
+    pytest.param("repo with space", " ", id="space"),
+])
+def test_the_doctors_finish_lock_clear_command_handles_the_root(
+        git_repo, monkeypatch, repo_name, path_char):
+    root = git_repo.root.with_name(repo_name)
+    assert path_char in str(root)
+    git_repo.root.rename(root)
+    git_repo.root = root
+    assert moxi_main(["projects", "add", "proj-a", "--root", str(root)]) == 0
+    blob = held_at(git_repo, REF, "2026-01-02T03:04:05Z")
+    render = Mock(wraps=pasted_line)
+    monkeypatch.setattr(doctor, "pasted_line", render)
+
+    (row,) = doctor._locks()
+
+    render.assert_called_once_with(["git", "-C", str(root), "update-ref", "-d", REF, blob])
+    assert_finish_lock_remedy(row, root, REF, blob)
+    assert points_at(git_repo, REF) == blob
+    _, _, command = row.fix_words.partition("clear the lock with ")
+    env = {**os.environ, **git_repo.env()}
+    if sys.platform == "win32":
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        assert shell is not None
+        argv = [shell, "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        argv = ["sh", "-c", command]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True,
+                          timeout=PROC_WAIT_S, check=False)
+    assert done.returncode == 0, done.stderr
+    assert points_at(git_repo, REF) is None
 
 
 def test_the_doctor_reads_a_repos_lock_ref_and_leaves_a_hand_lock_alone(
@@ -392,9 +454,10 @@ def test_the_doctor_reads_a_repos_lock_ref_and_leaves_a_hand_lock_alone(
         [projects.proj-a]
         lock_ref = "refs/locks/merging"
     """)
-    held_at(repo_project, "refs/locks/merging", "2026-01-02T03:04:05Z")
+    blob = held_at(repo_project, "refs/locks/merging", "2026-01-02T03:04:05Z")
     (row,) = lock_rows()
     assert row.name == "finish lock proj-a refs/locks/merging" and row.state == "warn"
+    assert_finish_lock_remedy(row, repo_project.root, "refs/locks/merging", blob)
 
     repo_project.git("update-ref", "refs/locks/merging", repo_project.rev())
     (row,) = lock_rows()

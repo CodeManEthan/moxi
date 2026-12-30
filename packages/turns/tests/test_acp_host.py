@@ -28,6 +28,30 @@ def launch_test_host(profile=None, *, cwd, env=None, resume=None, instructions=N
     return launch(profile, cwd=cwd, env=env, resume=resume, instructions=instructions)
 
 
+def test_the_session_answer_says_neither_window_nor_guards(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        answer = endpoint.session()
+        assert "window" not in answer and "guards" not in answer
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_the_session_answer_names_the_version_the_agent_reported(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        assert host.agent_info["version"] == "1.0"
+        assert endpoint.session()["agent_version"] == "1.0"
+        host.agent_info = {**host.agent_info, "version": ""}
+        assert "agent_version" not in endpoint.session()
+        host.agent_info = {"name": "moxi-test-acp"}
+        assert "agent_version" not in endpoint.session()
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
 def test_start_prompt_outcome_and_close_share_the_turns_endpoint(turns_env, tmp_path):
     host, endpoint = launch_test_host(cwd=tmp_path)
     try:

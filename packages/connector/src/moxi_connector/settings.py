@@ -12,11 +12,14 @@ set` never writes a file the connector would refuse:
   an absolute `https://` URL with a DNS host, no userinfo and no fragment, exact or
   ending in `/*`;
 - `refresh_days` is at least 1;
-- each of `tools.withheld` is a tool name: not empty, no whitespace.
+- each of `tools.withheld` is a tool name: not empty, no whitespace;
+- `facilitate.reminder` holds at most `facilitate.REMINDER_MAX_CHARS` characters once
+  scrubbed (`facilitate.reminder_problem`).
 
-`enabled`, `startup.instructions.enabled` and `startup.instructions.directory` are read
-at each use. `port`, the callback lists, `refresh_days` and `tools.withheld` are read
-once, at the process's start. `public_url` is read with every read
+`enabled`, `facilitate.reminder`, `startup.instructions.enabled` and
+`startup.instructions.directory` are read at each use; the daemon reads
+`facilitate.reminder` through its one live reader (`reader`). `port`, the callback lists,
+`refresh_days` and `tools.withheld` are read once, at the process's start. `public_url` is read with every read
 of the origin (`origin.read`).
 """
 
@@ -25,7 +28,7 @@ from __future__ import annotations
 from moxi import config
 from moxi.config import ConfigError, Schema
 
-from . import callbacks, origin
+from . import callbacks, facilitate, origin
 
 MODULE = "connector"
 SCHEMA_RESOURCE = "settings.toml"
@@ -44,6 +47,13 @@ def schema() -> Schema:
 def load() -> config.Settings:
     """The module's settings as the config file gives them now."""
     return config.load(MODULE, schema())
+
+
+def reader(*, report=None) -> config.Config:
+    """The live reader of the module's settings a running process keeps: `start()` once,
+    then each read gives the file as it is now, or the last good settings while it is in
+    error, `report(exc)` told once per change of the file."""
+    return config.Config(MODULE, schema(), report=report)
 
 
 def enabled() -> bool:
@@ -82,6 +92,11 @@ def check(text: str) -> None:
         if not name or any(ch.isspace() for ch in name):
             raise ConfigError(None, "tools.withheld", f"{name!r} is not a tool name",
                               "list tool names as moxi connector status shows them")
+    problem = facilitate.reminder_problem(settings[facilitate.REMINDER_KEY])
+    if problem is not None:
+        raise ConfigError(None, facilitate.REMINDER_KEY, problem,
+                          f"shorten it to {facilitate.REMINDER_MAX_CHARS:,} characters or "
+                          "fewer, or empty it to use the shipped reminder")
 
 
-__all__ = ["MODULE", "check", "enabled", "instructions_enabled", "load", "schema"]
+__all__ = ["MODULE", "check", "enabled", "instructions_enabled", "load", "reader", "schema"]

@@ -237,6 +237,202 @@ def test_synthetic_requests_are_free(conn):
     assert row["cost"] == 0 and row["complete"]
 
 
+# --- stored rows and one account's sums ------------------------------------------------
+
+#: When a cheaper dated row for m-a starts, in `RULER`.
+RULER_AT = at("2026-10-01T12:00")
+#: Requests that touch every way a group is cut and every unknown: two prices of m-a, a
+#: prompt just at and just above m-b's bound, a service tier, a speed, a null in each
+#: class, a negative fresh input, a write with an unknown 1-hour part, and a model the
+#: table doesn't know.
+RULER = [
+    dict(rid="a1", ts=RULER_AT - 600, model="m-a", input_tokens=1000, cache_read=200,
+         cache_write=300, cache_write_1h=100, output=100),
+    dict(rid="a2", ts=RULER_AT + 600, model="m-a", input_tokens=1000, cache_read=200,
+         cache_write=300, cache_write_1h=100, output=100),
+    dict(rid="a3", ts=RULER_AT + 700, model="m-a", speed="fast", input_tokens=900,
+         cache_read=100, cache_write=0, cache_write_1h=0, output=50),
+    dict(rid="b1", ts=RULER_AT + 800, model="m-b", input_tokens=100_000, output=10),
+    dict(rid="b2", ts=RULER_AT + 900, model="m-b", input_tokens=100_001, output=10),
+    dict(rid="g1", ts=RULER_AT + 1000, model="gpt-x", service_tier="priority",
+         input_tokens=1000, cache_read=400, cache_write=100, output=10),
+    dict(rid="n1", ts=RULER_AT + 1100, model="m-a", input_tokens=UNKNOWN, output=10),
+    dict(rid="n2", ts=RULER_AT + 1200, model="m-a", cache_read=UNKNOWN),
+    dict(rid="n3", ts=RULER_AT + 1300, model="m-a", cache_write=UNKNOWN,
+         cache_write_1h=UNKNOWN),
+    dict(rid="n4", ts=RULER_AT + 1400, model="m-a", output=UNKNOWN),
+    dict(rid="n5", ts=RULER_AT + 1500, model="m-a", cache_write=300, cache_write_1h=UNKNOWN),
+    dict(rid="neg", ts=RULER_AT + 1600, model="m-a", input_tokens=10, cache_read=50,
+         cache_write=0, output=5),
+    dict(rid="u1", ts=RULER_AT + 1700, model="mystery-9", input_tokens=500, output=5),
+]
+CHEAPER_A = Override(id="m-a", prices={"input": 1.0, "output": 5.0, "cache_read": 0.1},
+                     start=RULER_AT, number=1)
+
+
+def ruler_requests():
+    return [request(item["rid"], item["ts"], **{k: v for k, v in item.items()
+                                                 if k not in ("rid", "ts")})
+            for item in RULER]
+
+
+def stored_records():
+    """The same requests as the job tables keep them: no provider, a null class None."""
+    out = []
+    for item in ruler_requests():
+        row = store.request_row(item, lane="claude", path="/p/x.jsonl")
+        out.append({"requested_at": row.ts, "model": row.model,
+                    "service_tier": row.service_tier, "speed": row.speed,
+                    "input": row.input, "cache_read": row.cache_read,
+                    "cache_write": row.cache_write, "cache_write_1h": row.cache_write_1h,
+                    "output": row.output})
+    return out
+
+
+def by_model(groups):
+    out = {}
+    for model, priced in groups:
+        found = out.setdefault(model, {"cost": 0.0, "unknown_rows": 0,
+                                       "unpriced_tokens": 0, "priced": True})
+        found["unknown_rows"] += priced.unknown_rows
+        found["unpriced_tokens"] += priced.unpriced_tokens
+        if priced.priced:
+            found["cost"] += priced.cost
+        else:
+            found["priced"] = False
+    return out
+
+
+def test_price_records_over_stored_rows_equal_grouped_over_the_index(conn):
+    source(conn, "/p/a.jsonl", ruler_requests())
+    current = table(CHEAPER_A)
+    query = reports._query(None, None, None, None, None, "UTC")
+    indexed = by_model((extra["model"], priced)
+                       for _, priced, extra in reports.grouped(conn, query, {}, current))
+    records = cost.price_records(stored_records(), current)
+    kept = by_model((group.model, group.priced) for group in records)
+    assert set(kept) == set(indexed) == {"m-a", "m-b", "gpt-x", "mystery-9"}
+    for model, found in indexed.items():
+        assert kept[model]["cost"] == pytest.approx(found["cost"]), model
+        assert (kept[model]["unknown_rows"], kept[model]["unpriced_tokens"],
+                kept[model]["priced"]) == (found["unknown_rows"], found["unpriced_tokens"],
+                                           found["priced"]), model
+    # m-b: 100,000 is at its bound and pays the row's price, 100,001 the tier's
+    m_b = sorted((group.size, group.priced.cost) for group in records
+                 if group.model == "m-b")
+    assert m_b == [(0, pytest.approx((100_000 * 1 + 10 * 5) / 1e6)),
+                   (100_000, pytest.approx((100_001 * 2 + 10 * 10) / 1e6))]
+    # each m-a row was looked up at its own time: one before the cheaper row, the rest after
+    assert sorted({group.period for group in records if group.model == "m-a"}) == [0, 1]
+    # the five nulls are absent by the tracker's names, and the negative fresh input is 0
+    absent = {name for group in records for name in group.absent}
+    assert absent == {"input", "cache_read", "cache_write", "cache_write_1h", "output"}
+    neg = [group for group in cost.price_records(stored_records()[-2:-1], current)]
+    assert neg[0].sums.fresh == 0 and neg[0].priced.unknown_rows == 0
+    assert neg[0].priced.cost == pytest.approx((50 * 0.1 + 5 * 5) / 1e6)
+
+
+def test_a_stored_row_with_no_model_is_unpriced_never_zero():
+    groups = cost.price_records([{"requested_at": RULER_AT, "model": None, "input": 100,
+                                  "cache_read": 0, "cache_write": 0, "cache_write_1h": 0,
+                                  "output": 10}], table())
+    assert len(groups) == 1 and not groups[0].priced.priced
+    assert groups[0].priced.cost is UNKNOWN and groups[0].priced.unpriced_tokens == 110
+
+
+def test_a_stored_row_is_looked_up_by_the_model_asked_for_alone():
+    records = [{"requested_at": RULER_AT, "model": "m-b", "provider": None, "input": 1000,
+                "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 0}]
+    (group,) = cost.price_records(records, table())
+    assert group.facts.provider == "anthropic" and group.priced.cost == pytest.approx(
+        1000 / 1e6)
+
+
+def test_the_size_bound_is_the_reports_bound():
+    tiers = MODELS["m-b"]["tiers"]
+    assert cost.size_bound(100_000, tiers) == 0
+    assert cost.size_bound(100_001, tiers) == 100_000
+    assert cost.size_bound(5, None) == 0
+
+
+SPANS = [(RULER_AT - 3600, RULER_AT), (RULER_AT, RULER_AT + 3600), (RULER_AT + 7200, RULER_AT + 9000)]
+
+
+def test_account_sums_reads_only_the_named_accounts_claimed_rows(conn):
+    source(conn, "/w/a.jsonl", [request("w1", RULER_AT - 60), request("w2", RULER_AT + 60,
+                                                                     output=UNKNOWN)],
+           usage_account_id="work")
+    # a second copy of w1 in another file of the account: the claim counts it once
+    source(conn, "/w/b.jsonl", [request("w1", RULER_AT - 60)], session_id="s2", rank=1,
+           usage_account_id="work")
+    source(conn, "/h/a.jsonl", [request("h1", RULER_AT - 30, model="mystery-9"),
+                                request("h2", RULER_AT + 30)], session_id="s3",
+           usage_account_id="home")
+    found = reports.account_sums("work", SPANS, table=table())
+    assert [span["requests"] for span in found] == [1, 1, 0]
+    first, second, empty = found
+    assert first["cost"] == pytest.approx((1000 * 3 + 100 * 15) / 1e6)
+    assert first["complete"] and first["absent_classes"] == []
+    assert second["unknown_rows"] == 1 and not second["complete"]
+    assert second["absent_classes"] == ["output"]
+    assert empty["cost"] == 0 and empty["complete"] and empty["unpriced_models"] == []
+    home = reports.account_sums("home", SPANS[:1], table=table())[0]
+    assert home["unpriced_models"] == ["mystery-9"] and home["unpriced_tokens"] == 1100
+    assert home["unpriced_unknown_rows"] == 0 and not home["complete"]
+    assert reports.account_sums("nobody", SPANS[:1], table=table())[0]["requests"] == 0
+
+
+def test_account_sums_leaves_every_other_reports_output_as_it_was(conn):
+    source(conn, "/w/a.jsonl", [request("w1", RULER_AT - 60)], usage_account_id="work")
+    sums = reports.harness_sums(SPANS[:1], table=table())
+    assert set(sums[0]["claude"]) == {
+        "harness", "requests", "input", "fresh_input", "cache_read", "cache_write",
+        "cache_write_1h", "output", "tokens", "unpriced_tokens", "unknown_rows", "cost",
+        "unpriced_models", "complete", "rules", "harness_cost"}
+    assert sums[0]["claude"]["cost"] == pytest.approx((1000 * 3 + 100 * 15) / 1e6)
+    row = one(reports.daily(conn, tz="UTC", table=table()), day="2026-10-01")
+    assert "absent_classes" not in row and "unpriced_unknown_rows" not in row
+    assert "unknown" not in reports.Report("daily", [row], row).as_dict()["rows"][0]
+
+
+def test_account_sums_answers_as_harness_sums_with_no_index_an_older_or_a_newer_one():
+    assert reports.account_sums("work", SPANS) is None
+    assert reports.harness_sums(SPANS) is None
+    conn = store.open_index()
+    try:
+        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+    finally:
+        conn.close()
+    assert reports.account_sums("work", SPANS) is None
+    assert reports.harness_sums(SPANS) is None
+    conn = store.connect(create=False)
+    try:
+        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION + 1}")
+    finally:
+        conn.close()
+    with pytest.raises(moxi.store.StoreTooNew):
+        reports.account_sums("work", SPANS)
+    with pytest.raises(moxi.store.StoreTooNew):
+        reports.harness_sums(SPANS)
+
+
+def test_a_provider_rule_standing_in_for_a_write_count_is_named_and_not_partial(conn):
+    rows = [request("t1", RULER_AT - 60, harness="codex", model="gpt-x", input_tokens=1000,
+                    cache_read=400, cache_write=UNKNOWN, cache_write_1h=UNKNOWN, output=50)]
+    source(conn, "/c/r.jsonl", rows, lane="codex", harness="codex", rank=1,
+           usage_account_id="work")
+    found = reports.account_sums("work", SPANS[:1], table=table())[0]
+    assert found["rules"] == [cost.rule_name("openai")]
+    assert found["unknown_rows"] == 0 and found["complete"]
+    assert found["absent_classes"] == []
+    (group,) = cost.price_records([{"requested_at": RULER_AT - 60, "model": "gpt-x",
+                                    "input": 1000, "cache_read": 400, "cache_write": None,
+                                    "cache_write_1h": None, "output": 50}], table())
+    assert group.priced.rule == cost.rule_name("openai") and group.absent == ()
+    assert group.priced.unknown_rows == 0
+    assert group.priced.cost == pytest.approx(found["cost"])
+
+
 # --- what a report counts ----------------------------------------------------------------
 
 def test_reports_count_the_claimed_copy_once(conn):

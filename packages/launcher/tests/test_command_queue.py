@@ -34,14 +34,15 @@ def script(tmp_path: Path, body: str) -> Path:
     return path
 
 
-def command_program(parent: Path, name: str) -> Path:
-    """Make a native no-argument command that writes `ran.txt` in its working folder."""
+def command_program(parent: Path, name: str, word: str = "ran") -> Path:
+    """Make a native no-argument command that writes `word` to `ran.txt` in its working
+    folder."""
     if sys.platform == "win32":
         path = parent / f"{name}.cmd"
-        path.write_text("@echo ran>ran.txt\n", encoding="utf-8")
+        path.write_text(f"@echo {word}>ran.txt\n", encoding="utf-8")
     else:
         path = parent / name
-        path.write_text("#!/bin/sh\nprintf ran > ran.txt\n", encoding="utf-8")
+        path.write_text(f"#!/bin/sh\nprintf {word} > ran.txt\n", encoding="utf-8")
         path.chmod(0o755)
     return path
 
@@ -93,6 +94,8 @@ def run_tick(**kwargs):
     ("run_limit_s", 60, "command-takes-no-run-limit-s"),
     ("run_limit_calls", 1, "command-takes-no-run-limit-calls"),
     ("max_budget_usd", 1.0, "command-takes-no-max-budget-usd"),
+    ("hand_in_root", "notes", "command-takes-no-hand-in-root"),
+    ("stop_at_commit", True, "command-takes-no-stop-at-commit"),
     ("keep_open", True, "command-takes-no-keep-open"),
     ("declaration", "d1", "command-takes-no-declaration"),
     ("round", "p/r", "command-takes-no-round"),
@@ -384,6 +387,109 @@ def test_a_missing_relative_program_ends_not_found(tmp_path, monkeypatch):
     assert "the command can't be started" in notice.detail["text"]
 
 
+def _env_with_path(path: str | None) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PATH"}
+    return env if path is None else {**env, "PATH": path}
+
+
+#: An empty `PATH` entry keeps the meaning it has always had on Linux and macOS.
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32",
+                                reason="an empty PATH entry is skipped on Windows only")
+
+
+@pytest.mark.parametrize("shape", [
+    "plain",
+    pytest.param("empty-first", marks=ON_WINDOWS),
+    pytest.param("empty-last", marks=ON_WINDOWS),
+    pytest.param("empty-between", marks=ON_WINDOWS),
+])
+def test_a_bare_name_is_looked_up_on_path(
+        tmp_path, monkeypatch, shape):
+    work_dir = tmp_path / "work"
+    tools_dir = tmp_path / "tools"
+    work_dir.mkdir()
+    tools_dir.mkdir()
+    command_program(work_dir, "madeupprog", "here")
+    command_program(tools_dir, "madeupprog", "path")
+    path = {"plain": str(tools_dir), "empty-first": os.pathsep + str(tools_dir),
+            "empty-last": str(tools_dir) + os.pathsep,
+            "empty-between": os.pathsep.join([str(tmp_path / "none"), "",
+                                              str(tools_dir)])}[shape]
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="bare",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path(path))
+    ended = wait_ended("bare")
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "path"
+
+
+@pytest.mark.parametrize("path", [
+    None,
+    "{other}",
+    pytest.param("", marks=ON_WINDOWS),
+    pytest.param("{sep}", marks=ON_WINDOWS),
+    pytest.param("{other}{sep}", marks=ON_WINDOWS),
+])
+def test_a_bare_name_only_in_the_job_cwd_is_refused_with_the_name_to_write(
+        tmp_path, monkeypatch, path):
+    work_dir = tmp_path / "work"
+    other_dir = tmp_path / "other"
+    work_dir.mkdir()
+    other_dir.mkdir()
+    program = command_program(work_dir, "madeupprog")
+    if path is not None:
+        path = path.format(sep=os.pathsep, other=other_dir)
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="folder-only",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path(path))
+    ended = find("folder-only")
+    assert ended.state == "failed" and ended.reason == "not-found"
+    assert not (work_dir / "ran.txt").exists()
+    conn = store.connect()
+    try:
+        [notice] = [event for event in queue_store.events(conn, ended.seq)
+                    if event.kind == "notice"]
+    finally:
+        conn.close()
+    text = notice.detail["text"]
+    assert "madeupprog is not found on PATH; the command can't be started" in text
+    if sys.platform == "win32":
+        assert "write .\\madeupprog to run " in text
+        assert program.name.lower() in text.lower()
+    else:
+        assert "write .\\" not in text
+
+
+def test_the_refusal_of_a_bare_name_gives_the_form_to_write_only_on_windows(tmp_path):
+    program = command_program(tmp_path, "madeupprog")
+    refused = targets.NoCommand("madeupprog", "the command", cwd=str(tmp_path))
+    plain = targets.NoCommand("madeupprog", "the command")
+    assert plain.hint == "install madeupprog, or put it on PATH"
+    if sys.platform == "win32":
+        assert refused.hint == "write .\\madeupprog to run the one in its folder"
+        assert program.name.lower() in refused.problem.lower()
+    else:
+        assert (refused.problem, refused.hint) == (plain.problem, plain.hint)
+    named = targets.NoCommand(".\\madeupprog", "the command", cwd=str(tmp_path))
+    assert named.hint == "install .\\madeupprog, or put it on PATH"
+
+
+def test_a_dot_path_entry_still_reads_the_job_cwd(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    command_program(work_dir, "madeupprog")
+    queue.add(queue.Asked(command=True, argv=("madeupprog",), job_id="dot-entry",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.chdir(tmp_path)
+
+    run_tick(env=_env_with_path("."))
+    ended = wait_ended("dot-entry")
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "ran"
+
+
 def test_a_waiter_start_timeout_fails_the_launch_before_a_late_waiter_can_run(
         tmp_path, monkeypatch):
     ran = tmp_path / "ran.txt"
@@ -530,13 +636,49 @@ def test_commands_max_holds_the_next_command(tmp_path, monkeypatch):
         assert find("second").reason == "commands-full"
         conn = store.connect()
         try:
-            assert all(row.harness != "command" for row in store.running(conn))
+            assert all(store.get(conn, one.request_id).harness != "command"
+                       for one in store.candidates(conn))
         finally:
             conn.close()
     finally:
         queue.remove("first", end=True)
         wait_ended("first")
         queue.remove("second")
+
+
+def test_a_watcher_counts_apart_holds_no_place_and_waits_watchers_full(tmp_path,
+                                                                       monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.commands_max": 1, "queue.watchers_max": 1,
+        "queue.command_wall_clock_s": 14400,
+    })
+    work = tmp_path / "shared"
+    work.mkdir()
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    stamp = script(tmp_path, "import os, sys, time\n"
+                   "open(sys.argv[1], 'w').write(os.environ.get('MOXI_LAUNCHER_QUEUE_RUN', ''))\n"
+                   "time.sleep(60)\n")
+    for job_id in ("watch-1", "watch-2"):
+        queue.add(queue.Asked(command=True, watcher=True, argv=(sys.executable, str(sleeper)),
+                              job_id=job_id, cwd=str(work), caller_cwd=str(tmp_path),
+                              notify="lead"))
+    seen = tmp_path / "stamp.txt"
+    add_command(tmp_path, "plain", stamp, str(seen), cwd=work)
+    run_tick()
+    try:
+        assert find("watch-1").state == "running"
+        assert find("watch-1").settings["count_apart"] is True
+        assert find("watch-1").place is None
+        assert find("watch-2").reason == "watchers-full"
+        assert find("plain").state == "running"
+        wait_for(seen.exists, timeout=30)
+        wait_for(lambda: seen.read_text(encoding="utf-8") == find("plain").request_id,
+                 timeout=30)
+    finally:
+        for job_id in ("watch-1", "plain"):
+            queue.remove(job_id, end=True)
+            wait_ended(job_id)
+        queue.remove("watch-2")
 
 
 def test_the_wall_clock_ends_a_command_process_tree(tmp_path, monkeypatch):
@@ -674,7 +816,7 @@ def test_queue_first_ranks_lists_and_shows_a_command_job(tmp_path):
     assert waiting[0]["moved_first"] is True
     shown = queue.show("moved-command")
     assert shown.data["position"] == 1 and shown.data["moved_first"] is True
-    assert any("moved first (rank" in line for line in shown.lines)
+    assert any("moved first (1st)" in line for line in shown.lines)
 
 
 def test_again_copies_a_command_argv_and_settings(tmp_path):

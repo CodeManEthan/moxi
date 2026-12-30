@@ -27,7 +27,8 @@ from collections.abc import Iterable, Mapping
 
 from moxi import config as moxi_config
 
-from .results import COMMANDS
+# `results` is imported where the session commands are read, since each cloud check reads
+# this config and needs none of them.
 
 log = logging.getLogger("moxi.turns.config")
 
@@ -72,6 +73,8 @@ def grant(commands: Iterable[str], session_id: str | None = None) -> str:
     to `session_id` when one is given, bare otherwise. Raises `ValueError` for a name that
     is not a session command, or an id that could not be read back (empty, or holding
     `:`, `,` or white space)."""
+    from .results import COMMANDS
+
     names = set()
     for name in commands:
         if name not in COMMANDS:
@@ -92,6 +95,8 @@ def granted(stamp: str, session_ids: Iterable[str | None] = ()) -> frozenset[str
     session has had `session_ids` (its current id and the earlier ones). A bound grant
     whose id is not among them grants nothing, as does a malformed one (logged); a bare
     one grants its list. Names that are not session commands are dropped."""
+    from .results import COMMANDS
+
     listed = stamp
     if BOUND in stamp:
         bound_id, _, listed = stamp.partition(BOUND)
@@ -112,6 +117,8 @@ def allowed(settings_allow: object, env: Mapping[str, str],
     grant together. `session_ids` are the ids the endpoint's session has had, its current
     one and the earlier ones; a grant bound to another id counts as absent, so only
     `commands.allow` applies. Names that are not session commands are dropped."""
+    from .results import COMMANDS
+
     names: set[str] = set()
     if isinstance(settings_allow, (list, tuple)):
         names.update(n for n in settings_allow if isinstance(n, str) and n in COMMANDS)
@@ -121,6 +128,8 @@ def allowed(settings_allow: object, env: Mapping[str, str],
 
 def unknown_commands(settings_allow: Iterable[object]) -> list[str]:
     """The names in `commands.allow` that are not session commands, which grant nothing."""
+    from .results import COMMANDS
+
     return [str(n) for n in settings_allow if n not in COMMANDS]
 
 

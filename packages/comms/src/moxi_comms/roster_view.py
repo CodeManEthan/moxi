@@ -1,16 +1,4 @@
-"""The ONE rendering of the roster, in a module that pulls nothing behind it.
-
-The `agents` verb and the session-start snapshot call the same function, so the injected
-snapshot is the verb's output verbatim by construction rather than by a second rendering
-kept in sync.
-
-**Why it lives here rather than in `cli`.** If `adapters/shim_roster` imported it from
-`cli`, then `cli`, and everything `cli` imports (the card reader among them), would sit
-inside an adapter's import closure. Here, `cli` is a leaf -- nothing in the package
-imports it -- and a shared renderer is substrate both surfaces use, while a CLI is not
-something an adapter should have to import at all. Pinned by
-`tests/test_cards.py::test_only_the_cli_imports_the_card_reader`.
-"""
+"""The detailed roster printed by the CLI and the agents tool."""
 
 from __future__ import annotations
 
@@ -27,14 +15,18 @@ UNOWNED_ROW = "send-only, nothing holds it (kept from an older comms)"
 #: A send-only name a program registered (`moxi comms send-only add`).
 REGISTERED_ROW = "send-only, registered"
 
-#: The adapter kind of an OpenCode binding
-#: (`adapters.opencode_hosted.ADAPTER_KIND`, spelled here so this module imports no
-#: adapter).
-OPENCODE = "opencode"
+#: What `--seats` adds to the row of a binding whose adapter told the daemon its session
+#: takes no message mid-turn (`takes_steer` false): mail sent with `--steer` waits for
+#: idle there like any other.
+IDLE_INTERRUPT = "takes no message mid-turn"
 
-#: What `--seats` adds to an OpenCode binding's row: its adapter posts only when the
-#: session reads idle, so mail sent `--interrupt` waits for idle there like any other.
-IDLE_INTERRUPT = "interrupt delivers at idle"
+#: What a row adds when its binding told who may steer it and that isn't nobody's
+#: setting: `steered by <value>`, and on `--seats` the lead where it counts.
+STEERED_BY = "steered by {value}"
+
+#: What a binding's row adds when its name is a seat's and its bind showed no launch of
+#: that seat (`name_holders.SeatMark`): formatted with the seat and the reason.
+SEAT_MARK = "not launched as seat {seat}: {reason}"
 
 #: The `--seats` waiting block's header: what one of its rows means.
 WAITING_HEADER = ("waiting (queued for each name until its next session start, /clear, "
@@ -42,25 +34,36 @@ WAITING_HEADER = ("waiting (queued for each name until its next session start, /
 
 
 def render_agents(info, *, seats: bool = False, now: float | None = None) -> str:
-    """The ONE rendering of the roster: the `agents` verb and the launch snapshot
-    (`moxi-comms-shim-roster`) both call this, so the injected snapshot is the verb's
-    output verbatim by construction — one rendering exists and cannot drift from
-    what an agent sees when it re-runs the verb.
+    """Render the detailed roster from an `agents` answer.
 
-    The default view is the names an agent can message, one row each, then one row for
+    The default view is the names an agent can message, one row each (a binding with a
+    `seat_mark` says why its seat's name is bound with no launch of it), then one row for
     each send-only name (`standing` entries of kind `send-only`): its holder sends
     under it and nobody mails it, and the row says which module holds it, or that a
     program registered it, or that nothing holds it. `seats=True` (the
     `--seats` flag, the operator's view) lists the same rows, then the mail waiting for
-    each name (`waiting`) and the unanswered rows. On `--seats` an OpenCode binding's row
-    also says `interrupt delivers at idle`. The snapshot never asks for `--seats`. `now`
-    (default: the wall clock) ages the waiting rows.
+    each name (`waiting`) and the unanswered rows. A binding whose adapter told a
+    setting of who may steer it (`steering_told`, a `steered_by` that isn't null) says
+    `steered by <value>`; on `--seats`, `director` names the lead where one counts
+    (`steered by director (planner)`). On `--seats` a binding that told its session takes
+    no message mid-turn (`takes_steer` false) also says `takes no message mid-turn`. A
+    row from an adapter that told neither reads as it always has. `now` (default: the wall clock)
+    ages the waiting rows.
     """
     rows = info["bindings"]
     lines = [] if rows else [NO_BINDINGS]
     for b in rows:
         row = f"{b['qualified']:<24} {b['tier']:<10} adapter {b['adapter']}"
-        if seats and b["adapter"] == OPENCODE:
+        mark = b.get("seat_mark")
+        if isinstance(mark, dict) and mark.get("seat") and mark.get("reason"):
+            row += ", " + SEAT_MARK.format(seat=mark["seat"], reason=mark["reason"])
+        steered_by = b.get("steered_by") if b.get("steering_told") is True else None
+        if isinstance(steered_by, str) and steered_by:
+            row += ", " + STEERED_BY.format(value=steered_by)
+            lead = b.get("lead")
+            if seats and steered_by == "director" and isinstance(lead, str) and lead:
+                row += f" ({lead})"
+        if seats and b.get("takes_steer") is False:
             row += f", {IDLE_INTERRUPT}"
         lines.append(row)
     standing = info.get("standing")

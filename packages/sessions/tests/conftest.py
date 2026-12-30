@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from cloud_kit import _sessions_logger, enabled, fake, logged  # noqa: F401 -- fixtures
 
 
 @pytest.fixture
@@ -22,6 +23,18 @@ def own_config(tmp_path, monkeypatch) -> Path:
     root.mkdir()
     monkeypatch.setenv("MOXI_SESSIONS_CONFIG_HOME", str(root))
     return root
+
+
+@pytest.fixture
+def short_base_dir(fence, monkeypatch) -> Path:
+    """The test's short folder, which the fence removes, with sessions' home moved into it.
+
+    Claude Code names a project folder from the whole path of the folder a session ran in,
+    so the path of a pull's copy holds the pull folder's path as well as its own root.
+    A test that writes one puts both here: under `tmp_path` the two together pass Windows'
+    260 characters with long paths off, as it ships."""
+    monkeypatch.setenv("MOXI_SESSIONS_HOME", str(fence.short / "s"))
+    return fence.short
 
 
 def write_config(own_config: Path, text: str) -> Path:

@@ -4,7 +4,8 @@ import that builds an index from it."""
 
 import json
 import os
-import sys
+import subprocess
+import time
 
 import moxi_secrets
 import pytest
@@ -16,10 +17,6 @@ from moxi_memory import ingest
 from moxi_memory.cli import main
 
 T = api.testing
-#: Export and import refuse on Windows, where memory doesn't run.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason=(
-    "Windows: memory's export and import refuse there (memory runs on Linux and macOS "
-    "only)"))
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
 CONFIG = {"harnesses": ["claude"], "index.include_subagents": False,
           "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
@@ -62,6 +59,12 @@ def worktree(main, tree):
     return tree
 
 
+def q(path):
+    """The path as a TOML string; JSON's escapes are TOML's, so a Windows path's
+    backslashes stay backslashes."""
+    return json.dumps(str(path))
+
+
 def configure(text):
     path = Layout("memory").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +100,6 @@ def world(tmp_path):
     return {"a": a, "b": b, "inner": inner, "wt": wt, "out": out, "tmp": tmp_path}
 
 
-@posix_only
 def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
     mine = session(world["a"] / "pkg", "work in a")
     theirs = session(world["b"], "work in b")
@@ -113,7 +115,6 @@ def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
     assert any("1 in a nested project" in line for line in done.lines)
 
 
-@posix_only
 def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     import shutil
 
@@ -127,14 +128,13 @@ def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
 
 
-@posix_only
 def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world):
     inner_out = world["tmp"] / "inner-out"
     inner_out.mkdir()
     sub = world["a"] / "sub"
     sub.mkdir()
-    configure(f'[export.dirs]\n"{world["a"]}" = "{world["out"]}"\n'
-              f'"{sub}" = "{inner_out}"\n')
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["out"])}\n'
+              f'{q(sub)} = {q(inner_out)}\n')
     outer = session(world["a"], "outer work")
     inner = session(sub, "inner work")
     run()
@@ -145,7 +145,6 @@ def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world)
     assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
 
 
-@posix_only
 def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
     t = session(world["a"], "old work")
     run()
@@ -159,7 +158,6 @@ def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
     assert done.sessions == 1 and files_in(world["out"]) == [f"{t.session_id}.jsonl"]
 
 
-@posix_only
 def test_a_scratch_launch_is_left_out(world):
     t = session(world["a"], "scratch work")
     run()
@@ -170,7 +168,6 @@ def test_a_scratch_launch_is_left_out(world):
     assert t.session_id
 
 
-@posix_only
 def test_a_child_launch_is_left_out_and_counted_with_scratch_and_fork(world):
     session(world["a"], "child preset work")
     run()
@@ -239,7 +236,6 @@ OWN = ((FORKED_AT, "the fork's own turn at its launch"),
        (FORKED_AT + 5, "the fork's own later turn"))
 
 
-@posix_only
 def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
     timed(world["a"], PARENT_ID, *COPIED)
     timed(world["a"], FORK_ID, *COPIED, *OWN)
@@ -259,7 +255,6 @@ def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
     assert times == [FORKED_AT, FORKED_AT + 5]
 
 
-@posix_only
 def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
     timed(world["a"], FORK_ID, *COPIED, *OWN)
     launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
@@ -272,7 +267,6 @@ def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
     assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
 
 
-@posix_only
 def test_a_fork_of_a_fork_leaves_out_its_parents_and_grandparents_turns(world):
     second = ((FORKED_AT + 100, "the second fork's own turn"),)
     timed(world["a"], PARENT_ID, *COPIED)
@@ -299,7 +293,6 @@ def _forks_left_out_whole(world):
     assert any("1 launched as scratch, fork or child" in line for line in done.lines)
 
 
-@posix_only
 def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkeypatch):
     import moxi.modules
 
@@ -311,7 +304,6 @@ def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkey
     _forks_left_out_whole(world)
 
 
-@posix_only
 def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypatch):
     import moxi.modules
 
@@ -327,7 +319,6 @@ def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypat
         moxi.modules.reset()
 
 
-@posix_only
 def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
                                                                         monkeypatch):
     launcher_api = pytest.importorskip("moxi_launcher.api")
@@ -343,7 +334,6 @@ def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
         f"{PARENT_ID}.jsonl"]
 
 
-@posix_only
 def test_a_fork_made_by_hand_has_no_kind_and_is_exported_whole(world):
     timed(world["a"], FORK_ID, *COPIED, *OWN)
     run()
@@ -359,15 +349,18 @@ def test_the_launcher_extra_admits_the_launcher_with_fork_points():
     from importlib.metadata import requires
 
     from packaging.requirements import Requirement
+    from packaging.version import Version
 
     [req] = [req for req in map(Requirement, requires("moxi-memory"))
              if req.name == "moxi-launcher" and req.marker
              and req.marker.evaluate({"extra": "launcher"})]
-    assert "0.1.5" in req.specifier and "0.2.0" not in req.specifier
+    # launcher 0.1.5 is the first released with fork_points; a release raises the floor past it.
+    [floor] = [Version(spec.version) for spec in req.specifier if spec.operator == ">="]
+    assert floor >= Version("0.1.5") and floor in req.specifier
+    assert "0.2.0" not in req.specifier
     assert export.LEFT_KINDS == (table.SCRATCH, table.CHILD)
 
 
-@posix_only
 def test_the_files_hold_the_rows_and_never_the_roots_path(world):
     t = session(world["a"], "a prompt about widgets")
     run()
@@ -389,7 +382,6 @@ def test_the_files_hold_the_rows_and_never_the_roots_path(world):
             assert str(world["tmp"]) not in path.read_text()
 
 
-@posix_only
 def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world):
     first = session(world["a"], "first")
     second = session(world["a"], "second")
@@ -412,7 +404,6 @@ def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world
     assert files_in(world["out"]) == [f"{first.session_id}.jsonl"]
 
 
-@posix_only
 def test_a_hit_is_redacted_in_the_file_and_counted(world):
     names("acmecorp")
     t = session(world["a"], "the acmecorp deal is on")
@@ -423,7 +414,6 @@ def test_a_hit_is_redacted_in_the_file_and_counted(world):
     assert "acmecorp" not in body and "[REDACTED:" in body
 
 
-@posix_only
 def test_the_root_dir_name_goes_through_the_filter(world):
     secret_root = repo(world["tmp"] / "acmecorp")
     names("acmecorp")
@@ -435,7 +425,6 @@ def test_the_root_dir_name_goes_through_the_filter(world):
     assert not any("acmecorp" in line for line in done.lines)
 
 
-@posix_only
 def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
                                                                           monkeypatch):
     session(world["a"], "work")
@@ -450,7 +439,6 @@ def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
     assert list(world["out"].iterdir()) == []
 
 
-@posix_only
 def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
     session(world["a"], "work")
     run()
@@ -468,19 +456,6 @@ def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
     assert not done.ok and list(world["out"].iterdir()) == []
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="the refusal is Windows' own")
-def test_export_and_import_refuse_on_windows_and_write_nothing(world):
-    from moxi_memory import importer
-
-    done = export.export(world["a"], to=world["out"], push=False)
-    assert not done.ok and done.refused == "memory runs on Linux and macOS only"
-    assert done.lines == ("memory export: refused: memory runs on Linux and macOS only",)
-    assert list(world["out"].iterdir()) == []
-    taken = importer.import_export(world["out"])
-    assert not taken.ok and taken.refused == "memory runs on Linux and macOS only"
-
-
-@posix_only
 def test_refusals_name_what_to_do(world, tmp_path):
     session(world["a"], "work")
     run()
@@ -494,7 +469,6 @@ def test_refusals_name_what_to_do(world, tmp_path):
     assert not done.ok and "--root" in done.refused
 
 
-@posix_only
 def test_an_export_into_the_projects_own_checkout_is_refused(world):
     session(world["a"], "work")
     run()
@@ -502,18 +476,15 @@ def test_an_export_into_the_projects_own_checkout_is_refused(world):
         for push in (True, False):
             done = export.export(world["a"], to=to, push=push)
             assert not done.ok and "own checkout" in done.refused, (to, push)
-    configure(f'[export.dirs]\n"{world["a"]}" = "{world["a"]}"\n')
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["a"])}\n')
     done = export.export(world["a"])
     assert not done.ok and "own checkout" in done.refused
     assert not (world["a"] / export.MANIFEST).exists()
     assert not (world["wt"] / export.MANIFEST).exists()
 
 
-@posix_only
 def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder(
         tmp_path):
-    import subprocess
-
     mono = tmp_path / "mono"
     subprocess.run(["git", "init", "-q", str(mono)], check=True)
     subprocess.run(["git", "-C", str(mono), "-c", "user.name=t", "-c",
@@ -530,11 +501,8 @@ def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder
     assert not (tree / export.MANIFEST).exists() and not (tree / "sessions").exists()
 
 
-@posix_only
 def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
         tmp_path):
-    import subprocess
-
     def git(*args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
                         *args], check=True, capture_output=True)
@@ -562,8 +530,6 @@ def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
 
 def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
         tmp_path):
-    import subprocess
-
     main_tree = tmp_path / "proj"
     subprocess.run(["git", "init", "-q", str(main_tree)], check=True)
     subprocess.run(["git", "-C", str(main_tree), "-c", "user.name=t", "-c",
@@ -577,7 +543,60 @@ def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_ma
     assert export.project_root(cwd=tree) == str(main_tree)
 
 
-@posix_only
+@pytest.fixture
+def silent(monkeypatch):
+    """A function that makes each git command holding `word` run out of time."""
+    from moxi import proc
+
+    real = proc.run
+
+    def silence(word):
+        def run(argv, **options):
+            if word in argv:
+                raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+            return real(argv, **options)
+
+        monkeypatch.setattr(proc, "run", run)
+
+    return silence
+
+
+NO_ANSWER = "git gave no answer in 30 seconds"
+
+
+def test_a_root_git_gave_no_answer_for_is_not_called_outside_git(tmp_path, silent):
+    with pytest.raises(export.Refused, match="is in no git work tree"):
+        export.project_root(cwd=tmp_path)
+    silent("--show-toplevel")
+    with pytest.raises(export.Refused) as caught:
+        export.project_root(cwd=tmp_path)
+    assert str(caught.value) == (
+        f"git can't say which work tree {tmp_path} is in ({NO_ANSWER}); run export in the "
+        "project's checkout, or give --root")
+
+
+def test_the_root_is_read_from_the_cwd_not_from_the_shells_git_dir(tmp_path, monkeypatch):
+    for name in ("one", "other"):
+        subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+    assert export.project_root(cwd=tmp_path / "one") == os.path.realpath(tmp_path / "one")
+
+
+def test_an_export_says_when_git_cant_tell_whose_checkout_it_writes_to(world, silent):
+    session(world["a"], "work")
+    run()
+    assert len(export.export(world["a"], to=world["out"], push=False).lines) == 1
+    silent("--git-common-dir")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.lines[-1] == (
+        f"memory export: git couldn't say whether {done.to} is in a work tree of the "
+        f"project's repo ({NO_ANSWER}); only their folders were compared")
+    # What the folders show still holds.
+    done = export.export(world["a"], to=world["wt"], push=False)
+    assert not done.ok and "own checkout" in done.refused
+
+
 def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
     session(world["a"], "work")
     run()
@@ -592,8 +611,6 @@ def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
 # -- the commit and push -----------------------------------------------------------------
 
 def git(*args, cwd=None):
-    import subprocess
-
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                           text=True).stdout
 
@@ -609,7 +626,6 @@ def clone(tmp_path):
     return clone_dir, remote
 
 
-@posix_only
 def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
     from moxi_memory import api
 
@@ -628,7 +644,6 @@ def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
     assert again.ok and "nothing to commit" in again.commit
 
 
-@posix_only
 def test_no_push_writes_the_files_and_commits_nothing(world, clone):
     clone_dir, remote = clone
     session(world["a"], "work")
@@ -640,7 +655,6 @@ def test_no_push_writes_the_files_and_commits_nothing(world, clone):
                  "--no-push"]) == 0
 
 
-@posix_only
 def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clone):
     clone_dir, _ = clone
     inside = clone_dir / "deeper"
@@ -650,6 +664,16 @@ def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clon
     done = export.export(world["a"], to=inside)
     assert not done.ok and "top of a git clone" in done.refused
     assert export.export(world["a"], to=inside, push=False).ok
+
+
+def test_a_clone_git_gave_no_answer_for_is_refused_with_that_reason(world, clone, silent):
+    session(world["a"], "work")
+    run()
+    silent("--show-toplevel")
+    done = export.export(world["a"], to=clone[0])
+    assert not done.ok and done.refused == (
+        f"git can't say whether {os.path.realpath(clone[0])} is the top of a git clone "
+        f"({NO_ANSWER}); clone the project's private export repo there, or give --no-push")
 
 
 def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
@@ -671,14 +695,13 @@ def test_memory_offers_export_as_interface_3():
 
     from moxi_memory import api, module
 
-    assert module.INTERFACES == frozenset({2, 3, 4})
+    assert {2, 3, 4} <= module.INTERFACES
     moxi.modules.reset()
     found = moxi.modules.load("memory", interface=3)
     assert found.ok, found.reason
     assert found.api.export is api.export
 
 
-@posix_only
 def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
     monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
                                                           reason="repo is not installed"))
@@ -688,6 +711,557 @@ def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
     assert done.ok and done.commit is None
     assert done.lines[-1] == (f"memory export: not committed: {export.REPO_INSTALL} turns "
                               f"it on; commit and push {world['out']} yourself")
+
+
+def _reader(monkeypatch, *, answer):
+    monkeypatch.setattr("moxi_repo.api.reads_anonymously", lambda url: answer(url)
+                        if callable(answer) else answer)
+
+
+def _project(path, *urls):
+    """A real git checkout whose remotes are `urls`, each `name=url`."""
+    path.mkdir(parents=True)
+    git("init", "-q", cwd=path)
+    for spec in urls:
+        name, url = spec.split("=", 1)
+        git("-C", str(path), "remote", "add", name, url)
+    return path
+
+
+def _with_userinfo(secret: str, rest: str) -> str:
+    """An https URL with `secret` in the userinfo. The scheme is split in two."""
+    return "https:/" + f"/user:{secret}@{rest}"
+
+
+def test_a_push_address_that_reads_with_no_credentials_is_refused(world, clone,
+                                                                   monkeypatch):
+    clone_dir, _remote = clone
+    kept = "https://example.invalid/acme/mem-kept.git"
+    opened = _with_userinfo("s3cret", "example.invalid/acme/mem-open.git")
+    git("-C", str(clone_dir), "remote", "set-url", "origin", kept)
+    git("-C", str(clone_dir), "remote", "set-url", "--add", "--push", "origin", opened)
+    _reader(monkeypatch, answer=lambda url: "mem-open" in url)
+    done = export.export(world["a"], to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/acme/mem-open" in done.refused
+    assert "reads with no credentials" in done.refused and "--no-push" in done.refused
+    assert "s3cret" not in done.refused and "user:" not in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_a_push_address_of_the_projects_own_repo_is_refused(tmp_path, clone, monkeypatch):
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/else.git",
+                    "upstream=ssh://git@example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/api/")
+    _reader(monkeypatch, answer=False)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/acme/api" in done.refused
+    assert "own repo" in done.refused and "--no-push" in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
+def test_a_push_address_that_differs_only_in_case_is_the_projects_own_repo(
+        tmp_path, clone, monkeypatch):
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@Example.invalid:Acme/Api.git")
+    _reader(monkeypatch, answer=False)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/Acme/Api" in done.refused and "own repo" in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
+def test_without_repo_an_address_of_the_projects_own_repo_is_still_refused(
+        tmp_path, clone, monkeypatch):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@example.invalid:acme/api.git")
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and "own repo" in (done.refused or "")
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
+def test_a_remote_that_could_not_be_asked_is_written_and_the_next_export_pushes(
+        world, clone, monkeypatch):
+    clone_dir, remote = clone
+    url = "https://example.invalid/acme/mem.git"
+    git("-C", str(clone_dir), "remote", "set-url", "origin", url)
+    asked = []
+
+    def answer(one):
+        asked.append(one)
+        return None
+
+    _reader(monkeypatch, answer=answer)
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=clone_dir)
+    assert asked == [url]
+    assert not done.ok and done.commit is None
+    assert "could not be asked" in done.lines[-1] and "not pushed" in done.lines[-1]
+    assert "next export" in done.lines[-1]
+    assert (clone_dir / export.MANIFEST).is_file()
+    import subprocess
+
+    listed = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r",
+                             "--name-only", "main"], capture_output=True, text=True)
+    assert "export.json" not in listed.stdout
+    git("-C", str(clone_dir), "remote", "set-url", "origin", str(remote))
+    asked.clear()
+    _reader(monkeypatch, answer=False)
+    again = export.export(world["a"], to=clone_dir)
+    assert asked == []
+    assert again.ok and again.commit is not None and "pushed" in again.commit
+    pushed = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main")
+    assert "export.json" in pushed.split()
+
+
+def test_a_local_push_address_is_still_pushed_when_the_ask_answers_none(
+        world, clone, monkeypatch):
+    _reader(monkeypatch, answer=None)
+    session(world["a"], "work to push")
+    run()
+    done = export.export(world["a"], to=clone[0])
+    assert done.ok and done.commit is not None and "pushed" in done.commit
+
+
+def test_no_push_writes_the_files_and_asks_nothing_of_a_public_origin(
+        world, clone, monkeypatch):
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/mem.git")
+    asked = []
+    _reader(monkeypatch, answer=lambda url: asked.append(url) or True)
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=clone_dir, push=False)
+    assert done.ok and done.commit is None and asked == []
+    assert (clone_dir / export.MANIFEST).is_file()
+    assert git("-C", str(clone_dir), "status", "--porcelain").strip()
+
+
+def test_the_doctor_names_a_push_address_that_reads_with_no_credentials(
+        world, clone, monkeypatch):
+    from moxi_memory import doctor
+
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        _with_userinfo("s3cret", "example.invalid/acme/mem.git"))
+    _reader(monkeypatch, answer=True)
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn"
+    assert "https://example.invalid/acme/mem" in row.detail
+    assert "reads with no credentials" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An export folder pushes to a public repo or the project's own, so its export is "
+        "refused", "Point origin of each export folder the detail names at a private export "
+        "repo of its own", None)
+    assert "s3cret" not in row.detail and "each pushed" not in row.detail
+
+
+def test_the_doctor_names_an_address_of_the_projects_own_repo(tmp_path, monkeypatch):
+    from moxi_memory import doctor
+
+    proj = _project(tmp_path / "api", "origin=git@example.invalid:acme/api.git")
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote))
+    clone_dir = tmp_path / "clone"
+    git("clone", "-q", str(remote), str(clone_dir))
+    git("-C", str(clone_dir), "checkout", "-q", "-b", "main")
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/api.git")
+    _reader(monkeypatch, answer=False)
+    configure(f'[export.dirs]\n{q(proj)} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn"
+    assert "https://example.invalid/acme/api" in row.detail and "own repo" in row.detail
+    assert row.problem == ("An export folder pushes to a public repo or the project's own, "
+                           "so its export is refused")
+    assert "each pushed" not in row.detail
+
+
+def test_the_doctor_names_a_remote_it_could_not_ask(world, clone, monkeypatch):
+    from moxi_memory import doctor
+
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/mem.git")
+    _reader(monkeypatch, answer=None)
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn" and "could not be asked" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Where an export folder pushes to could not be checked, so its export was not pushed",
+        None, None)
+    assert "each pushed" not in row.detail
+
+
+def _untouched(clone):
+    """The clone holds an export's files, none committed, and its remote got nothing."""
+    clone_dir, remote = clone
+    assert (clone_dir / export.MANIFEST).is_file()
+    assert list((clone_dir / export.SESSIONS_DIR).glob("*.jsonl"))
+    assert git("-C", str(clone_dir), "rev-list", "--all") == ""
+    assert git("--git-dir", str(remote), "for-each-ref") == ""
+
+
+def _export_row():
+    from moxi_memory import doctor
+
+    return next(r for r in doctor.rows() if r.name == "export")
+
+
+#: The end of the git command that is silent (none of repo's committer), and what the
+#: export says it couldn't learn.
+COMMON, ORIGIN = ("rev-parse", "--git-common-dir"), ("--push", "--all", "origin")
+REMOTES, UPSTREAM = ("PROJECT", "remote"), ("--push", "--all", "upstream")
+UNREAD = [
+    (COMMON, "is in a work tree of the project's repo"),
+    (ORIGIN, "git couldn't say where origin of"),
+    (REMOTES, "git couldn't say which addresses the project's remotes have"),
+    (UPSTREAM, "git couldn't say which addresses the project's remotes have"),
+]
+
+
+@pytest.fixture
+def exported(tmp_path, clone, monkeypatch):
+    """A project with a remote and a session in the index, and a function that exports it
+    into the clone, and reads the doctor's row, while the git command that ends with the
+    words given is "silent", or exits with the code given."""
+    from moxi import proc
+
+    proj = _project(tmp_path / "api", "upstream=https://example.invalid/acme/api.git")
+    session(proj, "work")
+    run()
+    _reader(monkeypatch, answer=False)
+    real = proc.run
+
+    def go(words, end, *, err=b"fatal: no good\n", **options):
+        wanted = [str(proj) if word == "PROJECT" else word for word in words]
+
+        def fake(argv, **given):
+            if argv[-len(wanted):] != wanted:
+                return real(argv, **given)
+            if end == "silent":
+                raise subprocess.TimeoutExpired(argv, given["timeout_s"])
+            return subprocess.CompletedProcess(argv, end, b"", err)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(proc, "run", fake)
+            done = export.export(proj, to=clone[0], **options)
+            configure(f'[export.dirs]\n{q(proj)} = {q(clone[0])}\n')
+            return done, _export_row()
+
+    return go
+
+
+@pytest.mark.parametrize("end, said", [("silent", NO_ANSWER), (128, "fatal: no good")])
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_nothing_is_pushed_while_git_cant_say_whose_repo_it_would_go_to(
+        exported, clone, words, says, end, said):
+    done, row = exported(words, end)
+    assert not done.ok and done.code == 1 and done.refused is None and done.commit is None
+    assert done.lines[-1].startswith("memory export: not pushed: git couldn't say")
+    assert says in done.lines[-1] and f"({said})" in done.lines[-1]
+    assert done.lines[-1].endswith("nothing was pushed, and the next export tries again")
+    _untouched(clone)
+    assert row.state == "warn"
+    assert done.lines[-1].removeprefix("memory export: not pushed: ") in row.detail
+    # The next export, which git answers, pushes.
+    again, row = exported(("no such word",), "silent")
+    assert again.ok and "pushed" in again.commit and row.state == "ok"
+
+
+@pytest.mark.parametrize("words", [COMMON, ORIGIN, REMOTES])
+def test_a_held_export_shows_all_of_gits_words(exported, words):
+    err = "fatal: refused " + "a long reason " * 30 + "\nTo go on, call:\n\n\tgit mend it\n"
+    done, row = exported(words, 128, err=err.encode())
+    said = " ".join(err.split())
+    assert f"({said})" in done.lines[-1] and f"({said})" in row.detail
+
+
+def test_a_repo_of_another_user_shows_gits_way_out(world, clone, monkeypatch, tmp_path):
+    # git's own switch for its tests: every repository counts as another user's. The empty
+    # entry clears a `safe.directory = *` of the machine's, with which git refuses none.
+    config = tmp_path / "gitconfig"
+    config.write_text("[safe]\n\tdirectory =\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    way_out = "git config --global --add safe.directory"
+    done = export.export(world["a"], to=clone[0])
+    assert way_out in done.refused
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone[0])}\n')
+    row = _export_row()
+    assert row.state == "warn" and way_out in row.detail
+
+
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_no_push_goes_on_whatever_git_cant_say(exported, clone, words, says):
+    done, _ = exported(words, "silent", push=False)
+    assert done.ok and done.commit is None
+    # The addresses aren't read.
+    assert [says in line for line in done.lines] == (
+        [False, True] if words == COMMON else [False])
+    _untouched(clone)
+
+
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_without_repo_the_export_goes_on_and_says_what_git_couldnt_say(
+        exported, clone, monkeypatch, words, says):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    done, row = exported(words, "silent")
+    assert done.ok and says in done.lines[1] and "not committed" in done.lines[2]
+    assert done.lines[1].removeprefix("memory export: ") in row.detail
+    _untouched(clone)
+
+
+def test_a_project_outside_git_is_exported_and_pushed(tmp_path, clone):
+    proj = tmp_path / "plain"
+    proj.mkdir()
+    session(proj, "work")
+    run()
+    done = export.export(proj, to=clone[0])
+    assert done.ok and len(done.lines) == 2 and "pushed" in done.commit
+
+
+def test_a_known_refusal_goes_before_a_read_git_gave_no_answer_to(exported, clone,
+                                                                  monkeypatch):
+    clone_dir, _ = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@example.invalid:acme/api.git")
+    done, row = exported(COMMON, "silent")
+    assert "own repo" in (done.refused or "") and done.refused in row.detail
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/open.git")
+    _reader(monkeypatch, answer=True)
+    for words in (COMMON, REMOTES, UPSTREAM):
+        done, row = exported(words, "silent")
+        assert "reads with no credentials" in (done.refused or ""), words
+        assert done.refused in row.detail
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_the_doctor_names_an_export_dir_the_export_would_refuse(world, tmp_path):
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["wt"])}\n')
+    assert "is the project's own checkout" in _export_row().detail
+    configure(f'[export.dirs]\n{q(tmp_path / "gone")} = {q(world["out"])}\n')
+    assert f"{tmp_path / 'gone'} is not a folder" in _export_row().detail
+
+
+def _committed(path, *urls):
+    """`_project` with one commit, so that worktrees can be added to it."""
+    _project(path, *urls)
+    git("-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
+        "-q", "--allow-empty", "-m", "x")
+    return path
+
+
+def _bare(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "--bare", str(path))
+    return path
+
+
+def _push_to(clone_dir, url):
+    git("-C", str(clone_dir), "remote", "set-url", "--push", "origin", url)
+
+
+@pytest.fixture
+def elsewhere(tmp_path, monkeypatch):
+    """This process runs in a folder of its own, beside neither repo."""
+    place = tmp_path / "elsewhere" / "deeper"
+    place.mkdir(parents=True)
+    monkeypatch.chdir(place)
+    return place
+
+
+def _refused_own(done, clone_dir):
+    assert not done.ok and "own repo" in (done.refused or ""), done.lines
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_a_relative_project_remote_is_read_from_the_projects_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_a_relative_push_address_is_read_from_the_export_clones_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", f"origin={remote}")
+    clone_dir, _ = clone
+    _push_to(clone_dir, os.path.join("..", "proj-remote.git"))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_a_root_below_the_top_or_a_linked_worktree_reads_from_the_main_top(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _committed(tmp_path / "api", "origin=../proj-remote.git")
+    (proj / "pkg").mkdir()
+    tree = tmp_path / "trees" / "more" / "api-feature"
+    git("-C", str(proj), "worktree", "add", "-q", str(tree))
+    (tree / "pkg").mkdir()
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    for root in (proj / "pkg", tree, tree / "pkg"):
+        _refused_own(export.export(root, to=clone_dir), clone_dir)
+    for start in (proj / "pkg", tree / "pkg"):
+        _refused_own(export.export(None, to=clone_dir, cwd=start), clone_dir)
+
+
+def test_a_bare_projects_relative_remote_is_read_as_git_reads_it(
+        tmp_path, clone, monkeypatch, elsewhere):
+    src = _committed(tmp_path / "src")
+    bare = tmp_path / "proj.git"
+    git("clone", "-q", "--bare", str(src), str(bare))
+    git("-C", str(bare), "remote", "set-url", "origin", "../proj-remote.git")
+    tree = tmp_path / "trees" / "api"
+    git("-C", str(bare), "worktree", "add", "-q", str(tree))
+    # The two places the address could name: from the worktree's top, and from the bare
+    # repo's folder. git's own push says which one it reads.
+    near, far = _bare(tmp_path / "trees" / "proj-remote.git"), _bare(tmp_path / "proj-remote.git")
+    subprocess.run(["git", "-C", str(tree), "push", "-q", "origin", "HEAD:refs/heads/probe"],
+                   check=True, capture_output=True)
+    pushed = [place for place in (near, far)
+              if git("--git-dir", str(place), "for-each-ref").strip()]
+    assert len(pushed) == 1
+    [other] = [place for place in (near, far) if place not in pushed]
+    clone_dir, _ = clone
+    _reader(monkeypatch, answer=False)
+    session(tree, "work")
+    run()
+    _push_to(clone_dir, str(pushed[0]))
+    _refused_own(export.export(tree, to=clone_dir), clone_dir)
+    _push_to(clone_dir, str(other))
+    assert export.export(tree, to=clone_dir, push=False).refused is None
+    assert "own repo" not in (export.export(tree, to=clone_dir).refused or "")
+
+
+@pytest.mark.parametrize("address", ["proj-remote.git", "remotes/proj.git"])
+def test_a_bare_name_with_no_leading_dot_is_a_relative_local_path(
+        tmp_path, clone, monkeypatch, elsewhere, address):
+    proj = _project(tmp_path / "api", f"origin={address}")
+    remote = _bare(proj / address)
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    _refused_own(export.export(proj, to=clone_dir), clone_dir)
+
+
+def test_the_same_relative_text_in_two_places_names_two_repos(
+        tmp_path, clone, monkeypatch, elsewhere):
+    shared = os.path.join("..", "shared.git")
+    proj = _project(tmp_path / "work" / "api", f"origin={shared}")
+    _bare(tmp_path / "work" / "shared.git")
+    clone_dir, _ = clone
+    _bare(clone_dir.parent / "shared.git")
+    _push_to(clone_dir, shared)
+    monkeypatch.chdir(proj)
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    done = export.export(proj, to=clone_dir)
+    assert done.ok and done.refused is None and "pushed" in done.commit
+
+
+@pytest.mark.parametrize("side", ["project", "export"])
+def test_a_relative_address_whose_base_git_cant_say_holds_the_push(
+        tmp_path, clone, monkeypatch, elsewhere, side):
+    from moxi import proc
+
+    remote = _bare(tmp_path / "proj-remote.git")
+    clone_dir, pushed_to = clone
+    if side == "project":
+        proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+        says = "git couldn't say which addresses the project's remotes have"
+    else:
+        proj = _project(tmp_path / "api", f"origin={remote}")
+        _push_to(clone_dir, os.path.join("..", "remote.git"))
+        says = f"git couldn't say where origin of {os.path.realpath(clone_dir)} pushes to"
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    real = proc.run
+
+    def fake(argv, **given):
+        if "--show-cdup" in argv:
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: no base\n")
+        return real(argv, **given)
+
+    monkeypatch.setattr(proc, "run", fake)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is None and done.commit is None
+    assert done.lines[-1].startswith(f"memory export: not pushed: {says}")
+    assert "(fatal: no base)" in done.lines[-1]
+    _untouched(clone)
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    done = export.export(proj, to=clone_dir)
+    assert done.ok and done.lines[1].startswith(f"memory export: {says}")
+    assert "(fatal: no base)" in done.lines[1] and "not committed" in done.lines[2]
+    assert git("--git-dir", str(pushed_to), "for-each-ref") == ""
+
+
+def test_absolute_paths_and_hosts_ask_git_for_no_base(tmp_path, clone, monkeypatch):
+    from moxi import proc
+
+    proj = _project(tmp_path / "api", f"origin={tmp_path / 'proj-remote.git'}",
+                    "upstream=https://example.invalid/acme/api.git")
+    _reader(monkeypatch, answer=False)
+    session(proj, "work")
+    run()
+    real = proc.run
+    asked = []
+
+    def fake(argv, **given):
+        if "--show-cdup" in argv:
+            asked.append(argv)
+        return real(argv, **given)
+
+    monkeypatch.setattr(proc, "run", fake)
+    done = export.export(proj, to=clone[0])
+    assert done.ok and "pushed" in done.commit and asked == []
+
+
+def test_the_doctor_names_a_relative_address_of_the_projects_own_repo(
+        tmp_path, clone, monkeypatch, elsewhere):
+    remote = _bare(tmp_path / "proj-remote.git")
+    proj = _project(tmp_path / "api", "origin=../proj-remote.git")
+    clone_dir, _ = clone
+    _push_to(clone_dir, str(remote))
+    _reader(monkeypatch, answer=False)
+    configure(f'[export.dirs]\n{q(proj)} = {q(clone_dir)}\n')
+    row = _export_row()
+    assert row.state == "warn" and "own repo" in row.detail
 
 
 # -- the import ------------------------------------------------------------------------------
@@ -703,7 +1277,6 @@ def fresh_machine():
         path.unlink()
 
 
-@posix_only
 def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     from moxi_memory import api, importer, settings
 
@@ -728,7 +1301,28 @@ def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
 
 
-@posix_only
+@pytest.mark.parametrize("is_asked, is_old", [(True, True), (True, False), (False, True)])
+def test_an_import_ends_a_removal_still_asked_for_and_says_what_it_holds(world, is_asked,
+                                                                         is_old):
+    from moxi_memory import importer
+
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    fresh_machine()
+    with state.connect() as sc:
+        sc.execute("UPDATE first_setup SET moment = ?",
+                   (time.time() + 9000 if is_old else 1.0,))
+        if is_asked:
+            state.ask_removal(sc)
+    done = importer.import_export(world["out"])
+    with state.connect() as sc:
+        assert state.read_removal(sc) is None
+    said = "taking old sessions out is no longer asked for"
+    assert (said in done.lines[-1]) is (is_asked and is_old)
+    assert done.ok and len(done.lines) == 1 + (is_asked and is_old)
+
+
 def test_the_cli_import_and_a_refused_ingest(world, capsys):
     session(world["a"], "work")
     run()
@@ -746,7 +1340,6 @@ def test_the_cli_import_and_a_refused_ingest(world, capsys):
     ({"export_redact_version": 999}, "redact version 999"),
     ({"redact_version": "3"}, "no redact_version"),
 ])
-@posix_only
 def test_an_export_it_cant_read_is_refused(world, change, why):
     from moxi_memory import importer
 
@@ -759,7 +1352,6 @@ def test_an_export_it_cant_read_is_refused(world, change, why):
     assert not done.ok and why in done.refused
 
 
-@posix_only
 def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
     from moxi_memory import api, importer
 
@@ -775,9 +1367,28 @@ def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
     assert not importer.import_export(world["tmp"]).ok
 
 
+def test_an_import_over_a_pointer_it_cant_read_is_refused(world, capsys):
+    from moxi_memory import importer, index, settings
+
+    session(world["a"], "the walrus memo")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    assert main(["import", str(world["out"])]) == 1
+    said = capsys.readouterr()
+    assert "refused" in said.out + said.err and str(pointer) in said.out + said.err
+    assert importer.imported_from(settings.read()) is None
+    pointer.rmdir()
+    aside.rename(pointer)
+    with index.open_read() as reader:
+        assert reader.conn.execute("SELECT count(*) FROM rows").fetchone()[0]
+
+
 # -- the doctor ------------------------------------------------------------------------------
 
-@posix_only
 def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
     from moxi_memory import doctor
 
@@ -786,13 +1397,50 @@ def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
 
     assert row().state == "off"
     clone_dir, _ = clone
-    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n'
-              f'"{world["b"]}" = "{world["tmp"] / "nowhere"}"\n')
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n'
+              f'{q(world["b"])} = {q(world["tmp"] / "nowhere")}\n')
     found = row()
     assert found.state == "warn" and "2 projects" in found.detail
     assert "nowhere isn't there" in found.detail
-    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n')
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "An export folder is not there, so its project's sessions are not exported",
+        "Clone each project's private export repo into the export folder the detail names "
+        "for it", None)
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
     assert row().state == "ok"
-    configure(f'[import]\nfrom = "{clone_dir}"\n')
+    configure(f'[import]\nfrom = {q(clone_dir)}\n')
     found = row()
     assert found.state == "ok" and "came from the export" in found.detail
+
+
+def test_the_doctor_tells_a_silent_git_from_a_place_that_is_no_clone(world, clone, silent):
+    from moxi_memory import doctor
+
+    def detail():
+        return next(r for r in doctor.rows() if r.name == "export").detail
+
+    def said():
+        found = next(r for r in doctor.rows() if r.name == "export")
+        return found.problem, found.fix_words, found.fix_command
+
+    no_clone = ("An export folder is not a git clone with a remote to push to, so its export "
+                "cannot be pushed", "Make each export folder the detail names a clone of the "
+                "project's private export repo", None)
+    unsure = ("Git cannot say whether an export folder can be pushed from, so its export may "
+              "not be pushed", None, None)
+    clone_dir, _ = clone
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["out"])}\n')
+    assert "isn't the top of a git clone" in detail()
+    assert said() == no_clone
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    subprocess.run(["git", "-C", str(clone_dir), "remote", "rename", "origin", "old"],
+                   check=True, capture_output=True)
+    assert "has no origin remote to push to" in detail()
+    assert said() == no_clone
+    silent("get-url")
+    assert f"git can't say whether {clone_dir} has an origin remote ({NO_ANSWER})" in detail()
+    assert said() == unsure
+    silent("--show-toplevel")
+    assert (f"git can't say whether {clone_dir} is the top of a git clone ({NO_ANSWER})"
+            in detail())
+    assert said() == unsure

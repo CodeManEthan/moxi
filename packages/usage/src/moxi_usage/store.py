@@ -23,11 +23,15 @@ read at (sessions' `SKILL_LOAD_VERSION`), 0 before any. `meta` holds `index_vers
 last pass, when the last pass started and the lanes.
 
 **The claim.** One request can sit in several files: an archive copy of a transcript, a
-resumed session that repeats its parent's requests. Each key is counted once, by the copy
-the `claimed` view picks: among the copies in files that are not excluded, the one whose
-file has the earliest `first_ts`, then the largest `size`, then the lowest `rank`, then
-the first `path` (OpenCode's session id and the row id after that, so a tie still has one
-answer). Reports read `requests.won` instead of the view, because the view partitions
+resumed session that repeats its parent's requests, a cloud session's stored copy beside
+the transcript a person brought to this machine by hand. Each key is counted once, by the
+copy the `claimed` view picks (`CLAIM_ORDER`): among the copies in files that are not
+excluded, one in a file of any lane but `CLOUD_LANE` before one in a file of it, then the
+one whose file has the earliest `first_ts`, then the largest `size`, then the lowest
+`rank`, then the first `path` (OpenCode's session id and the row id after that, so a tie
+still has one answer). So a stored cloud copy counts a request only where no file of
+another lane holds it, whatever their sizes, starts and ranks. Reports read
+`requests.won` instead of the view, because the view partitions
 every request in the index on every read; `claimed_within` gives the view's rows under a
 filter by numbering only the copies of the keys the filter meets. The rule that keeps the two the same: a key's
 claim is worked out again in the same transaction as any change to a copy of it, or to the
@@ -39,7 +43,8 @@ commits. `check(conn)` compares `won` with the view over the whole index.
 a resumed session, an archive copy), and the same rule counts it once through
 `loads.won` and the `claimed_loads` view. Their order puts a row the harness marks a copy
 (`copy`) after every row it does not, then a row whose outcome or folder may still come
-(`final` 0) after every settled one, then follows `CLAIM_ORDER`. One `touched` set holds
+(`final` 0) after every settled one, then follows `CLAIM_ORDER`
+(`LOAD_CLAIM_ORDER`). One `touched` set holds
 both kinds of key: `claim` works out both tables' claims for every key in it.
 
 Every write must run inside the caller's `moxi.store.transaction(conn)`; a write outside
@@ -56,7 +61,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi.store import StoreError
 
-from .keys import load_key, request_key, unsure_key
+from .keys import digest, load_key, request_key, unsure_key
 
 if TYPE_CHECKING:
     import sqlite3
@@ -88,8 +93,15 @@ def cursor_meta_key(lane: str, path: str) -> str:
 
 # --- the schema -------------------------------------------------------------------------
 
-#: The claim's order, the same in the view and in `claim`.
-CLAIM_ORDER = "f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id"
+#: The lane of the stored copies of cloud Claude Code sessions (sessions' cloud store).
+#: A copy's request yields to every copy of it in a file of another lane.
+CLOUD_LANE = "cloud"
+
+#: The claim's order, the same in the views, in `claim` and in the loads' order: a file
+#: of every other lane before a file of `CLOUD_LANE`, then the earliest `first_ts`, the
+#: largest `size`, the lowest `rank` and the first `path`, `part` and row id.
+CLAIM_ORDER = (f"f.lane = '{CLOUD_LANE}', "
+               "f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id")
 #: The loads' claim order: rows not marked a copy first, settled rows next, then the
 #: files' order.
 LOAD_CLAIM_ORDER = "l.copy, l.final DESC, " + CLAIM_ORDER
@@ -249,6 +261,120 @@ def schema_6(conn: sqlite3.Connection) -> None:
     conn.execute(CLAIMED_6)
 
 
+def _antigravity_request_id(row: sqlite3.Row) -> str:
+    """The request id `schema_7` rekeys one stored Antigravity row from.
+
+    The step is the row's `turn_id`, or its `seq` when `turn_id` is null. A null or
+    boolean step index is stored as no `turn_id`, and the id spells that step `None`,
+    `False` or `True`. The row's key is the digest of the harness, a colon and the id,
+    so the spelling whose digest is the key is kept. Any other null step stays the line.
+    """
+    seq = row["seq"]
+    step = row["turn_id"] if row["turn_id"] is not None else seq
+    request_id = f"planner:{step}:{seq}"
+    if digest(f"antigravity:{request_id}") == row["key"]:
+        return request_id
+    for spelling in ("False", "None", "True"):
+        candidate = f"planner:{spelling}:{seq}"
+        if digest(f"antigravity:{candidate}") == row["key"]:
+            return candidate
+    return request_id
+
+
+def schema_7(conn: sqlite3.Connection) -> None:
+    """Version 7: an Antigravity request's key takes its conversation.
+
+    Each stored Antigravity row is rekeyed from ``planner:<step>:<seq>`` and its file's
+    ``session_id``, or from its lane and path when the file names no conversation. The
+    step is the row's ``turn_id``, or its ``seq`` when that is null. A stored key that
+    is the digest of ``antigravity:planner:False:<seq>``, ``antigravity:planner:None:<seq>``
+    or ``antigravity:planner:True:<seq>`` keeps that spelling: a null or boolean step
+    index is not held in ``turn_id``. The claim is settled, in this step's transaction,
+    over the keys it replaces and the keys it writes. No transcript is read. Every row
+    stays: a held row, a row from another root and a row in a lane no pass lists are
+    rekeyed with the rest. Every other harness's key stays.
+    """
+    found = conn.execute(
+        "SELECT r.file_id, r.key, r.seq, r.turn_id, f.lane, f.path, f.session_id "
+        "FROM requests r JOIN files f ON f.id = r.file_id WHERE f.harness = ?",
+        ("antigravity",)).fetchall()
+    moves: list[tuple[int, int, int]] = []
+    touched: set[int] = set()
+    for row in found:
+        request_id = _antigravity_request_id(row)
+        session = row["session_id"] if row["session_id"] else None
+        new_key = request_key("antigravity", request_id, lane=row["lane"], path=row["path"],
+                              session=session)
+        if new_key == row["key"]:
+            continue
+        moves.append((row["file_id"], row["key"], new_key))
+        touched.add(row["key"])
+        touched.add(new_key)
+    if not moves:
+        return
+    conn.execute("CREATE TEMP TABLE agy_rekey ("
+                 "file_id INTEGER NOT NULL, old_key INTEGER NOT NULL, "
+                 "new_key INTEGER NOT NULL)")
+    conn.executemany("INSERT INTO agy_rekey (file_id, old_key, new_key) VALUES (?, ?, ?)",
+                     moves)
+    clashes = conn.execute(
+        "SELECT file_id, new_key FROM agy_rekey "
+        "GROUP BY file_id, new_key HAVING count(*) > 1").fetchall()
+    if clashes:
+        raise StoreError("two Antigravity requests in one file would share a key")
+    columns = [info[1] for info in conn.execute("PRAGMA table_info(requests)")]
+    named = ", ".join("k.new_key AS key" if name == "key" else f"r.{name}"
+                      for name in columns)
+    conn.execute(f"CREATE TEMP TABLE agy_held AS SELECT {named} "
+                 "FROM requests r JOIN agy_rekey k "
+                 "ON k.file_id = r.file_id AND k.old_key = r.key")
+    conn.execute("DELETE FROM requests WHERE (file_id, key) IN "
+                 "(SELECT file_id, old_key FROM agy_rekey)")
+    inserted = ", ".join(columns)
+    conn.execute(f"INSERT INTO requests ({inserted}) SELECT {inserted} FROM agy_held")
+    conn.execute("DROP TABLE agy_held")
+    conn.execute("DROP TABLE agy_rekey")
+    claim(conn, touched)
+
+
+def _claimed_view() -> str:
+    """The `claimed` view in `CLAIM_ORDER`, with each file's source root and account."""
+    return f"""
+CREATE VIEW claimed AS
+SELECT * FROM (
+  SELECT r.*, f.harness, f.lane, f.kind, f.session_id, f.cwd, f.origin, f.project,
+         f.source_root, f.usage_account_id,
+         ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY {CLAIM_ORDER}) AS claim_n
+  FROM requests r JOIN files f ON f.id = r.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1
+"""
+
+
+def _claimed_loads_view() -> str:
+    """The `claimed_loads` view in `LOAD_CLAIM_ORDER`."""
+    return f"""
+CREATE VIEW claimed_loads AS
+SELECT * FROM (
+  SELECT l.*, ROW_NUMBER() OVER (PARTITION BY l.key ORDER BY {LOAD_CLAIM_ORDER}) AS claim_n
+  FROM loads l JOIN files f ON f.id = l.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1
+"""
+
+
+def schema_8(conn: sqlite3.Connection) -> None:
+    """Version 8: a stored cloud copy yields. The `claimed` and `claimed_loads` views are
+    made again in `CLAIM_ORDER` and `LOAD_CLAIM_ORDER`, which put a file of `CLOUD_LANE`
+    after every file of another lane, and every key's claim, requests' and loads', is
+    worked out again in this step's transaction. No row is added or dropped."""
+    conn.execute("DROP VIEW IF EXISTS claimed")
+    conn.execute(_claimed_view())
+    conn.execute("DROP VIEW IF EXISTS claimed_loads")
+    conn.execute(_claimed_loads_view())
+    claim_all(conn)
+
+
 @dataclass(frozen=True)
 class Step:
     """One schema step: SQL text, or a callable given the connection inside the step's
@@ -267,6 +393,8 @@ STEPS: tuple[Step, ...] = (
     Step(SCHEMA_4),
     Step(SCHEMA_5),
     Step(schema_6),
+    Step(schema_7),
+    Step(schema_8),
 )
 #: The step whose number gives `requests.carried` and `files.carried_read`.
 CARRIED_STEP = 4
@@ -341,7 +469,7 @@ def migrate(conn: sqlite3.Connection, *, offline: Iterable[str] = (), force: boo
     `steps` raises `moxi.store.StoreTooNew`.
 
     Before the steps, `repair_carried` gives a store numbered past `CARRIED_STEP` the
-    carried columns it lacks.
+    carried columns it lacks, behind the same gate as the steps.
     """
     import moxi.store
 
@@ -366,12 +494,19 @@ def repair_carried(conn: sqlite3.Connection, *, known: int = INDEX_VERSION) -> b
 
     A store a build numbered differently can sit at version 4 or 5 without them, and no
     step past its version adds them. A store below
-    `CARRIED_STEP`, or past `known` (a newer usage's), is left alone."""
+    `CARRIED_STEP`, or past `known` (a newer usage's), is left alone.
+
+    The repair asks the core's gate first (`moxi.store.may_change`), as a schema step
+    does: loose code that may not change this store raises
+    `moxi.store.StoreUpgradeRefused` and touches nothing. A core older than the gate
+    has none, and the repair runs in a plain transaction there."""
     import moxi.store
 
     if not _needs_carried(conn, known):
         return False
-    with moxi.store.transaction(conn):
+    may_change = getattr(moxi.store, "may_change", None)
+    with (moxi.store.transaction(conn) if may_change is None
+          else may_change(conn, known=known)):
         if not _needs_carried(conn, known):         # another process repaired it first
             return False
         if "carried" not in _columns(conn, "requests"):
@@ -617,7 +752,9 @@ def unknown_columns(value: str | None) -> list[str]:
 def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     """The row one sessions `Request` read from `path` in `lane` becomes.
 
-    The key is `keys.request_key` (a file-local id is qualified by `lane` and `path`).
+    The key is `keys.request_key`. A file-local id is qualified by `lane` and `path`. An
+    Antigravity id (`planner:`) is qualified by the request's `session_id`, and by
+    `lane` and `path` when it has none.
     `seq` orders the source's requests as sessions' `at` does: a file's request takes its
     line number; an OpenCode request (no line) takes its `start_time` in milliseconds,
     else its `time`, else 0. A token count sessions reports unknown, or as null, is NULL
@@ -631,7 +768,8 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     unknown = [column for column, name in TOKEN_COLUMNS.items()
                if not _is_count(getattr(request, name))]
     return RequestRow(
-        key=request_key(request.harness, request.request_id, lane=lane, path=path),
+        key=request_key(request.harness, request.request_id, lane=lane, path=path,
+                        session=_session_id(request.session_id)),
         seq=_seq(request),
         ts=_number(request.time),
         model=_text(request.model),
@@ -684,6 +822,13 @@ def _count(value: Any) -> int | None:
 def _number(value: Any) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
+    return None
+
+
+def _session_id(value: Any) -> str | None:
+    """A conversation id a request key can qualify with, or None when `value` is none."""
+    if isinstance(value, str) and value:
+        return value
     return None
 
 
@@ -1095,7 +1240,7 @@ def _require_transaction(conn: sqlite3.Connection) -> None:
 __all__ = [
     "INDEX_FILE", "LOCK_FILE", "META_INDEX_VERSION", "META_LAST_PASS", "META_LANES",
     "META_PASS_STARTED",
-    "CLAIM_ORDER", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
+    "CLAIM_ORDER", "CLOUD_LANE", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
     "CARRIED_STEP", "repair_carried",
     "FILE_COLUMNS", "ORDER_COLUMNS", "TOKEN_COLUMNS", "RequestRow",
     "index_path", "lock_path", "connect", "migrate", "open_index", "lanes_with_rows",

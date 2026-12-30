@@ -3,13 +3,18 @@ launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                       [--child NAME ...] [--round R --step S [--stage B<n>]]
-                      [--declaration ID] [catalog flags] [-- extra]
+                      [--declaration ID [--said WORDS]] [catalog flags] [-- extra]
     moxi launcher run --machine NAME [--request-id ID] [the launch's words]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [--child NAME ...] [--round R --step S [--stage B<n>]]
                           [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
+    moxi launcher allow [--on | --off] [--add NAME]... [--remove NAME]... [--door DOOR]
+                        [--json]
+    moxi launcher allow --request ID [--said WORDS] [--json]
+    moxi launcher answer ID yes|no [--words TEXT] [--json]
+    moxi launcher answer ID yes --said WORDS [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
                       [--json]
     moxi launcher log --machine NAME | --all-machines [--limit N] [--before TIME] [--json]
@@ -28,10 +33,12 @@ launched.
     moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
+    moxi launcher relaunch --self --dry-run [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
+    moxi launcher previous [--json]
     moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
@@ -45,34 +52,51 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher watch [--dry-run] [--json]
+    moxi launcher scratch list [--json]
+    moxi launcher scratch remove [--owner-gone] [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
     moxi launcher serve
-    moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
+    moxi launcher queue add [--brief-file FILE | --command [--watcher] -- ARGV...] [--id ID]
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--notify-on failed] [--preset P]
-                      [--max-budget-usd N] [--keep-open]
+                      [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
+                      [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
+                      [--counts-for BUILD]
+                      [--again JOB] [--handoff-of JOB] [--declaration ID]
+                      [--no-reuse | --base FILE]
+                      [--urgent] [--level LEVEL [--rank N]] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
+    moxi launcher queue replace JOB (--brief-file FILE | --command -- ARGV)
+                      [queue add's settings flags] [--round R] [--stage B<n>] [--step S]
+                      [--fresh] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB | --room ENTRY [--json]
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
+nothing, then turns' estimate of what its agent reads at its start, each package's share
+on a line (`start_count.lines`; `--json` adds `start_cost` and `start_cost_problem`). With `--round R --step S [--stage B<n>]` either is for a round's step: rounds
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
-the name the launch takes, checks who owns the work, records the answers and prints the
+the name the launch takes (against `declare.names`' patterns, when it holds any; a new
+lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
-launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
+launch has used needs `--approved`, a pointer to where it was agreed. While the allow
+list is on (`allow.enabled`), an agent's declaration of a name not on `allow.agents`
+records a request to the user, and `run` with its mark waits for the answer, read where
+it waits (`moxi_launcher.allow`); `run --said WORDS` records a yes the user gave the
+agent in its session. `allow` asks for a change of the list from an agent's process, and
+makes it in the user's; `allow --request ID` makes a change the user approved, once.
+`answer ID yes|no` records the user's own answer at a terminal. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
 declarations or the run queue's events. `presets` lists, shows or checks the seats and project presets, and with
 `--project KEY` lists a project's agents beside the seat of each. `presets list child`
@@ -105,6 +129,9 @@ relaunches another as one of its directors with a handoff for its new session, s
 run (`--status`), stops one
 (`--stop`), or launches again the session of a run that exited it and did not bring it
 back (`--from-record`).
+`previous` prints the session id this session replaced, as recorded in the launch log.
+It exits 0 when there is no previous session or the log cannot identify it
+(`moxi_launcher.previous`).
 `exit-session` exits a launched session, and `exits` lists every exit tried. `sessions`
 lists past launches and whether each can be resumed; `resume` launches one again, resumed,
 with `--brief` or `--brief-file` sent as its first turn (a `go` launch's resume needs
@@ -123,11 +150,19 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
-`--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
-names a queue owner, a done end is told to the owner alone.
-`queue first` puts the jobs named ahead of the others that wait, in that order, among the
-urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`--urgent` marks the job urgent: it is taken ahead of every job of its level, rank and
+group that is not. `--level LEVEL [--rank N]` gives a job with no build a level of rounds'
+`[levels]` and its rank there; the jobs of a build walk at the build's level and rank.
+`--notify NAME` names the submitter: a job outside a round tells it of each end, the queue
+owner copied. `--notify-on failed` tells it of a failure only: a done end goes to the
+queue owner alone, while comms names one. A cut-off the job goes on from is told to no one.
+`queue first` puts the jobs named ahead of the others that wait, in that order, within
+their level and rank, among the urgent jobs or among the rest, and `--clear` puts them
+back in added order. `queue
+replace` gives a queued job a new brief or argv and new settings in its own row, its
+place, urgency, rank, runs, state and waiters kept; its settings flags are `queue add`'s
+(`setting_flags`), JOB goes before or after them, and the words after its first `--` are
+the argv as typed. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
 (`--end` ends a running job's run first).
 
@@ -155,8 +190,11 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import moxi
 from moxi import exit as codes
 from moxi import store as core_store
 from moxi import times
@@ -181,6 +219,9 @@ PRESET_WRITES = ("set", "remove")
 #: carries its own.
 _OTHER_ERRORS = {
     "StoreTooNew": ("store-too-new", "install a newer moxi-launcher"),
+    "StoreUpgradeRefused": ("store-upgrade-refused",
+                            "use or upgrade the installed Moxi, or set "
+                            f"{moxi.CHECKOUT_STORE_UPGRADE_ENV}=1 for this command"),
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
@@ -206,10 +247,11 @@ class NoPreset(Exception):
 
 def _errors() -> tuple[type[BaseException], ...]:
     """The errors a verb stops on and reports as a refusal, not as a traceback."""
-    from . import catalog, first, handoffs
+    from . import catalog, first, handoffs, scratch
 
     return (catalog.Refused, ConfigError, core_store.StoreError, handoffs.NoKey,
-            handoffs.NoNotesDir, handoffs.TakeRefused, first.HandoffUnreadable, NoPreset)
+            handoffs.NoNotesDir, handoffs.TakeRefused, first.HandoffUnreadable, NoPreset,
+            scratch.ScratchError)
 
 
 def refusal_lines(error: BaseException) -> tuple[str, str | None]:
@@ -252,7 +294,8 @@ def _dump(value: object) -> str:
 
 def _request(args: argparse.Namespace):
     """The launch request the typed words ask for, its flags read against the catalog of
-    the harness the launch starts. Prints the warning for flags passed on unknown."""
+    the harness the launch starts, marked as the command line's own (`from_cli`). Prints
+    the warning for flags passed on unknown."""
     from . import api, catalog, presets
 
     left_out = tuple(args.leave_out or ())
@@ -273,7 +316,7 @@ def _request(args: argparse.Namespace):
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
                              declaration=getattr(args, "declaration", None),
-                             round_step=mark)
+                             round_step=mark, from_cli=True)
 
 
 def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | None:
@@ -295,8 +338,14 @@ def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | N
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api
+    from . import allow, api, declare_guard, queue
 
+    declaration = getattr(args, "declaration", None)
+    for line in allow.before_run(declaration, said=getattr(args, "said", None)):
+        print(line, file=sys.stderr)
+    declare_guard.refuse_undeclared(declaration)
+    if declaration is not None:
+        queue.refuse_queued_declaration(declaration)
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)
@@ -329,8 +378,12 @@ def _shown_identity(composition) -> str | None:
     return None if ident is None else identity.shown(ident, scope)
 
 
-def preview_json(composition) -> dict:
-    """What `preview --json` prints for one composition."""
+def preview_json(composition, asked=None) -> dict:
+    """What `preview --json` prints for one composition, its start count from `asked`
+    (`api.start_count`'s answer): `start_cost` and `start_cost_problem` are null without
+    one."""
+    from . import start_count
+
     ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
             "target": composition.target, "identity": ident, "scope": scope,
@@ -340,7 +393,8 @@ def preview_json(composition) -> dict:
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
             "skills_hash": composition.skills_hash,
-            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+            "start_plan": _start_json(getattr(composition, "start_plan", None)),
+            **start_count.json_fields(asked)}
 
 
 def _start_json(plan) -> dict | None:
@@ -353,29 +407,21 @@ def _start_json(plan) -> dict | None:
                         for e in plan.entries]}
 
 
-def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
-    """A preview's start plan as `preview` prints it: the total, then each start entry's
-    kept characters and the room its other text holds when every entry fills its own.
-    Kept text is whole only when the plan holds every character `asked` gives it."""
-    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
-    for e in plan.entries:
-        kept, want = e.kept_chars, asked.get(e.name, 0)
-        if want > kept:
-            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
-        elif kept:
-            held = f"{kept} kept whole, then {e.share} for the rest"
-        else:
-            held = f"{e.share}"
-        lines.append(f"  {e.name}: {held}")
-    return lines
-
-
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
+    from . import key_helper
+    from . import start_count
+    from . import start_text
 
-    composition = api.preview(_request(args))
+    request = _request(args)
+    composition = api.preview(request)
+    launch_env = api.child_env(request, composition)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
+    asked = api.start_count(request, composition)
     if args.json:
-        print(_dump(preview_json(composition)))
+        print(_dump(preview_json(composition, asked)))
         return codes.OK
     for line in composition.warnings:
         _warn(line)
@@ -405,10 +451,11 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
-    if getattr(composition, "start_plan", None) is not None:
-        for line in _start_lines(composition.start_plan,
-                                 getattr(composition, "start_kept", {})):
-            print(line)
+    for said in (start_text.line(composition), start_text.passed_line(composition)):
+        if said is not None:
+            print(said)
+    for line in start_count.lines(asked, env=launch_env):
+        print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -552,6 +599,20 @@ def table_line(table: str, row) -> str:
         return queue_store.event_line(row)
     if table == "declarations":
         used = f"used by {row.request_id}" if row.request_id else "unused"
+        if getattr(row, "allow", None) is not None:
+            from . import allow, store
+
+            if row.kind == store.REQUEST_KIND:
+                used = "used" if row.request_id else "unused"
+                return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                        f"{row.declaration_id}  {allow.row_words(row)}  by {row.actor}  "
+                        f"{used}")
+            if row.kind == store.CHANGE_KIND:
+                used = "made" if row.request_id else "not made"
+                return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                        f"{row.declaration_id}  {allow.row_words(row)}  by {row.actor}  "
+                        f"{used}")
+            used += f"  {allow.row_words(row)}"
         new = ", new" if row.new else ""
         return (f"{times.moment(row.created_at, show_seconds=True)}  "
                 f"{row.declaration_id}  {row.name} ({row.kind}"
@@ -817,8 +878,23 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         if seq is not None:
             listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
             note = "" if seq.checked else " (unchecked)"
-            print(f"names: {listed}{note}")
+            print(f"names: {listed}{note}{_names_on(preset)}")
     return codes.OK
+
+
+def _names_on(preset) -> str:
+    """What `presets show` adds to the names of a project preset that sets no target when
+    its harness takes a name on the `acp` target and not on every other it runs on:
+    ` (on acp only)`, naming the targets that take one; nothing otherwise."""
+    from . import catalog
+
+    harness = preset.values.get("harness")
+    if not harness or preset.values.get("target"):
+        return ""
+    named = catalog.named_on(harness)
+    if catalog.ACP_TARGET not in named or named == catalog.launch_targets(harness):
+        return ""
+    return f" (on {', '.join(named)} only)"
 
 
 def _rotation_show(args: argparse.Namespace, found, name: str) -> int:
@@ -953,14 +1029,16 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                 where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
+                if row.get("targets"):
+                    where += " on " + ", ".join(row["targets"])
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
 
 
 def _left_out(catalog, harness: str) -> list[str]:
-    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
-    group alone would list them as offered."""
+    """The launcher rows no launch of the plain `harness` takes, on any of its targets,
+    where the launcher group alone would list them as offered."""
     return [row.name for row in catalog.launcher()
             if catalog.describe(row)["offered"]
             and not catalog.describe(row, harness=harness)["offered"]]
@@ -1190,6 +1268,12 @@ def _relaunch(args: argparse.Namespace, prog: str) -> int:
                                         dry_run=args.dry_run), args)
 
 
+def _previous(args: argparse.Namespace, prog: str) -> int:
+    from . import previous
+
+    return _said(previous.of_caller(), args)
+
+
 def _exit_session(args: argparse.Namespace, prog: str) -> int:
     from . import exits
 
@@ -1240,7 +1324,8 @@ def _resume(args: argparse.Namespace, prog: str) -> int:
     # A brief file is read against this directory, as a launch's is.
     brief_file = catalog.cli_path(args.brief_file) if args.brief_file is not None else None
     return _said(resume.resume(args.session_id, slot=args.slot, brief=args.brief,
-                               brief_file=brief_file, plain=args.plain, warn=_warn), args)
+                               brief_file=brief_file, plain=args.plain, warn=_warn,
+                               from_cli=True), args)
 
 
 def _clear_expired(args: argparse.Namespace, prog: str) -> int:
@@ -1294,6 +1379,41 @@ def _keep_warm(args: argparse.Namespace, prog: str) -> int:
     return _said(keepwarm.holds(), args)
 
 
+def _allow(args: argparse.Namespace, prog: str) -> int:
+    from . import allow
+
+    asked = allow.steps_asked(on=args.on, off=args.off, add=args.add or (),
+                              remove=args.remove or (), door=args.door)
+    if args.request is not None:
+        if asked:
+            print(f"{prog} allow: --request takes no other flag but --said",
+                  file=sys.stderr)
+            return codes.USAGE
+        return _said(allow.make_request(args.request, said=args.said), args)
+    if args.said is not None:
+        print(f"{prog} allow: --said goes with --request ID", file=sys.stderr)
+        return codes.USAGE
+    if not asked:
+        print(f"{prog} allow: name a change: --on, --off, --add NAME, --remove NAME or "
+              "--door DOOR", file=sys.stderr)
+        return codes.USAGE
+    return _said(allow.change(asked), args)
+
+
+def _answer(args: argparse.Namespace, prog: str) -> int:
+    from . import allow
+
+    if args.said is not None:
+        from . import approvals
+
+        if args.words is not None:
+            print(f"{prog} answer: --said and --words don't go together", file=sys.stderr)
+            return codes.USAGE
+        return _said(approvals.answer_said(args.request, args.word, args.said), args)
+    return _said(allow.answer_at_terminal(args.request, args.word, words=args.words),
+                 args)
+
+
 def _declare(args: argparse.Namespace, prog: str) -> int:
     from . import declare
 
@@ -1309,19 +1429,19 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
         if command_argv[:1] == ("--",):
             command_argv = command_argv[1:]
         asked = queue.Asked(
-            brief_file=args.brief_file, job_id=args.id, harness=args.harness,
-            model=args.model, effort=args.effort, cwd=args.cwd,
-            add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
-            after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
-            one_per=args.one_per, chain=args.chain, notify=args.notify,
-            notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
-            run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
-            keep_open=True if args.keep_open else None,
-            wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, command=args.command, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
-            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
+            brief_file=args.brief_file, job_id=args.id, chain=args.chain,
+            again=args.again, handoff_of=args.handoff_of, declaration=args.declaration,
+            command=args.command, argv=command_argv, caller_cwd=os.getcwd(),
+            urgent=args.urgent, level=args.level, rank=args.rank,
+            round=args.round, step=args.step, stage=args.stage,
+            **_settings_asked(args))
         return _said(queue.add(asked), args)
+    if args.action == "replace":
+        asked = queue.Asked(
+            brief_file=args.brief_file, command=args.command,
+            argv=tuple(args.argv or ()), caller_cwd=os.getcwd(), round=args.round,
+            step=args.step, stage=args.stage, **_settings_asked(args))
+        return _said(queue.replace(args.job, asked, fresh=args.fresh), args)
     if args.action == "tick":
         from . import tick
 
@@ -1356,6 +1476,37 @@ def _watch(args: argparse.Namespace, prog: str) -> int:
         return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
     return _said(queue.Said(tuple(watch.lines(found)), found.data(), found.exit_code),
                  args)
+
+
+def _memory(args: argparse.Namespace, prog: str) -> int:
+    from . import memory_warning
+
+    try:
+        record = memory_warning.read_record(memory_warning.record_path())
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"{prog} memory: could not read the saved memory record ({exc})", file=sys.stderr)
+        return codes.ERROR
+    if record.lines:
+        print("\n".join(record.lines))
+    else:
+        print("No memory reading has been saved.")
+    if record.last:
+        print(f"\nLast shortage update:\n{record.last}")
+    return codes.OK
+
+
+def _scratch(args: argparse.Namespace, prog: str) -> int:
+    from . import queue, scratch
+
+    if args.action == "list":
+        found = scratch.inspect()
+        return _said(queue.Said(tuple(found.lines()), found.as_json(), codes.OK),
+                     args, shown=True)
+    try:
+        found = scratch.sweep(include_owner_gone=args.owner_gone)
+    except scratch.ScratchBusy as exc:
+        return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
+    return _said(queue.Said(tuple(found.lines()), found.as_json(), codes.OK), args)
 
 
 # -- signins ------------------------------------------------------------------------------
@@ -1453,11 +1604,52 @@ def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
         print(line)
 
 
+def _declaration_in(words: Sequence[str]) -> str | None:
+    """The `--declaration` the words of `run --machine` give, read as
+    `remote.run_words` reads it: before any `--`, the last one given; None for none."""
+    end = words.index("--") if "--" in words else len(words)
+    found = None
+    at = 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        value = inline if eq else (words[at + 1] if at + 1 < end else None)
+        if flag == "--declaration" and value:
+            found = value
+            at += 1 if eq else 2
+            continue
+        at += 1
+    return found
+
+
+def _said_in(words: Sequence[str]) -> tuple[str | None, list[str]]:
+    """The `--said` the words of `run --machine` give, before any `--`, the last one
+    given (None for none), and the words without it: it is never sent on."""
+    end = words.index("--") if "--" in words else len(words)
+    found, kept, at = None, [], 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        if flag == "--said" and (eq or at + 1 < end):
+            found = inline if eq else words[at + 1]
+            at += 1 if eq else 2
+            continue
+        kept.append(words[at])
+        at += 1
+    return found, kept + list(words[end:])
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
-    """`run --machine NAME`: the launch handed to the launcher there."""
-    from . import api
+    """`run --machine NAME`: the launch handed to the launcher there, after the same
+    declaration checks `run` makes here."""
+    from . import allow, api, declare_guard, queue
 
     try:
+        declaration = _declaration_in(words)
+        said, words = _said_in(words)
+        for line in allow.before_run(declaration, said=said):
+            print(line, file=sys.stderr)
+        declare_guard.refuse_undeclared(declaration)
+        if declaration is not None:
+            queue.refuse_queued_declaration(declaration)
         done = api.launch_on(name, words, request_id=request_id)
     except _errors() as exc:
         return _refuse(prog, "run", exc)
@@ -1467,6 +1659,8 @@ def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) 
 
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     # keep-sorted start
+    "allow": _allow,
+    "answer": _answer,
     "catalog": _catalog,
     "child": _child,
     "clear-expired": _clear_expired,
@@ -1482,14 +1676,17 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoffs": _handoffs,
     "keep-warm": _keep_warm,
     "log": _log,
+    "memory": _memory,
     "park": _park,
     "presets": _presets,
     "preview": _preview,
+    "previous": _previous,
     "queue": _queue,
     "relaunch": _relaunch,
     "restore": _restore,
     "resume": _resume,
     "run": _run,
+    "scratch": _scratch,
     "serve": _serve,
     "sessions": _sessions,
     "show": _state,
@@ -1565,11 +1762,15 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     run.add_argument("--declaration", metavar="ID",
                      help="the id moxi launcher declare printed for this launch; a launch "
                           "takes one declaration, for the name it takes")
+    run.add_argument("--said", metavar="WORDS",
+                     help="with the allow list on, the user's yes to this declaration's "
+                          "request as they gave it in this session, quoted exactly")
 
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
                                description="Print the argv and environment a launch would "
-                                           "use; starts nothing.")
+                                           "use, and an estimate of what its agent reads "
+                                           "at its start; starts nothing.")
     _launch_flags(preview)
     preview.add_argument("--json", action="store_true", help="print one JSON object")
 
@@ -1592,6 +1793,43 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                               "time>; asked for a new name when declare.new_name is "
                               "approval")
     declare.add_argument("--json", action="store_true", help="print one JSON object")
+
+    allow = verbs.add_parser(
+        "allow", help="ask for a change of the launcher's allow list, or make one",
+        description="Name a change of the allow list (allow.enabled, allow.agents, "
+                    "allow.door). In an agent's process it records a request to the user "
+                    "and changes nothing (exit 75); in yours it makes the change. "
+                    "--request ID makes a change the user approved, once.")
+    switch = allow.add_mutually_exclusive_group()
+    switch.add_argument("--on", action="store_true", help="turn the list on")
+    switch.add_argument("--off", action="store_true", help="turn the list off")
+    allow.add_argument("--add", action="append", metavar="NAME",
+                       help="add NAME (name or name@scope); give it once per name")
+    allow.add_argument("--remove", action="append", metavar="NAME",
+                       help="remove NAME; give it once per name")
+    allow.add_argument("--door", metavar="DOOR",
+                       help="send requests to DOOR: connector, terminal or a comms identity")
+    allow.add_argument("--request", metavar="ID",
+                       help="make the change request ID holds, once the user approved it")
+    allow.add_argument("--said", metavar="WORDS",
+                       help="with --request, the user's yes as they gave it in this "
+                            "session, quoted exactly")
+    allow.add_argument("--json", action="store_true", help="print one JSON object")
+
+    answer = verbs.add_parser(
+        "answer", help="answer a request at your own terminal",
+        description="Record your own answer to a request the allow list made: a launch's, "
+                    "a change's or a module's, asked or untold, whatever its door. An agent "
+                    "the user gave a yes to a module's request in its session quotes it "
+                    "with --said.")
+    answer.add_argument("request", metavar="ID", help="the request's id")
+    answer.add_argument("word", choices=("yes", "no"), help="yes or no")
+    answer.add_argument("--words", metavar="TEXT",
+                        help="the words to keep with the answer (else yes or no)")
+    answer.add_argument("--said", metavar="WORDS",
+                        help="for a module's request, the user's yes as they gave it in "
+                             "this agent's session, quoted exactly")
+    answer.add_argument("--json", action="store_true", help="print one JSON object")
 
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
@@ -1623,8 +1861,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
                                       "limit.plan=HARNESS, limit.marks='[...]', "
-                                      "limit.wrap_marks='[...]' and "
-                                      "limit.when_unknown=wait|go.")
+                                      "limit.wrap_marks='[...]', "
+                                      "limit.when_unknown=wait|go, "
+                                      "limit.min_usage_points_left=POINTS and "
+                                      "limit.when_usage_points_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
                               "seat|project|child|rotation NAME ROW=VALUE ..., or remove "
@@ -1766,7 +2006,9 @@ def _act_parsers(verbs) -> None:
                                "carries the seat's newest handoff written since its session "
                                "began")
     relaunch.add_argument("--dry-run", action="store_true",
-                          help="take the checks and write nothing")
+                          help="take the checks and write nothing; with --self and no "
+                               "--handoff, say only whether this session can relaunch "
+                               "itself and whether a run is open")
     relaunch.add_argument("--json", action="store_true", help="print one JSON object")
 
     exit_session = verbs.add_parser(
@@ -1823,6 +2065,13 @@ def _act_parsers(verbs) -> None:
                        help="print each session's verdict and what a run would do; writes "
                             "nothing")
     clear.add_argument("--json", action="store_true", help="print one JSON object")
+
+    previous = verbs.add_parser(
+        "previous", help="print the session this session replaced", allow_abbrev=False,
+        description="Print the session id this session replaced, as recorded in the "
+                    "launch log. Exit 0 if there is no previous session or the log cannot "
+                    "identify it. Run it from the session's own tool shell.")
+    previous.add_argument("--json", action="store_true", help="print one JSON object")
 
     park = verbs.add_parser(
         "park", help="exit the sessions in slots and reserve their slots",
@@ -1908,18 +2157,35 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped or a lead went cold, and tell "
-                      "each once", allow_abbrev=False,
+        "watch", help="read whether the queue has stopped, a lead went cold, a "
+                      "keep-warm cache can't be read, a launch runs on a model usage "
+                      "can't price or is past its context safety limit, and tell each "
+                      "once",
+        allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
-                    "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. It does nothing while "
-                    "watch.enabled is off.")
+                    "has stopped, and once more when it runs again, while "
+                    "watch.queue_stop is on (as shipped); tell a round's lead whose "
+                    "launched session went cold with work out, while watch.enabled is "
+                    "on. Either way it tells a launch's directors "
+                    "and the operator, once per spell, when keep-warm can't read its "
+                    "session's cache on two passes running, its directors, else the "
+                    "operator, once per "
+                    "model, when its session runs on a model usage can't price, and "
+                    "whoever leads it (a queued run's notify name, else its directors, "
+                    "else the operator) once per rise, when its session is 10 points "
+                    "past this machine's safety limit on context.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
 
+    verbs.add_parser(
+        "memory", help="show the last saved memory reading and shortage update",
+        allow_abbrev=False,
+        description="Show the memory timer's last saved reading and shortage update.")
+
     _queue_parsers(verbs)
+    _scratch_parsers(verbs)
 
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
@@ -1950,12 +2216,178 @@ def _signins_parser(verbs) -> None:
                          help="read the sign-ins of the recorded machine NAME, over ssh")
 
 
+def _same(value: Any) -> Any:
+    return value
+
+
+def _given_list(value: Any) -> tuple:
+    return tuple(value or ())
+
+
+def _true_or_none(value: Any) -> bool | None:
+    return True if value else None
+
+
+def _false_or_none(value: Any) -> bool | None:
+    return False if value else None
+
+
+@dataclass(frozen=True)
+class SettingFlag:
+    """One flag of `queue add` that sets a job's setting. `queue replace` takes each of
+    them too, one given replacing that setting; both parsers are built from
+    `setting_flags`."""
+
+    flag: str
+    #: The `queue.Asked` field it fills.
+    field: str
+    #: `add_argument`'s keywords.
+    options: Mapping[str, Any]
+    #: The parsed value as `queue.Asked` takes it.
+    read: Callable[[Any], Any] = _same
+
+    @property
+    def dest(self) -> str:
+        return self.flag[2:].replace("-", "_")
+
+
+def setting_flags() -> tuple[SettingFlag, ...]:
+    """The settings flags of `queue add` and `queue replace`, in their help's order."""
+    from . import rotation
+
+    return (
+        SettingFlag("--harness", "harness", {
+            "metavar": "H[,H...]",
+            "help": "the harnesses it may run on, in the order you prefer them, "
+                    "comma-separated; or any (the default), every rotation entry"}),
+        SettingFlag("--model", "model", {
+            "metavar": "M", "help": "the model; needs a one-harness --harness"}),
+        SettingFlag("--effort", "effort", {
+            "metavar": "E", "help": "reasoning effort, as the catalog takes it"}),
+        SettingFlag("--cwd", "cwd", {
+            "metavar": "DIR", "help": "the working folder; default the preset's place"}),
+        SettingFlag("--add-dir", "add_dir", {
+            "metavar": "DIR", "action": "append",
+            "help": "another folder the session may reach (repeatable)"}, _given_list),
+        SettingFlag("--target", "target", {
+            "metavar": "T", "help": "headless or slot; default the rotation entry's"}),
+        SettingFlag("--work", "work", {
+            "metavar": "W",
+            "help": f"what kind of work it is: {', '.join(rotation.WORKS)}, or a name of "
+                    "your own; default build"}),
+        SettingFlag("--after", "after", {
+            "metavar": "ID", "action": "append",
+            "help": "launch only once that job ended done (repeatable)"}, _given_list),
+        SettingFlag("--pre-merge", "pre_merge", {
+            "metavar": "REF", "action": "append",
+            "help": "merge these refs into the folder before the first run (repeatable); "
+                    "a conflict is left for the job"}, _given_list),
+        SettingFlag("--one-per", "one_per", {
+            "metavar": "W",
+            "help": "what one unfinished job holds: repo (the default) or folder"}),
+        SettingFlag("--notify", "notify", {
+            "metavar": "NAME", "help": "the comms name told of its end and a cut-off; "
+                                       "one the job goes on from is kept, not sent; "
+                                       "given, a job outside a round tells it of "
+                                       "every end; default queue.notify_default"}),
+        SettingFlag("--notify-on", "notify_on", {
+            "metavar": "failed", "choices": ("failed",),
+            "help": "tell the --notify name of a failure only; a done end goes to "
+                    "the queue owner alone, while one is set, and a cut-off the job "
+                    "goes on from to no one. A run past the context safety limit is "
+                    "told of all the same"}),
+        SettingFlag("--preset", "preset", {
+            "metavar": "P",
+            "help": "seat.NAME or project.NAME; default the rotation entry's"}),
+        SettingFlag("--run-limit-s", "run_limit_s", {
+            "metavar": "N", "type": int,
+            "help": "seconds each turn may run before turns refuses its further tool "
+                    "calls; 0 for no limit; below the run's wall clock"}),
+        SettingFlag("--run-limit-calls", "run_limit_calls", {
+            "metavar": "N", "type": int,
+            "help": "tool calls each turn may make before turns refuses the rest; 0 for "
+                    "no limit"}),
+        SettingFlag("--max-budget-usd", "max_budget_usd", {
+            "metavar": "N", "type": float,
+            "help": "Claude's own dollar stop for a headless run"}),
+        SettingFlag("--hand-in-root", "hand_in_root", {
+            "metavar": "DIR",
+            "help": "an existing folder a run past its queue stop may still write its .md "
+                    "notes in; only for a build or fix job's rounds brief"}),
+        SettingFlag("--stop-at-commit", "stop_at_commit", {
+            "action": "store_true",
+            "help": "hold a run to wrapping up from its first commit past its context "
+                    "notice; only for a build or fix job's rounds brief"}, _true_or_none),
+        SettingFlag("--keep-open", "keep_open", {
+            "action": "store_true",
+            "help": "a slot run stays open after its first turn, instead of its waiter "
+                    "exiting it once the turn has ended"}, _true_or_none),
+        SettingFlag("--wall-clock-s", "wall_clock_s", {
+            "metavar": "N", "type": int,
+            "help": "seconds each run may last, 60 to 86400, before its waiter ends it; "
+                    "default its rotation entry's wall_clock_s"}),
+        SettingFlag("--no-reuse", "reuse", {
+            "action": "store_true",
+            "help": "launch every run fresh: never fork a fork base, hold for one or count "
+                    "toward building one"}, _false_or_none),
+        SettingFlag("--watcher", "watcher", {
+            "action": "store_true",
+            "help": "with --command: the command only waits and reads (a file, a round's "
+                    "state, a CI run) and then ends, with any further work in a job "
+                    "queued --after it; it counts against queue.watchers_max while that "
+                    "is above 0, and holds no folder place without --one-per"}, bool),
+        SettingFlag("--counts-for", "counts_for", {
+            "metavar": "BUILD",
+            "help": "the build, as ROUND:STAGE, that usage counts its runs to, for a job "
+                    "no round step or rounds brief line ties; it sets their label and "
+                    "nothing else"}),
+        SettingFlag("--base", "base_brief_file", {
+            "metavar": "FILE",
+            "help": "fork the base built from this base brief, shared with every job of "
+                    "its work naming the same file; a run starts fresh while there is none "
+                    "to fork"}),
+    )
+
+
+def _settings_asked(args: argparse.Namespace) -> dict[str, Any]:
+    """The `queue.Asked` fields the settings flags in `args` give."""
+    return {one.field: one.read(getattr(args, one.dest)) for one in setting_flags()}
+
+
+def _scratch_parsers(verbs) -> None:
+    """The parsers of `scratch` and its actions (`list` and `remove`)."""
+    scratch_parser = verbs.add_parser(
+        "scratch", help="list or sweep owned launch and queue scratch folders",
+        allow_abbrev=False,
+        description="List or remove ended launches' and queue jobs' owned scratch "
+                    "folders under the launcher's cache directory.")
+    actions = scratch_parser.add_subparsers(dest="action", metavar="ACTION", required=True)
+    listed = actions.add_parser(
+        "list", help="list every folder under the scratch root and unfinished trash entries",
+        allow_abbrev=False,
+        description="List every folder under the launcher's scratch root with its owner, "
+                    "state, when it becomes removable and the first check that keeps it, "
+                    "and each unfinished trash entry.")
+    listed.add_argument("--json", action="store_true", help="print one JSON object")
+    remove = actions.add_parser(
+        "remove", help="sweep removable scratch folders and retry unfinished trash entries",
+        allow_abbrev=False,
+        description="Run the scratch sweep now under the same checks and time limit as "
+                    "the timer, and print what was removed and kept. Never takes a path.")
+    remove.add_argument("--owner-gone", action="store_true",
+                        help="also remove folders kept only because their owner row is "
+                             "gone, after checking the place and marker again, waiting "
+                             "for quiet, and confirming no process uses them")
+    remove.add_argument("--json", action="store_true", help="print one JSON object")
+
+
 def _queue_parsers(verbs) -> None:
     """The parsers of `queue` and its actions."""
     from . import rotation
 
     queue = verbs.add_parser(
-        "queue", help="queue a launch, or show, order, hold, release or remove a queued job",
+        "queue", help="queue a launch, or show, order, replace, hold, release or "
+                      "remove a queued job",
         allow_abbrev=False,
         description="The run queue: launches waiting their turn, started by the queue's "
                     "timer on a rotation entry with room.")
@@ -1972,62 +2404,31 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
                      "and '-', not ending in '.' nor a Windows device name such as CON; "
                      "default the brief's file stem, then -<n>")
-    add.add_argument("--harness", metavar="H[,H...]",
-                     help="the harnesses it may run on, in the order you prefer them, "
-                          "comma-separated; or any (the default), every rotation entry")
-    add.add_argument("--model", metavar="M", help="the model; needs a one-harness --harness")
-    add.add_argument("--effort", metavar="E", help="reasoning effort, as the catalog takes it")
-    add.add_argument("--cwd", metavar="DIR", help="the working folder; default the "
-                     "preset's place")
-    add.add_argument("--add-dir", metavar="DIR", action="append",
-                     help="another folder the session may reach (repeatable)")
-    add.add_argument("--target", metavar="T", help="headless or slot; default the "
-                     "rotation entry's")
-    add.add_argument("--work", metavar="W",
-                     help=f"what kind of work it is: {', '.join(rotation.WORKS)}, or a "
-                          "name of your own; default build")
-    add.add_argument("--after", metavar="ID", action="append",
-                     help="launch only once that job ended done (repeatable)")
-    add.add_argument("--pre-merge", metavar="REF", action="append",
-                     help="merge these refs into the folder before the first run "
-                          "(repeatable); a conflict is left for the job")
-    add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
-                     "(the default) or folder")
+    for one in setting_flags():
+        add.add_argument(one.flag, **one.options)
     add.add_argument("--chain", metavar="C", help="the chain name its notices carry; "
                      "default the job's id")
-    add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
-                     "a cut-off; default queue.notify_default")
-    add.add_argument("--notify-on", metavar="failed", choices=("failed",),
-                     help="tell the --notify name of a failure or a cut-off only; a done "
-                          "end goes to the queue owner alone, while one is set")
-    add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
-                     "rotation entry's")
-    add.add_argument("--run-limit-s", metavar="N", type=int,
-                     help="seconds each turn may run before turns refuses its further "
-                          "tool calls; 0 for no limit; below the run's wall clock")
-    add.add_argument("--run-limit-calls", metavar="N", type=int,
-                     help="tool calls each turn may make before turns refuses the rest; "
-                          "0 for no limit")
-    add.add_argument("--max-budget-usd", metavar="N", type=float,
-                     help="Claude's own dollar stop for a headless run")
-    add.add_argument("--keep-open", action="store_true",
-                     help="a slot run stays open after its first turn, instead of its "
-                          "waiter exiting it once the turn has ended")
-    add.add_argument("--wall-clock-s", metavar="N", type=int,
-                     help="seconds each run may last, 60 to 86400, before its waiter ends "
-                          "it; default its rotation entry's wall_clock_s")
     _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
+    add.add_argument("--handoff-of", metavar="JOB",
+                     help="replace this unended fix job from its state: left hand-off "
+                          "with a new job; a queued job that needs only a new brief "
+                          "takes it in its own row with queue replace")
     add.add_argument("--declaration", metavar="ID",
                      help="accepted for compatibility but not used; the queue declares "
                           "each run for the lane that takes it")
-    add.add_argument("--no-reuse", action="store_true",
-                     help="launch every run fresh: never fork a fork base, hold for one or "
-                          "count toward building one")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
-                          "that is not urgent; an --again copy of it is urgent too")
+                          "of its level and rank that is not urgent; an --again copy of "
+                          "it is urgent too")
+    add.add_argument("--level", metavar="LEVEL",
+                     help="the urgency level of a job with no build, one of rounds' "
+                          "[levels] that takes jobs and doesn't ask; a build's job walks "
+                          "at the build's level")
+    add.add_argument("--rank", metavar="N", type=int,
+                     help="the job's rank within its level, -99 to 99, higher first; "
+                          "default 0")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")
@@ -2039,17 +2440,41 @@ def _queue_parsers(verbs) -> None:
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
     first = actions.add_parser(
-        "first", help="put the jobs named ahead of every other job that waits, in the "
-                      "order given; --clear puts them back in added order",
+        "first", help="put the jobs named ahead of every other job of their level and "
+                      "rank that waits, in the order given; --clear puts them back in "
+                      "added order",
         allow_abbrev=False)
     first.add_argument("jobs", metavar="JOB", nargs="+",
                        help="the jobs' ids, in the order you want them")
     first.add_argument("--clear", action="store_true",
                        help="put each job named back in added order")
     first.add_argument("--json", action="store_true", help="print one JSON object")
+    replace = actions.add_parser(
+        "replace", help="give a queued job a new brief or argv and new settings in its "
+                        "own row", allow_abbrev=False,
+        description="Give a waiting, held or continuing job a new brief (or with "
+                    "--command -- ARGV a new argv) and new settings in its own row: it "
+                    "keeps its place, chain, urgency, rank, runs and state, and the jobs "
+                    "waiting --after it. A settings flag given replaces that setting (an "
+                    "--after list replaces the whole list); one not given keeps the "
+                    "job's. Every setting is checked as queue add checks it; a refusal "
+                    "writes nothing.")
+    replace.add_argument("job", metavar="JOB", help="the job's id")
+    replace.add_argument("--command", action="store_true",
+                         help="the new argv after --, for a command job")
+    replace.add_argument("--brief-file", metavar="FILE",
+                         help="the new brief, for an agent job")
+    for one in setting_flags():
+        replace.add_argument(one.flag, **one.options)
+    _round_flags(replace)
+    replace.add_argument("--fresh", action="store_true",
+                         help="start the job's next run from the new brief alone, without "
+                              "the hand-off of an earlier run")
+    replace.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go, or clear an entry's quota hold"),
+                         ("release", "let a held job go, start a re-queued job's run "
+                                     "at the next tick, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
@@ -2075,8 +2500,9 @@ def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     if sum(forms) != 1:
         parser.error("relaunch takes one of --self --handoff FILE, a SESSION_ID or "
                      "IDENTITY, --status RUN, --stop RUN or --from-record RUN")
-    if args.self and not args.handoff:
-        parser.error("relaunch --self needs --handoff FILE")
+    if args.self and not args.handoff and not args.dry_run:
+        parser.error("relaunch --self needs --handoff FILE, or --dry-run to ask only whether "
+                     "this session can relaunch itself")
     if args.handoff and not (args.self or args.target is not None):
         parser.error("--handoff goes with --self or a SESSION_ID or IDENTITY")
     if args.dry_run and (args.status is not None or args.stop is not None
@@ -2141,7 +2567,16 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
     """Parse `argv`. For `run` and `preview` what the parser does not know is kept, in
     order, as `rest`; any other verb refuses it (exit 2)."""
     parser = build_parser(prog)
-    args, rest = parser.parse_known_args(argv)
+    words = list(sys.argv[1:] if argv is None else argv)
+    # `queue replace` takes JOB and its flags in any order; the words after the first
+    # `--` are a command job's argv, kept as typed.
+    command_argv = None
+    if words[:2] == ["queue", "replace"] and "--" in words:
+        cut = words.index("--")
+        words, command_argv = words[:cut], words[cut + 1:]
+    args, rest = parser.parse_known_args(words)
+    if args.verb == "queue" and args.action == "replace":
+        args.argv = command_argv
     if args.verb not in LAUNCH_VERBS and rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
     if args.verb == "presets":
@@ -2178,6 +2613,14 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> i
         if request_id is not None:
             print(f"{prog} run: --request-id goes with --machine NAME", file=sys.stderr)
             return codes.USAGE
+    if words[:2] == ["queue", "replace"]:
+        from . import queue
+
+        try:
+            queue.refuse_replace_flags(words[2:words.index("--")] if "--" in words
+                                       else words[2:])
+        except queue.QueueRefused as exc:
+            return _refuse(prog, "queue", exc)
     args = parse(words, prog=prog)
     try:
         return VERBS[args.verb](args, prog)
@@ -2191,6 +2634,7 @@ __all__ = [
     "NoPreset",
     "PRESET_ACTIONS",
     "PRESET_WRITES",
+    "SettingFlag",
     "TABLES",
     "VERBS",
     "build_parser",
@@ -2200,6 +2644,7 @@ __all__ = [
     "parse",
     "preview_json",
     "refusal_lines",
+    "setting_flags",
     "table_line",
     # keep-sorted end
 ]

@@ -80,6 +80,15 @@ def test_sign_in_needs_only_a_ticket(shell):
     assert again.status == 403
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_session_keeps_its_tickets_person_mark(shell, marked):
+    ticket = shell.tickets.mint(person=marked)
+    answer = shell.send("POST", "/m/ui/api/signin", headers=ACT,
+                        body=json.dumps({"ticket": ticket}).encode())
+    session_id = answer.header("set-cookie").split(";", 1)[0].split("=", 1)[1]
+    assert shell.store.person_of(_id_hash(session_id)) is marked
+
+
 def _with_own_page(shell):
     """`shell` with the shell's own page export mounted, as the shell mounts it, and a
     recorder answering for the page."""
@@ -227,17 +236,70 @@ def test_ticket_files_are_private_and_hold_no_ticket(tmp_path):
     assert ticket.encode() not in path.read_bytes()
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_ticket_keeps_its_person_mark(tmp_path, marked):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint(person=marked)
+    assert tickets.redeem_with_person(ticket) is marked
+
+
+def test_an_old_ticket_is_unmarked(tmp_path):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint()
+    path = next((tmp_path / "tickets").iterdir())
+    path.write_text(json.dumps({"expires": tickets.clock() + tickets.ttl}))
+    assert tickets.redeem_with_person(ticket) is False
+
+
+def test_a_ticket_outlives_a_browser_that_starts_cold(tmp_path):
+    """A link works for 5 minutes: a cold browser took about 44 s, and a printed link may
+    be typed into another browser."""
+    clock = Clock()
+    tickets = Tickets(tmp_path / "tickets", clock=clock)
+    slow, late = tickets.mint(), tickets.mint()
+    clock.now += 5 * 60 - 1
+    assert tickets.redeem(slow) is True
+    clock.now += 1
+    assert tickets.redeem(late) is False
+
+
+def test_is_live_reads_a_ticket_and_spends_nothing(tmp_path):
+    clock = Clock()
+    tickets = Tickets(tmp_path / "tickets", ttl=60, clock=clock)
+    ticket = tickets.mint(person=True)
+    before = sorted(os.listdir(tmp_path / "tickets"))
+    assert tickets.is_live(ticket) and tickets.is_live(ticket)
+    assert sorted(os.listdir(tmp_path / "tickets")) == before
+    assert not tickets.is_live(ticket + "x") and not tickets.is_live("A" * len(ticket))
+    assert not tickets.is_live(None) and not tickets.is_live(b"bytes") and not tickets.is_live("")
+    clock.now += 60
+    assert not tickets.is_live(ticket)
+    assert sorted(os.listdir(tmp_path / "tickets")) == before  # an expired file is left to the sweep
+    clock.now -= 1
+    assert tickets.redeem_with_person(ticket) is True
+    assert not tickets.is_live(ticket)
+
+
+def test_is_live_says_no_for_a_ticket_file_that_cant_be_read(tmp_path):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint()
+    (name,) = os.listdir(tmp_path / "tickets")
+    (tmp_path / "tickets" / name).write_text("not json")
+    assert not tickets.is_live(ticket)
+    assert os.listdir(tmp_path / "tickets") == [name]
+
+
 def test_tickets_expire_and_are_swept(tmp_path):
     clock = Clock()
     tickets = Tickets(tmp_path / "tickets", clock=clock)
     old, kept = tickets.mint(), None
-    clock.now += 31
+    clock.now += session.TICKET_TTL + 1
     kept = tickets.mint()
     assert tickets.redeem(old) is False
     assert tickets.redeem("x" * 43) is False
     assert tickets.redeem(kept) is True
     stale = tickets.mint()
-    clock.now += 31
+    clock.now += session.TICKET_TTL + 1
     tickets.redeem("not a ticket")
     assert list((tmp_path / "tickets").iterdir()) == []
     assert tickets.redeem(stale) is False
@@ -357,6 +419,35 @@ def test_the_file_holds_only_hashes_and_is_private(tmp_path):
     record = json.loads(data)
     assert record["epoch"] == "ui-shell.socket=abc"
     assert list(record["sessions"]) == [hashlib.sha256(session_id.encode()).hexdigest()]
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_stored_session_keeps_its_person_mark(tmp_path, marked):
+    store = open_store(tmp_path, "epoch")
+    session_id, key = store.mint(person=marked)
+    id_hash = _id_hash(session_id)
+    assert store.person_of(id_hash) is marked
+    again = open_store(tmp_path, "epoch")
+    assert again.use([session_id], key, need_key=True) == id_hash
+    assert again.person_of(id_hash) is marked
+
+
+def test_an_old_stored_session_is_unmarked(tmp_path):
+    session_id, key = "s" * 43, "k" * 43
+    id_hash = _id_hash(session_id)
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps({
+        "format": 1,
+        "epoch": "epoch",
+        "sessions": {id_hash: {
+            "key": _id_hash(key),
+            "created": 1_800_000_000.0,
+            "used": 1_800_000_000.0,
+        }},
+    }))
+    store = open_store(tmp_path, "epoch", clock=Clock())
+    assert store.use([session_id], key, need_key=True) == id_hash
+    assert store.person_of(id_hash) is False
 
 
 def test_sessions_last_across_shells_of_one_epoch_only(tmp_path):
@@ -481,6 +572,49 @@ def test_last_used_is_written_at_most_once_an_hour(tmp_path):
     clock.now += 3000
     store.use([session_id], need_key=False)
     assert path.read_bytes() != written
+
+
+def test_end_owners_tells_on_dropped_the_pairs_before_any_watch(tmp_path):
+    clock = Clock()
+    store = open_store(tmp_path, None, clock=clock)
+    order = []
+    hashes = {}
+    for owner in ("a", "a", "b", None):
+        session_id, _ = store.mint(owner)
+        id_hash = hashlib.sha256(session_id.encode()).hexdigest()
+        hashes.setdefault(owner, []).append(id_hash)
+        store.watch(id_hash, lambda owner=owner: order.append(("watch", owner)))
+
+    def on_dropped(dropped):
+        # Under the store's lock: no other thread can take it, so no watch has fired.
+        assert not store._lock.acquire(blocking=False)
+        order.append(("dropped", sorted(dropped, key=lambda pair: pair[0])))
+
+    assert store.end_owners(lambda owner: owner in ("a", None), on_dropped=on_dropped) == 3
+    expected = sorted([*((h, "a") for h in hashes["a"]), (hashes[None][0], None)])
+    assert order[0] == ("dropped", expected)
+    assert sorted(order[1:], key=str) == sorted(
+        [("watch", "a"), ("watch", "a"), ("watch", None)], key=str)
+    assert store.live() == 1
+    # None ended: `on_dropped` isn't called. Without one, sessions end as before.
+    assert store.end_owners(lambda owner: owner == "a", on_dropped=on_dropped) == 0
+    assert len(order) == 4
+    assert store.end_owners(lambda owner: owner == "b") == 1 and store.live() == 0
+
+
+def test_end_owners_leaves_a_session_past_its_limits_out_of_the_dropped(tmp_path):
+    clock = Clock()
+    store = open_store(tmp_path, None, clock=clock)
+    old, _ = store.mint("a")
+    ended = []
+    store.watch(hashlib.sha256(old.encode()).hexdigest(), lambda: ended.append("old"))
+    clock.now += IDLE - 1
+    new, _ = store.mint("a")
+    clock.now += 1
+    told = []
+    assert store.end_owners(lambda owner: owner == "a", on_dropped=told.append) == 1
+    assert told == [[(hashlib.sha256(new.encode()).hexdigest(), "a")]]
+    assert ended == ["old"] and store.live() == 0
 
 
 def test_a_watch_is_called_once_however_its_session_ends(tmp_path):

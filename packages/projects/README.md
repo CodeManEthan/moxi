@@ -18,19 +18,23 @@ moxi projects find ~/code/alpha/src     # alpha
 
 | Command | Does |
 |---|---|
-| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR]` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
-| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root]` | change a project's fields |
+| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory, `git init` and an empty first commit) |
+| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
-| `moxi projects show KEY` | one project with its lead, associated agents and when it was added |
+| `moxi projects show KEY` | one project with its lead, associated agents, GitHub repo and when it was added |
 | `moxi projects find [PATH]` | the key of the project PATH (default: here) is in, or nothing |
 | `moxi projects kinds` | the kinds, built in and contributed, and any contribution that won't load |
 | `moxi projects agents add KEY NAME`, `agents remove KEY NAME` | add or remove an associated agent |
 | `moxi projects promote SLUG KEY [...]` | make one of notes' inbox one-offs a project (below) |
 
 Every verb takes `--json`. A write prints the project as it now stands, and `remove`
-prints it as it was. Paths are made absolute: `~` expanded, a relative one against the
-working directory. `--notes-root` needs the notes module installed.
+prints it as it was. `--root` and `--notes-root` paths are made absolute: `~` expanded,
+a relative one against the working directory. `--dir NAME=PATH` takes an absolute path
+(`~` expanded), stored as given, and `--no-dir NAME` clears that entry; a name is a
+lower-case letter followed by lower-case letters, digits, `-` and `_` (at most 32
+characters), and `notes` is reserved while `notes_root` is its own field. `--notes-root`
+needs the notes module installed.
 
 Exit codes: 0 done; 1 an error, such as a store that can't be read or a module's part of
 projects that won't load; 2 asked wrongly; 3 refused, such as a taken key or no such
@@ -46,8 +50,84 @@ folder name. A root is an absolute directory, unique among projects, and may not
 yet: a project can be added before it is cloned. `find` matches the deepest root a path
 is under, and a linked git worktree counts as its main work tree.
 
+A project's GitHub repo, `github`, is no field you set: `moxi projects show` and the
+opened project on the page ask git for it each time, so it never goes stale. It is the
+`owner/name` that the `origin` remote of the root's own git repository names, in any of
+the forms the core's `moxi.github` reads (HTTPS, SSH, an SSH host alias whose `ssh -G`
+hostname is GitHub's, a cloud session's git proxy). A root that is no repository, has no
+`origin`, or whose `origin` is not on GitHub has none, and so does a root below the top
+of another repository's work tree (a home folder kept in git, say): that repository isn't
+the project's own. When git doesn't answer within a few seconds there is none either. Only
+the `owner/name` is shown, never the address, which can carry a user name or a token.
+`show` prints `github none` for none, and `show --json` carries `github`, a string or
+`null`; `list`, `find`, the read API and the chat apps' tools don't carry it.
+
 An agent name is any word without spaces. The lead is never also an associated agent.
 Whether a name is a live agent anywhere is not projects' question.
+
+## A root `--create` makes
+
+`moxi projects add KEY --root DIR --create` makes DIR, with any missing parents, and for a
+kind that makes a repository runs `git init` in it and makes one empty commit with the
+message `First commit`, so the project has a branch a build can start from at once.
+`moxi projects promote --create` makes its root the same way.
+
+- The commit is made under your own Git name and email. Git is told not to guess them
+  (`user.useConfigOnly`), since a guessed address holds the computer's name.
+- It is not signed, whatever `commit.gpgSign` says, since signing can bring up a password
+  window. Your own hooks run, as at any commit.
+- `git init` and the commit share one time limit: 30 seconds from a terminal, 20 from the
+  page.
+- When Git has no name and email, the add still succeeds, and the repository stays without
+  a commit. One warning says so, with the two `git config --global` commands that set
+  them and the `git -C DIR commit --allow-empty -m "First commit"` that makes the commit
+  afterwards. When the commit fails another way (a hook of yours that refuses, the time
+  limit), the warning carries Git's own words in place of the reason.
+- A repository that was there before the add (`moxi projects add` without `--create`) is
+  left as it is, with or without a commit.
+
+## The projects folder
+
+The setting `projects_dir` (`Projects folder` in Settings, under Projects) names the
+folder a new project's folder goes in, under its name. It is empty as shipped, and Moxi
+suggests no folder of its own.
+
+```sh
+moxi config set projects projects_dir ~/projects
+```
+
+It takes a whole path or one starting with `~`, the home folder on every system (on
+Windows `~\` too, a drive's root such as `D:\`, or a `\\server\share` folder); a relative
+path is refused. The folder need not exist: it is made with the first project made in it.
+The page server gives the setting back at `/api/new-folder`, with the home folder and the
+separator the system's paths use, and saves a folder sent to `/api/projects-dir` as the
+command above does.
+
+Home's Add project form starts there. It opens on `A new folder` for a kind whose folder
+Moxi may make: `Where it goes` holds the projects folder in `~` form, and what is typed
+there counts for that project alone; `Make this my default` beside it saves what it holds
+as the setting, and shows while it holds a whole path that isn't the saved one. With no
+setting the box is empty and the add waits for a folder. `Name` is the folder's name and
+the project's at once: `robotics` makes `~/projects/robotics`, with a Git repo in it. A
+parent that isn't there is made too. A new folder that is there already with files in it
+holds the add, with `Use that folder`, which goes over to `One I already have` with that
+path; an empty one is taken, and its Git repo made in it. Under `One I already have` the
+project takes its folder's name; `A different name in Moxi`, under More settings, gives
+another, and opens by itself when the folder's name can't be one. `Lead agent` stands right
+under the name: until you type in it, it holds the project's name and `-lead`
+(`robotics-lead`), and follows the name as it changes; a lead you type stays, and a box
+you clear stays empty, for a project with no lead. The prefilled lead's questions are read
+as a typed lead's are, so nothing that names a lead is sent before its questions were on
+the screen.
+
+A folder typed under `One I already have` that isn't there stops the add: the form says
+`That folder doesn't exist. Make it?`, and `Make it` makes it as a new folder is made,
+with its Git repo (or none, for a kind that is a plain folder). It goes through the same
+press as `Add project`, so the questions for a folder about to be made show before
+anything is sent; a changed path takes the mark off. For a kind whose folder Moxi may not
+make, it asks you to make the folder first. A folder that didn't answer in time isn't
+known to be missing, so the add goes ahead. `moxi projects add` still takes a folder that
+isn't there and says so.
 
 ## Kinds
 
@@ -59,29 +139,83 @@ row of its kind before it is written, and refuse a remove while it still holds t
 project: services while a service names it, notes while removing it would move where the
 project's sessions find notes that are already there.
 
-## Questions at add
+## Questions at add and set
 
-Once a project is added, other modules may ask about it: publishing, for one, asks whether
-to keep a git repository's history publishable. Run in a terminal (on both stdin and
-stdout) and without `--json`, `moxi projects add` asks each question, its suggestion the
-default answer; press Enter to take it. Run from a script or an agent's shell, or with
-`--json`, it asks nothing and turns nothing on: it prints one `not asked:` line per
-question naming the command that sets it later (with `--json`, the project carries them
-as `asked`). A question a module's own setting already answers is not asked, and that
-answer is acted on either way (`answered` in `--json`). An answer that fails leaves the
-project added, and a warning names the failure and the command to run.
+Other modules may ask about a project after its row is written. Publishing asks at add
+whether to keep a git repository's history publishable. With a terminal on both stdin
+and stdout and without `--json`, `moxi projects add` and `moxi projects set` prompt for
+each question. Press Enter to take the suggested answer. Without a terminal or with
+`--json`, each unanswered question gets a `not asked:` line naming the command that
+sets it later. The JSON carries those lines in `asked`. Projects acts on a question
+with a preset in either case (`answered` in JSON). A failed answer leaves the project
+row as written and gives a warning with the command to run.
 
-The Projects page's Add panel shows the same questions as fields under `Name`, each set
-to its suggestion, once the folder has been read, and sends the answers with the add.
+The Add panel shows questions below its other fields. Edit also asks when you change
+the lead. If you press Enter or the submit button before the
+questions appear, the form shows them and focuses the first one. Review the answers
+and submit again to send them. When the preview can't be read, the result lists any
+questions left unasked. Edit stays open if the save has a warning, note or unasked
+question.
 
-A module asks through projects' contribution interface 3: `questions(fields)` gives the
-questions for the new row, and `answer(project, key, value)` acts on each answer
-(`moxi_projects/contributions.py` holds the contract).
+A module asks through projects' contribution interface 3. `questions(fields)` gives
+the questions for the row, and `answer(project, key, value)` acts on each answer outside
+the store lock. To ask at a set as well, declare `ASKS_ON_SET = True` in the link module.
+At a set, `fields["changed"]` lists the names of the changed fields, such as `lead`.
+At an add, `fields` has no `changed` key. In a page preview, `lead` may be a name typed
+so far. From the same interface on, a link module may offer `on_removed(project)`,
+called after a remove has taken the row away, to let go of what the module keeps under
+the project's key. See the contract in `moxi_projects/contributions.py`.
 
 A module whose part of projects won't load blocks only what it bears on: a remove, since
 it can't say whether it holds the project, and an add or set of a kind no loaded module
 declares. Any other add goes ahead with a warning naming it. `moxi projects kinds` and
 `moxi doctor projects` name it with the fix: repair it, or `moxi uninstall` it.
+
+## The packages a project's agents are told about
+
+A project can keep a list of the Moxi packages its agents aren't told about at their
+start. projects keeps the names that are left out, never those that are told, so a
+package installed later is told about by itself. The list is the setting
+`packages.left_out_by_project` in projects' config: a table from a project's key to package names.
+
+```toml
+[packages.left_out_by_project]
+robotics = ["machines"]
+```
+
+Keys are matched ignoring case, as projects matches them everywhere. projects only keeps
+the list and reads it back: other modules ask for it through the API's
+`packages_left_out(key)` (interface 5), which answers the names for one project and an
+empty list for a project that has none.
+
+**Only you change it.**
+
+- `moxi config set projects packages.left_out_by_project '{robotics = ["machines"]}'` typed in your
+  own terminal changes it at once. The value is the whole table.
+- The same command run by an agent changes nothing. It becomes a request that you
+  answer, and the agent runs it again with the request's id after your yes. `unset` is
+  held the same way.
+- The Projects page's server has a route for it, `POST /api/packages-set`, which takes
+  one project's whole list. It is taken only from a page opened from your own terminal
+  (`moxi ui open`): the browser shell marks such a page's requests, and the route refuses
+  one without the mark. A `moxi-ui` too old to give the mark counts as no mark.
+  `GET /api/packages?key=KEY` lists the packages that have a text at an agent's start,
+  each with the two lines of its announcement and whether the project's agents are told
+  about it, and says whether this page may change the list. It asks turns which packages
+  those are, so without turns the list is empty. The launcher's own text is never in it.
+- No `moxi projects` command changes the list.
+
+This guides agents that follow their rules. It is not a lock: the config file is yours
+and any program running as you can edit it.
+
+**The list goes with the project.** `moxi projects remove` and the page's Remove take
+the project's entry out of the table, whoever runs them, so a new project of the same
+name starts with every package told about. Other modules that keep something under a
+project's key hear of the remove too: a link module may offer `on_removed(project)`,
+which projects calls once the row is gone. If the entry can't be cleared, or a module
+can't let go, the project is removed all the same and the answer says what stays and the
+command that clears it: a `warning:` line from the command, and `warnings` in the page
+route's answer.
 
 ## The store
 
@@ -91,13 +225,50 @@ writes. Other modules read it in process through projects' API, interface 1
 (`list_projects`, `get`, `for_path`, `kinds`), reached with
 `moxi.modules.load("projects", interface=1)`. Interface 2 is interface 1 and
 `for_paths`, which answers many paths' projects with one read of the store, each by
-`for_path`'s rules; a module that calls it loads projects with `interface=2`, so an older
-projects reads as absent. `moxi install projects` again is the upgrade, and moves an
-older store to the current schema.
+`for_path`'s rules; interface 3 adds `Project.dirs`, a read-only mapping of directory
+name to stored path (an absolute path, or a relative path with no `..` part resolved by
+the module that owns the name); a module that calls either loads projects with that
+interface, so an older projects reads as absent. Interface 4 is interface 3 and
+`agents_dir`, `make_agent_project` and `take_back`, which make an agent's own folder and
+its project together and take them back (below); they are the API's only writes.
+Interface 5 is interface 4 and `packages_left_out`, the packages a project's agents
+aren't told about (above).
+Contribution interface 4 lets a
+module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
+upgrade, and moves an older store to the current schema.
 
 `moxi doctor projects` checks the store, each root (a missing one is a warning), two
 roots naming one directory, rows whose kind no installed module declares, and each
 module's part of projects.
+
+## An agent's own folder
+
+The launcher's New agent can give an agent a folder of its own: one press makes a folder
+with the agent's name in the agents folder, adds it as a project of kind `agent`, and
+saves the seat preset that starts there. The agents folder is the setting `agents_dir`
+(`Agents folder` in Settings, under Projects; `moxi config set projects agents_dir PATH`).
+`~` is the home folder on every system. It has no default: while it is not set, Moxi makes
+no agent folder. Moxi makes the agents folder itself only when its last part is missing,
+never its parents, so an unplugged drive or a mistyped path makes nothing.
+
+What is made is a plain empty folder and its project's row. No `git init` runs, as
+`moxi projects add --kind agent --create` runs it: an agents folder often lies inside a
+repository, such as a notes folder, where a second repository hides its files from the
+outer one. The questions other modules put at an add are not put, and a module's preset
+answer is not acted on, since an answer writes to a repository of the project's own; the
+other modules' defaults and the kind's checks still apply.
+
+It is refused, and nothing is made, when the name can't be a folder's name on every
+system, when a project's key is the name in any case or its root is the folder, and when
+the agents folder already holds anything by that name in any case, an empty folder or a
+file included: Moxi leaves what it didn't make alone. An agents folder that is a link to a
+folder that isn't there, such as one on a drive that isn't connected, is refused too, and
+`agents_dir()` says so before anything is tried. A failure after the folder is made
+takes back what that press made; a folder with something in it is never removed.
+
+A page server stopped between the writes can leave the folder, or the folder and its
+project, with no seat preset. The next try with that name is refused, naming what is
+there. To clear it, remove the project on the Projects page, then the empty folder.
 
 ## Promote
 
@@ -135,17 +306,28 @@ With the `ui` extra (`moxi-ui`, the browser UI shell), projects has a page in th
 `/m/projects/`. Each change on it runs the same code as the `moxi projects` command you
 would run in a terminal, and refuses where that command refuses, before it makes anything.
 
-- **The list.** One row per project: its key, its folder in `~` form, its kind when it is
-  not a code project (`agent's home`, or a contributed kind's name), at the right when it
-  was last active, and `Open`. A row has a second line only when there is something to
-  say: a folder that doesn't exist, with `Change folder`, and what other modules report
-  of it (see Facts on the Projects page). With a module that knows when each project was
-  worked in, projects with bad news come first and the rest follow by latest activity;
-  without one the list is by key, and bad news stays on its row's second line. Past
-  twelve projects the list gains a find field (by name or folder), a `Kind` filter when
-  it holds more than one kind, and an `Earlier` fold for the projects not used in 30
-  days, which only a module that knows all activity can say. Its times and day words
-  follow the core's time zone and clock settings, as the CLI's do.
+- **The list.** A page header (`Projects`, counts of projects, missing folders, rows
+  needing attention and folded rows, and `Add a project`) over a boxed table with columns
+  Project (plain status mark and key), Folder (in `~` form), Kind, Status (what other
+  modules report of it; see Facts on the Projects page), Last active, the closed row's
+  act (`Change folder` when the folder doesn't exist), and the row's chevron. Under 960 px
+  of box Kind drops first, then Folder (both stay readable in the opened row), and at
+  720 px and under each row is a stacked card with its column labels. A folder that
+  doesn't exist or a failed report draws as the row's problem line under it. With a module
+  that knows when each project was worked in, projects with bad news come first and the
+  rest follow by latest activity; without one the list is by key, and bad news stays on
+  its row. Past twelve projects the toolbar adds a find field (by name or folder; `/`
+  focuses it), a `Kind` filter when the list holds more than one kind, and a boxed
+  `Earlier` fold for the projects not used in 30 days, which only a module that knows all
+  activity can say. Its times and day words follow the core's time zone and clock
+  settings, as the CLI's do. Each row of the projects and of `Earlier` has ui's
+  `<moxi-ui-pin>` beside its name, `Pin` or `Pinned`, named `Pin <key>` or `Unpin <key>`,
+  which pins the project to the front of Home's Projects row; `Pin` shows while the row is
+  hovered or holds the focus, and always on a device without hover. A press on it neither
+  opens nor closes the row. Pinning changes Home's row, not the list's order; the folders
+  that are no project and a removed project's line have none. A pin's key is the project's
+  key, and ui's pins hold keys of at most 300 characters, so a project whose key is longer
+  can't be pinned: its row has no control and works as any other.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with
@@ -160,7 +342,10 @@ would run in a terminal, and refuses where that command refuses, before it makes
   failing service, say) first; `Folder`, its folder and kind, or that it doesn't exist,
   with `Change folder`; `Agents`, who leads, whether the lead is running where a module
   can say so, and who else works there; the other modules' rows; and `Notes`, while the
-  notes module is installed. A module's row links to that module's page. The foot holds
+  notes module is installed. Under `Folder`, `GitHub` shows the repo the root's `origin`
+  names (see Keys, roots and agents), a link to it on github.com that opens in a new tab;
+  with none there is no row. The page asks for it only once the project is opened, apart
+  from the list, so the list never waits on git and the row comes when git answers. A module's row links to that module's page. The foot holds
   `Edit` and `Remove`, and, with launcher installed, `Start a session`, which opens
   Home's box on that project (`/m/ui/box/project/<key>`) and applies no preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent.
@@ -177,11 +362,39 @@ would run in a terminal, and refuses where that command refuses, before it makes
   its root). The name fills from the folder's last part until you type one; it can't be
   changed later, since everything other modules file under the project is filed by it.
   `More` holds the kind, the lead and, with the notes module, the notes folder. The page
-  gives `git init` 20 seconds, so its answer arrives inside the shell's deadline; the
-  terminal's add gives it 30. If the shell's `PATH` has no git, a create is refused and
+  gives `git init` and the first commit 20 seconds together, so its answer arrives inside
+  the shell's deadline; the terminal's add gives them 30. A create that made no first
+  commit says why among the add's warnings (see A root `--create` makes). If the shell's `PATH` has no git, a create is refused and
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
+- **Home's Add project form.** Questions from installed links appear below `More settings`
+  for the folder, name, kind and lead you've entered; one asked yes or no with a suggested
+  answer is a tick box. If you press Enter or `Add project`
+  before the questions appear, the form shows them and focuses the first. Press again to
+  send your answers. If the preview fails or the kind supplies the folder during the add,
+  the form can add the project and lists any unasked questions afterward.
+- **Browse.** Home's add form has `Browse` beside its parent folder, or the folder of
+  one you already have. It opens a panel
+  inside the same dialog, listing the folders in your home folder: folders alone, never a
+  file, with hidden ones left out (a name starting with `.`, and on Windows one marked
+  hidden or system, on macOS one flagged hidden), by name, at most 200 with how many more
+  there are. A folder opens on a press, the path above it goes back up, and `Use this
+  folder` puts the folder shown in the box Browse is beside. Every part of it works by keyboard; Escape or `Close` shuts the panel alone. Paths
+  show as your system writes them (`C:\Users\you\code`, `\\server\share\work`,
+  `/home/you/code`). Browse lists only under its roots: your home folder, then each folder
+  of `browse.roots`, in its order:
+
+  ```sh
+  moxi config set projects browse.roots --add /srv/work
+  ```
+
+  A path with a `..` part, and one outside every root, is refused, links resolved first,
+  so a link or a Windows junction out of the roots is refused, and left out of a list. A
+  root that isn't there or can't be read shows with its path and says so, and a root or a
+  folder that doesn't answer in time, on a mount that hangs, says so rather than hold the
+  page, while every other root still lists. Browse only reads: it
+  makes no folder. The phone, which has no add form, can't reach it.
 - **Edit.** `Edit`, or `Change folder`, opens the same panel over the project: its folder,
   kind, lead, the agents who also work there (each with `Take off`, and a field to add
   one), and, with the notes module, its notes folder; the name stays as it is. `Save`
@@ -216,7 +429,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   all get the first answer and act once. When an answer is lost, the page reads the
   outcome kept under its job. A store newer than this version of projects reads, an
   unreadable or locked one, or none yet, is answered at once, and nothing is written.
-  `moxi projects remove` in a terminal keeps nothing.
+  `moxi projects remove` in a terminal keeps nothing. A remove also clears what is kept
+  under the project's key (above); what it could not clear comes back in that one
+  answer's `warnings`.
 - **The page writes only where your terminal does.** When you type a `moxi` command in a
   terminal of your own, Moxi records the environment variables that place its folders
   (projects records nothing itself; `moxi paths moxi` names the file). Before every
@@ -234,14 +449,29 @@ would run in a terminal, and refuses where that command refuses, before it makes
 
 ### Components
 
+On the desktop Home layout, projects announces a `home-projects` section
+(`<moxi-projects-home-projects>`, `home_as: "projects"`): one row of as many project tiles
+as fit the column: the pinned projects first, in the order they were pinned, then the rest
+by last activity (reading launcher's `/api/running` and one page of `/api/launches`
+optionally when launcher is installed, and falling back to projects' own time without it),
+with `All N projects` (opening the Projects page) and
+`Add project` (opening the add form in a modal dialog). Each tile opens its project on the
+Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects yet`
+and `Add project`. A pin is ui's: of the kind `project`, its key and label the project's
+key, kept with the shell's other pins and heard on the topic `ui.pins`, so a pin made in
+another tab moves the tiles at once with no other request. A pin of a project that isn't
+there, one removed say, draws nothing and stays. The row's first tiles wait for the pins at
+most 500 ms after its own read, so they don't change places as the page opens.
+
 Other modules' pages can place three of projects' parts with the shell's `place()`, from
 `/m/ui/client.js`:
 
 | Component | Element | Attributes | What it shows |
 | --- | --- | --- | --- |
+| `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form, with create |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: a new folder by its parent and name, or one that exists by its path (each with Browse), and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";
@@ -549,12 +779,13 @@ uv tool install moxi
 moxi install projects
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds projects beside it and offers its optional extras: `notes` (`moxi projects
-promote`), `ui` (the page) and `connector` (the chat apps' file tools). The repository's README, at
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
-lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds projects. The list at the end names the extras you can add, including `notes` for
+`moxi projects promote`, `ui` for the page and `connector` for the chat apps' file tools.
+Pass `--with ui` for the page or `--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-projects-v0.1.5/packages/projects/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-projects-v0.1.6/packages/projects/LICENSE).

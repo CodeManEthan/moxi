@@ -6,16 +6,24 @@ module knows about that project. `moxi config set cloud repos.acme/api '{ memory
 removes it; `moxi config cloud` lists them. The announcement's `CONFIG_TABLES` names
 `TABLE`, the hook `moxi.config` describes.
 
-A row's keys, each a string and each optional:
+A row's keys, each optional:
 
 - `memory_repo`: `owner/name` of the repo that holds this project's memory export;
 - `environment`: the cloud environment's name or id for this project's link, in place
   of the module key `environment`;
 - `loadout_repo`: `owner/name` of the loadout repo for this project, in place of the
-  module key `loadout_repo`.
+  module key `loadout_repo`;
+- `sessions_repo`: `owner/name` of the repo that holds the project's past sessions, read
+  by `moxi cloud past-sessions` (`moxi_cloud.past_sessions`); empty, the command is off;
+- `sessions_folders`: a list of the project's folders on the computer where its sessions
+  ran, each an absolute Linux, macOS or Windows path; a session belongs when the folder
+  it was started in is one of them or inside one;
+- `sessions_days`: the limit, a whole number of days since a session's last line, above
+  0; unset, `DEFAULT_DAYS`.
 
 A row is refused at set when its name or a repo value is not `owner/name`, a value is not
-a string, or it holds another key. `rows()` reads every row and never refuses one: a row
+of its key's type (`sessions_folders` a list of absolute paths, `sessions_days` a whole
+number above 0, every other a string), or it holds another key. `rows()` reads every row and never refuses one: a row
 that breaks a rule carries `problem`, and `find` returns it so its user can say so.
 """
 
@@ -26,9 +34,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import github
 from moxi.config import ConfigError
 
-from . import github
 from .settings import MODULE
 
 #: The table's name in cloud's `CONFIG_TABLES` and in `moxi config`.
@@ -36,14 +44,17 @@ NAME = "repos"
 #: The file under cloud's config folder that holds the rows.
 FILE = "repos.toml"
 #: The keys a row may hold.
-KEYS = ("memory_repo", "environment", "loadout_repo")
+KEYS = ("memory_repo", "environment", "loadout_repo", "sessions_repo", "sessions_folders",
+        "sessions_days")
 #: The keys that hold a repo, `owner/name`.
-REPO_KEYS = ("memory_repo", "loadout_repo")
+REPO_KEYS = ("memory_repo", "loadout_repo", "sessions_repo")
+#: The limit of `moxi cloud past-sessions` where a row sets no `sessions_days`, in days.
+DEFAULT_DAYS = 14
 
 TITLE = "Project repos"
 LINE = ("One row per project repo, named owner/name: its memory export repo, its cloud "
-        "environment and its loadout repo. Set a row whole: { memory_repo = "
-        "\"acme/api-memory\" }.")
+        "environment, its loadout repo and the repo of its past sessions. Set a row whole: "
+        "{ memory_repo = \"acme/api-memory\" }.")
 APPLIES = "Applies at the next moxi cloud script, start and doctor."
 
 
@@ -55,6 +66,9 @@ class Row:
     memory_repo: str = ""
     environment: str = ""  # noqa: MX3 -- the cloud environment's name, not an env mapping
     loadout_repo: str = ""
+    sessions_repo: str = ""
+    sessions_folders: tuple[str, ...] = ()  # noqa: MX3 -- the row key's name
+    sessions_days: int | None = None
     raw: Mapping = field(default_factory=dict)
     problem: str | None = None
 
@@ -91,11 +105,50 @@ def row_problem(name: str, value: object) -> str | None:
     for key, item in value.items():
         if key not in KEYS:
             return f"holds {key!r}; a row holds only {', '.join(KEYS)}"
-        if not isinstance(item, str):
-            return f"holds {key} = {item!r}, which is not a string"
-        if key in REPO_KEYS and item and not github.is_repo(item):
-            return f"holds {key} = {item!r}, which is not {github.FORM}"
+        why = _value_problem(key, item)
+        if why:
+            return f"holds {key} = {item!r}, {why}"
     return None
+
+
+def _value_problem(key: str, item: object) -> str | None:
+    """Why `item` is no value of row key `key`, or None."""
+    from .past_sessions import is_absolute
+
+    if key == "sessions_folders":
+        if not isinstance(item, list) or not all(isinstance(p, str) for p in item):
+            return "which is not a list of folders"
+        bad = next((p for p in item if not is_absolute(p)), None)
+        if bad is not None:
+            return (f"whose {bad!r} is not an absolute Linux, macOS or Windows path")
+        return None
+    if key == "sessions_days":
+        if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+            return "which is not a whole number of days above 0"
+        return None
+    if not isinstance(item, str):
+        return "which is not a string"
+    if key in REPO_KEYS and item and not github.is_repo(item):
+        return f"which is not {github.FORM}"
+    return None
+
+
+def _fields(value: object) -> dict:
+    """The row fields of `value`'s keys whose values are of their key's type."""
+    if not isinstance(value, Mapping):
+        return {}
+    out = {}
+    for key, item in value.items():
+        if key not in KEYS or _value_problem(key, item):
+            continue
+        out[key] = tuple(item) if key == "sessions_folders" else item
+    return out
+
+
+def days(row: Row) -> int:
+    """The row's limit for past sessions, in days: its `sessions_days`, else the
+    default."""
+    return row.sessions_days or DEFAULT_DAYS
 
 
 def rows(env: Mapping[str, str] | None = None) -> list[Row]:
@@ -103,8 +156,7 @@ def rows(env: Mapping[str, str] | None = None) -> list[Row]:
     out = []
     for name, value in _read_file(path(env)).items():
         why = row_problem(name, value)
-        fields = ({k: v for k, v in value.items() if k in KEYS and isinstance(v, str)}
-                  if isinstance(value, Mapping) else {})
+        fields = _fields(value)
         out.append(Row(name=name, raw=dict(value) if isinstance(value, Mapping) else {},
                        problem=why, **fields))
     return out
@@ -139,7 +191,10 @@ class _Unchanged(Exception):
 
 
 def _doc(row: Row) -> str:
-    parts = [f"{key} {getattr(row, key)}" for key in KEYS if getattr(row, key)]
+    def shown(value) -> str:
+        return ", ".join(value) if isinstance(value, tuple) else str(value)
+
+    parts = [f"{key} {shown(getattr(row, key))}" for key in KEYS if getattr(row, key)]
     return f"Project {row.name}: " + (", ".join(parts) if parts else "nothing set") + "."
 
 
@@ -196,5 +251,5 @@ class Table:
 TABLE = Table()
 
 
-__all__ = ["APPLIES", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row", "TABLE", "TITLE",
-           "Table", "find", "path", "row_problem", "rows"]
+__all__ = ["APPLIES", "DEFAULT_DAYS", "FILE", "KEYS", "LINE", "NAME", "REPO_KEYS", "Row",
+           "TABLE", "TITLE", "Table", "days", "find", "path", "row_problem", "rows"]

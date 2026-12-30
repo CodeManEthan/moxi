@@ -99,8 +99,10 @@ def test_it_writes_the_package_and_nothing_else(workspace, capsys):
     assert out[-2] == ("pyproject.toml: packages/sample added to the workspace members "
                        "and sources")
     assert out[-1] == ("next: add a [[module]] line for sample to "
-                       "packages/moxi/src/moxi/catalogue.toml and raise its version; until "
-                       "then `moxi-dev check` fails its release step")
+                       'packages/moxi/src/moxi/catalogue.toml with name = "sample", '
+                       'distribution = "moxi-sample", a one-line summary and requires = '
+                       "[], and raise its version; until then `moxi-dev check` fails its "
+                       "release step")
 
 
 def test_the_pyproject_declares_the_module(workspace):

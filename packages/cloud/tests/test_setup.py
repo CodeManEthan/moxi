@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 from moxi import config
@@ -68,6 +70,16 @@ def run(cwd):
     lines = []
     assert setup.run(cwd=str(cwd), say=lines.append) == 0
     return lines
+
+
+def test_a_moxi_step_starts_this_python_with_dash_p(monkeypatch):
+    from moxi import proc
+
+    seen = []
+    monkeypatch.setattr(proc, "run", lambda argv, **kwargs: seen.append(list(argv)) or
+                        SimpleNamespace(returncode=0, stdout=b"said", stderr=b""))
+    assert setup._moxi(["loadout", "install"], timeout_s=5) == (0, "said", "")
+    assert seen == [[sys.executable, "-P", "-m", "moxi", "loadout", "install"]]
 
 
 def test_it_refuses_outside_a_cloud_session(capsys):
@@ -187,3 +199,84 @@ def test_the_block_comes_out(content, rest, found):
 def test_the_block_markers_are_not_loadouts():
     assert "moxi loadout" not in block.START and "moxi loadout" not in block.END
     assert block.START != block.END
+
+
+# -- the guards line ---------------------------------------------------------------------------
+
+def hook_state(**fields):
+    from moxi import modules
+
+    return modules.load("turns", interface=setup.TURNS_INTERFACE).api.CloudHook(**fields)
+
+
+def test_the_guards_line_in_each_state():
+    assert setup.guards_line(hook_state(is_placed=True, is_deciding=True, guards=5)) == (
+        "guards: deciding here (5 guards)")
+    assert setup.guards_line(hook_state(is_placed=True, is_deciding=True, guards=1)) == (
+        "guards: deciding here (1 guard)")
+    assert setup.guards_line(hook_state(
+        is_placed=True, is_deciding=False, guards=5,
+        why="turns.removal: guards.removal isn't what\nthe script set")) == (
+        "guards: refusing only (turns.removal: guards.removal isn't what the script set). "
+        "Claude Code asks as usual. Put the setting back, or print and paste the script "
+        "again.")
+    for state in (hook_state(is_placed=False, is_deciding=False, why="the hook isn't placed"),
+                  None):
+        assert setup.guards_line(state) == "guards: not placed; Claude Code asks as usual"
+
+
+@pytest.fixture
+def no_watcher(monkeypatch):
+    """setup's notes watcher is not started."""
+    monkeypatch.setattr(watch, "start_background", lambda *args, **kwargs: False)
+
+
+def test_the_guards_line_comes_before_the_last_and_never_fails(vm, monkeypatch, no_watcher):
+    lines = run(vm["project"])
+    assert lines[-2] == "guards: not placed; Claude Code asks as usual"
+    from moxi import modules
+
+    def broken(*, env=None):
+        raise RuntimeError("the hook broke")
+
+    api = modules.load("turns", interface=setup.TURNS_INTERFACE).api
+    monkeypatch.setattr(api, "cloud_hook", broken)
+    assert run(vm["project"])[-2] == "guards: not placed; Claude Code asks as usual"
+    monkeypatch.setattr(setup, "_hook_state", lambda env: hook_state(
+        is_placed=True, is_deciding=True, guards=3))
+    assert run(vm["project"])[-2] == "guards: deciding here (3 guards)"
+
+
+def test_the_guards_line_where_cloud_s_config_does_not_read(vm, no_watcher):
+    write_config("modules = 3\n")
+    lines = run(vm["project"])
+    assert lines[-2] == "guards: not placed; Claude Code asks as usual"
+    assert lines[-1].endswith("setup stopped at cloud's config")
+
+
+def test_a_sessions_repo_gets_one_line_and_no_attach_line(vm):
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ', sessions_folders = ["/home/you/api"], sessions_days = 30 }',
+                        by="test")
+    lines = run(vm["project"])
+    assert ("past sessions: moxi cloud past-sessions lists this project's from the last 30 "
+            "days") in lines
+    assert not any("acme/api-sessions" in line for line in lines if line.startswith("attach"))
+    assert lines[-1].endswith("1 repo to attach")
+
+
+def test_without_a_sessions_repo_no_line_is_said(vm):
+    lines = run(vm["project"])
+    assert not any(line.startswith("past sessions") for line in lines)
+
+
+def test_the_sessions_repo_is_a_data_repo():
+    from moxi_cloud import gate, repos, settings
+
+    config.change_table("cloud", "repos.acme/api", "set",
+                        '{ memory_repo = "acme/api-memory", sessions_repo = "acme/api-sessions"'
+                        ' }', by="test")
+    assert "acme/api-sessions" in setup.data_repos(settings.read(), repos.rows())
+    assert "acme/api-sessions" in gate.data_repos()
+    assert setup.needed("acme/api", settings.read(), repos.rows()) == ("", "acme/api-memory")

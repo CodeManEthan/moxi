@@ -1,5 +1,5 @@
-"""The ring: comms starts a turn in the connector identity's chat, at the address startup
-recorded (`chat_address`), when a verified agent's mail reaches the identity's binding. A ring
+"""The ring: comms starts a turn in a connector name's chat, at the address startup
+recorded for that name (`chat_address`), when a verified agent's mail reaches the name's binding. A ring
 is one `claude -p --cloud <session>` run that posts comms' framed text into that session.
 
 **Which mail rings.** Mail the link was handed whose author is `verified` and whose tier
@@ -7,8 +7,8 @@ is neither `operator` nor `send-only` (`verified_agent`), whatever harness the a
 on. The operator's mail, a module's post under a reserved name and every unverified post
 wait for `check_messages`, as before.
 
-**The delivery state** lives in the address file beside the address (`chat_address`), and
-every change of it is one write under the file's lock:
+**The delivery state** lives in that name's address file beside the address (`chat_address`),
+and every change of it is one write under that file's lock:
 
 * `messages`, id to `{state, tries, seq}`: `open` (carried by the open attempt),
   `refused` (carried by `tries` refused attempts, fewer than `RING_TRIES`) or `done`
@@ -36,9 +36,11 @@ id gives way to the one kept before it, the refused ring costs its messages noth
 try, no backoff, no gap, so they ring the kept id at once. `tell_owed` posts the alert a
 state owes, once.
 
-**The clock.** At most one attempt every `RING_GAP_S`, counted from the start of the last
-one that may have run `claude`; after a refused one, `next_ring_at` is that start plus
-`RING_GAP_S x 2^fails`, at most `RING_BACKOFF_MAX_S`.
+**The clock.** At most one attempt every `RING_GAP_S` (ten seconds), counted from the
+start of the last one that may have run `claude`, and never while one is open: a ring
+still running when the gap is over holds the next until it ends. One attempt carries all
+the mail that waits. After a refused one, `next_ring_at` is that start plus
+`RING_BACKOFF_S x 2^fails` (a minute's base), at most `RING_BACKOFF_MAX_S`.
 
 **The text** is comms' frame (`framed_text`): an opening line of comms' own, then each
 message as its frame line, its body redacted and indented, and its end line, within
@@ -50,6 +52,16 @@ line comms writes goes through `envelope.one_line`.
 `--strict-mcp-config` with no config, `--no-session-persistence` and
 `--disable-slash-commands`, run through `moxi.proc.run` from an empty folder, `ring/` in
 comms' state folder, with the text on stdin.
+
+**The account.** The chat belongs to one claude.ai sign-in, which no folder lookup can
+find, so the ring runs `claude` as the Claude account `[connector] account` names in the
+core's accounts list, or the default Claude account when it is empty (`ring_env`). An id
+that names no listed Claude account rings nothing, and the ring row and comms' doctor say
+why. Moving the default account doesn't move a named ring.
+
+**The route.** A name with an entry in `wakes.json` rings by its webhook instead
+(`wakes`): the same claim, clock, backoff and states in its address file, with
+`attempt`'s `post` step in place of `claude`.
 
 Everything here is comms' own and imports nothing of the connector package or of
 what only comms' `connector` extra installs, so `moxi_comms.api` can offer `ring_chat`,
@@ -68,7 +80,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -108,7 +120,11 @@ class Ringing:
 
 
 #: Seconds between the starts of two attempts that may have run `claude`.
-RING_GAP_S = 60
+RING_GAP_S = 10
+#: The backoff's base, in seconds: a refused attempt's next waits this x 2^fails. Also
+#: how long the ringer waits before it looks again after a look that raised, an alert
+#: still owed, or a `claude` that couldn't be started.
+RING_BACKOFF_S = 60
 #: The longest backoff after refused attempts, in seconds.
 RING_BACKOFF_MAX_S = 1800
 #: Refused attempts that may carry one message before it waits for check_messages only.
@@ -144,6 +160,9 @@ STOPPED = "stopped before claude ran"
 SEQ_GONE = "closed past its age before claude ran; claude didn't run"
 LATE = "late: the attempt was already closed as unknown, so nothing was written"
 
+#: `ring_chat`'s answer for a name with a wake route: only the connector's ring reaches it.
+WEBHOOK_ONLY = ("{identity} rings by webhook, which only the connector's own ring calls; "
+                "this line waits for check_messages")
 #: How the ring's last line ends: comms' words, never an agent's.
 NOT_TYPED = "sent by Moxi, not typed by the user"
 #: The words that mark an address gone in a refusal.
@@ -314,7 +333,7 @@ def outcome(doc: dict, seq: int, cls: str, *, session: str | None = None,
         doc["next_ring_at"] = None
     elif cls == REFUSED_CLASS:
         doc["fails"] = int(doc.get("fails") or 0) + 1
-        gap = min(RING_GAP_S * 2 ** doc["fails"], RING_BACKOFF_MAX_S)
+        gap = min(RING_BACKOFF_S * 2 ** doc["fails"], RING_BACKOFF_MAX_S)
         doc["next_ring_at"] = address_mod.stamp(start + gap)
     doc["last_at"] = at
     doc["attempt"] = None
@@ -360,13 +379,14 @@ def mark_done(doc: dict, ids: Iterable[str]) -> None:
     bound(doc)
 
 
-def write_done(ids: Iterable[str], env=None) -> None:
-    """`mark_done` in one write under the lock. A failure is logged."""
+def write_done(ids: Iterable[str], *, name: str, names: Sequence[str], env=None) -> None:
+    """`mark_done` in one write under the lock, in `name`'s file, `name` one of `names`
+    (`chat_address`). A failure is logged."""
     ids = [str(i) for i in ids]
     if not ids:
         return
     try:
-        address_mod.update(lambda old: _done(old, ids), env)
+        address_mod.update(lambda old: _done(old, ids), name=name, names=names, env=env)
     except OSError as exc:
         log.warning("couldn't write %d shown message(s) as done: %s", len(ids), exc)
 
@@ -519,6 +539,47 @@ def resolve(setting: str | None) -> str | None:
     return moxi_paths.which(setting.strip() if setting and setting.strip() else "claude")
 
 
+def ring_env(account_id: str, env=None) -> tuple[dict[str, str] | None, str | None]:
+    """The environment a ring runs `claude` in, as `[connector] account` names it:
+    `(environment, None)`, or `(None, why)` when the ring must not run. The account is
+    the Claude account whose id is `account_id` in the core's accounts list
+    (`moxi.accounts`, read through `env`), or the default Claude account when it is
+    empty; the environment is this process's own with that account's variable set or
+    removed (`moxi.accounts.env_for`), or None, this process's own as it is, for an empty
+    id while the list has no Claude row. An id that names no listed Claude account is
+    refused. An `accounts` setting that is refused or can't be read reads as no rows:
+    only the one Claude account this process has, so an empty id runs as it, and any id
+    is refused."""
+    import os
+
+    from moxi import accounts as core_accounts
+    from moxi.config import ConfigError
+
+    try:
+        listed = core_accounts.listed("claude", env)
+        refused = None
+    except (ConfigError, LookupError, OSError) as exc:
+        listed, refused = [], f"the core's accounts list can't be read ({exc})"
+    if not account_id:
+        account = next((found for found in listed if found.default), None)
+        if account is None or not account.configured:
+            return None, None              # this process's own Claude folder, as it is
+    else:
+        account = next((found for found in listed if found.id == account_id), None)
+        if account is None:
+            ids = ", ".join(found.id for found in listed) or "none"
+            why = (f"[connector] account is {account_id!r}, which names no listed Claude "
+                   f"account (listed: {ids})")
+            return None, f"{why}; {refused}" if refused else why
+    child = dict(os.environ)
+    for name, value in core_accounts.env_for(account).items():
+        if value is None:
+            child.pop(name, None)
+        else:
+            child[name] = value
+    return child, None
+
+
 def ring_dir(env=None) -> Path:
     path = state_dir(env) / RING_DIR
     path.mkdir(parents=True, exist_ok=True)
@@ -562,12 +623,13 @@ def _json(text) -> dict | None:
     return None
 
 
-def run_claude(claude: str, session: str, text: str, *, env=None):
-    """Run the ring's command. Returns what `proc.run` returns; raises what it raises."""
+def run_claude(claude: str, session: str, text: str, *, env=None, child_env=None):
+    """Run the ring's command in `child_env` (`ring_env`; None: this process's own
+    environment). Returns what `proc.run` returns; raises what it raises."""
     from moxi import proc
 
     return proc.run(command(claude, session), timeout_s=RING_TIMEOUT_S, stdin_data=text,
-                    cwd=ring_dir(env))
+                    cwd=ring_dir(env), env=child_env)
 
 
 def shown_reason(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
@@ -586,12 +648,15 @@ def shown_reason(reason: str | None, redact: Callable[[str], str] | None) -> str
 
 
 def log_attempt(*, seq, at: float | None, by: str, session: str | None, carried: int,
-                counted: int, senders: str, cls: str | None, reason: str | None) -> None:
+                counted: int, senders: str, cls: str | None, reason: str | None,
+                webhook: str | None = None) -> None:
     """Write one ring attempt's row to `ROW_LOGGER`: its seq, time, who opened it, the
-    session form it rang, how many messages it carried and counted, the senders, and its
-    outcome class and reason. `reason` is already as `shown_reason` gives it."""
-    rows.info("ring attempt %s at %s by %s to a %s session: %d carried, %d counted, "
-              "from %s: %s%s", seq, address_mod.stamp(at or 0), by, form(session),
+    session form it rang (or, for a webhook ring, `webhook`, the host), how many messages
+    it carried and counted, the senders, and its outcome class and reason. `reason` is
+    already as `shown_reason` gives it."""
+    where = f"the webhook at {webhook}" if webhook else f"a {form(session)} session"
+    rows.info("ring attempt %s at %s by %s to %s: %d carried, %d counted, "
+              "from %s: %s%s", seq, address_mod.stamp(at or 0), by, where,
               carried, counted, senders or "no one", cls,
               f" ({reason})" if reason else "")
 
@@ -609,14 +674,24 @@ class Attempt:
     changed: bool = False                  # the claim found the file changed
     late: bool = False                     # the outcome came after the age close
     fell_back: bool = False                # the kept id took the refused one's place
+    status: int | None = None              # a webhook's answered status
 
 
-def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: str,
-            now: float, by: str = BY_LINK, env=None, run=run_claude,
+def attempt(*, identity: str, names: Sequence[str], session: str | None, text: str,
+            ids: list[str], claude: str | None, now: float, by: str = BY_LINK, env=None,
+            run=run_claude,
+            child_env: Mapping[str, str] | None = None,
             cancelled: threading.Event | None = None,
             expect: Mapping | None = None,
-            settle: Callable[[str], None] | None = None) -> Attempt:
-    """Claim, run, and write the outcome, in this thread. `expect` is what the look read
+            settle: Callable[[str], None] | None = None,
+            post: Callable[[str], object] | None = None) -> Attempt:
+    """Claim, run (in `child_env`, `ring_env`'s environment), and write the outcome, in
+    this thread, in `identity`'s file, `identity` one of `names` (`chat_address`).
+    With `post`, the webhook route's step (`wakes.send` bound to its URL and key, given
+    the text, answering a `wakes.Sent`), the attempt reaches the app through it in place
+    of `claude`: `session` is None, the claim needs no recorded address, and the outcome
+    leaves the address's wake state alone.
+    `expect` is what the look read
     from the file (the claim checks it still holds); `settle(cls)` settles the digest
     once the outcome or abort is written, read (`ACCEPTED`) only after an accepted
     outcome this thread wrote. A claim that finds the file changed writes nothing and
@@ -643,7 +718,7 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
         got.seq = claim(doc, identity=identity, session=session, ids=ids, now=now, by=by)
         return doc
 
-    address_mod.update(claim_fn, env)
+    address_mod.update(claim_fn, name=identity, names=names, env=env)
     if got.changed:
         if settle:
             settle(ABORT)
@@ -662,22 +737,27 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
             return doc
         return None
 
-    address_mod.update(check_fn, env)
+    address_mod.update(check_fn, name=identity, names=names, env=env)
     if verdict:
         got.cls, got.reason = ABORT, verdict[0]
         if settle:
             settle(ABORT)
         return got
+    if post is not None:
+        return _sent(got, before, post, text, settle, name=identity, names=names,
+                     env=env)
     try:
-        done, error = run(claude, session, text, env=env), None
+        done, error = run(claude, session, text, env=env, child_env=child_env), None
     except OSError as exc:
-        return _aborted(got, before, env, settle, hide_session(
-            f"the claude command couldn't be started: {exc}", session), session)
+        return _aborted(got, before, settle, hide_session(
+            f"the claude command couldn't be started: {exc}", session),
+            name=identity, names=names, env=env, session=session)
     except BaseException as exc:  # noqa: BLE001 - every other end of the run is unknown
         done, error = None, exc
     got.cls, got.reason = classify(done, error)
     got.reason = hide_session(got.reason, session)
-    address_mod.update(lambda old: _outcome(old, got, session), env)
+    address_mod.update(lambda old: _outcome(old, got, session), name=identity,
+                       names=names, env=env)
     if got.late:
         got.reason = f"{got.reason}; {LATE}" if got.reason else LATE
     if settle:
@@ -687,7 +767,27 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
     return got
 
 
-def _outcome(old, got: Attempt, session: str):
+def _sent(got: Attempt, before, post, text: str, settle, *, name: str,
+          names: Sequence[str], env) -> Attempt:
+    """The webhook route's step and its outcome, written as `claude`'s is."""
+    try:
+        sent = post(text)
+        got.cls, got.reason, got.status = sent.cls, sent.reason, sent.status
+    except Exception as exc:  # noqa: BLE001 - a sender that raised: no clear answer
+        got.cls, got.reason = UNKNOWN, f"the webhook ring failed ({type(exc).__name__})"
+    if got.cls == ABORT:
+        return _aborted(got, before, settle, got.reason, name=name, names=names, env=env,
+                        session=None)
+    address_mod.update(lambda old: _outcome(old, got, None), name=name, names=names,
+                       env=env)
+    if got.late:
+        got.reason = f"{got.reason}; {LATE}" if got.reason else LATE
+    if settle:
+        settle(UNKNOWN if got.late else got.cls)
+    return got
+
+
+def _outcome(old, got: Attempt, session: str | None):
     doc = view(old)
     held = doc.get("session")
     got.late = not outcome(doc, got.seq, got.cls, session=session, reason=got.reason)
@@ -695,14 +795,17 @@ def _outcome(old, got: Attempt, session: str):
         rows.info("ring attempt %s: its outcome (%s) came after it was closed; nothing "
                   "changes", got.seq, got.cls)
         return None
-    got.fell_back = not address_mod.same_session(held, doc.get("session"))
+    got.fell_back = (session is not None
+                     and not address_mod.same_session(held, doc.get("session")))
     return doc
 
 
-def _aborted(got: Attempt, before, env, settle, reason: str, session: str) -> Attempt:
+def _aborted(got: Attempt, before, settle, reason: str, *, name: str,
+             names: Sequence[str], env, session: str) -> Attempt:
     """`claude` couldn't be started: the abort, and the address's state, in one write."""
     got.cls, got.reason = ABORT, reason
-    address_mod.update(lambda old: _abort(old, got.seq, before, session), env)
+    address_mod.update(lambda old: _abort(old, got.seq, before, session), name=name,
+                       names=names, env=env)
     if settle:
         settle(ABORT)
     return got
@@ -710,14 +813,18 @@ def _aborted(got: Attempt, before, env, settle, reason: str, session: str) -> At
 
 def _abort(old, seq, before, session):
     doc = view(old)
-    if abort(doc, seq, before):
+    if abort(doc, seq, before) and session is not None:
         address_mod.ended(doc, session, address_mod.NO_START, time.time())
     return doc
 
 
-def _still(doc: Mapping, identity: str, session: str, ids, now: float,
+def _still(doc: Mapping, identity: str, session: str | None, ids, now: float,
            expect: Mapping | None) -> bool:
-    if address_ok(doc, identity) is not None or doc.get("session") != session:
+    """Whether the claim may go on: the address still the one rung (a webhook ring,
+    `session` None, needs none), no attempt open, the clock allowing one, the file as
+    the look read it, and every id still ringable."""
+    if session is not None and (address_ok(doc, identity) is not None
+                                or doc.get("session") != session):
         return False
     if doc.get("attempt") or clock_wait(doc, now) > 0:
         return False
@@ -745,12 +852,14 @@ def ring_identity(identity: str, redact) -> str:
         return identity
 
 
-def close_open(env=None, clock: Callable[[], float] = time.time) -> None:
-    """Close an attempt open past its age, if the file holds one: the provider's look at
-    start."""
-    doc = address_mod.read(env)
+def close_open(*, name: str, names: Sequence[str], env=None,
+               clock: Callable[[], float] = time.time) -> None:
+    """Close an attempt open past its age, if `name`'s file holds one, `name` one of
+    `names` (`chat_address`): the provider's look at start, once per listed name."""
+    doc = address_mod.read(name=name, names=names, env=env)
     if doc is not None and open_wait(view(doc), clock()) == 0.0:
-        address_mod.update(lambda old: aged_closed(old, clock()), env)
+        address_mod.update(lambda old: aged_closed(old, clock()), name=name, names=names,
+                           env=env)
 
 
 # --------------------------------------------------------------------------- the alert
@@ -793,7 +902,7 @@ def alert_text(identity: str, alert: Mapping, state: str) -> str:
     return text
 
 
-def tell_owed(identity: str, env=None) -> bool:
+def tell_owed(identity: str, *, names: Sequence[str], env=None) -> bool:
     """Post the alert the address file owes, if any, to the queue owner and to each name
     of `[connector] ring_alert_to`, never to `identity` itself, and mark it sent. True
     while it is still owed: nothing could be recorded, or comms couldn't take a send.
@@ -805,7 +914,7 @@ def tell_owed(identity: str, env=None) -> bool:
     from . import config as config_mod
     from . import teller
 
-    doc = address_mod.read(env) or {}
+    doc = address_mod.read(name=identity, names=names, env=env) or {}
     alert = doc.get("alert")
     if (doc.get("identity") != identity or not isinstance(alert, dict)
             or alert.get("state") not in address_mod.ALERTS):
@@ -815,11 +924,11 @@ def tell_owed(identity: str, env=None) -> bool:
     try:
         cfg = config_mod.load(dict(env) if env is not None else None)
         owner = cfg.policy.queue_owner
-        names = [n for n in cfg.connector.ring_alert_to if n not in (identity, owner)]
+        others = [n for n in cfg.connector.ring_alert_to if n not in (identity, owner)]
         to_owner = bool(owner) and owner != identity
-        if to_owner or names:
+        if to_owner or others:
             told = teller.tell(
-                "comms", ALERT_SENDER, key, names,
+                "comms", ALERT_SENDER, key, others,
                 alert_text(identity, alert, address_mod.wake_state(doc, identity)),
                 to_queue_owner=to_owner, split=True, expires="never",
                 bound_s=ALERT_BOUND_S)
@@ -844,7 +953,7 @@ def tell_owed(identity: str, env=None) -> bool:
             return None
         return {**old, "alert": None}
 
-    address_mod.update(sent, env)
+    address_mod.update(sent, name=identity, names=names, env=env)
     return False
 
 
@@ -857,7 +966,10 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
     Runs `claude` in this process and waits for it. A refusal's reason is redacted
     through secrets, reached now; without it the reason is left out. It raises only
     for a bad `by` or `what` (`ValueError`): comms' config that can't be read, and a
-    ring state that can't be read or written, answer `failed` with why."""
+    ring state that can't be read or written, answer `failed` with why. A name with a
+    wake route (`wakes.route`) rings nothing here, runs no `claude` and reads no chain: it
+    answers `off`, since only the connector's process knows whether a sign-in acts as
+    it; an unreadable `wakes.json` answers `failed` with its sentence."""
     from . import config as config_mod
 
     if not isinstance(what, str) or len(what) > WHAT_CHARS or envelope.BREAK.search(what):
@@ -882,13 +994,26 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
     if not cfg.ring_chat:
         return Ringing("off", why="ringing is off ([connector] ring_chat = false)")
     identity = identity or cfg.identity
+    if identity not in cfg.name_set:
+        return Ringing("off", why=f"{identity} isn't a name comms' connector acts for")
+    from . import wakes
+
+    route = wakes.route(identity, env=env)
+    if route.kind == wakes.HELD:
+        return Ringing("failed", why=route.why)
+    if route.kind == wakes.WEBHOOK:
+        return Ringing("off", why=WEBHOOK_ONLY.format(identity=identity))
     claude = resolve(cfg.claude)
     if claude is None:
         return Ringing("failed", why="the claude command isn't on this machine's PATH")
+    child_env, why = ring_env(cfg.account, env)
+    if why is not None:
+        return Ringing("failed", why=why)
     now = clock()
-    doc = view(address_mod.read(env))
+    doc = view(address_mod.read(name=identity, names=cfg.name_set, env=env))
     if open_wait(doc, now) == 0.0:
-        doc = view(address_mod.update(lambda old: aged_closed(old, now), env))
+        doc = view(address_mod.update(lambda old: aged_closed(old, now), name=identity,
+                                      names=cfg.name_set, env=env))
     why = address_ok(doc, identity)
     if why is not None:
         return Ringing("off", why=why)
@@ -897,11 +1022,12 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
         wait = clock_wait(doc, now)
     if wait > 0:
         return Ringing("too-soon", wait_s=wait)
-    got = attempt(identity=identity, session=doc["session"], text=notice_from(by, what),
-                  ids=[], claude=claude, now=now, by=BY_RING_CHAT, env=env, run=run,
-                  expect=doc)
+    got = attempt(identity=identity, names=cfg.name_set, session=doc["session"],
+                  text=notice_from(by, what), ids=[], claude=claude, now=now,
+                  by=BY_RING_CHAT, env=env, run=run,
+                  child_env=child_env, expect=doc)
     if got.changed:
-        later = view(address_mod.read(env))
+        later = view(address_mod.read(name=identity, names=cfg.name_set, env=env))
         return Ringing("too-soon", wait_s=max(1.0, open_wait(later, now) or 0.0,
                                               clock_wait(later, now)))
     if got.cls != ABORT and got.reason:
@@ -917,10 +1043,11 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
 
 
 __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFUSED",
-           "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BODY_CHARS", "RING_CHARS",
-           "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX", "RING_TIMEOUT_S",
-           "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE", "STOPPED", "UNKNOWN",
+           "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BACKOFF_S", "RING_BODY_CHARS",
+           "RING_CHARS", "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX",
+           "RING_TIMEOUT_S", "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE",
+           "STOPPED", "UNKNOWN", "WEBHOOK_ONLY",
            "Attempt", "Plan", "Ringing", "abort", "alert_text", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
-           "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "framed_text",
-           "ringable", "tell_owed", "verified_agent", "view", "write_done"]
+           "notice_text", "outcome", "plan", "ring_chat", "ring_env", "ring_identity",
+           "framed_text", "ringable", "tell_owed", "verified_agent", "view", "write_done"]

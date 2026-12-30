@@ -21,6 +21,8 @@ ZERO_TURN_ID = "00000000-0000-0000-0000-000000000000"
 STATUS_COMPLETED = "completed"
 STATUS_IN_PROGRESS = "inProgress"
 TERMINAL_STATUSES = ("completed", "interrupted", "failed")
+#: `thread/start`'s `sessionStartSource` for a thread that a clear opens.
+SOURCE_CLEAR = "clear"
 
 
 class AppServerOffline(Exception):
@@ -112,12 +114,21 @@ def fork_params(thread_id: str, cwd: str, instructions: str | None = None,
 
 
 def start_thread_params(cwd: str, instructions: str | None = None,
-                        options=None) -> dict:
+                        options=None, *, source: str | None = None) -> dict:
+    """`thread/start` in `cwd`. `source` is what Codex names the thread's `SessionStart`
+    by (`SOURCE_CLEAR`); Codex says `startup` without one."""
     params = dict(options or {})
     params.update({"cwd": cwd, "approvalPolicy": "never"})
+    if source is not None:
+        params["sessionStartSource"] = source
     if instructions:
         params["developerInstructions"] = instructions
     return params
+
+
+def unsubscribe_params(thread_id: str) -> dict:
+    """`thread/unsubscribe`: this connection gets no more of the thread's notices."""
+    return {"threadId": str(thread_id)}
 
 
 def steer_params(thread_id: str, expected_turn_id: str | None, text: str) -> dict:
@@ -277,11 +288,12 @@ def active_turn_id(turns_result: dict | None) -> str | None:
 
 __all__ = [
     "JSONRPC", "INVALID_REQUEST", "METHOD_NOT_FOUND", "NO_ACTIVE_TURN_MESSAGE",
-    "ZERO_TURN_ID",
+    "ZERO_TURN_ID", "SOURCE_CLEAR",
     "STATUS_COMPLETED", "STATUS_IN_PROGRESS", "TERMINAL_STATUSES", "AppServerOffline",
     "NoReply", "CodexError", "NoActiveTurn", "ActiveTurnMismatch", "classify_error",
     "request", "notification",
     "text_input", "initialize_params", "resume_params", "fork_params", "start_thread_params",
+    "unsubscribe_params",
     "steer_params", "start_params", "inject_params", "method_missing", "compact_params",
     "terminals_params", "terminate_params", "terminal_entries", "terminal_page",
     "terminal_ids",

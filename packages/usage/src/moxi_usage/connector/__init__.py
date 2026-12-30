@@ -61,11 +61,11 @@ NAME = "refresh_usage"
 TITLE = "Refresh and read usage"
 DESCRIPTION = (
     "Where Moxi usage stands now on this machine: each plan window of Claude, Codex, "
-    "Grok and Antigravity "
+    "Muse, Grok and Antigravity "
     "(percent used, when it resets, when it fills at the recent rate), today's estimated "
     "cost at API prices with the three sessions that cost most, and how old each figure "
-    "is. It brings usage's own records up to date from this machine's files first. A "
-    "Claude window is read from Claude Code sessions, so use since its last reading, this "
+    "is. It updates usage's records from local files first. Claude limits come from stored "
+    "Claude Code session reports or direct answers. Use since the last reading, this "
     "chat's included, isn't counted. Times in the structured result are UTC; its zone "
     "and utc_offset name the person's time zone: give the person every time in that "
     "zone, as the text does; a field ending in _shown gives a time or day as the "
@@ -175,8 +175,11 @@ def _age(seconds: float) -> str:
 
 
 def _last_reports(conn) -> dict[str, float]:
-    """Each harness's latest report time. `seen_at` where the store has it, else
-    `observed_at`. Empty when the table has neither."""
+    """Each harness's latest report time, including stored direct Claude answers.
+
+    For session reports, read `seen_at` where present, else `observed_at`."""
+    from ..windows import CLAUDE
+
     names = {info[1] for info in conn.execute("PRAGMA table_info(readings)")}
     if "seen_at" in names:
         query = ("SELECT harness, MAX(coalesce(seen_at, observed_at)) FROM readings "
@@ -184,26 +187,36 @@ def _last_reports(conn) -> dict[str, float]:
     elif "observed_at" in names:
         query = "SELECT harness, MAX(observed_at) FROM readings GROUP BY harness"
     else:
-        return {}
-    return dict(conn.execute(query).fetchall())
+        query = None
+    newest = dict(conn.execute(query).fetchall()) if query else {}
+    if conn.execute("PRAGMA table_info(claude_answers)").fetchone() is not None:
+        fetched_at = conn.execute("SELECT MAX(fetched_at) FROM claude_answers").fetchone()[0]
+        if fetched_at is not None:
+            newest[CLAUDE] = max(fetched_at, newest.get(CLAUDE, fetched_at))
+    return newest
 
 
 def limits_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, str]:
     """The `limits` status row: `ok` with the age of each harness's last report; `warn`
-    before `start`, with no readings store yet or with turns absent (no Claude limits);
+    before `start`, with no readings store yet or when both Claude sources are off;
     `fail` when the store can't be read or a newer usage wrote it. The store is read as
-    it is, never created, and no rollout is read. The last report is `seen_at` where the
-    store has that column, else `observed_at`."""
+    it is, never created, and no rollout is read."""
     import sqlite3
 
     import moxi.store
 
     from .. import readings
+    from ..limits import _turns_available
+    from ..settings import current
 
     if env is None:
         return ("limits", "warn", UNCHECKED)
-    warns = [] if modules.available("turns") else [
-        "no Claude limits: turns isn't installed"]
+    try:
+        can_read_claude = _turns_available(current(env))
+    except ConfigError:
+        return ("limits", "fail", "usage's config can't be read; the tool refuses")
+    warns = [] if can_read_claude else [
+        "no Claude limits: limits.pull_claude is off and turns isn't installed"]
     path = readings.path(env)
     if not path.exists():
         return ("limits", "warn", "; ".join(["no readings store yet", *warns]))

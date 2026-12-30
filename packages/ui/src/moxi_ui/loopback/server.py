@@ -55,6 +55,7 @@ from moxi_ui.loopback.check import (
     prove_nonce,
 )
 from moxi_ui.loopback.headers import NO_CACHE, NO_STORE, response_headers
+from moxi_ui.loopback.person import PERSON_HEADER, request_mark
 from moxi_ui.loopback.routes import (
     CONTENT_TYPES,
     HEALTH_PATH,
@@ -642,6 +643,8 @@ def _view(scope: Mapping[str, Any]) -> RequestView:
 # --- guard and prove -----------------------------------------------------------------
 
 _guard_log = logging.getLogger("moxi.ui.loopback.guard")
+#: The header on the gateway profile's gate 4 refusal: the session was refused.
+_REFUSED_SESSION = ("Moxi-Refused", "session")
 
 
 def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable[..., Any]:
@@ -649,7 +652,9 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
 
     `profile()` is read once per request, so a listener that replaces its profile checks
     each request against the one current when it arrived. A refusal is answered here
-    with its status, an empty body and the fixed header set. A request `check` passed
+    with its status, an empty body and the fixed header set. On a `gateway` profile, gate
+    4's 403 also carries `Moxi-Refused: session`, and no other refusal does: the phone's
+    page tells by it that its session ended. A request `check` passed
     goes to `inner` with the scope key `CHECKED` set. The request's hand-off count, if
     any, is settled first, in the request's first step.
     """
@@ -660,7 +665,8 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
         if scope.get("type") != "http":
             return
         try:
-            refusal = check(_view(scope), profile())
+            standing = profile()
+            refusal = check(_view(scope), standing)
         except Exception:
             _guard_log.exception("the request check failed")
             await _response(500)(scope, receive, send)
@@ -668,7 +674,9 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
         if refusal is not None:
             _guard_log.debug("%s refused at gate %d: %d", scope.get("method"), refusal.gate,
                              refusal.status)
-            await _response(refusal.status)(scope, receive, send)
+            marked = refusal.gate == 4 and standing.kind == "gateway"
+            extra = [_REFUSED_SESSION] if marked else []
+            await _response(refusal.status, extra=extra)(scope, receive, send)
             return
         await inner({**scope, CHECKED: True}, receive, send)
 
@@ -852,7 +860,13 @@ class PageApp:
             where = entry.raw_path
         try:
             if response is None:
-                response = await self._dispatch(entry, scope, receive)
+                name = PERSON_HEADER.lower().encode("ascii")
+                values = _header_values(scope, name)
+                person_token = request_mark.set(values == [b"1"])
+                try:
+                    response = await self._dispatch(entry, scope, receive)
+                finally:
+                    request_mark.reset(person_token)
             if response is not None:
                 await response(scope, receive, sending)
         except asyncio.CancelledError:

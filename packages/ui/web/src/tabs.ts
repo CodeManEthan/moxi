@@ -7,6 +7,10 @@
 // it, makes the strip send `moxi-tab-select` with the tab's `key`; a click on a closable
 // tab's close button, or Delete on it, sends `moxi-tab-close`. The page sets `selected`
 // on the tab it shows and removes the tab it closes.
+// A press that goes down on a tab or its close button counts where it comes up off it,
+// if the pointer stayed inside the box it went down on: the tab moved, as when a line
+// drawn above the strip arrives during the press, and the browser's click goes elsewhere.
+// A press dragged off that box first counts for nothing.
 //
 // The strip is one tab stop, the selected tab (else the first) of the tabs drawn, so
 // hiding or showing a tab moves it. The arrow keys move the focus along the tabs drawn,
@@ -21,9 +25,10 @@
 // turned over the tabs scrolls them sideways.
 
 import {
-  afterClose, CLOSE_EVENT, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow,
-  SELECT_EVENT, stopIndex, TAB_OBSERVED_ATTRIBUTES,
+  afterClose, CLOSE_EVENT, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, pressHeld,
+  scrollToShow, SELECT_EVENT, stopIndex, TAB_OBSERVED_ATTRIBUTES,
 } from "./tabs-model.ts";
+import type { Box } from "./tabs-model.ts";
 
 const STRIP = "moxi-ui-tabs";
 const TAB = "moxi-ui-tab";
@@ -201,6 +206,12 @@ export function defineTabs(): void {
     #shown: Element | null = null;
     /** A close the strip sent and the page hasn't carried out yet. */
     #closing: { index: number; count: number; focused: boolean } | null = null;
+    /** A press down on a tab that hasn't come up: the tab, whether on its close button,
+     * the pointer, and the box it went down on. */
+    #press: { tab: HTMLElement; close: boolean; pointer: number; box: Box } | null = null;
+    /** Whether a press that came up off its tab has just acted, until the browser's own
+     * click, which may follow in the same task, is past. */
+    #acted = false;
 
     static get observedAttributes(): string[] {
       return ["label"];
@@ -238,6 +249,7 @@ export function defineTabs(): void {
         slot.addEventListener("slotchange", fill);
         fill();
       }
+      this.addEventListener("pointerdown", (event) => this.#down(event));
       this.addEventListener("click", (event) => this.#click(event));
       this.addEventListener("keydown", (event) => this.#key(event));
       this.#list.addEventListener("wheel", (event) => this.#wheel(event), { passive: false });
@@ -303,7 +315,42 @@ export function defineTabs(): void {
       return null;
     }
 
+    #down(event: PointerEvent): void {
+      this.#press = null;
+      this.#acted = false;
+      if (event.button !== 0 || !event.isPrimary) return;
+      const target = this.#target(event);
+      const handle = target === null ? undefined : tabs.get(target.tab);
+      if (target === null || handle === undefined) return;
+      const box = (target.close ? handle.close() : handle.tab()).getBoundingClientRect();
+      this.#press = { tab: target.tab, close: target.close, pointer: event.pointerId, box };
+      addEventListener("pointerup", this.#up, { capture: true });
+      addEventListener("pointercancel", this.#up, { capture: true });
+    }
+
+    /** A press came up. On what it went down on, the browser's click that follows acts.
+     * Off it, the strip acts itself when the pointer came up inside the box the press went
+     * down on, and the tab is still in the strip. */
+    #up = (event: PointerEvent): void => {
+      const press = this.#press;
+      if (press === null || event.pointerId !== press.pointer) return;
+      this.#press = null;
+      removeEventListener("pointerup", this.#up, { capture: true });
+      removeEventListener("pointercancel", this.#up, { capture: true });
+      if (event.type !== "pointerup") return;
+      const index = this.#tabs().indexOf(press.tab);
+      const target = this.#target(event);
+      if (index < 0 || (target?.tab === press.tab && target.close === press.close)) return;
+      if (!pressHeld(press.box, event.clientX, event.clientY)) return;
+      if (press.close && tabs.get(press.tab)?.close().hidden !== false) return;
+      this.#acted = true;
+      setTimeout(() => { this.#acted = false; }, 0);
+      if (press.close) this.#sendClose(press.tab, index);
+      else this.#send(SELECT_EVENT, press.tab);
+    };
+
     #click(event: MouseEvent): void {
+      if (this.#acted) return;
       this.#closing = null;
       const target = this.#target(event);
       if (target === null) return;

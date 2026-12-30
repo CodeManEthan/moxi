@@ -3,9 +3,10 @@
 
 # Guards: checks that run before a tool call and may refuse it. A guard runs only when its
 # id or its file is on guards.run, or its module's switch for it reads true. turns' own
-# three guards each have a switch here, asked once at install and off by default; the
-# install suggests the removal guard on, and the no-nested-agents guard and question mode
-# off.
+# four guards each have a switch here. A new install turns the removal guard on without
+# asking and leaves the other three off. Updates keep existing settings. The own-pane-keys
+# guard has no switch: it runs in every session unless guards.own_pane_keys_allowed is
+# true.
 
 [acp.v2_harnesses]
 type = "list"
@@ -39,13 +40,24 @@ group = "ACP"
 [guards.removal]
 type = "bool"
 default = false
-doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval. While it is on, Codex agents can't answer a prompt or use a program that needs a terminal: a session under turns' Codex host from its next start, and Codex runs you start by hand from the next moxi install turns."
+doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval. While it is on, a Codex Moxi started can't open a plain shell, since no guard sees what is typed into one; programs that need a terminal still open in one."
 read = "use"
 label = "Removal guard"
-line = "Refuses removals Claude Code would stop for approval. While on, Codex agents can't use a terminal; after a change, moxi install turns updates your own runs."
+line = "Refuses removals Claude Code would stop for approval. While on, a Codex Moxi started can't open a plain shell."
 common = true
 group = "Guards"
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, an agent in any session can run a shell removal with a cd, an rm and a * without this guard stopping it." }
+
+[kill_guard.enabled]
+type = "bool"
+default = false
+doc = "Run the kill guard: refuse a shell command that would end the session manager, the login, another session or a process this session did not start."
+read = "use"
+label = "Kill guard"
+line = "Stops agents from ending the session manager, the login, another session or a process they did not start."
+common = true
+group = "Guards"
+hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, an agent in any session can end the session manager, the login, another session or a process it did not start without this guard stopping it." }
 
 [guards.no_nested_agents]
 type = "bool"
@@ -68,6 +80,16 @@ line = "Agents may ask questions only in a turn where you typed something about 
 common = true
 group = "Guards"
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, an agent in any session can ask questions in any turn." }
+
+[guards.own_pane_keys_allowed]
+type = "bool"
+default = false
+doc = "Let an agent's shell command send keys or text to its own session's pane (tmux send-keys and paste-buffer, WezTerm send-text). False, the own-pane-keys guard refuses such a command in every session. A session reads this when it starts."
+read = "start"
+label = "Keys into an agent's own pane"
+line = "Off, a shell command that types into its own session's pane is refused. Sessions read this when they start."
+group = "Guards"
+hurts = { when = "on", says = "turns the own-pane-keys guard off", confirm = "In each session started from now on, an agent can type keys or text into its own session's pane, where they read as typed by the person at that terminal." }
 
 [guards.run]
 type = "list"
@@ -135,14 +157,15 @@ label = "The most after-tool listeners may take"
 group = "Waits"
 unit = "ms"
 
-# The start list: what adds context when a session starts, resumes, is cleared or is
-# compacted, in this order. An entry is a module name or a file path (one holding a `/`
-# or starting with `~`). A module not installed is skipped; a module not on the list adds
-# no start context. Setting the key replaces the whole list.
+# The start list: the order of what adds context when a session starts, resumes, is
+# cleared or is compacted. An entry is a module name or a file path (one holding a `/`
+# or starting with `~`). A module not installed is skipped; a module not on the list is
+# asked after the list's entries, unless its row is `listed_only`. Setting the key
+# replaces the whole list.
 [start.order]
 type = "list"
 items = "str"
-default = ["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]
+default = ["launcher", "comms", "notes", "directories", "memory", "machines", "fleet", "tracker"]
 doc = "What adds start context, in order: module names, file paths and run entries (run:<path>, a program whose output is added); setting it replaces the whole list."
 read = "start"
 label = "Start context, in order"
@@ -169,6 +192,18 @@ read = "start"
 label = "Start context limit"
 line = "0, or more than the harness allows, means the harness's own ceiling."
 unit = "characters"
+
+# The names whose start text no session on this computer gets: a package named here is
+# still asked at a start, and its text, its line and its facts are dropped. The names add
+# to the ones a launch leaves out, and a launch can't bring one back.
+[start.left_out]
+type = "list"
+items = "str"
+default = []
+doc = "The names whose start text no session on this computer gets, as start.order writes them; a package named here is still asked at each start."
+read = "use"
+label = "Packages that say nothing at a start"
+line = "Names whose start text no agent on this computer gets, such as machines."
 
 [claude.endpoint]
 type = "path"

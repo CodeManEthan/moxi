@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Doctor warnings and failures say what is wrong in one sentence, and separate the
+  instructions from the command. A broken google-re2 or python-stdnum is named for
+  reinstalling by hand, since installing the extra again skips it. The module has a
+  short summary.
+
+## 0.1.2 (2026-12-24)
+
+- `redact` carries a hit that ends inside a run of the rule's value characters through
+  the end of that run. Those characters are the positive classes of the rule's secret;
+  a space, a quote, a bracket or a comma ends the run. `scan`'s hits are unchanged.
+  `REDACT_VERSION` is 4, so a store of redacted text can redact its rows again.
+
 ## 0.1.1 (2026-12-18)
 
 - credentials gains `moxi-connector-key`: a Moxi connector bearer key, `moxi_ck_` and 43

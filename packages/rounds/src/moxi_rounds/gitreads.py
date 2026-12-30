@@ -8,8 +8,13 @@ commit's tree, parents and commit date, the oldest commit of a branch's own line
 base, whether one commit is an ancestor of another,
 the merge bases of two, the one commit of several that has the others as ancestors, the
 merge that brought a commit onto a branch's first-parent line, the commits of a range,
-whether a range holds a commit that is not a merge, and the paths two commits differ
-in. It writes nothing.
+whether a range holds a commit that is not a merge, the paths two commits differ in
+with the lines added and removed in each,
+and how many files a commit tracks. It writes nothing.
+
+`remote` runs every git call of rounds that reaches a remote, and gives its answer
+whatever it was; `told`, `printed` and `entered` put that answer as its callers tell it.
+`make_commit` runs a merge or a commit.
 
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
 `branch` from that read and every other question as `Git` does. Branch heads move, so a
@@ -20,6 +25,13 @@ for another repo or another git never steers what is read here. `git_env` gives 
 environment, less `PASSED_ENV` too, and every command rounds runs gets its environment
 from it: a list of passing checks a caller's shell holds reaches none of them.
 
+Every call goes through `moxi.git.run`, with that environment and with `asks=True`: in a
+repo that leaves objects out until they are needed, a read may fetch one, and a filter
+may fetch what a checkout writes, so git or ssh may have a question. On Linux and macOS
+git runs in a session of its own, with no terminal, so a question reaches the person only
+through a window or a helper: an askpass program, an ssh agent, a credential helper. On
+Windows git keeps the console and may ask there.
+
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.
 A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitError`.
@@ -27,18 +39,31 @@ A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitErro
 
 from __future__ import annotations
 
+import errno
 import os
 import re
-import subprocess
-from collections.abc import Iterable
+import stat
+import threading
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 
-from moxi import proc
+from moxi import git as core_git
 
+from . import kept_rows
 from .errors import RoundsError
 
 #: How long one git read gets to answer.
 GIT_TIMEOUT_S = 60.0
+#: The doctor's deadline, set only in the workers reading sweep candidates.
+sweep_deadline: ContextVar[float | None] = ContextVar("sweep_deadline", default=None)
+
+
+class SweepDeadline(Exception):
+    """The doctor stopped waiting for its dry run."""
+
 #: The variable that hands a check the passing checks rounds recorded for its build.
 #: Only rounds sets it, on the commands of the call that made the list, so `git_env`
 #: drops any value the caller held.
@@ -64,20 +89,94 @@ def git_env() -> dict[str, str]:
             if not name.startswith("GIT_") and name != PASSED_ENV}
 
 
+def failure(answer: core_git.Answer) -> str:
+    """How the call behind `answer` failed, for a sentence that starts with the command:
+    "gave no answer in 60 seconds", "could not run: no git is on PATH", "exited 128" and
+    the start of git's words."""
+    if answer.state == core_git.TIMED_OUT:
+        return f"gave no answer in {answer.timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        missing = isinstance(answer.error, FileNotFoundError)
+        return f"could not run: {'no git is on PATH' if missing else answer.error}"
+    said = " ".join(answer.err.decode("utf-8", "replace").split())[:200]
+    return f"exited {answer.code}" + (f": {said}" if said else "")
+
+
+def remote(root: str | os.PathLike, *args: str, timeout_s: float,
+           extra_env: Mapping[str, str] | None = None) -> core_git.Answer:
+    """What came of git run with `args` in the repo at `root`, for a command that reaches
+    a remote: in `git_env` with `extra_env` set over it, for at most `timeout_s` seconds,
+    any question git or ssh has left to be asked."""
+    return core_git.run(root, *args, timeout_s=timeout_s, env=git_env(),
+                        extra_env=extra_env, asks=True)
+
+
+def entered(place: str | os.PathLike, answer: core_git.Answer) -> core_git.Answer:
+    """`answer`, or a `NOT_RUN` one with the system's error where git exited 128 and the
+    folder `place` it was to run in can't be entered: for a caller that tells a folder that
+    is gone from a git that refused. Entering a folder and listing it are two rights, and
+    git needs the first alone."""
+    if answer.code != 128:
+        return answer
+    try:
+        if not stat.S_ISDIR(os.stat(place).st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+        os.stat(os.path.join(place, os.curdir))
+    except OSError as exc:
+        exc.filename = os.fspath(place)
+        return replace(answer, state=core_git.NOT_RUN, code=None, error=exc)
+    return answer
+
+
+def printed(answer: core_git.Answer) -> str:
+    """What git printed, its output and then its errors, each stripped, with each line end
+    a line feed and bytes that are not UTF-8 replaced."""
+    parts = (part.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
+             for part in (answer.out, answer.err))
+    return "\n".join(part for part in parts if part)
+
+
+def told(answer: core_git.Answer, verb: str) -> str:
+    """What the git command `verb` printed (`printed`), or why it gave no answer."""
+    if answer.state == core_git.TIMED_OUT:
+        return f"git {verb} gave no answer in {answer.timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        return f"git could not run: {answer.error}"
+    return printed(answer)
+
+
+def make_commit(root: str | os.PathLike, what: str, *args: str,
+                timeout_s: float) -> tuple[int, str]:
+    """Run the git command `args`, one that makes a commit, in the repo or worktree at
+    `root`: git's own exit code and what it printed (`printed`). One that ran past
+    `timeout_s` gives 124 and says so of `what`, as in "the merge". Raises `GitError` when
+    git can't run."""
+    answer = Git(root).answer(*args, timeout_s=timeout_s)
+    if answer.state == core_git.TIMED_OUT:
+        return 124, f"{what} gave no answer in {timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        raise GitError(["git", "-C", str(root), *args], f"could not run: {answer.error}")
+    return answer.code, printed(answer)
+
+
 def is_id(value: object) -> bool:
     """Whether `value` is written as a full commit id."""
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
-#: Answers only the commit graph decides: a commit's tree, parents and date, and
-#: what ranges and ancestries hold. Commits are immutable and addressed by their
-#: content, so an answer, once read, holds for the life of the process, in any
-#: repo that holds the commit. Branch positions are not kept: they move. Nor is an
-#: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
-#: queue's passes re-read the same graph many times over, and on Windows each
-#: read is a git process the suite's bound pays for.
+#: Answers only the commit graph decides: a commit's tree, parents, date and file
+#: count, and what ranges and ancestries hold. Commits are immutable and addressed by their
+#: content, so an answer, once read, always holds, in any repo that holds the commit.
+#: It is kept until a branch leaves a commit it names (`_let_go_of_left`), since a long
+#: process would else keep every head a branch ever had. Branch positions are not kept:
+#: they move. Nor is an answer about a commit the repo lacks: a fetch or an unbundle can
+#: bring it. The queue's passes re-read the same graph many times over, and on Windows
+#: each read is a git process the suite's bound pays for.
 _MEMO: dict = {}
 _MEMO_CAP = 100_000
+#: Every repo's branch heads as its last snapshot read them, by the repo's root.
+_HEADS: dict[str, frozenset[str]] = {}
+_heads_lock = threading.Lock()
 
 
 def _memo(key, make):
@@ -91,6 +190,29 @@ def _memo(key, make):
         return value
 
 
+def _let_go_of_left(root: str, heads: Iterable[str]) -> None:
+    """Let go of every kept answer that names a commit which was a branch's head at the
+    last snapshot of the repo at `root` and is none in `heads`, its heads now. Most
+    answers name a target branch's head, and once it moves they are asked of the new one.
+    A commit stops being a head once per move, so an answer about it that is still
+    wanted is read once more and then kept."""
+    now = frozenset(heads)
+    with _heads_lock:
+        left = _HEADS.get(root, frozenset()) - now
+        _HEADS[root] = now
+    if not left:
+        return
+    for key in list(_MEMO):
+        if key[0] == root and _names(key[2:], left):
+            _MEMO.pop(key, None)
+
+
+def _names(asked: Iterable, commits: frozenset[str]) -> bool:
+    """Whether what a kept answer was `asked` about holds one of `commits`."""
+    return any(_names(one, commits) if isinstance(one, tuple) else one in commits
+               for one in asked)
+
+
 class Git:
     """The git of the repo at `root`."""
 
@@ -98,21 +220,52 @@ class Git:
         self.root = Path(root)
 
     def _run(self, *args: str, ok: tuple[int, ...] = (0,),
-             stdin_data: str | None = None) -> tuple[int, str]:
-        argv = ["git", "-C", str(self.root), *args]
-        try:
-            done = proc.run(argv, timeout_s=GIT_TIMEOUT_S, env=git_env(),
-                            stdin_data="" if stdin_data is None else stdin_data)
-        except FileNotFoundError:
-            raise GitError(argv, "could not run: no git is on PATH") from None
-        except OSError as exc:
-            raise GitError(argv, f"could not run: {exc}") from None
-        except subprocess.TimeoutExpired:
-            raise GitError(argv, f"gave no answer in {GIT_TIMEOUT_S:g} seconds") from None
-        if done.returncode not in ok:
-            said = " ".join((done.stderr or "").split())[:200]
-            raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
-        return done.returncode, done.stdout or ""
+             stdin_data: str | None = None,
+             timeout_s: float | None = None) -> tuple[int, str]:
+        """git's exit code and what it printed, each line end a line feed. Raises
+        `UnicodeDecodeError` when that is not UTF-8, so no name is read as another."""
+        answer = self._done(args, ok, stdin_data, timeout_s)
+        text = answer.out.decode("utf-8")
+        return answer.code, text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def _bytes(self, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+        """What git printed, as the bytes it wrote: for output that names paths or holds
+        a commit's own text, which may hold any bytes."""
+        return self._done(args, ok).out
+
+    def _done(self, args: Sequence[str], ok: tuple[int, ...],
+              stdin_data: str | bytes | None = None,
+              timeout_s: float | None = None) -> core_git.Answer:
+        """The answer of git run with `args`, fed `stdin_data`. Raises `GitError` when it
+        can't run, gives no answer in time or exits other than `ok`."""
+        answer = self.answer(*args, timeout_s=timeout_s, stdin_data=stdin_data)
+        if answer.code not in ok:
+            raise GitError(["git", "-C", str(self.root), *args], failure(answer))
+        return answer
+
+    def answer(self, *args: str, timeout_s: float | None = None,
+               stdin_data: str | bytes | None = None) -> core_git.Answer:
+        """What came of git run with `args` at the root, whatever it was: for a caller
+        that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
+        when None. Inside `kept_rows.recording()` the answer is recorded
+        (`kept_rows.GIT`)."""
+        limit_s = GIT_TIMEOUT_S if timeout_s is None else timeout_s
+        deadline = sweep_deadline.get()
+        if deadline is None:
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=limit_s, asks=True)
+        else:
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                raise SweepDeadline
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=min(limit_s, left_s), grace_s=0, asks=True)
+            if found.state == core_git.TIMED_OUT and left_s <= limit_s:
+                raise SweepDeadline
+        if kept_rows.current() is not None:
+            kept_rows.record(kept_rows.GIT, (str(self.root), tuple(args), stdin_data),
+                             (found.code, found.out))
+        return found
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -143,8 +296,11 @@ class Git:
     def snapshot(self) -> Git:
         """This repo's git with every branch head read now, once: its `branch` answers
         from that read until the snapshot is dropped, so a branch moved after it is not
-        seen. Every other read runs git as this one does."""
-        return _Snapshot(self.root, self.heads())
+        seen. Every other read runs git as this one does. The kept answers about a
+        commit that a branch left since the last snapshot go."""
+        heads = self.heads()
+        _let_go_of_left(str(self.root), heads.values())
+        return _Snapshot(self.root, heads)
 
     def top(self) -> Path | None:
         """The top folder of the work tree the root is in, or None when the root is in
@@ -166,6 +322,12 @@ class Git:
         no optional lock for it, so the read leaves the repo's index as it was."""
         _, out = self._run("--no-optional-locks", "status", "--porcelain",
                            "--untracked-files=all")
+        return bool(out.strip())
+
+    def has_commit(self) -> bool:
+        """Whether the repo holds a commit that any of its refs reaches: False for a
+        repo just made, before its first commit."""
+        _, out = self._run("rev-list", "--max-count=1", "--all")
         return bool(out.strip())
 
     def is_branch_name(self, name: str) -> bool:
@@ -229,12 +391,13 @@ class Git:
 
     def _committed_at(self, commit: str) -> int:
         argv = ["git", "-C", str(self.root), "cat-file", "commit", commit]
-        out = self._run("cat-file", "commit", commit)[1]
-        for line in out.split("\n"):
+        # As bytes: the names and the message may be in any encoding, the date is ASCII.
+        out = self._bytes("cat-file", "commit", commit)
+        for line in out.split(b"\n"):
             if not line:
                 break
-            if line.startswith("committer "):
-                stamp = line.rsplit(" ", 2)[-2:]
+            if line.startswith(b"committer "):
+                stamp = line.rsplit(b" ", 2)[-2:]
                 if len(stamp) == 2 and stamp[0].isdigit():
                     return int(stamp[0])
                 break
@@ -318,25 +481,88 @@ class Git:
 
     def changed_paths(self, start: str, end: str) -> frozenset[str]:
         """The paths whose content differs between the trees of two commits. A renamed
-        file is a change to both its names, and a path is read whatever bytes it holds."""
+        file is a change to both its names, and a path is read whatever bytes it holds: a
+        name that is UTF-8 as it is, and in one that is not each byte that is not UTF-8
+        written as `\\xNN`, so every name can be printed and stored as UTF-8. Such a name
+        does not name its file to git or the disk."""
         # diff-tree is plumbing: no diff setting of the user's renames or hides a path.
         return _memo((str(self.root), "changed_paths", start, end),
                      lambda: self._changed_paths(start, end))
 
     def _changed_paths(self, start: str, end: str) -> frozenset[str]:
-        out = self._run("diff-tree", "-r", "--name-only", "--no-renames", "-z", start,
-                        end)[1]
-        return frozenset(one for one in out.split("\0") if one)
+        out = self._bytes("diff-tree", "-r", "--name-only", "--no-renames", "-z", start,
+                          end)
+        return frozenset(one.decode("utf-8", errors="backslashreplace")
+                         for one in out.split(b"\0") if one)
+
+    def numstat(self, start: str, end: str) -> dict[str, tuple[int, int] | None]:
+        """Each path `changed_paths` gives for the two commits, with the lines added and
+        removed in it, or None for a binary file, whose lines git does not count. A path
+        is read as `changed_paths` reads it."""
+        return _memo((str(self.root), "numstat", start, end),
+                     lambda: self._numstat(start, end))
+
+    def _numstat(self, start: str, end: str) -> dict[str, tuple[int, int] | None]:
+        out = self._bytes("diff-tree", "-r", "--numstat", "--no-renames", "-z", start,
+                          end)
+        found: dict[str, tuple[int, int] | None] = {}
+        for one in out.split(b"\0"):
+            added, _, rest = one.partition(b"\t")
+            removed, _, path = rest.partition(b"\t")
+            if not path:
+                continue
+            name = path.decode("utf-8", errors="backslashreplace")
+            found[name] = (None if added == b"-" or removed == b"-"
+                           else (int(added), int(removed)))
+        return found
+
+    def holds_at(self, commit: str, path: str, *, timeout_s: float | None = None) -> bool:
+        """Whether `commit` holds a file, a folder or a submodule at `path`
+        (`/`-separated, from the repo's top, and never read as a pattern). Raises
+        `GitError` when git can't read the commit or its folders."""
+        if {".", ".."} & set(path.split("/")):
+            return False  # no entry of a commit has such a name
+        # `ls-tree` reads the commit's folders and no file's content, which a partial
+        # clone may lack. Any output is a yes: with no pattern in play it lists only what
+        # is at the path, and git on macOS may spell an accent in it another way.
+        return bool(self._done(("--literal-pathspecs", "ls-tree", "--full-tree", "-z",
+                                commit, "--", path), (0,), timeout_s=timeout_s).out)
+
+    def file_count(self, commit: str) -> int:
+        """How many files `commit` tracks: every entry of its tree and the trees under
+        it, a submodule one entry. Each name is read whole, whatever bytes it holds: a
+        space, a line break and a byte that isn't ASCII are each part of one name. Raises
+        `GitError` for a commit the repo lacks and for anything not a full commit id."""
+        return _memo((str(self.root), "file_count", commit),
+                     lambda: self._file_count(commit))
+
+    def _file_count(self, commit: str) -> int:
+        if not is_id(commit):
+            raise GitError(["git", "-C", str(self.root), "ls-tree", commit],
+                           "was not run: it was given no full commit id")
+        # `-z` ends each name with a NUL, so no byte of a name can split it in two.
+        out = self._bytes("ls-tree", "-r", "-z", "--name-only", commit)
+        return sum(1 for one in out.split(b"\0") if one)
 
     def text_at(self, commit: str, path: str) -> str | None:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,
-        or None when the commit holds no file there."""
-        out = self._run("cat-file", "--batch", stdin_data=f"{commit}:{path}\n")[1]
-        head, _newline, body = out.partition("\n")
+        or None when the commit holds no file there; every line ends in a line feed,
+        whatever ends it in the file. Raises `UnicodeDecodeError` when the file is not
+        UTF-8 text."""
+        out = self._done(("cat-file", "--batch"), (0,), f"{commit}:{path}\n").out
+        head, _newline, body = out.partition(b"\n")
         parts = head.split()
-        if len(parts) != 3 or parts[1] != "blob":
+        if len(parts) != 3 or parts[1] != b"blob":
             return None
-        return body[:-1] if body.endswith("\n") else body
+        text = body.removesuffix(b"\n").decode("utf-8")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def is_file_at(self, commit: str, path: str) -> bool:
+        """Whether `commit` holds a file (not a folder) at `path`, read as `text_at`
+        reads it."""
+        out = self._run("cat-file", "--batch-check", stdin_data=f"{commit}:{path}\n")[1]
+        parts = out.split()
+        return len(parts) == 3 and parts[1] == "blob"
 
     def holds_non_merge(self, start: str, end: str) -> bool:
         """Whether a commit that is not a merge is reachable from `end` and not from
@@ -377,5 +603,5 @@ class Snapshots:
         return self._made[key]
 
 
-__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "git_env",
-           "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "entered",
+           "failure", "git_env", "is_id", "make_commit", "printed", "remote", "told"]

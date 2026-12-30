@@ -11,6 +11,8 @@ CLAIM_SOCKET_ENV = "MOXI_COMMS_CLAIM_SOCKET"
 COMMAND_ENV = "MOXI_COMMS_COMMAND"
 DIRECTORS_ENV = "MOXI_COMMS_DIRECTORS"
 GLOBAL_ENV = "MOXI_COMMS_GLOBAL"
+LEAD_ENV = "MOXI_COMMS_LEAD"
+MESSAGE_FILE_DIR_ENV = "MOXI_COMMS_MESSAGE_FILE_DIR"
 MOCK_BACKEND_ENV = "MOXI_COMMS_MOCK_BACKEND"
 NAME_ENV = "MOXI_COMMS_NAME"
 OPERATOR_ENV = "MOXI_COMMS_OPERATOR"
@@ -21,13 +23,61 @@ SCOPE_ENV = "MOXI_COMMS_SCOPE"
 SECRET_PREFIX_ENV = "MOXI_COMMS_SECRET_"
 SHELL_REACH_ENV = "MOXI_COMMS_SHELL_REACH"
 SHIM_SOCKET_ENV = "MOXI_COMMS_SHIM_SOCKET"
+STEERED_BY_ENV = "MOXI_COMMS_STEERED_BY"
 TOKEN_ENV = "MOXI_COMMS_MCP_TOKEN"
 TOKEN_STORE_ENV = "MOXI_COMMS_TOKEN_STORE"
 URL_ENV = "MOXI_COMMS_MCP_URL"
 
-# --- send retry: retried, then loud ----------------------------------------------------
-RETRY_ATTEMPTS = 5     # total attempts, then a loud failure at the verb
-RETRY_MAX_SLEEP = 30.0  # cap on an honored Retry-After, per attempt
+# What `MOXI_COMMS_MESSAGE_FILE_DIR` holds: this session writes its message files in its
+# working folder.
+MESSAGE_FILE_CWD = "cwd"
+
+# --- the launch wrappers -------------------------------------------------------------
+# What comms' API also says of the wrappers. They stand here because the API is loaded by
+# every hook and command that asks comms something, and a wrapper brings in most of turns.
+#
+# How long each wrapper waits for its adapter's word, in seconds: its `READY_WAIT`.
+ACP_READY_WAIT_S = 15.0
+CLAUDE_READY_WAIT_S = 15.0
+CODEX_READY_WAIT_S = 15.0
+OPENCODE_READY_WAIT_S = 15.0
+# The options `moxi comms acp` hands to turns' ACP host as given. Not in it: comms' own
+# options, and `--harness`, `--cwd` and `--instructions-file`, which the wrapper reads
+# itself.
+ACP_WRAPPER_FLAGS = frozenset({
+    "--add-dir",
+    "--agent-arg",
+    "--effort",
+    "--keep-stricter",
+    "--mode",
+    "--model",
+    "--needs-guards",
+    "--off-posture",
+    "--resume",
+})
+
+# The wrappers that take `--comms-tools`, which gives an agent comms' tools although its
+# shell can send, each by the word after `moxi comms`.
+COMMS_TOOLS_WRAPPERS = frozenset({
+    "acp",
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+# Who may steer a session in the middle of its turn: the values of `--steered-by`, and the
+# wrappers that take it, and `--lead` beside it, each by the word after `moxi comms`
+# (a wrapper's name, not a harness's: `acp` and `terminal` run many harnesses).
+STEERED_BY = ("anyone", "director", "nobody")
+STEERED_BY_WRAPPERS = frozenset({
+    "acp",
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+    "terminal",
+})
 
 # --- agent cards ---------------------------------------------------------------------
 # The LINE cap is the budget: 10 lines, because an unbudgeted document rots. The other

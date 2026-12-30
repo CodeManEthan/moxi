@@ -312,7 +312,7 @@ def test_the_module_declares_its_link_name_store_and_script():
 
     from moxi_machines import module
 
-    assert "comms" in module.OPTIONAL and "turns" in module.OPTIONAL
+    assert set(module.OPTIONAL) == {"comms", "remote", "turns"}
     assert module.RESERVED_NAMES == ["machines"]
     assert module.STORES["watch"]["path"] == "watch.json"
     assert module.STORES["watch"]["rebuildable"] is True

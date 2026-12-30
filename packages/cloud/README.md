@@ -18,9 +18,10 @@ moxi cloud start --task "fix the failing test"
 
 | Command | Does |
 |---|---|
-| `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; `--env` prints the `NAME=value` lines for its Environment variables box instead |
+| `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; with `session_guards.enabled` on it carries your guards too (see [Your guards in a cloud session](#your-guards-in-a-cloud-session)); `--env` prints the `NAME=value` lines for its Environment variables box instead |
 | `moxi cloud start [KEY] [--task TEXT] [--open \| --cli]` | on your machine: get the project's data ready, then print the session link, or with `--cli` run `claude --cloud` |
-| `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory; safe to run again after attaching a repo |
+| `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory, say whether your guards decide there; safe to run again after attaching a repo |
+| `moxi cloud past-sessions [ID...] [--all] [--json]` | inside a cloud session: list this project's past sessions from its sessions repo, or pull the ones named whole so `moxi sessions read` opens them (see [Past sessions](#past-sessions)) |
 | `moxi cloud triggers check [--all]` | join the trigger ledger with the gate's admissions and tell each line once (see [The trigger ledger and its check](#the-trigger-ledger-and-its-check)); `--all` prints every line again |
 
 `start` checks your loadout folder is current on GitHub and names the fix when it isn't
@@ -33,8 +34,9 @@ folder; without one it uses the git checkout it runs in.
 
 The project's `origin` remote must name a GitHub repo, in one of these forms:
 `https://github.com/<owner>/<name>`, `git@github.com:<owner>/<name>`,
-`ssh://git@github.com/<owner>/<name>`, or an SSH host alias whose hostname is
-`github.com`.
+`ssh://git@github.com/<owner>/<name>`, either SSH form with `ssh.github.com` (GitHub's
+SSH host on port 443), or an SSH host alias whose hostname is `github.com` or
+`ssh.github.com`.
 
 Other modules start sessions through cloud's interface 1, `moxi_cloud.api`:
 `start(*, key=None, root=None, task=None, how="link") -> Started`, which returns every
@@ -47,10 +49,11 @@ line the command prints as data and never raises for a case it refuses, and
 | Piece | Windows | macOS | Linux |
 |---|---|---|---|
 | `moxi cloud script` | runs | runs | runs |
-| `moxi cloud start` | runs; the memory export step says it is skipped (memory runs on Linux and macOS only) | runs | runs |
+| `moxi cloud start` | runs; it leaves the memory export step out and says it is skipped | runs | runs |
 | `moxi cloud start --open` | runs | runs | runs |
 | `moxi cloud start --cli` | runs where `claude` is on `PATH`; with no person at a terminal it needs a pseudo-console (Windows 10 1809 or later) and refuses without one | runs where `claude` is on `PATH` | same as macOS |
 | `moxi cloud setup` | refuses: it runs only in a cloud session | refuses | runs in the cloud session's machine |
+| `moxi cloud past-sessions` | refuses: it runs only in a cloud session | refuses | runs in the cloud session's machine |
 | `moxi_cloud.api.fire` | runs | runs | runs |
 
 `start` needs `git` on `PATH` on every system.
@@ -86,6 +89,16 @@ The agent test is a fence, not proof: it knows only the agents the core names (C
 Code, Codex and OpenCode). An agent it doesn't know gets your terminal's path, which
 has no bound.
 
+With sessions installed (the `sessions` extra), a session link the private terminal's
+`claude` printed is handed to sessions' list of cloud sessions, also when `claude` then
+ended badly or ran past `cli_wait_s`. sessions records it only while its `cloud.enabled`
+is on, and then copies the session's transcript to this machine
+(`moxi sessions cloud list` shows it). Without sessions nothing is handed over and
+nothing is said; when sessions refuses or fails, the start gains one `warning` line and
+is otherwise the same. On your own terminal cloud doesn't see `claude`'s output, so it
+knows no link and hands nothing over: record the session with
+`moxi sessions cloud add <link>`.
+
 ## Settings
 
 `moxi config cloud` shows them; `moxi config set cloud KEY VALUE` changes one.
@@ -102,6 +115,7 @@ has no bound.
 | `tasks` | `{}` | the scheduled tasks `moxi_cloud.api.fire` may start, name to the Fire URL of the task's API trigger (see [Fire a task](#fire-a-task)) |
 | `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
 | `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
+| `session_guards.enabled` | `false` | carry your guards, their settings and your guard files into cloud sessions through `moxi cloud script`, where what they don't refuse runs without asking you (see [Your guards in a cloud session](#your-guards-in-a-cloud-session)); it takes effect when you print and paste the script |
 | `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals, each list page that did not feed the ledger and a ledger no page fed recently; empty prints only |
 | `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a `RemoteTrigger` list page feeds it; past them the check says it isn't fed |
 
@@ -118,7 +132,117 @@ moxi config set cloud repos.acme/api '{ memory_repo = "acme/api-memory" }'
 ```
 
 A row may set `memory_repo` (the repo memory exports this project to), `environment`
-and `loadout_repo` (each in place of the module key for this project).
+and `loadout_repo` (each in place of the module key for this project), and the three keys
+of [Past sessions](#past-sessions): `sessions_repo`, `sessions_folders` and
+`sessions_days`. A row without them works as before.
+
+## Past sessions
+
+`moxi cloud past-sessions` lets a cloud session read its own project's past sessions, as
+whole transcripts and within a time limit, from a private GitHub repo that holds them.
+It is off until the project's `repos` row names that repo:
+
+```sh
+moxi config set cloud repos.acme/api '{ sessions_repo = "acme/transcripts", sessions_folders = ["/home/you/api", "C:\\Users\\you\\api"], sessions_days = 14 }'
+```
+
+| Key | Default | Holds |
+|---|---|---|
+| `sessions_repo` | empty: the command is off | `owner/name` of the repo |
+| `sessions_folders` | empty: the command refuses and names the key | the project's folders on the computer where its sessions ran, as absolute paths, Windows paths included |
+| `sessions_days` | 14 | the limit, in days since a session's last line |
+
+A session belongs to the project when the folder it was started in is one of
+`sessions_folders` or inside one. Each folder is compared as a path of its own system,
+whatever system the command runs on: a Windows path without case and with `/` and `\`
+alike, a Linux or macOS path as it is written. A folder that only begins with the same
+letters (`/home/you/api-old` for `/home/you/api`) is not inside.
+
+The script carries the row into the session as it carries every row, and with
+`sessions_repo` set in any row it also installs sessions with its `secrets` extra.
+`moxi cloud setup` then says, in one line, `past sessions: moxi cloud past-sessions lists
+this project's from the last 14 days`. The repo is a data repo for the trigger gate, as
+a `memory_repo` is, and it is not in the link `moxi cloud start` prints: a session given
+it at its start would clone it whole.
+
+| Call | Does |
+|---|---|
+| no argument | gets the repo's newest state and lists the project's sessions younger than the limit, newest first: last change, start, size, id and name; the last line says how many and how to pull |
+| `ID...` | pulls each session whole, with its subagents and tool results, and prints `moxi sessions read <id>` for each; an ID may be the start of an id that fits only one |
+| `--all` | pulls every listed session |
+| `--json` | the same as data |
+
+An ID older than the limit, of another project, or a start that fits two sessions is
+refused with the reason, and nothing is pulled. This keeps a session to its own project
+by default; it is no lock, since whoever can read the repo can read all of it. A pull
+goes in parts of about 200 MB by the list's sizes, each with 5 minutes, and says when each
+is done; a command cut off partway is run again, and a second `--all` goes on from what
+is already there. It adds the folder above each pulled session's project folder to
+sessions' `claude.archives`, keeping what is there, so `moxi sessions read` finds it.
+
+When git is refused because the repo is not attached to the session, the command prints
+
+```
+attach: acme/transcripts (past sessions)
+acme/transcripts is only to be attached, not cloned, whatever the attach tool answers; run this same command again once it is attached
+```
+
+and exits 3. Attach the repo and run the same command again. It exits 1 when it refuses,
+and 75 while another run holds its lock.
+
+### The repo's layout
+
+Any repo laid out like this works, however it is filled:
+
+- Session files sit under project folders, as Claude Code keeps them:
+  `<project folder>/<session>.jsonl`, with the session's subagents and tool results in
+  `<project folder>/<session>/`. Project folders may sit at the top or in folders of
+  their own (`backup/<project folder>/...`).
+- At the top, `sessions.jsonl` holds one JSON object per main session, sorted by `path`:
+
+| Field | Holds |
+|---|---|
+| `session` | the session's id |
+| `path` | its file in the repo, `/`-separated |
+| `folder` | the folder it was started in: the first `cwd` in the file |
+| `started`, `changed` | the first and the last `timestamp` in the file, ISO 8601 with a zone |
+| `size_bytes` | the size of its file and everything beside it |
+| `name` | its title, or null |
+| `left_out` | optional: paths of files beside it that a pull leaves out, each named when it is pulled |
+
+A session's age is read from `changed`, never from the commits, so the list is how the
+command knows it without pulling it. A row it can't use (no id, a path outside the repo,
+a `changed` without a zone) is passed over. A session the list doesn't name is never
+offered.
+
+### The command's own clone
+
+The command works in a clone of its own in cloud's state folder, and never reads, changes
+or speaks of a clone of the repo anyone else made, one beside it included. Nothing in it
+is yours, so after every call that ends well, whatever cut the calls before it, it holds
+exactly the pulled paths, each with the content of the newest commit fetched, and
+nothing else:
+
+- It is of depth 1, without contents and without a checkout, made under another name
+  and renamed once git ended well. A git that reaches the remote has cloud's limit of 60
+  s; a checkout that fetches a part has the part's 5 minutes.
+- One lock of its own stands around its git work, and it runs one git at a time; a
+  second run waits for it up to the time of one part, then says who holds it.
+- Under that lock each call first ends a git an earlier run left running, then removes a
+  left unfinished clone and every `*.lock` file in the clone's git folder.
+- Then every call, a list or a pull, fetches the default branch, sets the sparse
+  checkout (`--no-cone`, each path anchored with a leading `/`) to `sessions.jsonl` and
+  the pulled sessions less their `left_out` files, checks the commit out with force and
+  runs `git clean -fdx`. A step that fails for another reason than the network, a
+  refusal or its time limit has the clone made again and the steps tried once more.
+- On Windows every git of the command runs with `-c core.longpaths=true`, so a pulled
+  file whose path passes 260 characters, deep under a project folder with a long name,
+  is still fetched, checked out and cleaned; no git setting of yours or the system's is
+  changed. On every system a pulled file holds the commit's bytes, whatever git's
+  line-end settings or the repo's `.gitattributes` say. Each pulled file is then opened as `moxi sessions read` opens it, and one that
+  can't be (on Windows, a path over the limit while long paths aren't switched on for
+  programs) is named with its reason in a `can't be opened here:` line, and in
+  `unopened` with `--json`; it is never left out silently.
 
 ## Fire a task
 
@@ -159,10 +283,22 @@ Each request carries the beta header `anthropic-beta: experimental-cc-routine-20
 and `anthropic-version: 2023-06-01`, and may take 60 seconds (`FIRE_TIMEOUT_S`).
 
 It refuses, before any request, a task `tasks` doesn't name and a token file that is
-missing, empty or not one header-safe line, each naming the fix; and after one, an
-answer that isn't 200 (with its status and the first 300 characters of its body; a
-redirect is answered as its 3xx status and never followed), a request that failed or
-got no answer in time, and a 200 that gives no `https://` session link.
+missing, empty or not one header-safe line, and a Fire URL no request can be made to (a
+port that is no number, or a user in it, say) and a proxy setting that can't be used,
+each naming the fix; and after one, an answer that isn't 200 (with its status and the
+first 300 characters of its body; a redirect is answered as its 3xx status and never
+followed), a request that failed or got no answer in time, and a 200 that gives no
+`https://` session link.
+
+A caller that must know whether to fire again asks for cloud's interface 3 and reads
+four more fields of the `Started`. Each is None on a start that isn't a fire:
+
+| Field | What it says |
+|---|---|
+| `ready` | False when a person must fix something first: cloud's settings, the task's row, its URL, its token or the machine's proxy setting. True once a request was tried |
+| `sent` | False when nothing was sent: `ready` is false, a name that doesn't resolve, a refused connection, a certificate that fails. True once the request may have reached the service, so a run may have started even where `ok` is false |
+| `status` | the answer's HTTP status, or None when no answer came |
+| `retry_after_s` | the answer's `Retry-After` header in whole seconds, or None when it is absent or isn't a whole number of seconds |
 
 Limits: Claude allows 30 runs an hour per task (a run started on the web counts too) and
 100 API fires an hour per account. The API trigger is a research preview: its beta
@@ -185,7 +321,7 @@ It is a turns guard, `cloud.triggers`, so it needs turns
 default; a switch takes effect for agent sessions started after it is set:
 
 - `triggers_guard.round`, the round half. A task whose repositories, less your data repos
-  (the loadout repo and each `memory_repo`), are not empty is a build. Its brief must
+  (the loadout repo and each `memory_repo` and `sessions_repo`), are not empty is a build. Its brief must
   hold, on a line of its own, the first line of the block `moxi rounds commission`
   prints:
 
@@ -247,6 +383,78 @@ What it can't see:
 - a bodiless `run` or a webhook firing a trigger that was made around the gate;
 - a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL
   without resolving the alias, so the build is refused; use a `github.com` origin.
+
+## Your guards in a cloud session
+
+Your guards (turns' guards, those of other modules and your own guard files) can decide
+in Claude Code's cloud sessions as they do on your computer. Turn it on, then print the
+script again and paste it into the cloud environment's Setup script box:
+
+```sh
+moxi config set cloud session_guards.enabled true
+moxi cloud script
+```
+
+In cloud sessions your guards will decide, and what they don't refuse runs without asking
+you. That includes pushes to any branch of the attached repos, writes through your
+connectors (mail, calendar, chat), and everything in scheduled runs, where Claude's own
+safety check can be skipped. Two things differ from your computer. Writes to folders like
+.claude, .git and .vscode still ask, or are refused if you have a guard that refuses such
+questions. And a guard file of yours that needs a program the session doesn't have may
+let calls through, unless it is written to stop with an error. Change a guard later, and
+cloud sessions keep the old one until you print and paste the script again.
+
+The switch takes effect only when the script is printed and pasted; it says nothing in
+the session itself. Turning it off is the same: set it to `false`, then print and paste
+the script again.
+
+**What is carried.** On your machine the script asks turns (interface 11,
+`cloud_guards`) which guards are on for Claude Code and what each needs. It carries the
+modules those guards come from, installed as the session's other modules are (with
+`install_from`'s `--from` lines and the `extras` table's extras); each setting the
+guards name, set with `moxi config set` as it is here; each guard file of yours, written
+under turns' config folder in the session; turns' `guards.run`, set to those guards and
+files, so each runs there whatever its switch says (your own `guards.run` isn't
+carried); and the *expectations*, a digest of each of these. Its last step, `moxi turns
+cloud-hook enable --expect -`, places turns' hook in Claude Code's settings and writes the
+seal only where everything there matches. A step that fails prints its line and the
+script goes on: what a guard needs and didn't arrive means no call is allowed without
+asking, and a refusal still stands. `moxi cloud script` names each guard, setting
+(module and key) and file it carries, on stderr and in the script's first comments.
+Anyone who uses the environment can read the script, so these and their values, paths of
+your machine included.
+
+The script is refused, with nothing to paste, when turns isn't installed, doesn't load or
+is too old to carry guards; when a guard can't be carried whole (turns says why, one line
+each); and when the script passes the 64,000 bytes the Setup script box takes from a
+file, naming its size and what takes the most room. A user who asked for guards never
+gets a script without them.
+
+**What needs a new paste.** Any change to a guard, its settings or its file; turning
+this off; and a newer Moxi whose guard names other settings. A setting changed in the
+session and put back matches again.
+
+**What follows by itself.** With `install_from` empty or naming a branch, new sessions
+get the newest Moxi within about two days, so whoever can publish what it names runs code
+as root in them; released versions are the safer choice. With a commit id, sessions stay
+on that Moxi whatever is fixed later, and the doctor warns.
+
+This script is for Claude's hosted environments. Run on a computer of your own that
+serves cloud sessions (a self-hosted runner), it opens that computer: sessions there run
+what your guards don't refuse, without asking.
+
+In a session, `moxi cloud setup` says `guards: deciding here (N guards)`, or `refusing
+only` and why, or `not placed`. `moxi turns cloud-hook disable` takes the hook and the
+seal out of a session, and Claude Code asks as usual again.
+
+To be tighter than your guards alone:
+
+- leave connectors off a session that doesn't need them;
+- turn on branch protection on GitHub for the branches a session must not push;
+- write a guard file of your own that refuses what you don't want to run unasked;
+- start the session in plan mode;
+- add an `ask` or `deny` rule to the repo's own Claude settings. It holds with one repo
+  attached, not with several.
 
 ## The trigger ledger and its check
 
@@ -310,7 +518,11 @@ doctor each say so.
 `moxi doctor cloud` checks the settings and the `repos` rows, the loadout folder's
 remote, loadout's push (a warning when it is off, naming the install line that turns it
 on), the notes line, each `memory_repo`'s export folder, what `start --cli` needs here
-(`claude` on `PATH` and signed in, and a private terminal), `install_from`, the trigger
+(`claude` on `PATH` and signed in, and a private terminal), `install_from`, your guards in
+cloud sessions (`off` with `session_guards.enabled` off; else how many guards the script
+would carry and that a change, or turning it off, needs a new print and paste; a warning
+when `install_from` ends in a commit id; an error with the reasons where the script would
+be refused), the trigger
 gate (an error when a switch is on and turns is missing, or the round half is on and
 rounds is missing or too old), the setup half's checks (a warning for each one left
 off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger
@@ -346,11 +558,111 @@ watcher runs. It does from the session's start or resume where the session reads
 Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
 or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
 in a session that runs none of those, what is written stays in the session until one
-runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
-The watcher commits only what the watcher itself commits, scanned with the
-credentials set; a commit an agent makes by hand on the session branch is not pushed
-by the watcher, and its doctor row says so.
+runs.
 
-The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
-ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
-notes written in a cloud session.
+The watcher looks at each notes clone about every five seconds and saves what the session
+wrote there, whatever branch the clone is on and whoever commits. It saves from its own
+work tree in cloud's state folder under `notes-trees/`, which `git worktree list` in the
+clone shows beside the branch `notes-cloud/<id>`. The clone keeps its files, index, branch
+and HEAD. The watcher registers the push gate through the clone's local Git configuration
+or hooks directory, depending on the Git version.
+
+- **New text is saved:** what is in a note's file, and what a commit brings that the
+  export doesn't have yet, whether an agent made it, on its own branch too, or it was merged,
+  pulled or picked from somewhere else.
+- **An older text or a deletion needs a clear sign:** git can put an older text into a file,
+  or take the file away, just as a person can. So a note goes back to an older text, or is
+  deleted, in what is saved only when git did nothing but commit since the last look:
+  no switch of branch, pull, reset, stash or cherry-pick, and no merge or rebase begun or
+  ended. Then it was done by hand, as with an editor, `rm`, `git restore`,
+  `git checkout -- <file>` or `git clean`. `git revert` counts as done by hand too. When it isn't clear, the
+  saved note stays as it is and the doctor's row names it. Delete the note on its own, or
+  put the older text in, a few seconds away from other git commands.
+- **What is taken back is taken back:** when such a deletion or older text is undone in the
+  clone, by hand or by a reset or a stash, or a merge or rebase is aborted, the saved note
+  has its earlier text again.
+- **When:** a commit goes out at the next look, a changed file once it has held still for 15
+  seconds, or 45 seconds after the first change. A push that fails is tried again about
+  every minute. When the watcher is stopped, it saves what is left.
+- **Where to:** each clone, and each work tree an agent adds to one with `git worktree add`,
+  has a branch of its own, `notes-cloud/<id>`. The id contains only lowercase ASCII letters,
+  digits and hyphens. Landing reads that branch prefix as the contract for notes written in
+  a cloud session.
+- **Two texts of one note:** a text replaces only the text it was made from. An edit of an
+  older text, as on an older branch, is saved beside the newer one as a second copy, such as
+  `plan.copy-2.md`, and lands under that name for you to merge. So is an edit when the
+  watcher can't tell what it was made from.
+- **What isn't saved:** these stay in the session:
+  - a note with a credential finding in its text or new name, subject to the file text
+    allowance below;
+  - a file over 10 MB (10,485,760 bytes), until it is smaller;
+  - a new note that git ignores, by a line in `.gitignore` for one. A note that was saved
+    before such a line was added is still saved when it changes;
+  - a link or a nested repository under `notes/`;
+  - a note with git's conflict markers in it, until they are gone;
+  - a text that was written and undone again before the watcher's next look, about five
+    seconds, and never committed;
+  - a text a commit brings when the saved note already has the one that followed it: an edit
+    the commit left out, or the earlier text, put back before that look.
+
+`moxi doctor cloud` in the session has a `notes watcher` row. It is `ok` while the watcher
+runs and nothing keeps a note back. It warns, with the clone and the reason, when a note has
+waited more than two minutes, a push is refused, a file is held, a note has conflict markers,
+or a clone can't be read or saved. A note on its way only shows in the count of paths not
+pushed. The row names these without a warning:
+
+- a second copy;
+- a note whose older text or missing file in the clone didn't change what is saved;
+- a new note that git ignores;
+- a clone whose export the session's catalogue doesn't list: it comes home only where a
+  machine has an export row for it.
+
+### The notes push gate
+
+The watcher registers `cloud/notes-push-gate` in each watched clone. The gate needs
+`moxi-repo` interface 6 and the `credentials` scan in `moxi-secrets`. It checks changed
+files, commit messages and new file names in outgoing commits, even when a later commit
+removes the credential. A refusal names the rule and where to look. If the name itself has
+a finding, the refusal uses a number for the path. If Git or the scanner can't supply what
+the gate needs to check the push, it refuses with the reason.
+
+The watcher checks note text and new names before it commits. Both checks can reuse a
+credential in note text if any file under `notes/` at the last fetched default tip has the
+same finding. This requires exactly one origin fetch address and one origin push address,
+and they must match. A manual push must also go to that address. A new name or a commit
+message gets no such allowance.
+
+The last fetched default tip may be out of date: you changed the origin URLs, or the
+remote's history was rewritten. So before the gate lets a credential through, it asks the
+destination whether it has every commit of that tip. If it doesn't, or it gives no answer,
+the push is refused.
+
+When the watcher first pushes a new branch, the gate asks the destination whether it
+already has the branch's base and the last fetched default tip. If it lacks either, the
+gate scans every commit the push would send, older ones too. The destination has 90 seconds
+to answer, including the time to fetch what the gate needs to compare. In the watcher's last
+pass, when it is stopped, it has 5 seconds, so that a slow destination doesn't hold up the
+other clones. Without an answer the gate refuses that push, and the watcher tries again on a
+later pass, about a minute after the refusal.
+
+If the commits the gate scans have a credential the destination lacks, the export's history
+was rewritten or its address changed. The row then says where this session's notes still
+are. Set the address back if it is wrong, or make a fresh clone of the export and copy the
+notes into it.
+
+The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
+new note, deletions wait too. Take the credential out of that note, or rename it if the
+finding is in its name. The deletions go with the next save. The `notes watcher` row gives
+the clone's path and a numbered reference for any held name that has a finding.
+
+Git 2.54 and newer run the gate from a local config entry. Older Git uses a small script in
+the hooks directory when that directory is inside Git's directory. If an older Git uses an
+external hooks directory, the `notes watcher` row gives the line to add to its pre-push hook.
+The row also warns when the gate is disabled or can't be registered. The watcher leaves a
+disabled gate off.
+
+The gate runs only through Git's pre-push hook. It can't check pushes that bypass the hook,
+writes through a hosting API or connector, or pushes made before the watcher registers the
+gate. The scan covers outgoing commits. It skips tag annotations, branch and tag names,
+author and committer lines, and changes a clone's commit hooks add to the watcher's commits
+after its scan.

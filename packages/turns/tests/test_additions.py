@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import console_script, toml_string
 
 import moxi_turns as turns
 from conftest import write_config
@@ -96,6 +96,40 @@ def test_claude_gets_both_plugin_dirs_and_the_endpoint_and_writes_nothing(group,
     assert got.options == {} and got.notes == ()
     assert _tree(claude_root) == before
     assert not (runner / "endpoint.json").exists()
+
+
+@pytest.mark.parametrize(("version", "loaded"), [
+    ("2.1.351", True), ("2.1.358", True), ("2.2.0", True), ("2.1.350", False),
+    ("2.1.296", False), ("unknown", False)])
+def test_claude_gets_the_previous_plugin_only_on_a_claude_code_with_panes(
+        group, claude_root, monkeypatch, version, loaded):
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", version)
+    got = adds("claude")
+    runner = (claude_root / "moxi-turns").resolve()
+    gate = (claude_root / "moxi-turns-gate").resolve()
+    previous = (claude_root / "moxi-turns-previous").resolve()
+    both = ("--plugin-dir", str(runner), "--plugin-dir", str(gate))
+    assert got.argv == (*both, "--plugin-dir", str(previous)) if loaded else both
+
+
+def test_claude_reads_the_version_of_the_claude_on_the_launchs_path(group, claude_root,
+                                                                    tmp_path):
+    newer = tmp_path / "newer"
+    newer.mkdir()
+    console_script(newer, "claude", "print('2.1.358 (Claude Code)')\n")
+    got = adds("claude", env={"HOME": "/home/someone", "PATH": str(newer)})
+    assert str((claude_root / "moxi-turns-previous").resolve()) in got.argv
+    assert len(adds("claude").argv) == 4, "this process's PATH finds an older one"
+
+
+def test_claude_without_a_readable_version_gets_the_runner_and_the_gate(group, claude_root,
+                                                                        tmp_path):
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    console_script(broken, "claude", "raise SystemExit(3)\n")
+    got = adds("claude", env={"HOME": "/home/someone", "PATH": str(broken)})
+    assert got.argv == ("--plugin-dir", str((claude_root / "moxi-turns").resolve()),
+                        "--plugin-dir", str((claude_root / "moxi-turns-gate").resolve()))
 
 
 def test_claude_launches_from_a_read_only_install(group, claude_root):
@@ -280,6 +314,8 @@ def test_codex_rules_skip_the_contribution_with_a_note_and_a_doctor_row(group):
     assert adds("claude").argv[-1] == "--allowedTools=Bash(git diff:*)"
     row = {r.name: r for r in additions.rows()}["additions mymod"]
     assert row.state == "warn" and "codex:" in row.detail and "adds to claude" in row.detail
+    assert row.problem == "A module's launch additions are skipped on a harness"
+    assert row.fix is None
 
 
 # -- MCP servers -----------------------------------------------------------------------
@@ -403,8 +439,29 @@ def test_the_doctor_warns_for_a_codex_config_with_the_legacy_arrays(
     assert row.state == "warn"
     assert row.detail == (f"codex: the user's Codex config.toml sets {keys}, which the "
                           "token server's filters replace in a session that carries it")
-    assert row.fix.endswith("write Codex's shell_environment_policy exclude and "
-                            "include_only as filters")
+    assert row.problem == "A Codex launch with an MCP token replaces the configured environment lists"
+    assert row.fix_words == ("Write Codex's shell_environment_policy exclude and "
+                             "include_only as filters")
+    assert row.fix_command is None
+
+
+def test_the_doctor_names_both_an_omitted_server_and_replaced_codex_lists(
+        group, monkeypatch, tmp_path):
+    (tmp_path / "config.toml").write_text('[shell_environment_policy]\nexclude = ["A"]\n')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv(TOKEN_ENV, SECRET)
+    monkeypatch.setattr(additions, "OPENCODE_SUBSTITUTES_ENV", False)
+    group["entries"] = [Entry("comms", serves())]
+    row = {r.name: r for r in additions.rows()}["additions comms: mcp_servers"]
+    assert row.state == "warn"
+    assert "opencode: MCP server 'comms' left out" in row.detail
+    assert "codex: the user's Codex config.toml sets" in row.detail
+    assert row.problem == ("Some launches omit an MCP server and a Codex launch replaces "
+                           "the configured environment lists")
+    assert row.fix_words == ("Correct a bad name or URL in comms; a launch through comms can "
+                             "supply the token variable; write Codex's shell_environment_policy "
+                             "exclude and include_only as filters")
+    assert row.fix_command is None
 
 
 @pytest.mark.parametrize("text", [
@@ -665,7 +722,10 @@ def test_the_doctor_shows_a_server_left_out_and_none_when_all_go_in(group, monke
     assert row.state == "warn" and row.module == "turns"
     assert row.detail == ("claude, codex, opencode, pi: MCP server 'comms' left out: "
                           "MOXI_COMMS_MCP_TOKEN is not in the launch's environment")
-    assert row.fix
+    assert row.problem == "An MCP server that a module offers is left out of some launches"
+    assert row.fix_words == ("Correct a bad name or URL in comms; a launch through comms can "
+                             "supply the token variable")
+    assert row.fix_command is None
     monkeypatch.setenv(TOKEN_ENV, SECRET)
     rows = {r.name: r for r in additions.rows()}
     assert "additions comms: mcp_servers" not in rows

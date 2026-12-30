@@ -9,6 +9,11 @@ from __future__ import annotations
 import argparse
 import sys
 
+if sys.platform == "win32":
+    # Every verb runs with the core loaded, as Moxi's other commands do, also a verb that
+    # starts `git` before it imports the core.
+    import moxi  # noqa: F401 -- importing is the point
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -28,8 +33,13 @@ def _parser() -> argparse.ArgumentParser:
                      help="new <module>: start a new package under packages/")
     verbs.add_parser("precheck", add_help=False,
                      help="show, run or describe stateless pre-check parts")
-    verbs.add_parser("rename", add_help=False,
-                     help="rename [--dry-run] [ROOT]: apply the identifier rename table")
+    verbs.add_parser("settle-changelogs", add_help=False,
+                     help="settle-changelogs --target REV --tip REV: in a merge not "
+                          "committed yet, keep a build's CHANGELOG lines under "
+                          "## Unreleased where the target has released")
+    verbs.add_parser("shots", add_help=False,
+                     help="shots --since REV --out DIR [...]: screenshot the pages a change "
+                          "touches and write their index.json")
     verbs.add_parser("stamp", add_help=False,
                      help="check that each web page's build stamp matches its sources")
     verbs.add_parser("timed", add_help=False,
@@ -54,15 +64,18 @@ def main(argv: list[str] | None = None) -> int:
     if verb == "precheck":
         from moxi_dev import precheck
         return precheck.main(args[1:])
+    if verb == "settle-changelogs":
+        from moxi_dev import settle_changelogs
+        return settle_changelogs.main(args[1:])
+    if verb == "shots":
+        from moxi_dev import shots
+        return shots.main(args[1:])
     if verb == "stamp":
         from moxi_dev import stamp
         return stamp.main(args[1:])
     if verb == "timed":
         from moxi_dev import timed
         return timed.main(args[1:])
-    if verb == "rename":
-        from moxi_dev import rename
-        return rename.main(args[1:])
     from moxi_dev import new
     return new.main(args[1:])
 

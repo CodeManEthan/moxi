@@ -16,7 +16,11 @@ itself), the branch it follows there (`branch`), the tree's HEAD when it was ins
 the paths installed from it (`paths`, relative to `root`). `state` is `updating` while an
 update runs, `done` after it and `failed` when one stopped partway; `updating` and
 `failed` keep the last done `sources` and `at` and add `since`, when the update started.
-`update` is one line saying how this environment is updated.
+`update` is one line saying how this environment is updated. `run`, when the writer gives
+one, is an id of the run that wrote the record: an `updating` record keeps `since` from
+one updating by the same run and starts it anew for any other, while one with no `run`
+given keeps it from any record that is updating. A record with no `run` is as valid as
+one with it, and a reader that doesn't know the key passes it by.
 
 Run with the environment's own Python, `python -m moxi.source write --root PATH ...`
 writes the record (temp file and rename, keeping the old record's mode, else the mode the
@@ -29,7 +33,7 @@ them, so one write records several trees, each with its own repo, branch and pat
 
 With one `--root` they may come before it too. Paths are relative to the root, the top
 of its checkout: a part installed from a subfolder is its checkout's top as the root and
-the subfolder as a path.
+the subfolder as a path. `--run ID` names the run that writes, kept as `run`.
 
 `read` reads the record, `carries` answers "does this install carry commit X of repo R?"
 and `behind` "how far behind its branch is it?", each by asking git in the source repo,
@@ -44,13 +48,14 @@ import json
 import os
 import socket
 import stat
-import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import git
 
 #: The record's file name, in the environment's root.
 FILE_NAME = "moxi-source.json"
@@ -149,28 +154,31 @@ def read(prefix: str | os.PathLike | None = None) -> dict | None:
 
 # -- git ---------------------------------------------------------------------------------
 
-def _git(cwd: str | os.PathLike, *args: str) -> subprocess.CompletedProcess:
-    """`git -C cwd args`, captured as text. GitError when git can't start or runs past
+def _git(cwd: str | os.PathLike, *args: str) -> git.Answer:
+    """`git -C cwd args`, run to its end. GitError when git can't start or runs past
     `GIT_TIMEOUT_S`; the caller reads the exit code."""
-    argv = ["git", "-C", str(cwd), *args]
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=GIT_TIMEOUT_S,
-                              stdin=subprocess.DEVNULL, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise GitError(f"git {args[0]} ran past {GIT_TIMEOUT_S:g} s") from exc
-    except OSError as exc:
+    answer = git.run(cwd, *args, timeout_s=GIT_TIMEOUT_S)
+    if answer.state == git.TIMED_OUT:
+        raise GitError(f"git {args[0]} ran past {GIT_TIMEOUT_S:g} s")
+    if answer.state == git.NOT_RUN:
+        exc = answer.error
         raise GitError(f"git can't start: {exc.strerror or exc}") from exc
+    return answer
+
+
+def _failed(answer: git.Answer, command: str) -> GitError:
+    """The error for a git that said no: its first line on stderr, or its exit code."""
+    lines = answer.err.decode("utf-8", "replace").strip().splitlines()
+    return GitError(lines[0] if lines else f"git {command} exited {answer.code}")
 
 
 def _git_out(cwd: str | os.PathLike, *args: str) -> str:
     """`git -C cwd args`'s output, stripped. GitError, with git's first error line, when
     it exits non-zero."""
-    done = _git(cwd, *args)
-    if done.returncode != 0:
-        lines = (done.stderr or "").strip().splitlines()
-        raise GitError(lines[0] if lines else f"git {args[0]} exited {done.returncode}")
-    return done.stdout.strip()
+    answer = _git(cwd, *args)
+    if not answer.ok:
+        raise _failed(answer, args[0])
+    return answer.shown.strip()
 
 
 def _same_path(first: str | os.PathLike, second: str | os.PathLike) -> bool:
@@ -193,13 +201,12 @@ def carries(repo: str | os.PathLike, commit: str, *,
     for source in record["sources"]:
         if not _same_path(source["repo"], repo):
             continue
-        done = _git(source["repo"], "merge-base", "--is-ancestor", commit,
-                    source["commit"])
-        if done.returncode == 0:
+        answer = _git(source["repo"], "merge-base", "--is-ancestor", commit,
+                      source["commit"])
+        if answer.ok:
             return True
-        if done.returncode != 1:
-            lines = (done.stderr or "").strip().splitlines()
-            raise GitError(lines[0] if lines else f"git merge-base exited {done.returncode}")
+        if answer.code != 1:
+            raise _failed(answer, "merge-base")
     return False
 
 
@@ -326,13 +333,17 @@ def default_update(roots: list[str]) -> str:
 def build(roots: list[str | os.PathLike | Mapping], *,
           repo: str | os.PathLike | None = None, branch: str | None = None,
           paths: list[str] | None = None, update: str | None = None, state: str = DONE,
-          prefix: str | os.PathLike | None = None, now: float | None = None) -> dict:
+          prefix: str | os.PathLike | None = None, now: float | None = None,
+          run: str | None = None) -> dict:
     """The record to write. Each of `roots` is a tree's path, or a mapping with its
     `root` and any of its own `repo`, `branch` and `paths`; the keyword `repo`, `branch`
     and `paths` stand for each one a root doesn't give. A done record reads each root
     through `source_of`; an updating or failed one keeps the last done record's `sources`
     and `at` (none when there is none) and adds `since`, kept from a record that is
-    updating already. SourceError as `read` and `source_of` raise it."""
+    updating already. `run`, when given, names the run that writes and is kept in the
+    record: an updating record then keeps `since` only from one updating by the same run,
+    so a new update after one that was killed starts its own clock; a failed record keeps
+    it from any updating one. SourceError as `read` and `source_of` raise it."""
     if state not in STATES:
         raise SourceError(f"unknown state {state!r}")
     now = time.time() if now is None else now
@@ -357,9 +368,19 @@ def build(roots: list[str | os.PathLike | Mapping], *,
     record["sources"] = held["sources"] if held is not None else []
     if held is not None:
         record["at"] = held["at"]
-    record["since"] = (held["since"] if held is not None and held["state"] == UPDATING
-                       else _stamp(now))
+    if run is not None:
+        record["run"] = run
+    record["since"] = held["since"] if _same_update(held, state, run) else _stamp(now)
     return record
+
+
+def _same_update(held: dict | None, state: str, run: str | None) -> bool:
+    """Whether a record in `state`, written by the run `run` (None when unnamed), goes on
+    with the update `held` records, so keeps its `since`: `held` is updating and, for an
+    updating record that names a run, `held` names the same one."""
+    if held is None or held["state"] != UPDATING:
+        return False
+    return state != UPDATING or run is None or held.get("run") == run
 
 
 def _umask() -> int:
@@ -448,6 +469,10 @@ def main(argv: list[str] | None = None) -> int:
                      help="the paths installed from this root, relative to it")
     put.add_argument("--update", help="one line: how this environment is updated")
     put.add_argument("--state", choices=STATES, default=DONE)
+    put.add_argument("--run",
+                     help="an id of the run that writes; an updating record keeps the "
+                          "start of the update only when the record held names the "
+                          "same run")
     args = parser.parse_args(argv)
     sources = args.sources
     if args.leading:
@@ -459,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
                 put.error(f"--{key} is given twice for --root {sources[0]['root']}")
             sources[0][key] = value
     try:
-        record = build(sources, update=args.update, state=args.state)
+        record = build(sources, update=args.update, state=args.state, run=args.run)
         path = write(record)
     except SourceError as exc:
         print(f"moxi.source: {exc}", file=sys.stderr)

@@ -60,8 +60,7 @@ def test_a_commit_record_says_when_near_the_pass(monkeypatch, clock, shown):
         assert_no_raw_times(text, clock)
 
 
-def test_the_page_day_is_cut_in_the_shown_zone(monkeypatch):
+def test_the_page_day_is_cut_in_the_shown_zone():
     time_settings("Asia/Kolkata", "12-hour")
     # 2026-11-08T20:00Z is 2026-11-09 in Kolkata.
-    monkeypatch.setattr(pagehandlers.time, "time", lambda: AT + 6 * 3600)
-    assert pagehandlers._today() == "2026-11-09"
+    assert pagehandlers.gather(AT + 6 * 3600)["today"] == "2026-11-09"

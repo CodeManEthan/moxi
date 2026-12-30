@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,34 @@ def write_transcript(session_id: str, age: float | None = 0, *, root: Path,
             lines.append(assistant_line(age))
     t = add_lines(transcript(session_id, root=Path(root), project=project), lines)
     return t.write(terminated=newline_at_end)
+
+
+def blocked_turn(t: ClaudeTranscript) -> None:
+    """Add one turn of a session a usage limit has stopped: the prompt, the request's two
+    dumps (about 37 KB and 306 KB) around its record, the reply Claude Code makes up
+    itself, and the turn's end. Every value is made up here; only the kinds, the sizes and
+    the order follow what Claude Code writes."""
+    t.user("hello")
+    t.add({"type": "queue-operation", "operation": "dequeue", "timestamp": stamp(t.clock)})
+    t.add({"type": "api-request-blob", "blob": "a" * 37_000})
+    t.add({"type": "api-request-blob", "blob": "b" * 306_000})
+    t.add({"type": "api-request", "timestamp": stamp(t.clock), "body": "c" * 1_700})
+    t.synthetic("You've hit your weekly limit")
+    t.turn_duration()
+
+
+def made_up_stamps(t: ClaudeTranscript, limit: int) -> list[float]:
+    """The times of the synthetic requests whose whole line is in the last `limit` bytes
+    of `t`'s file, newest first."""
+    found, end = [], 0
+    for line in reversed(t.lines):
+        end += len(line.encode("utf-8")) + 1
+        if end > limit:
+            break
+        if '"<synthetic>"' in line:
+            at = json.loads(line)["timestamp"]
+            found.append(datetime.fromisoformat(at).timestamp())
+    return found
 
 
 # --- Codex rollouts -------------------------------------------------------------------

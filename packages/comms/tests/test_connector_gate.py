@@ -133,6 +133,12 @@ def test_the_default_overlay_reads_a_shell_with_no_claim_socket_unchanged():
 def test_connector_settings_default():
     got = config.load().connector
     assert (got.identity, got.wait_default_s, got.wait_max_s) == ("claude-app", 45, 90)
+    assert got.account == ""
+
+
+def test_the_ring_account_is_read_as_written():
+    write_config(None, '[connector]\naccount = " max "\n')
+    assert config.load().connector.account == "max"
 
 
 def test_connector_settings_read_from_the_file():
@@ -152,6 +158,8 @@ def test_connector_settings_read_from_the_file():
     ('[connector]\nwait_default_s = 0\n', "connector.wait_default_s"),
     ('[provision]\noperator = "boss"\n[connector]\nidentity = "boss"\n',
      "connector.identity"),
+    ('[connector]\naccount = "-max"\n', "connector.account"),
+    ('[connector]\naccount = "a b"\n', "connector.account"),
 ])
 def test_connector_settings_refused(text, key):
     with pytest.raises(config.ConfigError) as e:

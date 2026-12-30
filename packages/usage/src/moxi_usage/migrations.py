@@ -213,6 +213,9 @@ def _import_readings(source_path: Path, configured: list[accounts.UsageAccount],
                 values["usage_account_id"] = None if owner is None else owner.id
                 values["plan_epoch_id"] = None
                 row = readings.Reading(**values)
+                [row] = readings.without_span_accounts(target, [row])
+                if row.usage_account_id is None:
+                    owner = None        # no owner, or a reading inside a sign-in span
                 cursor = target.execute(sql, tuple(row))
                 added += cursor.rowcount
                 if cursor.rowcount and owner is not None:

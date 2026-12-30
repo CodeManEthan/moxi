@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, memgate, paths, proc
+from moxi import config, memgate, paths, proc, times
 
-from moxi_launcher import jobcap, queue, queue_store, store, targets, tick, waiter
+from moxi_launcher import jobcap, live, queue, queue_store, state, store, targets, tick, waiter
 
 ON = {"memory.job_max_mib": 4608, "memory.job_swap_mib": 2560,
       "memory.session_max_mib": 3072, "memory.session_swap_mib": 1024}
@@ -38,6 +39,7 @@ def machine(monkeypatch):
     monkeypatch.setattr(proc, "cap_policy",
                         lambda env=None: proc.Policy(required=given.required))
     monkeypatch.setattr(proc, "capped_here", lambda env=None: given.above)
+    monkeypatch.setattr(jobcap, "planned_cgroup", lambda made, env: f"/scope/{made.unit}")
     return given
 
 
@@ -362,8 +364,8 @@ def test_a_session_starts_in_its_scope_and_its_row_keeps_the_cap(
     assert spawned[0].cap.group == "sessions"
     cap = jobcap.cap_of(store.get(conn, "r1"))
     assert (cap["kind"], cap["max_mib"], cap["swap_mib"]) == ("session", 3072, 1024)
-    if sys.platform.startswith("linux"):
-        assert cap["cgroup"].startswith("/")
+    assert cap["pid"] == pid and store.parse_time(cap["started_at"]).tzinfo is not None
+    assert cap["cgroup"].endswith(f"/{cap['unit']}")
     assert "session cap (scope)" in jobcap.words(store.get(conn, "r1"))
 
 
@@ -461,12 +463,203 @@ class Counted:
             self.seen = self.counts.pop(0)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a signal ends the process")
-def test_an_end_by_the_cap_names_the_memory_cause(conn, tmp_path):
-    child = proc.spawn([sys.executable, "-c", "import os, signal; "
-                        "os.kill(os.getpid(), signal.SIGKILL)"], detached=True)
-    detail = waiter.follow(conn, "r1", child, kills=Counted([0, 1]))
-    assert (detail["signal"], detail["cause"], detail["oom_kills"]) == (9, "memory", 1)
+SCOPE = "/user.slice/user-1000.slice/user@1000.service/moxi.slice/" \
+        "moxi-sessions.slice/moxi-session-a.scope"
+BEGAN = 1_800_000_000
+ENDED_AT = BEGAN + 5 * 3600
+HARNESS_PID = 11223
+
+
+def stamp(at):
+    return store.stamp(datetime.fromtimestamp(at, timezone.utc))
+
+
+def begin_record(conn, rid="r1", *, kind="session"):
+    store.set_state(conn, rid, "started", leaving=("spawning",), pid=HARNESS_PID,
+                    pid_started=BEGAN)
+    store.add_values(conn, rid, cap={"backend": "scope", "cgroup": SCOPE,
+                                    "unit": SCOPE.rsplit("/", 1)[-1], "kind": kind,
+                                    "max_mib": 5632, "swap_mib": 2560,
+                                    "started_at": stamp(BEGAN), "pid": HARNESS_PID})
+
+
+def record(at, *, pid=HARNESS_PID, task="codex", cap=SCOPE, scope=SCOPE):
+    constraint = (f"CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0,oom_memcg={cap}"
+                  if cap else "CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom")
+    return (f"{at:.6f} host kernel: oom-kill:constraint={constraint},task_memcg={scope},"
+            f"task={task},pid={pid},uid=1000")
+
+
+def kill_log(tmp_path, *reads, can_read=True, booted_at=BEGAN - 1, unit_line="",
+             platform="linux"):
+    stat = tmp_path / "stat"
+    stat.write_text(f"btime {booted_at}\n")
+    age_s = 0.0
+    returned = iter(reads)
+    latest = [""]
+
+    def journal(*args):
+        if args[:3] == ("-k", "-b", "-n"):
+            return (0, "kernel line") if can_read else (1, "")
+        if "--user" in args:
+            assert f"--since=@{BEGAN:.6f}" in args
+            assert f"--until=@{ENDED_AT + 5:.6f}" in args
+            return 0, unit_line
+        assert f"--until=@{ENDED_AT + 5:.6f}" in args
+        latest[0] = next(returned, latest[0])
+        return 0, latest[0]
+
+    def sleep(seconds):
+        nonlocal age_s
+        age_s += seconds
+
+    return proc.KillLog(journal=journal, platform=platform, stat=stat,
+                        clock=lambda: age_s, sleeper=sleep)
+
+
+@pytest.mark.parametrize(("records", "code", "expected", "cause"), [
+    ([record(ENDED_AT - 1)], -9,
+     "ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+     "Change the limit: moxi config set launcher memory.session_max_mib N", "own"),
+    ([record(ENDED_AT - 4 * 3600, pid=456, task="chrome-headless")], -9,
+     "ended, signal 9", None),
+    ([record(ENDED_AT - 10, pid=456, cap="/user.slice"), record(ENDED_AT - 1)], -9,
+     "ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+     "Change the limit: moxi config set launcher memory.session_max_mib N", "own"),
+    ([], -9, "ended, signal 9", None),
+    ([record(ENDED_AT - 20, pid=456)], 1,
+     "ended, exit 1. 20 seconds earlier the system ended codex in it, at its memory limit.", None),
+    pytest.param([record(ENDED_AT + 1)], -9,
+                 "ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+                 "Change the limit: moxi config set launcher memory.session_max_mib N", "own",
+                 id="journal-stamp-after-end"),
+    pytest.param([record(ENDED_AT + 5.001)], -9, "ended, signal 9", None,
+                 id="journal-stamp-past-grace"),
+    ([record(BEGAN - 1), record(ENDED_AT + 1, scope=SCOPE + "/child")],
+     -9, "ended, signal 9", None),
+    ([record(ENDED_AT + 1, pid=456)], -9, "ended, signal 9", None),
+    ([record(ENDED_AT - 1, cap="/user.slice")], -9,
+     "ended: the computer ran out of memory. Its own limit wasn't the cause.", "group"),
+    ([record(ENDED_AT - 1, cap=None)], -9,
+     "ended: the computer ran out of memory. Its own limit wasn't the cause.", "machine"),
+])
+def test_the_waiter_words_for_the_journals_end(conn, tmp_path, monkeypatch,
+                                               records, code, expected, cause):
+    if code < 0 and sys.platform == "win32":
+        monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": -code, "status": None})
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: code,
+                           kills=Counted([1]), log=kill_log(tmp_path, "\n".join(records)))
+    assert detail.get("memory_end") == cause
+    assert (detail.get("cause") == jobcap.MEMORY) == (cause == "own")
+    assert live.end_words(conn, store.get(conn, "r1")) == expected
+
+
+@pytest.mark.parametrize(("can_read", "booted_at", "unit_line", "platform", "expected"), [
+    (False, BEGAN - 1, "", "linux", "unread"),
+    (True, BEGAN + 1, "", "linux", "unread"),
+    (False, BEGAN - 1, "systemd[42]: systemd-oomd killed", "linux", "oomd"),
+    (False, BEGAN - 1, "", "darwin", None),
+])
+def test_the_waiter_reads_the_unit_and_distinguishes_unread_from_absent(
+        conn, tmp_path, monkeypatch, can_read, booted_at, unit_line, platform, expected):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9,
+                           log=kill_log(tmp_path, can_read=can_read, booted_at=booted_at,
+                                        unit_line=unit_line, platform=platform))
+    assert detail.get("memory_end") == expected
+    words = live.end_words(conn, store.get(conn, "r1"))
+    assert words == {
+        "unread": "ended, signal 9. The system's log can't be read here, "
+                  "so Moxi can't say whether memory was the cause.",
+        "oomd": "ended by the system because memory was short.",
+        None: "ended, signal 9",
+    }[expected]
+
+
+@pytest.mark.parametrize(("unit_at", "read_at", "expected", "reads"), [
+    pytest.param(ENDED_AT + 1, ENDED_AT + 0.9, "oomd", [0.0, 0.2],
+                 id="oomd-stamp-after-end"),
+    pytest.param(ENDED_AT + 5.001, ENDED_AT + 6, None, [0.0],
+                 id="oomd-stamp-past-grace"),
+])
+def test_waiter_uses_oomd_records_within_the_grace(
+        conn, tmp_path, monkeypatch, unit_at, read_at, expected, reads):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: read_at)
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    log = kill_log(tmp_path)
+    kernel_journal = log.journal
+    unit_reads = []
+
+    def journal(*args):
+        if "--user" not in args:
+            return kernel_journal(*args)
+        unit_reads.append(log.clock())
+        until = next((float(arg.removeprefix("--until=@")) for arg in args
+                      if arg.startswith("--until=@")), float("inf"))
+        if unit_at <= min(until, read_at + log.clock()):
+            return 0, f"{unit_at:.6f} host systemd[42]: systemd-oomd killed the scope"
+        return 0, ""
+
+    log.journal = journal
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
+    assert detail.get("memory_end") == expected
+    assert unit_reads == reads
+
+
+def test_the_waiter_waits_for_its_process_after_an_earlier_browser_kill(conn, tmp_path,
+                                                                         monkeypatch):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT)
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    browser = record(ENDED_AT - 2, task="chrome-headless", pid=456)
+    child = record(ENDED_AT + 0.2, scope=SCOPE + "/child")
+    wrong_scope = "\n".join((browser, child))
+    late = "\n".join((wrong_scope, record(ENDED_AT + 1)))
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9,
+                           log=kill_log(tmp_path, browser, *[wrong_scope] * 4, late))
+    assert detail["cause"] == jobcap.MEMORY
+
+
+def test_the_waiter_stops_retrying_at_the_grace_deadline(conn, tmp_path, monkeypatch):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT + 4)
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    log = kill_log(tmp_path)
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
+    assert "cause" not in detail
+    assert log.clock() == 1
+
+
+@pytest.mark.parametrize(("alive", "killed"), [(False, False), (False, True), (True, False)])
+def test_show_reads_a_terminal_end_and_its_last_three_limit_kills(conn, tmp_path,
+                                                                  monkeypatch, alive, killed):
+    conn.execute("UPDATE launches SET target = 'terminal', harness = 'codex' WHERE request_id = 'r1'")
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(live, "alive", lambda row: alive)
+    lines = [record(ENDED_AT - n, pid=n, task=f"browser-{n}") for n in (5, 4, 3, 2)]
+    if killed:
+        lines.append(record(ENDED_AT - 1))
+    got = state.show("r1", conn=conn, turns=None, slots_api=None, cache=None,
+                     log=kill_log(tmp_path, "\n".join(lines)))
+    end = got.data["end"]
+    assert (end is not None) == killed
+    if killed:
+        assert end.startswith("ended: it reached its memory limit")
+        assert "launcher memory.session_max_mib" in end
+    expected = ["codex", "browser-2", "browser-3"] if killed else [
+        "browser-2", "browser-3", "browser-4"]
+    assert [k["task"] for k in got.data["memory_kills"]] == expected
+    assert all(f"memory limit: ended {k['task']} at {times.moment(k['at'], show_seconds=True)}"
+               in got.lines for k in got.data["memory_kills"])
 
 
 def test_an_end_with_no_kill_names_no_cause(conn, tmp_path):
@@ -581,6 +774,28 @@ def job(job_id: str) -> queue_store.Job:
         return queue_store.find(conn, job_id)
     finally:
         conn.close()
+
+
+def test_a_queue_jobs_end_shows_its_own_setting(tmp_path, queue_on, monkeypatch):
+    add_command(tmp_path, "c1")
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    log = kill_log(tmp_path, record(ENDED_AT - 1))
+
+    def start(launch, argv, output):
+        with monkeypatch.context() as patched:
+            patched.setattr(store, "now", lambda: stamp(ENDED_AT))
+            begin_record(launch.conn, launch.request_id, kind="job")
+            waiter.follow(launch.conn, launch.request_id, HARNESS_PID,
+                          status=lambda pid: -9, log=log)
+        return HARNESS_PID
+
+    monkeypatch.setattr(waiter, "start", start)
+    tick.tick(room_api=None, teller=None)
+    tick.tick(room_api=None, teller=None)
+    end = job("c1").runs[-1]["end"]
+    assert end["cause"] == jobcap.MEMORY
+    assert end["words"] == ("ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+                            "Change the limit: moxi config set launcher memory.job_max_mib N")
 
 
 def test_the_gate_holds_a_launch_says_why_and_admits_it_once_there_is_room(
@@ -727,7 +942,8 @@ def test_a_lost_run_whose_scope_ended_with_its_waiter_says_so(tmp_path, queue_on
     tick.tick(room_api=None, teller=None)
     tick.tick(room_api=None, teller=None)
     ended = job("c1")
-    assert ended.state == "failed"
+    # A lost command job is re-queued (test_requeue.py); its end still says why.
+    assert (ended.state, ended.runs[-1]["end"]["outcome"]) == ("waiting", "lost")
     assert ended.runs[-1]["end"]["cause"] == jobcap.WAITER_GONE
 
 
@@ -875,7 +1091,9 @@ def test_a_terminal_launch_execs_into_its_scope_with_no_waiter(terminal_launch, 
     assert argv == ["systemd-run", f"--unit={jobcap.unit_for('session', 'r1')}",
                     "waiter=False", "--", "/bin/claude", "--x"]
     assert command.endswith("systemd-run")
-    assert jobcap.cap_of(store.get(launch.conn, "r1"))["group"] == "sessions"
+    cap = jobcap.cap_of(store.get(launch.conn, "r1"))
+    assert cap["group"] == "sessions" and cap["cgroup"] == f"/scope/{cap['unit']}"
+    assert cap["pid"] == started.pid and store.parse_time(cap["started_at"]).tzinfo is not None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the terminal execs on POSIX")

@@ -57,7 +57,8 @@ GROK = "grok"
 MUSE = "muse"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
-HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
+COPILOT = "copilot"
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI, COPILOT)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -104,11 +105,11 @@ def known(value: Any) -> bool:
 class Record:
     """What every record carries.
 
-    * `harness`: `claude`, `codex` or `opencode`.
+    * `harness`: one of `HARNESSES`.
     * `session_id`: the harness's own id: the Claude session id, the Codex thread id or the
       OpenCode session id. A Claude subagent's records carry their parent session's id.
     * `agent_id`: the subagent's id when the record comes from a subagent's file or child
-      session, else None.
+      session, or from a Copilot helper's lines in its session's own file, else None.
     * `at`: where the record came from, `{"line": n, "offset": b}` in a file (1-based line,
       byte offset of the line's start) or `{"table": t, "id": id}` in OpenCode's
       database. Records from one line or row share it.
@@ -184,6 +185,11 @@ class Message(Record):
     holds no such object; unknown on a harness that writes none (Codex, OpenCode). Unlike
     `origin`, it never falls back to another field.
 
+    `sent` is when the person sent a user message, in epoch seconds, beside `time`, when
+    its line was written: a prompt that waited while the agent worked can be written
+    when it joined the turn, with `sent` when it was typed. None where the record
+    doesn't say; `UNKNOWN` on any other role and on a harness that writes no such time.
+
     `injected` says whether something other than the person at the session's prompt
     submitted the message: the harness, a plugin, a channel, a peer session or a
     background task. It is read from the field the harness writes about where the message
@@ -208,13 +214,18 @@ class Message(Record):
     origin_kind: Any = UNKNOWN
     synthetic: Any = UNKNOWN
     injected: Any = UNKNOWN
+    sent: Any = UNKNOWN
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall(Record):
     """A tool call: `call_id`, `name`, `input` as written, `server` (the MCP server when
-    the harness names one, else None) and `summary`, the name and its identifying
-    argument on one line (`tool_summary`)."""
+    the harness names one, else None), `summary`, the name and its identifying
+    argument on one line (`tool_summary`), and `context_tokens`, the size of the model
+    call that made it where the harness writes one on the call's own line, else
+    `UNKNOWN`. Only Grok Build writes it: its `totalTokens`, the call's input, cached
+    tokens included, plus that call's output. It is a size, never a request: no token
+    count or cost reads it."""
 
     kind: ClassVar[str] = "tool_call"
 
@@ -223,6 +234,7 @@ class ToolCall(Record):
     input: Any = None
     server: str | None = None
     summary: str = ""
+    context_tokens: Any = UNKNOWN
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -378,7 +390,8 @@ class Other(Record):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Unmapped(Record):
     """A record no other kind maps, kept with what it may show: no content, tool input or
-    tool output. Antigravity's reader gives it (`moxi_sessions.antigravity` holds the
+    tool output. Antigravity's reader gives it for a record of a type it doesn't
+    recognise and for a subagent tracking file (`moxi_sessions.antigravity` holds the
     rule).
 
     * `raw_kind`: the record's own `type`, or empty where it has none.
@@ -679,7 +692,7 @@ def _document_value(value: Any) -> Any:
 
 __all__ = [
     "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
-    "ANTIGRAVITY", "PI", "HARNESSES",
+    "ANTIGRAVITY", "PI", "COPILOT", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
     "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",

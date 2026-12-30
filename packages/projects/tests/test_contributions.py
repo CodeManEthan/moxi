@@ -425,6 +425,79 @@ def refuse_remove(project):
     assert caught.value.modules == ("svc",)
 
 
+# --- told of a remove --------------------------------------------------------------------
+
+TOLD = '''
+INTERFACE = {interface}
+SEEN = []
+
+def on_removed(project):
+    SEEN.append(project.key)
+    {body}
+'''
+
+
+def test_a_link_is_told_of_a_removed_project_from_interface_3_on(site, tmp_path):
+    three = site.contribution("rounds", TOLD.format(interface=3, body="return None"))
+    four = site.contribution("svc", TOLD.format(interface=4, body="return None"))
+    two = site.contribution("old", TOLD.format(interface=2, body="return None"))
+    project = add("p", root=str(tmp_path / "p"))
+    found = contributions.load()
+    assert {c.module: c.on_removed is not None for c in found.loaded} == {
+        "old": False, "rounds": True, "svc": True}
+    assert found.tell_removed(project) == []
+    assert sys.modules[three].SEEN == ["p"] and sys.modules[four].SEEN == ["p"]
+    # An interface that came before it passes the function over, as it does ASKS_ON_SET.
+    assert sys.modules[two].SEEN == []
+
+
+def test_a_link_without_the_function_is_told_nothing(site, tmp_path):
+    site.contribution("svc", HOLDS)
+    project = add("p", root=str(tmp_path / "p"))
+    assert contributions.load().tell_removed(project) == []
+
+
+def test_what_a_link_cant_let_go_of_is_said_and_the_others_are_still_told(site, tmp_path):
+    site.contribution("a", TOLD.format(interface=3, body='raise RuntimeError("down")'))
+    site.contribution("b", TOLD.format(
+        interface=3, body='return "  p stays on the list;\\n run `moxi b clear p`  "'))
+    site.contribution("c", TOLD.format(interface=3, body="return 5"))
+    last = site.contribution("d", TOLD.format(interface=3, body="return None"))
+    project = add("p", root=str(tmp_path / "p"))
+    said = contributions.load().tell_removed(project)
+    assert said == [
+        "a could not be told that project 'p' was removed (RuntimeError: down), so what "
+        "it keeps under that name stays; fix: repair a or uninstall it (`moxi uninstall a`)",
+        "p stays on the list; run `moxi b clear p`",
+        "c's on_removed answered 5, not a sentence or None, so what it keeps under the "
+        "name 'p' may stay; fix: repair c or uninstall it (`moxi uninstall c`)"]
+    assert sys.modules[last].SEEN == ["p"]
+
+
+def test_a_link_that_raises_with_a_fix_of_its_own_has_it_said(site, tmp_path):
+    site.contribution("rounds", '''
+INTERFACE = 3
+
+class Stuck(Exception):
+    fix = "run `moxi config set rounds tracked_projects --remove p`"
+
+def on_removed(project):
+    raise Stuck("its config stayed locked")
+''')
+    project = add("p", root=str(tmp_path / "p"))
+    said, = contributions.load().tell_removed(project)
+    assert said.endswith("fix: run `moxi config set rounds tracked_projects --remove p`")
+    assert "Stuck: its config stayed locked" in said
+
+
+def test_an_on_removed_that_is_not_callable_wont_load(site):
+    site.contribution("svc", "INTERFACE = 3\non_removed = 'later'\n")
+    found = contributions.load()
+    assert found.loaded == ()
+    (module, reason), = found.unloadable
+    assert module == "svc" and "its on_removed is not callable" in reason
+
+
 # --- interface 2: defaults ---------------------------------------------------------------
 
 def test_a_default_fills_an_unset_field_and_not_a_passed_one(site, tmp_path):
@@ -632,3 +705,95 @@ def test_the_add_rules_apply_before_anything_is_written(site, store_path):
         with pytest.raises(Refused):
             contributions.plan_add(**bad)
     assert not store_path.exists()
+
+
+# --- interface 4: dirs defaults ----------------------------------------------------------
+
+def test_interface_4_prepare_defaults_relative_and_absolute_dirs(site):
+    site.contribution("dirs", prepare_source(
+        f'{{"dirs": {{"media": "code/" + fields["key"], '
+        f'"datasets": {rooted("/srv/data")!r} + "/" + fields["key"], '
+        f'"skipped": None}}}}', interface=4))
+    planned = contributions.plan_add("alpha", root=rooted("/srv/alpha"))
+    assert planned.row["dirs"] == {
+        "media": os.path.normpath("code/alpha"),
+        "datasets": rooted("/srv/data/alpha")}
+    assert planned.supplied == {
+        "dirs.media": (os.path.normpath("code/alpha"), "dirs"),
+        "dirs.datasets": (rooted("/srv/data/alpha"), "dirs")}
+    written = store.write(planned.insert)
+    assert dict(written.dirs) == planned.row["dirs"]
+
+
+def test_user_passed_dir_wins_over_interface_4_default_per_name(site):
+    site.contribution("dirs", prepare_source(
+        '{"dirs": {"media": "code/alpha", "datasets": "code/alpha"}}', interface=4))
+    planned = contributions.plan_add("alpha", root=rooted("/srv/alpha"),
+                                     dirs={"media": rooted("/srv/custom")})
+    assert planned.row["dirs"] == {"media": rooted("/srv/custom"),
+                                   "datasets": os.path.normpath("code/alpha")}
+    assert planned.supplied == {"dirs.datasets": (os.path.normpath("code/alpha"), "dirs")}
+    assert sys.modules["fake_dirs.projects_link"].SEEN == [{
+        "key": "alpha", "kind": "project", "root": rooted("/srv/alpha"),
+        "dirs": {"media": rooted("/srv/custom")}}]
+
+
+@pytest.mark.parametrize("interface", [2, 3])
+def test_dirs_default_under_interface_2_or_3_is_exit_1(site, interface):
+    site.contribution("old", prepare_source('{"dirs": {"media": "code/k"}}',
+                                            interface=interface))
+    with pytest.raises(Broken, match="only root and notes_root") as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.modules == ("old",)
+
+
+@pytest.mark.parametrize("bad", [
+    '{"dirs": "not-a-dict"}',
+    '{"dirs": {"notes": "code/k"}}',
+    '{"dirs": {"BAD": "code/k"}}',
+    '{"dirs": {"media": 5}}',
+    '{"dirs": {"media": "../escape"}}',
+])
+def test_bad_dirs_default_under_interface_4_is_exit_1(site, bad):
+    site.contribution("dirs", prepare_source(bad, interface=4))
+    with pytest.raises(Broken) as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.exit_code == 1 and caught.value.modules == ("dirs",)
+
+
+def test_two_modules_defaulting_dirs_merge_agree_or_refuse_disagreement(site):
+    site.contribution("one", prepare_source(
+        '{"dirs": {"media": "code/k", "audio": "code/k"}}', interface=4))
+    site.contribution("two", prepare_source(
+        '{"dirs": {"media": "code/./k", "video": "code/k"}}', interface=4))
+    planned = contributions.plan_add("k", root=rooted("/srv/k"))
+    assert planned.row["dirs"] == {
+        "media": os.path.normpath("code/k"),
+        "audio": os.path.normpath("code/k"),
+        "video": os.path.normpath("code/k")}
+
+
+def test_two_modules_disagreeing_on_a_dir_default_is_exit_1_naming_both(site):
+    site.contribution("one", prepare_source('{"dirs": {"media": "a/k"}}', interface=4))
+    site.contribution("two", prepare_source('{"dirs": {"media": "b/k"}}', interface=4))
+    with pytest.raises(Broken) as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.exit_code == 1 and caught.value.modules == ("one", "two")
+    assert "--dir media=PATH" in caught.value.fix
+    settled = contributions.plan_add("k", root=rooted("/srv/k"),
+                                     dirs={"media": rooted("/srv/mine")})
+    assert settled.row["dirs"] == {"media": rooted("/srv/mine")}
+
+
+def test_plan_set_checks_dirs_and_passes_merged_dirs_to_kind_check(site, tmp_path):
+    site.contribution("notes", '''
+INTERFACE = 1
+SEEN = []
+def check(fields):
+    SEEN.append(dict(fields["dirs"]))
+    return None
+KINDS = {"topic": ("a notes topic", check)}
+''')
+    add("t", kind="topic", root=str(tmp_path / "t"), dirs={"media": "t"})
+    contributions.plan_set("t", dirs={"datasets": "d", "media": None})
+    assert sys.modules["fake_notes.projects_link"].SEEN[-1] == {"datasets": "d"}

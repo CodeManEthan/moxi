@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta
 
-from moxi_ui.testing.days import MARGIN_S, PAST_MIDNIGHT_S, Days, wait_out_midnight
+import pytest
+
+from moxi_ui.testing.days import (
+    MARGIN_S,
+    PAST_MIDNIGHT_S,
+    TEST_ROOM_S,
+    Days,
+    margin_for,
+    note_bound,
+    wait_out_midnight,
+)
+
+
+SECOND = timedelta(seconds=1)
 
 
 class Clock:
@@ -22,7 +36,15 @@ class Clock:
         self.at += seconds
 
 
-def test_the_anchor_is_read_once_and_every_day_comes_from_it():
+@pytest.fixture
+def unbounded() -> Iterator[None]:
+    """The test runs as one with no bound, whatever bound this run gives it."""
+    before = note_bound(None)
+    yield
+    note_bound(before)
+
+
+def test_the_anchor_is_read_once_and_every_day_comes_from_it(unbounded):
     clock = Clock(datetime(2026, 11, 22, 14, 30))
     days = Days(clock=clock, sleep=clock.sleep)
     assert days.key(2) == "2026-11-20"
@@ -33,7 +55,7 @@ def test_the_anchor_is_read_once_and_every_day_comes_from_it():
     assert clock.slept == []
 
 
-def test_close_before_midnight_the_anchor_waits_for_the_next_day():
+def test_close_before_midnight_the_anchor_waits_for_the_next_day(unbounded):
     clock = Clock(datetime(2026, 11, 22, 23, 59, 0))
     days = Days(clock=clock, sleep=clock.sleep)
     assert days.today() == date(2026, 11, 23)
@@ -41,11 +63,32 @@ def test_close_before_midnight_the_anchor_waits_for_the_next_day():
     assert days.key(1) == "2026-11-22"
 
 
-def test_further_from_midnight_than_the_margin_it_does_not_wait():
+def test_further_from_midnight_than_the_margin_it_does_not_wait(unbounded):
     clock = Clock(datetime(2026, 11, 22, 23, 50, 0))
     days = Days(clock=clock, sleep=clock.sleep)
     assert MARGIN_S < 600
     assert days.today() == date(2026, 11, 22) and clock.slept == []
+
+
+def test_the_margin_leaves_a_bounded_test_room_for_the_wait_and_its_steps():
+    assert margin_for(None) == MARGIN_S
+    assert margin_for(240) == margin_for(180) == MARGIN_S
+    assert margin_for(60) == 60 - PAST_MIDNIGHT_S - TEST_ROOM_S
+    assert margin_for(20) == 0
+    for bound in (60, 120, 180, 240, 300):
+        assert margin_for(bound) + PAST_MIDNIGHT_S + TEST_ROOM_S <= bound
+
+
+@pytest.mark.timeout(60, method="thread")
+def test_under_the_60_s_bound_of_uis_browser_tests_the_wait_and_its_room_fit_within_it():
+    margin = margin_for(60)
+    assert margin + PAST_MIDNIGHT_S + TEST_ROOM_S <= 60
+    clock = Clock(datetime(2026, 11, 22, 23, 59, 0))  # a minute away: past the margin
+    assert Days(clock=clock, sleep=clock.sleep).today() == date(2026, 11, 22)
+    clock = Clock(datetime(2026, 11, 22, 23, 59, 59) - (margin - 1) * SECOND)
+    assert Days(clock=clock, sleep=clock.sleep).today() == date(2026, 11, 23)
+    assert clock.slept == [margin + PAST_MIDNIGHT_S]
+    assert clock.slept[0] + TEST_ROOM_S <= 60
 
 
 def test_just_after_midnight_the_new_day_is_taken_at_once():
@@ -54,7 +97,7 @@ def test_just_after_midnight_the_new_day_is_taken_at_once():
     assert days.today() == date(2026, 11, 23) and clock.slept == []
 
 
-def test_a_step_waits_out_a_close_midnight_and_leaves_the_anchor_where_it_was():
+def test_a_step_waits_out_a_close_midnight_and_leaves_the_anchor_where_it_was(unbounded):
     clock = Clock(datetime(2026, 11, 22, 23, 0, 0))
     days = Days(clock=clock, sleep=clock.sleep)
     assert days.today() == date(2026, 11, 22)

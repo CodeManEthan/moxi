@@ -13,7 +13,8 @@ the one-command timers `moxi.units.register_task` registers (`moxi.units._task`)
 take their triggers from the same `_triggers`.
 
 The action is the gate under a window-less interpreter, so no console window opens at
-logon: `pythonw.exe -m moxi run --record <module>/<name> --log <log> ... -- <command>`.
+logon: `pythonw.exe -P -m moxi run --record <module>/<name> --log <log> ... --
+<command>`.
 A task has no environment of its own, so a tagged home's gate is given `--home <path>`, the
 home's real path, and sets `MOXI_HOME` for itself and the command.
 A task's PATH is the user's stored environment: the system PATH then the user PATH from
@@ -22,6 +23,17 @@ A daemon's task starts at logon and its gate runs with `--restart` and `--runtim
 timer's task fires on a time or calendar trigger and its gate runs with `--if` when the
 timer has a switch. A daemon's `socket` is skipped here, with one line, and the daemon runs
 without it.
+
+Task Scheduler prints a task its own way, with more than it was given, so Moxi's own XML
+is never compared with what it prints. Right after each `/create` of a module's task (an
+install, a put-back), the task is read again (`/query /tn <task> /xml`) and that text is
+kept in the unit's row of the write record (`moxi.units._written`, `printed`);
+`moxi.units.differs` reads a task as changed when it no longer prints so, apart from its
+on and off settings. A task with no such text is read by its program alone, and gets the
+text when it is next registered. A read that fails after a `/create` keeps no text, and
+is no failure of the registering. A put-back registers the recorded task with the on and
+off of the task and of each of its triggers as the task has them now; that text also
+tells each recorded trigger's counterpart in the task now (`_with_trigger_switches`).
 
 Reading state: one `schtasks /query /fo csv /nh`, read by position (its status column is
 translated, so its text is never read), plus the gate's runtime file
@@ -48,6 +60,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -60,13 +73,18 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ..paths import HOME_ENV
+from . import _state
 from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec, UnitRef
 from ._fence import Fence, Ran, default_runner, task_refs_env
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
+from ._logs import file_lines
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
-    UnitChange, UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, ArmedTimers, DeclarationError, Definition, DiffFile, Difference,
+    PathSource, Program, PutBack, SearchPath, UnitChange, UnitState, Wrapped, Written)
 
+#: A SID as text, the form Task Scheduler usually keeps a principal in.
+_SID = re.compile(r"S-1(-[0-9]+)+", re.IGNORECASE)
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
 #: The registry key holding the system PATH.
@@ -120,16 +138,249 @@ def _definition_xml(text: str) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
+def _xml_enabled(root: ET.Element) -> bool:
+    """Whether task XML has the task turned on: its `Settings`' own `Enabled`, on when it
+    names none."""
+    flags = [(setting.text or "").strip().lower() for part in root
+             if _xml_name(part.tag) == "Settings" for setting in part
+             if _xml_name(setting.tag) == "Enabled"]
+    return not any(flag in ("false", "0") for flag in flags)
+
+
+def _printed(text: str) -> str | None:
+    """Task XML as `schtasks /query /xml` printed it, made comparable: its line ends as
+    `\n`, its XML declaration (whose encoding names the pipe's, not the task's) and outer
+    blank space taken off; None when it holds no XML that parses."""
+    text = re.sub(r"\r+\n?", "\n", text.lstrip("\ufeff")).strip()
+    text = re.sub(r"\A<\?xml[^>]*\?>\s*", "", text)
+    try:
+        ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    return text
+
+
+def _switch(text: str) -> bool | None:
+    """Whether printed task XML has the task turned on (`_xml_enabled`); None when it
+    doesn't parse."""
+    found = _printed(text)
+    return None if found is None else _xml_enabled(ET.fromstring(found))
+
+
+def _switched(text: str, *, enabled: bool) -> str:
+    """Moxi's task XML with its `Settings`' own `Enabled` set to `enabled`."""
+    value = "true" if enabled else "false"
+    found = _SETTINGS.search(text)
+    if found is None:
+        return text
+    inner = found.group(1)
+    if re.search(r"<Enabled>[^<]*</Enabled>", inner):
+        inner = re.sub(r"<Enabled>[^<]*</Enabled>", f"<Enabled>{value}</Enabled>", inner,
+                       count=1)
+    else:
+        inner = f"\n    <Enabled>{value}</Enabled>" + inner
+    return text[:found.start(1)] + inner + text[found.end(1):]
+
+
+def _xml_triggers(text: str | None) -> list[ET.Element] | None:
+    """The triggers of printed task XML, in order; None when it doesn't parse."""
+    found = None if text is None else _printed(text)
+    if found is None:
+        return None
+    return [trigger for part in ET.fromstring(found) if _xml_name(part.tag) == "Triggers"
+            for trigger in part if _xml_name(trigger.tag)]
+
+
+def _trigger_on(trigger: ET.Element) -> bool:
+    """Whether a trigger is turned on: its own `Enabled`, on when it names none."""
+    flags = [(child.text or "").strip().lower() for child in trigger
+             if _xml_name(child.tag) == "Enabled"]
+    return not any(flag in ("false", "0") for flag in flags)
+
+
+def _trigger_key(trigger: ET.Element) -> str:
+    """A trigger as text without its own `Enabled` and without blank space between its
+    elements, so that two printings of one trigger compare equal."""
+    import copy
+
+    found = copy.deepcopy(trigger)
+    for child in [child for child in found if _xml_name(child.tag) == "Enabled"]:
+        found.remove(child)
+    for node in found.iter():
+        if node.text is not None and not node.text.strip():
+            node.text = None
+        if node.tail is not None and not node.tail.strip():
+            node.tail = None
+    found.tail = None
+    return ET.tostring(found, encoding="unicode")
+
+
+def _counterparts(kinds: Sequence[str], keys: Sequence[str] | None,
+                  now: Sequence[ET.Element]) -> list[int | None]:
+    """For each trigger then (its kind, and its `_trigger_key` or None for none), the
+    place of its counterpart among the triggers `now`, or None for none. Equal ones pair
+    first; the rest pair in order within the same kind."""
+    now_kinds = [_xml_name(trigger.tag) for trigger in now]
+    now_keys = [_trigger_key(trigger) for trigger in now]
+    pairs: list[int | None] = [None] * len(kinds)
+    used: set[int] = set()
+
+    def first(match: Callable[[int], bool]) -> int | None:
+        found = next((place for place in range(len(now)) if place not in used
+                      and match(place)), None)
+        if found is not None:
+            used.add(found)
+        return found
+
+    for place, key in enumerate(keys or ()):
+        pairs[place] = first(lambda other, key=key: now_keys[other] == key)
+    for place, kind in enumerate(kinds):
+        if pairs[place] is None:
+            pairs[place] = first(lambda other, kind=kind: now_kinds[other] == kind)
+    return pairs
+
+
+_TRIGGERS = re.compile(r"<Triggers>(.*?)</Triggers>", re.S)
+_TRIGGER = re.compile(r"<(\w*Trigger)\b[^>]*?(?:/>|>.*?</\1>)", re.S)
+_TRIGGER_ENABLED = re.compile(r"<Enabled>([^<]*)</Enabled>")
+#: The elements every trigger may hold before its own `Enabled`, in the schema's order.
+_TRIGGER_BASE = re.compile(
+    r"</(?:Repetition|StartBoundary|EndBoundary|ExecutionTimeLimit)>"
+    r"|<(?:Repetition|StartBoundary|EndBoundary|ExecutionTimeLimit)\b[^>]*/>")
+
+
+def _trigger_switched(text: str, *, enabled: bool) -> str:
+    """One trigger of Moxi's task XML with its own `Enabled` set to `enabled`."""
+    value = "true" if enabled else "false"
+    if _TRIGGER_ENABLED.search(text):
+        return _TRIGGER_ENABLED.sub(f"<Enabled>{value}</Enabled>", text, count=1)
+    if text.endswith("/>"):
+        kind = re.match(r"<(\w+)", text).group(1)
+        return f"{text[:-2].rstrip()}><Enabled>{value}</Enabled></{kind}>"
+    ends = [found.end() for found in _TRIGGER_BASE.finditer(text)]
+    at = max(ends) if ends else text.index(">") + 1
+    return f"{text[:at]}<Enabled>{value}</Enabled>{text[at:]}"
+
+
+def _with_trigger_switches(text: str, printed: str | None, current: str) -> str:
+    """Moxi's task XML `text` with each trigger turned on or off as its counterpart in
+    the task printed now (`current`). Counterparts are found between the text Task
+    Scheduler printed right after the task was registered (`printed`, whose triggers are
+    `text`'s in order) and `current` (`_counterparts`); with no such text, or one whose
+    triggers aren't `text`'s, `text`'s triggers pair with `current`'s in order within the
+    same kind. A trigger with no counterpart is left as it is."""
+    block = _TRIGGERS.search(text)
+    now = _xml_triggers(current)
+    if block is None or not now:
+        return text
+    spans = list(_TRIGGER.finditer(block.group(1)))
+    kinds = [span.group(1) for span in spans]
+    then = _xml_triggers(printed)
+    keys = None
+    if then is not None and [_xml_name(trigger.tag) for trigger in then] == kinds:
+        keys = [_trigger_key(trigger) for trigger in then]
+    inner, last = [], 0
+    for span, pair in zip(spans, _counterparts(kinds, keys, now), strict=True):
+        part = span.group(0)
+        if pair is not None:
+            found = _TRIGGER_ENABLED.search(part)
+            recorded = found is None or found.group(1).strip().lower() not in ("false", "0")
+            if _trigger_on(now[pair]) != recorded:
+                part = _trigger_switched(part, enabled=not recorded)
+        inner += [block.group(1)[last:span.start()], part]
+        last = span.end()
+    inner.append(block.group(1)[last:])
+    return text[:block.start(1)] + "".join(inner) + text[block.end(1):]
+
+
+def _create_from(task: str, text: str, fence: Fence) -> Ran:
+    """Register `text` as `task` from a temporary UTF-16 file, removed afterwards."""
+    import tempfile
+
+    fd, name = tempfile.mkstemp(prefix="moxi-task-", suffix=".xml")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-16"))
+        return fence.run("/create", task, name)
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+
+
+def _xml_scheduled(root: ET.Element) -> bool:
+    """Whether task XML has a trigger that fires at a time, turned on or not."""
+    return any(_xml_name(trigger.tag) in ("TimeTrigger", "CalendarTrigger")
+               for part in root if _xml_name(part.tag) == "Triggers" for trigger in part)
+
+
 def _xml_name(tag) -> str:
     """An ElementTree tag's local name, or empty for a comment or instruction."""
     return tag.rpartition("}")[2] if isinstance(tag, str) else ""
+
+
+def _task_argv(text: str) -> tuple[str, ...] | None:
+    """The first Exec action's command and Windows-split arguments."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    action = next((node for node in root.iter() if _xml_name(node.tag) == "Exec"), None)
+    if action is None:
+        return None
+    fields = {_xml_name(node.tag): node.text or "" for node in action}
+    command = fields.get("Command")
+    if not command:
+        return None
+    return (command, *_windows_argv(fields.get("Arguments", "")))
+
+
+def _windows_argv(line: str) -> tuple[str, ...]:
+    """Split the command line form emitted by ``subprocess.list2cmdline``."""
+    out: list[str] = []
+    word: list[str] = []
+    have = quoted = False
+    place = 0
+    while place < len(line):
+        char = line[place]
+        if char == "\\":
+            end = place
+            while end < len(line) and line[end] == "\\":
+                end += 1
+            count = end - place
+            if end < len(line) and line[end] == '"':
+                word.append("\\" * (count // 2))
+                if count % 2:
+                    word.append('"')
+                    end += 1
+                place, have = end, True
+                continue
+            word.append("\\" * count)
+            place, have = end, True
+            continue
+        if char == '"':
+            quoted, have = not quoted, True
+        elif char in " \t" and not quoted:
+            if have:
+                out.append("".join(word))
+            word, have = [], False
+        else:
+            word.append(char)
+            have = True
+        place += 1
+    if have:
+        out.append("".join(word))
+    return tuple(out)
 
 
 class SchtasksBackend:
     """The `Backend` protocol over Task Scheduler.
 
     `user` is the account the tasks run as and log on with, `DOMAIN\\user`; it is read
-    from this process's token when first needed unless given. `task_dir` is the task
+    from this process's token when first needed unless given. `sid` is that account's SID,
+    read the same way, and `lookup_sid` gives the SID of an account name, or None for one
+    that can't be resolved (`moxi._win.account_sid`). `task_dir` is the task
     folder (`\\Moxi\\`; a proof row uses another). `clock` (seconds, monotonic) and
     `sleep` time the reads an act on a foreign daemon task, or the removal of a task,
     makes while it waits for `State` to follow; a test passes its own so nothing waits.
@@ -143,10 +394,14 @@ class SchtasksBackend:
     encoding = "utf-16"
     sockets = "none"
 
-    def __init__(self, *, user: str | None = None, task_dir: str = TASK_DIR,
+    def __init__(self, *, user: str | None = None, sid: str | None = None,
+                 lookup_sid: Callable[[str], str | None] | None = None,
+                 task_dir: str = TASK_DIR,
                  clock: Callable[[], float] | None = None,
                  sleep: Callable[[float], object] | None = None, registry=None):
         self._user = user
+        self._sid = sid
+        self._lookup_sid = lookup_sid
         self.task_dir = task_dir
         self._clock = clock or time.monotonic
         self._sleep = sleep or time.sleep
@@ -237,6 +492,25 @@ class SchtasksBackend:
             self._user = _account()
         return self._user
 
+    def sid(self) -> str:
+        """The SID of this process's account; `OSError` when the token can't be read."""
+        if self._sid is None:
+            from .. import _win
+
+            self._sid = _win.user_sid()
+        return self._sid
+
+    def _principal_sid(self, user_id: str) -> str | None:
+        """The SID of a task principal's `UserId`, which is a SID or an account name; None
+        for a name that can't be resolved."""
+        if _SID.fullmatch(user_id):
+            return user_id
+        if self._lookup_sid is not None:
+            return self._lookup_sid(user_id)
+        from .. import _win
+
+        return _win.account_sid(user_id)
+
     # -- writing ---------------------------------------------------------------------------
 
     def render(self, spec: Spec) -> tuple[Rendered, ...]:
@@ -248,7 +522,7 @@ class SchtasksBackend:
                                          "runs the gate under it so no window opens")
         daemon = spec.kind == "daemon"
         log = self.log_path(spec.module, spec.name)
-        gate = ["-m", "moxi", "run"]
+        gate = ["-P", "-m", "moxi", "run"]
         home = dict(spec.env).get(HOME_ENV)
         if home:
             gate += ["--home", home]
@@ -397,6 +671,7 @@ class SchtasksBackend:
         if not ran.ok:
             io.fail(change, ran)
             return
+        self._keep_printed(change.module, change.name, task, fence)
         if not change.enabled:
             if disabling and daemon:
                 ran = self._stop_change(change, io, check_idle=True)
@@ -597,6 +872,7 @@ class SchtasksBackend:
         if marked:
             query = fence.run("/query")
             listed = _listed_tasks(query.stdout) if query.ok else None
+        holds = _state.holds()
         tasks, why = self._read_tasks([u.ids[0] for u in units], fence)
         out = []
         for unit in units:
@@ -605,7 +881,7 @@ class SchtasksBackend:
             if unit.marked:
                 out.append(self._marked_state(unit, listed, query, tasks, info, why))
             else:
-                out.append(self._foreign_state(unit, tasks, info, why))
+                out.append(self._foreign_state(unit, tasks, info, why, holds, fence))
         return out
 
     def _marked_state(self, unit: UnitRef, listed, query, tasks, info, why) -> UnitState:
@@ -632,31 +908,48 @@ class SchtasksBackend:
                 state = "active"
                 detail = ("listed; whether it is disabled could not be checked: "
                           + (why if tasks is None else f"the task read did not find {task}"))
+            next_run = None
+            if enabled is True and info.get("enabled") is not False:
+                next_run = _epoch(info.get("next_run"))
             return UnitState(state=state, detail=detail, enabled=enabled,
-                             log=self.log(unit), **common)
+                             log=self.log(unit), next_run=next_run, **common)
         last = _newest_run(unit.module, unit.name)
         live = self._runtime(unit.module, unit.name)
         if live is not None:
             pid, since = live
             state, detail, more = "active", f"running (pid {pid})", dict(pid=pid, since=since)
-        elif last is not None and last.get("exit") not in (0, None):
-            state, detail, more = "failed", f"its last run exited {last.get('exit')}", {}
         else:
-            state, detail, more = "inactive", "not running", {}
+            if last is not None and last.get("exit") not in (0, None):
+                state, detail = "failed", f"its last run exited {last.get('exit')}"
+            else:
+                state, detail = "inactive", "not running"
+            ended, code = _last_run_end(last, info,
+                                        self.runtime_file(unit.module, unit.name))
+            more = dict(ended=ended, exit=code)
         return UnitState(state=state, detail=detail, enabled=enabled,
                          log=self.log(unit), **more, **common)
 
-    def _foreign_state(self, unit: UnitRef, tasks, info, why) -> UnitState:
+    def _foreign_state(self, unit: UnitRef, tasks, info, why, holds, fence) -> UnitState:
         """A task outside moxi's folder, from the PowerShell read. Read as a timer (the
         kind with no hint): `State` `Disabled` is `inactive`, any other `active` with the
         raw `State` in `detail` (so a run in progress still shows). `last` holds
         `LastRunTime` and `LastTaskResult` as they came; whether that result is a failure
         is the caller's to judge, and no timer state here is `failed`. Read as a daemon,
-        see `_foreign_daemon_state`. A ref the read doesn't find is `missing`; no
-        PowerShell, or a failed read, `unknown`."""
+        see `_foreign_daemon_state`; its `held` is the core's own record of a hold (one of
+        `holds`), true while the task is also disabled, so a task disabled with no record
+        is not held. A ref the read doesn't find is `missing`; no
+        PowerShell, or a failed read, `unknown`. Then a daemon's `enabled` and `held` still
+        come from its task XML where that can be read; whether it runs is not in there."""
         common = dict(module=None, name=unit.name, kind=unit.kind, backend=self.name)
         if tasks is None:
-            return UnitState(state="unknown", detail=why or "the task read failed", **common)
+            read = UnitState(state="unknown", detail=why or "the task read failed", **common)
+            root = (self._read_xml(unit.ids[0], fence)[0] if unit.kind == "daemon"
+                    else None)
+            if root is None:
+                return read
+            enabled = _xml_enabled(root)
+            return _replaced(read, enabled=enabled, held=settle_hold(
+                holds, _hold_key(unit.ids[0]), enabled=enabled))
         if info is None:
             return UnitState(state="missing", detail=f"{unit.ids[0]} is not registered",
                              **common)
@@ -664,11 +957,16 @@ class SchtasksBackend:
         code = info.get("last_result")
         last = {"last_run": info.get("last_run"), "last_result": code}
         if unit.kind == "daemon":
-            return _foreign_daemon_state(info, last, common)
+            read = _foreign_daemon_state(info, last, common)
+            return _replaced(read, held=settle_hold(holds, _hold_key(unit.ids[0]),
+                                                    enabled=read.enabled),
+                             exit=None if read.state == "active" else _process_exit(code))
         state = "inactive" if raw == "Disabled" else "active"
         detail = raw if not isinstance(code, int) else f"{raw}, last result 0x{code:08X}"
+        flag = info.get("enabled")
+        armed = state == "active" and (flag if isinstance(flag, bool) else True)
         return UnitState(state=state, detail=detail, last=last, enabled=raw != "Disabled",
-                         **common)
+                         next_run=_epoch(info.get("next_run")) if armed else None, **common)
 
     def log(self, unit: UnitRef) -> str | None:
         if not unit.marked:
@@ -690,6 +988,246 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        """The newest `count` whole lines of the gate's `--log` file, read on from its
+        `.1`; a task Moxi didn't write has no log, since Task Scheduler keeps none."""
+        if not unit.marked:
+            return (), f"{unit.ids[0]}: Task Scheduler keeps no log of a task's output"
+        path = self.log_path(unit.module, unit.name)
+        return file_lines(path, path.with_name(path.name + ".1"), count)
+
+    def schedule(self, ref: str, fence: Fence):
+        """`ref`'s schedule from the same `/query /tn <task> /xml` that `definition`
+        makes, read from the printed XML before its on and off settings are taken out
+        (`_read_schedule`)."""
+        from ._types import TimerSchedule
+
+        ran = fence.run("/query", _path(ref), "/xml")
+        if not ran.ok:
+            return TimerSchedule(ref, self.name, problem=ran.failure())
+        text = _printed(ran.stdout)
+        if text is None:
+            return TimerSchedule(ref, self.name,
+                                 problem=f"`{ran.command}` printed no XML that parses")
+        return _read_schedule(ref, text, self.name)
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        """Enabled tasks outside `\\Microsoft\\` with an enabled time trigger and this
+        account as principal, compared by SID: a task keeps its principal as a SID or as
+        an account name. The task list and each definition use schtasks' fixed read-only
+        query forms."""
+        listed = fence.run("/query")
+        if not listed.ok:
+            return ArmedTimers(self.name, problem=listed.failure())
+        refs = sorted({row[0] for row in csv.reader(
+            line for line in listed.stdout.splitlines() if line.strip())
+                       if row and row[0].startswith("\\")}, key=str.casefold)
+        try:
+            account = self.sid().casefold()
+        except OSError as exc:
+            return ArmedTimers(self.name, problem=f"this account's SID cannot be read: {exc}")
+        sids: dict[str, str | None] = {}
+
+        def is_own(user_id: str) -> bool:
+            if user_id not in sids:
+                sids[user_id] = self._principal_sid(user_id)
+            return (sids[user_id] or "").casefold() == account
+
+        own = []
+        for ref in refs:
+            if ref.casefold().startswith("\\microsoft\\"):
+                continue
+            ran = fence.run("/query", ref, "/xml")
+            if not ran.ok:
+                return ArmedTimers(self.name, problem=ran.failure())
+            try:
+                root = ET.fromstring(ran.stdout)
+            except ET.ParseError as exc:
+                return ArmedTimers(
+                    self.name, problem=f"{ref}'s task definition cannot be read: {exc}")
+            if _task_is_armed_timer(root, is_own):
+                own.append(ref)
+        return ArmedTimers(self.name, tuple(own))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The task action, split by Windows' command-line rules, past the recorded gate."""
+        from ._written import past_gate
+
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Program(ref, self.name, problem=ran.failure())
+        argv = _task_argv(ran.stdout)
+        if argv is None:
+            return Program(ref, self.name, problem=f"{task} has no readable Exec action")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".xml":
+                    recorded = _task_argv(text)
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
+
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """The task as Task Scheduler prints it now against the text kept right after
+        Moxi last registered it, both without their on and off settings; a task with no
+        kept text by its program alone (`put_back`'s reading). One `/query /tn <task>
+        /xml`."""
+        return self._differs(written, fence)[0]
+
+    def _differs(self, written: Written, fence: Fence) -> tuple[Difference, str | None]:
+        """`differs`, with the task's XML as it was printed (None with a problem), whose
+        on and off switch a put-back keeps."""
+        from . import _written
+        from ._written import past_gate
+
+        def no(problem: str) -> tuple[Difference, None]:
+            return Difference(written.module, written.name, self.name, problem=problem), None
+
+        task = self.ids(written.module, written.name, written.kind)[0]
+        saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
+                     None)
+        if saved is None:
+            return no("the write record has no task XML")
+        saved_path, saved_text = saved
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return no(ran.failure())
+        current = _printed(ran.stdout)
+        if current is None:
+            return no(f"`{ran.command}` printed no XML that parses")
+        try:
+            printed = _written.row(written.module, written.name).get("printed")
+        except _written.WriteRecordError as exc:
+            return no(str(exc))
+        now = _definition_xml(current)
+        if isinstance(printed, str):
+            then = _definition_xml(printed)
+            same = now == then
+        else:
+            argv, recorded = _task_argv(ran.stdout), _task_argv(saved_text)
+            if argv is None or recorded is None:
+                return no(f"{task} has no readable Exec action")
+            same = past_gate(argv, recorded) == written.program
+            then = _definition_xml(_printed(saved_text) or saved_text)
+        files = () if same else (DiffFile(saved_path, tuple(now.splitlines()),
+                                          tuple(then.splitlines())),)
+        return Difference(written.module, written.name, self.name, files), ran.stdout
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
+        """Copy the exported task XML, then register the whole recorded task again, when
+        its program changed; with ``whole``, when `differs` names it.
+
+        The on and off switches of the task and of each of its triggers are inside its
+        XML and are not part of what is put back: the task is registered with the switch
+        it has now, and each recorded trigger with the switch of its counterpart in the
+        task now (`_with_trigger_switches`), from a temporary copy of the recorded XML
+        when that differs from the recorded one. A recorded trigger with no counterpart
+        comes back as recorded. The kept XML is the recorded one either way. Right after,
+        the task is read again and that text kept (`_keep_printed`)."""
+        from . import _written
+        from ._fence import FenceError
+        from ._written import copy_before, past_gate, restore
+
+        def back(copies=(), restored=(), left=(), problem=None, copied=()) -> PutBack:
+            return PutBack(written.module, written.name, self.name, tuple(copies),
+                           tuple(restored), tuple(left), problem, tuple(copied))
+
+        task = self.ids(written.module, written.name, written.kind)[0]
+        saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
+                     None)
+        if saved is None:
+            return back(problem="the write record has no task XML")
+        saved_path, saved_text = saved
+        try:
+            printed = _written.row(written.module, written.name).get("printed")
+        except _written.WriteRecordError:
+            printed = None
+        if not isinstance(printed, str):
+            printed = None
+        if whole:
+            diff, current = self._differs(written, fence)
+            if diff.problem is not None or current is None:
+                return back(problem=diff.problem)
+            if not diff.changed:
+                return back()
+        else:
+            ran = fence.run("/query", task, "/xml")
+            if not ran.ok:
+                return back(problem=ran.failure())
+            current = ran.stdout
+            argv = _task_argv(current)
+            recorded = _task_argv(saved_text)
+            if argv is None or recorded is None:
+                return back(problem=f"{task} has no readable Exec action")
+            if past_gate(argv, recorded) == written.program:
+                return back()
+        copies, problem = copy_before(((saved_path, current.encode("utf-16")),), keep)
+        copied = tuple(zip((saved_path,), copies))
+        if problem is not None:
+            return back(copies, problem=problem, copied=copied)
+        changed, left, problem = restore([(saved_path, saved_text.encode("utf-16"))],
+                                         mode=0o600)
+        if problem is not None:
+            return back(copies, changed, left, problem, copied)
+        text = saved_text
+        enabled = _switch(current)
+        if enabled is not None and enabled != self.enabled(saved_text):
+            text = _switched(text, enabled=enabled)
+        text = _with_trigger_switches(text, printed, current)
+        try:
+            if text == saved_text:
+                ran = fence.run("/create", task, str(saved_path))
+            else:
+                ran = _create_from(task, text, fence)
+        except FenceError as exc:
+            return back(copies, changed, problem=f"/create {task}: {exc}", copied=copied)
+        except OSError as exc:
+            return back(copies, changed, problem=f"/create {task}: its XML could not be "
+                                                 f"written for it: {exc}", copied=copied)
+        if not ran.ok:
+            return back(copies, changed, problem=ran.failure(), copied=copied)
+        self._keep_printed(written.module, written.name, task, fence)
+        return back(copies, changed, copied=copied)
+
+    def _keep_printed(self, module: str, name: str, task: str, fence: Fence) -> None:
+        """Right after `task` was registered: read it again and keep what Task Scheduler
+        printed in the unit's row of the write record. A read that fails, or prints no
+        XML that parses, keeps no text (an earlier one is dropped); neither it nor a
+        record that can't be written is a failure of the registering."""
+        from . import _written
+
+        ran = fence.run("/query", task, "/xml")
+        text = _printed(ran.stdout) if ran.ok else None
+        try:
+            _written.keep_printed(module, name, text)
+        except (_written.WriteRecordError, OSError):
+            pass
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Disable the task without ending a run in progress, and record the hold. What
+        the task is now comes from its XML, which an account may read where PowerShell's
+        task read is denied. A task with a time or calendar trigger is a timer, and is
+        refused: the caller's word for its kind is not taken."""
+        task = _path(ref)
+        root, why = self._read_xml(task, fence)
+        if root is None:
+            return Acted(None, ref, "hold", ok=False, lines=(f"{why}; not held",))
+        if _xml_scheduled(root):
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} is a timer; hold takes a daemon",))
+        return place(ref, _hold_key(task), enabled=_xml_enabled(root),
+                     disable=lambda: fence.run("/change", task, "/disable"))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Enable the task a recorded hold disabled, without starting it."""
+        task = _path(ref)
+        return take_off(ref, _hold_key(task),
+                        enable=lambda: fence.run("/change", task, "/enable"))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
@@ -844,6 +1382,16 @@ class SchtasksBackend:
                     found[path.casefold()] = item
         return found, None
 
+    def _read_xml(self, task: str, fence: Fence) -> tuple[ET.Element | None, str | None]:
+        """`task`'s XML as Task Scheduler holds it: `(root, None)`, or `(None, why)`."""
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return None, ran.failure()
+        try:
+            return ET.fromstring(re.sub(r"\A\s*<\?xml[^>]*\?>\s*", "", ran.stdout)), None
+        except ET.ParseError as exc:
+            return None, f"`{ran.command}` printed no XML that parses: {exc}"
+
     def _runtime(self, module: str, name: str) -> tuple[int, float] | None:
         return self._live_file(self.runtime_file(module, name))
 
@@ -976,6 +1524,176 @@ def _foreign_daemon_state(info: dict, last: dict, common: dict) -> UnitState:
                      **common)
 
 
+def _process_exit(code) -> int | None:
+    """A foreign task's `LastTaskResult` as `UnitState.exit`: only a failure a process
+    exited with, so None for success, for Task Scheduler's own codes
+    (`TASK_STATUS_CODES`, `0x8004....`) and for a Windows error (`0x8007....`)."""
+    if isinstance(code, bool) or not isinstance(code, int) or not _failure(code):
+        return None
+    raw = code & 0xFFFFFFFF
+    return None if raw >> 16 in (0x8004, 0x8007) else raw
+
+
+def _last_run_end(last: dict | None, info: dict | None,
+                  runtime: Path) -> tuple[float | None, int | None]:
+    """When Moxi's daemon task last stopped running and what it exited with, from its
+    gate's newest run line (start + `seconds`, and `exit`, None on a `not-started` line).
+
+    A gate that was killed writes no line. The recorded start must be later than the
+    task's `LastRunTime`. A whole-second `at` on a legacy line gives no evidence for
+    which run wrote it if the task also started in that second. A runtime file naming
+    a process started after the line's run ended makes both facts unknown as well."""
+    if last is None or info is None:
+        return None, None
+    at = last["started"] if "started" in last else _run_at(last.get("at"))
+    task_started = _epoch(info.get("last_run"))
+    seconds = last.get("seconds")
+    if (not isinstance(at, float) or not math.isfinite(at) or task_started is None
+            or at <= task_started or isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))):
+        return None, None
+    ended = at + seconds
+    try:
+        left = json.loads(runtime.read_text(encoding="utf-8"))
+        if float(left["started"]) > ended:
+            return None, None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    code = last.get("exit")
+    if last.get("result") == "not-started" or isinstance(code, bool) or not isinstance(
+            code, int):
+        code = None
+    return ended, code
+
+
+def _run_at(value) -> float | None:
+    """A run line's `at` (`2026-12-26T08:16:36Z`) as seconds since 1970, or None."""
+    from datetime import timezone
+
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+_WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_INTERVAL = re.compile(r"PT(?:(?P<h>[0-9]+)H)?(?:(?P<m>[0-9]+)M)?")
+_LOCAL_BOUNDARY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?P<h>[0-9]{2}):(?P<m>[0-9]{2}):00"
+                             r"(?:\.0+)?")
+
+
+def _read_schedule(ref: str, text: str, backend: str):
+    """Printed task XML's schedule in a declaration's form, as `moxi.units.schedule`
+    gives it, from the triggers that are on. A task that is off itself, or has no trigger
+    on, has none. One repeating `TimeTrigger` is `every`; `CalendarTrigger`s daily, or
+    weekly on one set of days, each at a whole minute, are `at` and `days`. Anything
+    else (another kind, an end, a delay, a mix) is not known in that form, and Task
+    Scheduler has no words of its own for it."""
+    from ._types import TimerSchedule
+
+    unknown = TimerSchedule(ref, backend)
+    if not _xml_enabled(ET.fromstring(text)):
+        return unknown
+    triggers = [t for t in (_xml_triggers(text) or []) if _trigger_on(t)]
+    if not triggers:
+        return unknown
+    kinds = {_xml_name(t.tag) for t in triggers}
+    if kinds == {"TimeTrigger"} and len(triggers) == 1:
+        every = _trigger_every(triggers[0])
+        return unknown if every is None else TimerSchedule(ref, backend, every=every)
+    if kinds != {"CalendarTrigger"}:
+        return unknown
+    times, day_sets = set(), set()
+    for trigger in triggers:
+        read = _calendar_trigger(trigger)
+        if read is None:
+            return unknown
+        times.add(read[0])
+        day_sets.add(read[1])
+    if len(day_sets) != 1:
+        return unknown
+    days = day_sets.pop()
+    return TimerSchedule(ref, backend, at=tuple(sorted(times)),
+                         days=() if len(days) == 7 else days)
+
+
+def _parts(element: ET.Element) -> dict[str, ET.Element] | None:
+    """An element's children by name; None when a name comes twice."""
+    out: dict[str, ET.Element] = {}
+    for child in element:
+        name = _xml_name(child.tag)
+        if not name:
+            continue
+        if name in out:
+            return None
+        out[name] = child
+    return out
+
+
+def _trigger_every(trigger: ET.Element) -> str | None:
+    """A `TimeTrigger` that repeats without end as a declaration's `every`, or None."""
+    parts = _parts(trigger)
+    if parts is None or set(parts) - {"StartBoundary", "Enabled", "Repetition"}:
+        return None
+    repetition = _parts(parts["Repetition"]) if "Repetition" in parts else None
+    if repetition is None or set(repetition) - {"Interval", "StopAtDurationEnd"}:
+        return None
+    stop = repetition.get("StopAtDurationEnd")
+    if stop is not None and (stop.text or "").strip().lower() not in ("false", "0"):
+        return None
+    found = _INTERVAL.fullmatch((repetition["Interval"].text or "").strip()) if (
+        "Interval" in repetition) else None
+    if found is None or not (found["h"] or found["m"]):
+        return None
+    minutes = int(found["h"] or 0) * 60 + int(found["m"] or 0)
+    if not 1 <= minutes <= 1440:
+        return None
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+
+
+def _calendar_trigger(trigger: ET.Element) -> tuple[str, tuple[str, ...]] | None:
+    """A local `CalendarTrigger` that fires once a day, every day or weekly on its days,
+    as its `HH:MM` and its days in week order."""
+    parts = _parts(trigger)
+    if parts is None or "StartBoundary" not in parts:
+        return None
+    by = set(parts) - {"StartBoundary", "Enabled"}
+    found = _LOCAL_BOUNDARY.fullmatch((parts["StartBoundary"].text or "").strip())
+    if found is None or len(by) != 1:
+        return None
+    at = f"{found['h']}:{found['m']}"
+    names = {v: k for k, v in _DAY_NAMES.items()}
+    inner = _parts(parts[next(iter(by))])
+    if inner is None:
+        return None
+    if by == {"ScheduleByDay"}:
+        interval = inner.get("DaysInterval")
+        if set(inner) != {"DaysInterval"} or (interval.text or "").strip() != "1":
+            return None
+        return at, _WEEK
+    if by == {"ScheduleByWeek"}:
+        interval = inner.get("WeeksInterval")
+        week = inner.get("DaysOfWeek")
+        if set(inner) - {"DaysOfWeek", "WeeksInterval"} or week is None or (
+                interval is not None and (interval.text or "").strip() != "1"):
+            return None
+        days = set()
+        for child in week:
+            day = names.get(_xml_name(child.tag))
+            if day is None:
+                return None
+            days.add(day)
+        if not days:
+            return None
+        return at, tuple(d for d in _WEEK if d in days)
+    return None
+
+
 def _failure(code: int | None) -> bool:
     """A task's last result is a failure exactly when it is non-zero and outside Task
     Scheduler's success band."""
@@ -1011,6 +1729,11 @@ def _unchecked(task: str, why: str | None, verbs: list[str]) -> tuple[str, ...]:
     return (line,)
 
 
+def _hold_key(task: str) -> str:
+    """The key of `task`'s hold in the core's record; Task Scheduler ignores case."""
+    return f"schtasks:{task.casefold()}"
+
+
 def _path(ref: str) -> str:
     """A task ref as a full task path: a leading `\\` added when it has none."""
     return ref if ref.startswith("\\") else "\\" + ref
@@ -1021,6 +1744,36 @@ def _split(ref: str) -> tuple[str, str]:
     gives `TaskPath` and `TaskName`."""
     head, _, name = _path(ref).rpartition("\\")
     return head + "\\", name
+
+
+def _task_is_armed_timer(root: ET.Element, is_own: Callable[[str], bool]) -> bool:
+    """Whether task XML is enabled, has an enabled time trigger, and runs as an account
+    `is_own` says yes to, given a principal's `UserId`."""
+    settings = next((element for element in root.iter()
+                     if _local_tag(element) == "Settings"), None)
+    if settings is not None and _own_enabled(settings) is False:
+        return False
+    triggers = next((element for element in root.iter()
+                     if _local_tag(element) == "Triggers"), None)
+    if triggers is None or not any(
+            _local_tag(trigger) in ("CalendarTrigger", "TimeTrigger")
+            and _own_enabled(trigger) is not False for trigger in triggers):
+        return False
+    principals = [element for element in root.iter() if _local_tag(element) == "Principals"]
+    return any(is_own(element.text.strip()) for principals_element in principals
+               for element in principals_element.iter()
+               if _local_tag(element) == "UserId" and element.text and element.text.strip())
+
+
+def _local_tag(element: ET.Element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
+def _own_enabled(element: ET.Element) -> bool | None:
+    for child in element:
+        if _local_tag(child) == "Enabled" and child.text:
+            return child.text.strip().casefold() != "false"
+    return None
 
 
 def _listed_tasks(text: str) -> set[str]:

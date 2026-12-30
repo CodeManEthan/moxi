@@ -24,18 +24,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-from moxi_dev.testing import console_script
+import loadout_kit
 from playwright.sync_api import expect
 
 #: The event loadout's page sends on the document when an act has ended.
 CHANGED = "moxi-loadout-changed"
-FAKE_CLI = ("import os, sys\n"
-            "name = os.path.splitext(os.path.basename(sys.argv[0]))[0]\n"
-            "sys.exit(f'fake {name}: no test here runs it')\n")
 #: The manifest as last committed and installed.
 INSTALLED = """\
 [global]
@@ -68,15 +66,13 @@ allow = [{ shell = ["git", "status"] }, { shell = ["git", "diff"] }]
 NOW = INSTALLED.replace('"write-changelog"]', '"write-changelog", "release-checklist"]', 1)
 GLOBAL_TEXT = "Be brief.\n"
 #: The modules beside loadout that the small install doesn't hold.
-SMALL_LEAVES_OUT = ("projects", "repo")
+SMALL_LEAVES_OUT = ("projects", "repo", "usage")
 
 
 def shell_options(tmp_path_factory) -> dict:
-    """A fake `claude` and `codex` first on the shell's `PATH`, which its page servers and
+    """The harness stand-ins first on the shell's `PATH`, which its page servers and
     their jobs inherit, and git with the test's own global config and no system config."""
-    bin_dir = tmp_path_factory.mktemp("fake-clis")
-    for name in ("claude", "codex"):
-        console_script(bin_dir, name, FAKE_CLI)
+    bin_dir = loadout_kit.stand_ins(tmp_path_factory).path
     gitconfig = tmp_path_factory.mktemp("git") / "gitconfig"
     gitconfig.write_text("[user]\n\tname = sample-bot\n\temail = bot@example.invalid\n"
                          "[init]\n\tdefaultBranch = main\n", encoding="utf-8")
@@ -107,8 +103,8 @@ def only_options(tmp_path_factory, holds) -> dict:
 
 
 def small_options(tmp_path_factory) -> dict:
-    """`shell_options` for the small install, the core, ui and loadout: neither projects
-    nor repo, as on a machine without them."""
+    """`shell_options` for the small install, the core, ui and loadout: no projects,
+    repo or usage, as on a machine without them."""
     return without_options(tmp_path_factory, SMALL_LEAVES_OUT)
 
 
@@ -180,6 +176,10 @@ def seed(shell, *, projects: bool) -> Path:
     (loadout_dir / "global.md").write_text(GLOBAL_TEXT, encoding="utf-8")
     (loadout_dir / "loadout.toml").write_text(INSTALLED, encoding="utf-8")
     (home / "code" / "atlas-api").mkdir(parents=True)
+    # A file of Pi's own, so Pi is there and gets the items that don't name it.
+    pi_settings = home / ".pi" / "agent" / "settings.json"
+    pi_settings.parent.mkdir(parents=True)
+    pi_settings.write_text("{}\n", encoding="utf-8")
     git(shell, loadout_dir, "init", "-q")
     git(shell, loadout_dir, "add", "-A")
     git(shell, loadout_dir, "commit", "-qm", "my loadout")
@@ -219,6 +219,16 @@ def open_page(page, route: str = ""):
     panel = page.locator("#moxi-panel > moxi-loadout-page")
     expect(panel.locator(".shelf-list")).to_be_visible()
     return panel
+
+
+def shelf_row(within, name: str):
+    """The shelf's row of the item `name`, inside `within`: a kit row in its section's table."""
+    return within.locator(f'moxi-ui-row[data-shelf-row][name="{name}"]')
+
+
+def chevron(row):
+    """A shelf row's one open control, `Open <name>` or `Close <name>`."""
+    return row.get_by_role("button", name=re.compile(r"^(?:Open|Close) "))
 
 
 def item_key(kind: str, name: str, scope: str = "user") -> str:

@@ -32,7 +32,15 @@ pytestmark = pytest.mark.usefixtures("default_home")
     ("systemd", "show", ("--property=Version",),
      ["systemctl", "--user", "show", "--property=Version"]),
     ("systemd", "show-environment", (), ["systemctl", "--user", "show-environment"]),
+    ("systemd", "timers", (), ["systemctl", "--user", "list-units", "--type=timer",
+                                "--state=active", "--plain", "--no-legend", "--no-pager"]),
     ("systemd", "linger", ("ana",), ["loginctl", "show-user", "ana", "-p", "Linger"]),
+    ("systemd", "journal", ("a.service", "6"),
+     ["journalctl", "--user", "-u", "a.service", "-n", "6", "-q", "--no-pager", "-o", "json",
+      "--output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT"]),
+    ("systemd", "journal", ("a.service", "1000"),
+     ["journalctl", "--user", "-u", "a.service", "-n", "1000", "-q", "--no-pager", "-o",
+      "json", "--output-fields=MESSAGE,_LINE_BREAK,_STREAM_ID,_TRANSPORT"]),
     ("launchd", "bootstrap", ("gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"),
      ["launchctl", "bootstrap", "gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"]),
     ("launchd", "kickstart", ("gui/501/moxi.a.b",),
@@ -40,6 +48,8 @@ pytestmark = pytest.mark.usefixtures("default_home")
     ("launchd", "kill", ("gui/501/moxi.a.b",), ["launchctl", "kill", "SIGTERM",
                                                 "gui/501/moxi.a.b"]),
     ("launchd", "print", ("gui/501",), ["launchctl", "print", "gui/501"]),
+    ("launchd", "print", ("gui/501/moxi.a.b",), ["launchctl", "print", "gui/501/moxi.a.b"]),
+    ("launchd", "bootsession", (), ["sysctl", "-n", "kern.bootsessionuuid"]),
     ("schtasks", "/create", ("\\Moxi\\a-b", "/s/a-b.xml"),
      ["schtasks", "/create", "/tn", "\\Moxi\\a-b", "/xml", "/s/a-b.xml", "/f"]),
     ("schtasks", "/change", ("\\Moxi\\a-b", "/disable"),
@@ -69,8 +79,20 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     ("systemd", "show", ("--property=Version,Id",)),
     ("systemd", "enable", ("--now",)),
     ("systemd", "show-environment", ("PATH",)),
+    ("systemd", "timers", ("a.timer",)),
+    ("systemd", "journal", ("a.service",)),
+    ("systemd", "journal", ("a.service", "0")),
+    ("systemd", "journal", ("a.service", "1001")),
+    ("systemd", "journal", ("a.service", "-5")),
+    ("systemd", "journal", ("a.service", "05")),
+    ("systemd", "journal", ("-fa.service", "5")),
+    ("systemd", "journal", ("a.service", "5", "--all")),
+    ("systemd", "journal", ("a.service a.socket", "5")),
     ("launchd", "bootout", ("system/moxi.a.b",)),
     ("launchd", "bootstrap", ("gui/501", "relative.plist")),
+    ("launchd", "bootsession", ("kern.hostname",)),
+    ("launchd", "print", ("system/moxi.a.b",)),
+    ("launchd", "print", ("gui/501/moxi.a.b", "gui/501")),
     ("schtasks", "/change", ("\\Moxi\\a", "/delete")),
     ("schtasks", "/run", ("Moxi\\a",)),
     ("schtasks", "tasks", ("\\Moxi\\a",)),
@@ -86,10 +108,16 @@ def test_the_fence_refuses_anything_else(backend, verb, args):
         argv(backend, verb, *args)
 
 
-def test_show_environment_is_the_only_new_systemd_verb():  # noqa: MX3 -- pinned test name
+def test_the_systemd_verb_set_is_closed():
     old = {"daemon-reload", "enable", "disable", "start", "stop", "restart", "show",
            "linger"}
-    assert set(_fence._BUILDERS["systemd"]) == old | {"show-environment"}
+    assert set(_fence._BUILDERS["systemd"]) == old | {"journal", "show-environment",
+                                                      "timers"}
+
+
+def test_the_launchd_verb_set_is_closed():
+    old = {"bootstrap", "bootout", "enable", "disable", "kickstart", "kill", "print"}
+    assert set(_fence._BUILDERS["launchd"]) == old | {"bootsession"}
 
 
 def test_the_task_read_carries_refs_only_in_its_env():

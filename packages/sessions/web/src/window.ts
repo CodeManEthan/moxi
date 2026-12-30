@@ -1,8 +1,8 @@
 // <moxi-sessions-window harness="..." session="..." agent="...">: one session's last
 // turns, the block another module's page places with `place(host, "sessions", "window",
-// attrs)`. `harness` and `session` name the session; `agent` names a Claude Code subagent
-// under it. It reads them once, when it connects: a host that wants another session places
-// a new block.
+// attrs)`. `harness` and `session` name the session; `agent` names a Claude Code or Muse
+// Code subagent under it. It reads them once, when it connects: a host that wants another
+// session places a new block.
 //
 // It draws the same view as sessions' page (`view.ts`), with a link that opens the page at
 // the session's route. Selecting a subagent, or the parent session, opens it in the block
@@ -13,7 +13,7 @@ import { navigate } from "/m/ui/client.js";
 
 import { BASE, VIEW } from "./styles.ts";
 import { SessionView } from "./view.ts";
-import { isHarness, routeOf } from "./views.ts";
+import { isHarness, routeOf, UNDER_PARENT } from "./views.ts";
 import type { EntryView, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-window";
@@ -38,8 +38,8 @@ export class SessionsWindow extends SessionView {
     if (!isHarness(harness) || session === "") {
       this.#problem = "This block names no session it can read: it needs a harness and a session id.";
       this.openSession(null);
-    } else if (agent !== null && agent !== "" && harness !== "claude") {
-      this.#problem = "Only a Claude Code subagent opens under its parent's session.";
+    } else if (agent !== null && agent !== "" && !UNDER_PARENT.includes(harness)) {
+      this.#problem = "Only a Claude Code or Muse Code subagent opens under its parent's session.";
       this.openSession(null);
     } else {
       this.#problem = null;

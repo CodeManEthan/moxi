@@ -36,11 +36,12 @@ _PLACEHOLDER = re.compile(r"\[REDACTED:([^\[\]]*)\]")
 _RULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules")
 
 #: Which `redact` this is. It rises with a release in which `redact`, called with its
-#: default keywords, redacts in some text a span the release before returned whole,
+#: default keywords, redacts in some text a span the release before returned whole:
 #: because of how it reads text (a suppression it stops applying, characters it newly
-#: reads past). A change of rule data alone (a rule, regex, keyword, allowlist or
-#: stopword in sets.json or the private-names lists) leaves it as it is.
-REDACT_VERSION = 3
+#: reads past), or because a replacement now runs to the end of a value's characters.
+#: A change of rule data alone (a rule, regex, keyword, allowlist or stopword in
+#: sets.json or the private-names lists) leaves it as it is.
+REDACT_VERSION = 4
 
 #: Unicode 17.0's Default_Ignorable_Code_Point: the 27 ranges DerivedCoreProperties.txt
 #: lists, unassigned code points included, as (first, last).
@@ -268,7 +269,7 @@ def _unlined(allowlists) -> tuple:
 
 class _Rule:
     __slots__ = ("set", "id", "description", "regex", "strict_regex", "group", "entropy",
-                 "keywords", "path", "allowlists", "unlined", "requires")
+                 "keywords", "path", "allowlists", "unlined", "requires", "value_chars")
 
     def __init__(self, set_name, raw):
         self.set = set_name
@@ -283,6 +284,8 @@ class _Rule:
         self.allowlists = tuple(_Allowlist(a) for a in raw["allowlists"])
         self.unlined = _unlined(self.allowlists)
         self.requires = tuple(raw.get("requires", ()))
+        pattern = self.regex["pattern"] if isinstance(self.regex, dict) else ""
+        self.value_chars = _value_charset(pattern, self.group) if pattern else frozenset()
 
     def shaped(self, secret, eng) -> bool:
         """Whether `secret` matches each of the rule's `requires` regexes."""
@@ -985,19 +988,326 @@ def _hits(text, names, path, allow, known, *, keep_marked, strict) -> list:
 
 # -- redaction ------------------------------------------------------------------------------
 
-def _replace(text: str, hits) -> str:
-    """Each hit's span as its rule's placeholder; overlapping spans merged, labelled by
-    the first."""
-    spans = sorted(((h.start, h.end, i, h.rule) for i, h in enumerate(hits)),
+#: A replacement leaves these in place. They end a run of value characters: whitespace,
+#: a quote, a bracket, a comma, and the other characters a value's boundary uses.
+_RUN_STOP = frozenset(" \t\n\r\v\f\"'`[](){}<>,;\\")
+_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_DIGIT_CHARS = frozenset("0123456789")
+_POSIX_CLASSES = {
+    "alnum": _WORD_CHARS - {"_"},
+    "alpha": frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+    "digit": _DIGIT_CHARS,
+    "xdigit": frozenset("0123456789abcdefABCDEF"),
+}
+#: A value class wider than this is a context class, not a token alphabet.
+_VALUE_CLASS_MAX = 90
+
+
+def _class_end(pattern: str, i: int):
+    """Index just after the character class that starts at `pattern[i]` (`[`), or None."""
+    j, n = i + 1, len(pattern)
+    if j < n and pattern[j] == "^":
+        j += 1
+    if j < n and pattern[j] == "]":
+        j += 1
+    while j < n:
+        if pattern[j] == "\\":
+            j += 2
+            continue
+        if pattern[j] == "[" and j + 1 < n and pattern[j + 1] == ":":
+            end = pattern.find(":]", j)
+            if end < 0:
+                return None
+            j = end + 2
+            continue
+        if pattern[j] == "]":
+            return j + 1
+        j += 1
+    return None
+
+
+def _paren_end(pattern: str, i: int):
+    """Index just after the group that opens at `pattern[i]`, or None."""
+    depth, j, n = 0, i, len(pattern)
+    while j < n:
+        if pattern[j] == "\\":
+            j += 2
+            continue
+        if pattern[j] == "[":
+            nxt = _class_end(pattern, j)
+            if nxt is None:
+                return None
+            j = nxt
+            continue
+        if pattern[j] == "(":
+            depth += 1
+        elif pattern[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return None
+
+
+def _group_open(pattern: str, i: int) -> tuple:
+    """(`capturing` or `other`, index where the group's text starts)."""
+    if not pattern.startswith("(?", i):
+        return "capturing", i + 1
+    if pattern.startswith("(?P<", i):
+        gt = pattern.find(">", i)
+        return ("capturing", gt + 1) if gt >= 0 else ("other", i + 2)
+    if pattern.startswith(("(?=", "(?!", "(?<=", "(?<!"), i):
+        return "other", i + (4 if pattern.startswith(("(?<=", "(?<!"), i) else 3)
+    j = i + 2
+    while j < len(pattern) and pattern[j] in "aimsux-":
+        j += 1
+    if j < len(pattern) and pattern[j] == ":":
+        return "other", j + 1
+    return "other", i + 2
+
+
+def _capturing_bodies(pattern: str) -> list:
+    """The text of each capturing group, outermost first, in the order groups number."""
+    bodies: list = []
+
+    def walk(start: int, end: int) -> None:
+        i = start
+        while i < end:
+            if pattern[i] == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if pattern[i] == "[":
+                nxt = _class_end(pattern, i)
+                if nxt is None or nxt > end:
+                    return
+                i = nxt
+                continue
+            if pattern[i] == "(":
+                kind, inner = _group_open(pattern, i)
+                close = _paren_end(pattern, i)
+                if close is None or close - 1 > end:
+                    return
+                if kind == "capturing":
+                    bodies.append(pattern[inner:close - 1])
+                walk(inner, close - 1)
+                i = close
+                continue
+            i += 1
+
+    walk(0, len(pattern))
+    return bodies
+
+
+def _class_tokens(body: str):
+    """Tokens of a class body: (`one`, char) or (`set`, chars). None when the body is
+    not a token alphabet (`\\s`, `\\S`, an unknown POSIX class)."""
+    tokens = []
+    i, n = 0, len(body)
+    while i < n:
+        if body.startswith("[:", i):
+            end = body.find(":]", i)
+            if end < 0:
+                return None
+            name = body[i + 2:end]
+            if name not in _POSIX_CLASSES:
+                return None
+            tokens.append(("set", _POSIX_CLASSES[name]))
+            i = end + 2
+            continue
+        if body[i] == "\\" and i + 1 < n:
+            esc = body[i + 1]
+            i += 2
+            if esc == "w":
+                tokens.append(("set", _WORD_CHARS))
+            elif esc == "d":
+                tokens.append(("set", _DIGIT_CHARS))
+            elif esc in "sSDW":
+                return None
+            elif esc == "x":
+                if i < n and body[i] == "{":
+                    end = body.find("}", i)
+                    if end < 0:
+                        return None
+                    hexes = body[i + 1:end]
+                    i = end + 1
+                else:
+                    hexes = body[i:i + 2]
+                    i += 2
+                try:
+                    tokens.append(("lit", chr(int(hexes, 16))))
+                except ValueError:
+                    return None
+            elif esc == "n":
+                tokens.append(("lit", "\n"))
+            elif esc == "r":
+                tokens.append(("lit", "\r"))
+            elif esc == "t":
+                tokens.append(("lit", "\t"))
+            elif esc == "u" and i + 4 <= n:
+                try:
+                    tokens.append(("lit", chr(int(body[i:i + 4], 16))))
+                except ValueError:
+                    return None
+                i += 4
+            else:
+                # An escaped character is literal, so an escaped hyphen is not a range.
+                tokens.append(("lit", esc))
+            continue
+        tokens.append(("one", body[i]))
+        i += 1
+    return tokens
+
+
+def _expand_class(body: str):
+    """Characters of a positive token class, or None for a negated, wide or stop class."""
+    if not body or body[0] == "^":
+        return None
+    tokens = _class_tokens(body)
+    if not tokens:
+        return None
+    chars: set = set()
+    i = 0
+    while i < len(tokens):
+        kind, val = tokens[i]
+        if (kind == "one" and val == "-" and 0 < i < len(tokens) - 1
+                and tokens[i - 1][0] == "one" and tokens[i + 1][0] == "one"):
+            left, right = tokens[i - 1][1], tokens[i + 1][1]
+            if ord(left) > ord(right):
+                return None
+            chars.update(chr(c) for c in range(ord(left), ord(right) + 1))
+            i += 2
+            continue
+        if kind in ("one", "lit"):
+            chars.add(val)
+        else:
+            chars.update(val)
+        i += 1
+    if chars & _RUN_STOP or len(chars) > _VALUE_CLASS_MAX:
+        return None
+    return chars
+
+
+def _min_quant(pattern: str, i: int) -> int:
+    """The minimum of the quantifier at `i`, or 1 when there is none."""
+    if i >= len(pattern):
+        return 1
+    c = pattern[i]
+    if c in "*?":
+        return 0
+    if c == "+":
+        return 1
+    if c != "{":
+        return 1
+    end = pattern.find("}", i)
+    if end < 0:
+        return 1
+    body = pattern[i + 1:end]
+    left = body.split(",", 1)[0]
+    if not left:
+        return 0
+    try:
+        return int(left)
+    except ValueError:
+        return 1
+
+
+def _classes_in(text: str) -> frozenset:
+    """Value characters named by positive token classes in `text` whose minimum is at
+    least one, including backslash-w and backslash-d."""
+    found: set = set()
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] == "\\" and i + 1 < n:
+            esc = text[i + 1]
+            if esc == "w" and _min_quant(text, i + 2) >= 1:
+                found.update(_WORD_CHARS)
+            elif esc == "d" and _min_quant(text, i + 2) >= 1:
+                found.update(_DIGIT_CHARS)
+            i += 2
+            continue
+        if text[i] != "[":
+            i += 1
+            continue
+        end = _class_end(text, i)
+        if end is None:
+            break
+        if _min_quant(text, end) >= 1:
+            chars = _expand_class(text[i + 1:end - 1])
+            if chars:
+                found.update(chars)
+        i = end
+    return frozenset(found)
+
+
+def _value_charset(pattern: str, group: int) -> frozenset:
+    """Characters of the rule's value: the positive token classes of its secret group,
+    or of the whole pattern when the secret is the match. A class that holds a space,
+    a quote, a bracket or a comma is left out."""
+    if not pattern:
+        return frozenset()
+    bodies = _capturing_bodies(pattern)
+    if group > 0:
+        chosen = [bodies[group - 1]] if group <= len(bodies) else []
+    elif bodies:
+        chosen = bodies
+    else:
+        chosen = [pattern]
+    found: set = set()
+    for body in chosen:
+        found.update(_classes_in(body))
+    return frozenset(found)
+
+
+def _rule_chars(set_name: str, rule_id: str) -> frozenset:
+    rule = load_sets().by_id.get((set_name, rule_id))
+    if rule is None:
+        return frozenset()
+    return rule.value_chars
+
+
+def _run_end(text: str, end: int, chars: frozenset) -> int:
+    """`end` carried to the end of the run of `chars` it sits inside, or `end`."""
+    if not chars or end <= 0 or end >= len(text):
+        return end
+    if text[end - 1] not in chars or text[end] not in chars:
+        return end
+    i, n = end + 1, len(text)
+    while i < n and text[i] in chars:
+        i += 1
+    return i
+
+
+def _replacement_spans(text: str, hits) -> list:
+    """`(start, end, rule)` spans `redact` replaces in `text`.
+
+    Overlapping hits merge, labelled by the first. A span that ends inside a run of its
+    rule's value characters is carried to the end of that run. Touching spans stay two.
+    """
+    spans = sorted(((h.start, h.end, i, h.rule, h.set) for i, h in enumerate(hits)),
                    key=lambda s: (s[0], -s[1], s[2]))
     merged: list = []
-    for start, end, _, rule in spans:
+    for start, end, _, rule, set_name in spans:
         if merged and (start < merged[-1][1] or start == merged[-1][0]):
             merged[-1][1] = max(merged[-1][1], end)
         else:
-            merged.append([start, end, rule])
+            merged.append([start, end, rule, set_name])
+    for span in merged:
+        span[1] = _run_end(text, span[1], _rule_chars(span[3], span[2]))
+    again: list = []
+    for start, end, rule, _set_name in merged:
+        if again and start < again[-1][1]:
+            again[-1][1] = max(again[-1][1], end)
+        else:
+            again.append([start, end, rule])
+    return [(start, end, rule) for start, end, rule in again]
+
+
+def _replace(text: str, hits) -> str:
+    """Each hit's span as its rule's placeholder. Overlapping spans merge, labelled by
+    the first, and a span that ends inside a run of the rule's value characters runs
+    to the end of that run."""
     out, at = [], 0
-    for start, end, rule in merged:
+    for start, end, rule in _replacement_spans(text, hits):
         out.append(text[at:start])
         out.append(placeholder(rule))
         at = end
@@ -1029,11 +1339,12 @@ def redact(text: str, sets, *, path: str | None = None, allow=None, known=(),
     Unlike `scan`, `redact` lets nothing on a secret's line keep it: a `gitleaks:allow`
     mark and a rule's line allowlist keep no hit out. Like `scan`, it reads past
     see-through characters, and replaces a token they split together with the characters
-    inside it; every character outside a hit comes back as it was. No secret survives:
-    the result scans empty with the same arguments, under `scan` and under `redact`'s own
-    rules. Redacting the result again changes nothing. Up to three passes replace hits;
-    then each line that still holds one becomes a placeholder; then, if a hit spans
-    lines, the whole text. `strict` is `scan`'s, in every pass.
+    inside it. A hit that ends inside a run of its rule's value characters takes the
+    replacement to the end of that run; every other character comes back as it was.
+    No secret survives: the result scans empty with the same arguments, under `scan`
+    and under `redact`'s own rules. Redacting the result again changes nothing. Up to
+    three passes replace hits; then each line that still holds one becomes a placeholder;
+    then, if a hit spans lines, the whole text. `strict` is `scan`'s, in every pass.
     """
     names = _set_names(sets)
     if not isinstance(text, str):

@@ -82,6 +82,7 @@ def work_dir_fixture(shell):
 
 @pytest.fixture
 def context(shell, fake, work_dir, ui_times, ui_contexts):
+    kit.wait_for_day(ui_times.zone)
     return ui_times.context(shell)
 
 
@@ -181,7 +182,7 @@ def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, f
     expect(recents(piece)).to_have_count(1)
     expect(recents(piece).first.locator("b")).to_have_text("Read the design and start")
     at = made_at(shell, brief)
-    expect(recents(piece).first.locator(".t")).to_have_text(kit.clock_text(at, ui_times))
+    expect(recents(piece).first.locator(".t")).to_have_text(kit.place_time_text(at, ui_times, page))
     kit.assert_colour(piece.locator("[data-recents] > .k"), "text-dim")
     kit.assert_colour(recents(piece).first.locator("b"), "text")
     # The card: the prompt whole, what runs, where and when it ran, and what a click does.
@@ -189,7 +190,8 @@ def test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click(page, f
     expect(shown.locator("[data-prompt]")).to_have_text(brief)
     expect(shown.locator("[data-runs]")).to_have_text("claude · default model")
     expect(shown.locator("[data-ran]")).to_have_text("Ran headless")
-    expect(shown).to_contain_text(f"today {kit.clock_text(at, ui_times)}")
+    expect(shown.get_by_text(kit.near_text(at, ui_times, page, say_today=True),
+                             exact=True)).to_be_visible()
     ui_times.check(piece)
     expect(shown.locator("[data-place]")).to_have_count(0)
     expect(shown.locator("[data-posture]")).to_have_count(0)
@@ -227,7 +229,9 @@ def test_the_card_names_the_slot_it_ran_in_when_that_slot_is_in_use(page, fake, 
     expect(shown.locator("[data-beside]")).to_have_text("slot 2 is in use")
     kit.assert_colour(shown.locator("[data-beside]"), "text-dim")
     kit.assert_colour(shown.locator("[data-act]"), "text")
-    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word slot'), ui_times)}")
+    at = made_at(shell, "say the word slot")
+    expect(shown.get_by_text(kit.near_text(at, ui_times, page, say_today=True),
+                             exact=True)).to_be_visible()
     ui_times.check(piece)
 
 
@@ -249,7 +253,9 @@ def test_a_recent_with_a_value_that_can_do_harm_shows_it_in_the_warning_colour_a
     kit.assert_colour(word, "danger")
     kit.assert_colour(shown.locator('[data-posture="off"] .k'), "text-dim")
     expect(shown.locator("[data-act]")).to_have_text("Click to run again in slot 2")
-    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word harm again'), ui_times)}")
+    at = made_at(shell, "say the word harm again")
+    expect(shown.get_by_text(kit.near_text(at, ui_times, page, say_today=True),
+                             exact=True)).to_be_visible()
     ui_times.check(piece)
     # One click runs it, with nothing asked, and the flag.
     before = len(fake.starts())
@@ -311,7 +317,9 @@ def test_a_recent_that_cant_run_again_says_why_and_its_click_does_nothing(page, 
     expect(shown.locator("[data-prompt]")).to_have_count(0)
     expect(shown.locator("[data-runs]")).to_have_count(0)
     expect(shown).to_contain_text("say the word gone")
-    expect(shown).to_contain_text(f"today {kit.clock_text(made_at(shell, 'say the word gone'), ui_times)}")
+    at = made_at(shell, "say the word gone")
+    expect(shown.get_by_text(kit.near_text(at, ui_times, page, say_today=True),
+                             exact=True)).to_be_visible()
     ui_times.check(piece)
     previews = []
     page.on("request", lambda request: previews.append(request) if request.url.endswith(PREVIEW) else None)

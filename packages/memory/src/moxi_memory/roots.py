@@ -1,9 +1,10 @@
 """Each folder of each harness as memory's last run found it, kept in the index's `meta`.
 
-A harness's folders are its live roots and the archive folders sessions' config names for
-it, read through `moxi_sessions.api.corpus`. Claude's include every account in sessions'
-`claude.account_dirs`; memory keeps no account list of its own. A run (one walk or one rebuild, in one ingest
-child) records, for each folder it lists, one `Root` under the meta key
+A harness's folders are its live roots, any Cowork root, sessions' store of pulled cloud
+copies, and the archive folders sessions' config names for it, read through
+`moxi_sessions.api.corpus`. Sessions receives every configured account root from the core
+`accounts` list; memory keeps no account list of its own. A run (one walk or one rebuild,
+in one ingest child) records, for each folder it lists, one `Root` under the meta key
 `folders.<harness>`, a JSON list in the order sessions lists them.
 
 **A folder answered a run only when the run listed it, every listing and every read of it
@@ -22,7 +23,9 @@ copies are mostly shadowed, copied out before the harness's cleanup and read fro
 root, so the second fact is what guards it. `held_entries_at` records it: the start of the
 last run whose listing showed the top level holding an entry, shadowed sources included,
 whether or not that run answered. Its time is its own; the last walk never moves for it.
-A user who empties an archive on purpose takes it off sessions' config.
+A user who empties an archive on purpose takes it off sessions' config. sessions' cloud
+store always holds its one project folder, `sessions`, so a store whose every copy was
+removed still answers, and a rebuild drops the removed copies' rows.
 
 **The last walk.** A walk lists a folder from its `last_walk_at`, or whole when it has
 never been listed whole. A folder that answered moves its last walk to the walk's start.
@@ -44,11 +47,15 @@ Nothing here reads a transcript or asks sessions anything.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import os
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 #: The meta key of a harness's folder records, before the harness's name.
 PREFIX = "folders."
+#: The `held_in` kinds of a Cowork root and of sessions' store of pulled cloud copies.
+COWORK = "cowork"
+CLOUD = "cloud"
 #: Why a folder didn't answer a run.
 OFFLINE = "offline"
 FAILED = "failed"
@@ -143,15 +150,22 @@ def write(conn, harness: str, records: list[Root]) -> None:
                  (PREFIX + harness, json.dumps([r.to_json() for r in records])))
 
 
+def never_listed(records: list[Root]) -> list[Root]:
+    """Copies of `records` with no last walk and not listed whole, so the next walk lists
+    each folder whole."""
+    return [replace(rec, last_walk_at=None, listed_whole=False) for rec in records]
+
+
 def held(conn, harness: str, root: str) -> int:
     """How many sources the index holds that memory read from under `root`: a file below
-    it, or an OpenCode session of the database `root`."""
+    it (by the system's separator), or an OpenCode session of the database `root`."""
     if conn is None:
         return 0
+    below = root.rstrip(os.sep) + os.sep
     return conn.execute(
         "SELECT count(*) FROM sources WHERE harness = ? AND (source = ? "
         "OR substr(source, 1, ?) = ? OR substr(source, 1, ?) = ?)",
-        (harness, root, len(root) + 1, root + "/", len(root) + 1, root + "#")).fetchone()[0]
+        (harness, root, len(below), below, len(root) + 1, root + "#")).fetchone()[0]
 
 
 def not_read_yet(records: dict[str, list[Root]]) -> list[str]:
@@ -178,7 +192,7 @@ def lines(records) -> list[str]:
             if not rec.in_config:
                 out.append(f"{where}: walked before, and sessions' config no longer "
                              "names it; its sessions leave at the next rebuild unless "
-                             "another folder holds them")
+                             "another folder holds them or old sessions are off")
                 continue
             if rec.run_at is None:
                 out.append(f"{where}: no walk has listed it yet")
@@ -195,5 +209,5 @@ def lines(records) -> list[str]:
     return out
 
 
-__all__ = ["PREFIX", "OFFLINE", "FAILED", "EMPTY", "Root", "read", "read_all", "write",
-           "held", "not_read_yet", "lines"]
+__all__ = ["PREFIX", "COWORK", "CLOUD", "OFFLINE", "FAILED", "EMPTY", "Root", "read",
+           "read_all", "write", "never_listed", "held", "not_read_yet", "lines"]

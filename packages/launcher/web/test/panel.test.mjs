@@ -6,7 +6,7 @@ import {
   fixedConflict, fixedField, fixedFormValue, fixedNote, fixedOf, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
   parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
-  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
+  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetAnswer, targetOf,
 } from "../src/panel.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -55,6 +55,66 @@ test("a harness's form shows that harness in its harness row, each name once", (
   assert.deepEqual(fieldsFor(null, "claude"), []);
 });
 
+// --- the rows, by launch target --------------------------------------------------------------
+
+/** A plain harness whose `acp` mode's links add comms: Directors is offered on that target
+ * alone, the model on every one, and `fork_note` on every one but `headless`. */
+const NOT_TAKEN = "director is not taken by toy launches";
+const ACP_ONLY = { acp: { needs_absent: false, shown: true, note: null } };
+const TOY = parseCatalog({
+  state: "up", detail: null,
+  harnesses: [
+    { name: "toy", fields: [
+      ...LAUNCHER, field("model", { targets: {} }),
+      field("director", { type: "list", needs_absent: true, shown: false, note: NOT_TAKEN, targets: ACP_ONLY }),
+      field("fork_note", { shown: true, targets: { headless: { needs_absent: true, shown: false, note: "not headless" } } }),
+    ] },
+    { name: "claude", fields: [...LAUNCHER, field("model", { targets: {} })] },
+  ],
+});
+const rowOf = (fields, name) => fields.find((f) => f.name === name);
+const answerOf = (f) => ({ needs_absent: f.needs_absent, shown: f.shown, note: f.note });
+
+test("with no target a row some target takes is offered, with that target's answer", () => {
+  const fields = fieldsFor(TOY, "toy");
+  assert.deepEqual(answerOf(rowOf(fields, "director")), ACP_ONLY.acp);
+  // A row its own answer offers keeps it, though one target doesn't take it.
+  assert.deepEqual(answerOf(rowOf(fields, "fork_note")), { needs_absent: false, shown: true, note: null });
+  assert.equal(rowOf(fields, "model"), TOY.harnesses[0].fields.find((f) => f.name === "model"));
+  assert.equal(rowOf(fields, HARNESS).default, "toy");
+  // An empty target is no target.
+  assert.deepEqual(fieldsFor(TOY, "toy", ""), fields);
+});
+
+test("a target whose answer differs lays it over the row's own", () => {
+  const acp = fieldsFor(TOY, "toy", "acp");
+  assert.deepEqual(answerOf(rowOf(acp, "director")), ACP_ONLY.acp);
+  const headless = fieldsFor(TOY, "toy", "headless");
+  assert.deepEqual(answerOf(rowOf(headless, "fork_note")), { needs_absent: true, shown: false, note: "not headless" });
+  assert.deepEqual(answerOf(rowOf(headless, "director")), { needs_absent: true, shown: false, note: NOT_TAKEN });
+  // The catalog's own rows are left as they were.
+  assert.equal(TOY.harnesses[0].fields.find((f) => f.name === "director").needs_absent, true);
+});
+
+test("a target whose answer doesn't differ, and an unknown one, keep each row's own answer", () => {
+  const own = TOY.harnesses[0].fields;
+  for (const target of ["terminal", "slot", "nowhere", "cloud"]) {
+    const fields = fieldsFor(TOY, "toy", target);
+    assert.deepEqual(fields.filter((f) => f.name !== HARNESS), own.filter((f) => f.name !== HARNESS), target);
+    assert.deepEqual(answerOf(rowOf(fields, "director")), { needs_absent: true, shown: false, note: NOT_TAKEN });
+  }
+  assert.equal(targetAnswer(rowOf(own, "director"), "terminal"), null);
+  assert.equal(targetAnswer(rowOf(own, "director"), "nowhere"), null);
+});
+
+test("a harness whose targets all answer alike draws the same rows on each, and with none", () => {
+  const none = fieldsFor(TOY, "claude");
+  for (const target of ["acp", "headless", "slot", "terminal"]) assert.deepEqual(fieldsFor(TOY, "claude", target), none);
+  // A row the catalog sends without `targets` reads as one with none.
+  assert.deepEqual(fieldsFor(catalog, "codex", "acp"), fieldsFor(catalog, "codex"));
+  assert.equal(targetAnswer(field("x", { needs_absent: true, targets: "bad" })), null);
+});
+
 // --- the form, filled from the layers --------------------------------------------------------
 
 const FORM_FIELDS = [
@@ -99,7 +159,7 @@ test("the form's answer reads whole, and an error, a refusal and a bad body are 
   const refused = parseForm({ ...FORM, rows: [], refused: { code: "bad-preset", row: null, problem: "no", hint: "h", x: 1 } });
   assert.deepEqual(refused.refused, { code: "bad-preset", row: null, problem: "no", hint: "h" });
   assert.deepEqual(parseForm({ state: "error", detail: "it broke" }),
-                   { state: "error", detail: "it broke", harness: "", rows: [], refused: null, modes: [] });
+                   { state: "error", detail: "it broke", harness: "", rows: [], refused: null, modes: [], accounts: [] });
   assert.equal(parseForm({ state: "up", detail: null, rows: [] }), null);
   assert.equal(parseForm("nope"), null);
 });

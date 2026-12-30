@@ -292,6 +292,26 @@ test("comms' and rounds' answers are read, and one that isn't up gives nothing",
   assert.equal(parseNamed({ state: "error", events: [], questions: [] }), null);
 });
 
+for (const [name, fields, expected] of [
+  ["quotes and a question", { said: ["Yes, B first."], asked: "Which lands first, A or B?" },
+    'text 1\nQuotes you: "Yes, B first." Asked: "Which lands first, A or B?"'],
+  ["two quotes without a question", { said: ["B first.", "Then A."] }, 'text 1\nQuotes you: "B first." "Then A."'],
+  ["quotes that repeat the message", { text: "B first.", said: null, asked: null }, "B first."],
+  ["only a words line", { text: "", said: ["Please send the draft."], asked: null }, 'Quotes you: "Please send the draft."'],
+  ["no words line", { said: null, asked: null }, "text 1"],
+  ["the operator's own words", { author_tier: "operator", said: ["B first."] }, 'text 1\nYour words: "B first."'],
+  ["an older comms", { text: 'B first.\n::words {"said":["B first."]}' }, 'B first.\n::words {"said":["B first."]}'],
+  ["a non-array of quotes", { said: "B first.", asked: "Which first?" }, "text 1"],
+  ["an invalid question and an invalid quote", { said: [1, "B first."], asked: ["Which first?"] },
+    'text 1\nQuotes you: "B first."'],
+  ["hidden text", { text: null, said: ["B first."], asked: "Which first?" }, null],
+]) {
+  test(`comms' mail text with ${name}`, () => {
+    const page = parseMailPage({ state: "up", messages: [mail("1", 10, "a", ["b"], fields)] });
+    assert.equal(page?.messages[0].text, expected);
+  });
+}
+
 test("a span's read runs from the later of its start and the oldest record, and a span ended before it is not read", () => {
   assert.deepEqual(spanBounds(span("a", 10, null), 50), { since: 50, until: null });
   assert.deepEqual(spanBounds(span("a", 100, 200), 50), { since: 100, until: 200 });

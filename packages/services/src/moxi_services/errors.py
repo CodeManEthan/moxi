@@ -9,6 +9,8 @@ None) and `exit_code`, the code a command exits with on it (the core's `moxi.exi
 - `Unreadable` (exit 1): the store exists and can't be read or written.
 - `TooNew` (exit 3): the store was written by a newer services; it is also the core's
   `moxi.store.StoreTooNew`.
+- `UpgradeRefused` (exit 3): the core refused a migration. `reason` and `fix` are that
+  refusal's own text. It is also the core's `moxi.store.StoreUpgradeRefused`.
 - `Busy` (exit 75): the store, or something services waits on, stayed locked past the
   wait; trying again may work.
 """
@@ -67,6 +69,29 @@ class TooNew(Unreadable, moxi.store.StoreTooNew):
         self.args = (f"{self.reason}; {self.fix}",)
 
 
+class UpgradeRefused(Unreadable, moxi.store.StoreUpgradeRefused):
+    """The core refused to move this store forward. `reason` and `fix` are that
+    refusal's own text, so a caller that reads either one has the whole of it, and a
+    caller that would print both prints it once. `exit_code` is the refusal's. A caller
+    that catches `Unreadable` catches it, and so does one that catches
+    `moxi.store.StoreUpgradeRefused` or `moxi.store.StoreTooNew`."""
+
+    exit_code = moxi.exit.REFUSED
+
+    def __init__(self, refused: moxi.store.StoreUpgradeRefused):
+        text = str(refused)
+        self.path = refused.path
+        self.version = refused.version
+        self.known = refused.known
+        self.source = refused.source
+        self.checkout = refused.checkout
+        self.owner = refused.owner
+        self.owner_root = refused.owner_root
+        self.reason = text
+        self.fix = text
+        Exception.__init__(self, text)
+
+
 class Busy(Unreadable):
     """Locked by another process past the wait. Trying again may work."""
 
@@ -77,4 +102,5 @@ class Busy(Unreadable):
                          "past the wait", "try again in a moment", path)
 
 
-__all__ = ["ServicesError", "Refused", "Usage", "Unreadable", "TooNew", "Busy"]
+__all__ = ["ServicesError", "Refused", "UpgradeRefused", "Usage", "Unreadable", "TooNew",
+           "Busy"]

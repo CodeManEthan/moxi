@@ -11,6 +11,13 @@ for one whose changed paths put some back (`plain+slow`), from the tests the kit
 A run on a tree with changes of its own, or one that ran a finding's tests only, keeps
 no record: its times are not the commit's.
 
+The records are bounded: each write keeps the newest `KEPT_RECORDS` by the time they were
+last written, the one just written among them, and removes the rest. Both readers want a
+newest record: the comparison (below) the newest one on `main` it can compare with, and
+the pre-check's planning of shards the newest one on HEAD's line that holds a package
+(`moxi_dev.precheck`). An older one only stands in for a newer one that is missing; a
+reader that finds none compares nothing, and the pre-check plans one shard.
+
 Two checks can keep the same commit's record at once, from two worktrees of one clone.
 Each writes its own part file and replaces the record with it, and the read, merge and
 write hold a lock on `.lock` beside the records (`fcntl.flock`, or on Windows
@@ -31,12 +38,13 @@ import errno
 import json
 import math
 import os
-import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping
+
+from . import gitcalls
 
 try:
     import fcntl
@@ -48,6 +56,8 @@ except ImportError:
     msvcrt = None
 
 FORMAT = 1
+#: How many records a write keeps, newest first (module doc).
+KEPT_RECORDS = 50
 #: The share of tests, slowest first, whose part of the total the summary gives.
 SLOWEST = 0.05
 PHASES = ("setup", "call", "teardown")
@@ -126,6 +136,40 @@ def load_temp(path: Path) -> dict[str, Any] | None:
     return chosen if isinstance(chosen, dict) else None
 
 
+#: The fields of a part's collection a `durations.json` holds under `MOXI_TEST_PART`, each
+#: a count but `digest`, the SHA-256 of the ordered ids before the cut.
+PART_COUNTS = ("collected", "selected", "ran")
+
+
+def load_part(path: Path) -> dict[str, Any] | None:
+    """What a run under `MOXI_TEST_PART` says of its collection, as its `durations.json`
+    records it (`moxi_dev.testing`, Selection): `part`, the counts of `PART_COUNTS`
+    (`ran` None until the run ends), `digest`, `omitted` and whether every xdist worker
+    collected the same (`agree`); None when it records none or there is no file. A count
+    that is not a whole number of 0 or more reads as None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    found = data.get("part") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        return None
+    shown: dict[str, Any] = {
+        name: value if isinstance(value, int) and not isinstance(value, bool)
+        and value >= 0 else None
+        for name in PART_COUNTS for value in [found.get(name)]}
+    digest = found.get("digest")
+    shown["digest"] = digest if isinstance(digest, str) else None
+    part = found.get("part")
+    shown["part"] = part if isinstance(part, str) else None
+    omitted = found.get("omitted")
+    shown["omitted"] = ({tier: count for tier, count in omitted.items()
+                         if isinstance(tier, str) and isinstance(count, int)}
+                        if isinstance(omitted, dict) else {})
+    shown["agree"] = found.get("agree") is not False
+    return shown
+
+
 def summarize(runs: Mapping[str, PackageRun]) -> Summary:
     times = sorted((test_seconds(entry) for run in runs.values()
                     for entry in run.tests.values()), reverse=True)
@@ -136,16 +180,28 @@ def summarize(runs: Mapping[str, PackageRun]) -> Summary:
     return Summary(total=total, slowest_share=sum(times[:top]) / total, tests=len(times))
 
 
+class DurationsError(Exception):
+    """git didn't say where the records are or which commits they are of; the message says
+    why."""
+
+
+def _refusal(*args: str) -> gitcalls.Refusal:
+    return lambda answer: DurationsError(f"git {' '.join(args)}: {gitcalls.words(answer)}")
+
+
 def _git(root: Path, *args: str) -> str | None:
-    # git writes paths in UTF-8 on every system; Windows's locale encoding is another.
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
-    return proc.stdout if proc.returncode == 0 else None
+    """git's output without its line end, None where git said no; `DurationsError` where
+    it gave no answer."""
+    answer = gitcalls.answered(root, *args, refusal=_refusal(*args))
+    return answer.line if answer.ok else None
 
 
 def records_dir(root: Path) -> Path | None:
-    """`<git common dir>/moxi-dev/durations` of the checkout at `root`."""
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(common.strip()) / "moxi-dev" / "durations" if common else None
+    """`<git common dir>/moxi-dev/durations` of the checkout at `root`, None outside git;
+    `DurationsError` where git didn't say."""
+    where = ("--path-format=absolute", "--git-common-dir")
+    common = gitcalls.place(root, *where, refusal=_refusal("rev-parse", *where))
+    return Path(common) / "moxi-dev" / "durations" if common else None
 
 
 def read_record(path: Path) -> dict[str, PackageRun] | None:
@@ -218,7 +274,26 @@ def keep(records_dir: Path, commit: str, runs: Mapping[str, PackageRun]) -> Path
             with contextlib.suppress(OSError):
                 os.unlink(part)
             raise
+        remove_old(records_dir, path)
     return path
+
+
+def remove_old(records_dir: Path, kept: Path) -> None:
+    """Remove every record but the newest `KEPT_RECORDS` by their last write, `kept`
+    always among them; a record that refuses its removal (on Windows, one another check
+    has open) stays until a later write. The caller holds the lock."""
+    found = []
+    for record in records_dir.glob("*.json"):
+        if record == kept:
+            continue
+        try:
+            found.append((record.stat().st_mtime_ns, record.name, record))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    for _, _, record in found[KEPT_RECORDS - 1:]:
+        with contextlib.suppress(OSError):
+            record.unlink()
 
 
 def compare(runs: Mapping[str, PackageRun], record: Mapping[str, PackageRun]
@@ -233,14 +308,15 @@ def compare(runs: Mapping[str, PackageRun], record: Mapping[str, PackageRun]
 def against_main(root: Path, records_dir: Path, runs: Mapping[str, PackageRun],
                  base: str = "main") -> Delta | None:
     """The delta against the newest ancestor record on `base` that has a package this run
-    can be compared on; None when there is none (or no merge base)."""
+    can be compared on; None when there is none (or no merge base). `DurationsError` where
+    git gave no answer."""
     if not runs or not records_dir.is_dir():
         return None
     kept = {path.stem for path in records_dir.glob("*.json")}
     if not kept:
         return None
-    head = (_git(root, "rev-parse", "HEAD") or "").strip()
-    fork = (_git(root, "merge-base", base, "HEAD") or "").strip()
+    head = _git(root, "rev-parse", "HEAD")
+    fork = _git(root, "merge-base", base, "HEAD")
     if not fork:
         return None
     for sha in (_git(root, "rev-list", fork) or "").split():

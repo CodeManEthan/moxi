@@ -1,6 +1,8 @@
-// The words the modules view, the servers block and the shell's error panel show, worked
+// The words for a module of `ui.modules`, the servers block and the shell's error panel, worked
 // out with no DOM so the tests can read them. Every line here is put into the page as
 // text, never as HTML.
+
+import { iconName } from "./icon.ts";
 
 /** How a line or a row reads at a glance, as the doctor's states do. */
 export type Tone = "ok" | "off" | "warn" | "fail";
@@ -138,63 +140,123 @@ export function serverViews(value: unknown, now: number): ServerView[] {
     .map((row) => serverView(row, now));
 }
 
-/** One module of the topic `ui.modules`, as the modules view reads it. */
+/** One module of the topic `ui.modules`, as the shell reads it. */
 export interface ModuleView {
   name: string;
   state: string;
   reason: string;
   version: string;
   summary: string;
+  /** Its few words for Installed; "" or absent when it declares none. */
+  short_summary?: string;
+  /** Where its work shows on another module's page: module to words. */
+  shown_on?: Record<string, string>;
   page: boolean;
   mounted: boolean;
   export_error: string | null;
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
-                      home_as?: "main" | "row" | "facts" | null; about?: "session" | "harness" | null;
-                      order?: number | null }>;
-  refused: Array<{ name: string; reason: string }>;
+                      home_as?: HomeAs | null; about?: unknown; order?: number | null;
+                      panel?: string | null; icon?: string | null; pin_kind?: string | null }>;
+  refused: Array<{ name: string; reason: string; title?: string | null; home_as?: string | null }>;
+  /** The installed modules its distribution requires outright. */
+  requires: string[];
+  /** Its extras, each with the sentence that says what it brings and whether it is
+   * installed. */
+  optional: Array<{ extra: string; sentence: string; installed: boolean }>;
+  /** Whether the Settings page has a section for it. */
+  has_settings: boolean;
 }
 
-/** A module's state in words, with its tone. */
-export function moduleState(mod: ModuleView): { tone: Tone; text: string } {
-  if (mod.state === "present") return { tone: "ok", text: "installed" };
-  return { tone: "fail", text: mod.reason ? `${mod.state}: ${mod.reason}` : mod.state };
-}
-
-/** What the modules view says of a module's page and components, one line each. */
-export function moduleLines(mod: ModuleView): Array<{ tone: Tone | null; text: string }> {
-  const lines: Array<{ tone: Tone | null; text: string }> = [];
-  if (mod.page && mod.export_error) {
-    lines.push({ tone: "fail", text: `Its page can't be served: ${mod.export_error}` });
-  } else if (mod.page && !mod.mounted && mod.state === "present") {
-    lines.push({ tone: "warn", text: "Its page is not mounted yet." });
-  }
-  const placed = mod.components.map((comp) => comp.title || comp.name);
-  if (placed.length) lines.push({ tone: null, text: `Components: ${placed.join(", ")}` });
-  for (const item of mod.refused) {
-    lines.push({ tone: "warn", text: `${item.name} is not shown: ${item.reason}` });
-  }
-  return lines;
-}
-
-/** The modules view's list: present modules first, the shell's own first of those. */
-export function moduleOrder(modules: readonly ModuleView[]): ModuleView[] {
-  const rank = (mod: ModuleView): number => (mod.name === "ui" ? 0 : mod.state === "present" ? 1 : 2);
-  return [...modules].sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
-/** The blocks the modules view places: each present module's `block` components that ask
- * for home and name no seat on Home (`home_as`), the shell's own first, then by module and
- * name. */
+/** The blocks a module's Components `Show` places on the Modules page: each present
+ * module's `block` components that ask for home and name no seat on Home (`home_as`), no
+ * side panel (`panel`) and no kind of pin (`pin_kind`), in
+ * the modules' order given, each module's by name. */
 export function homeBlocks(modules: readonly ModuleView[]): Array<{ module: string; name: string; title: string }> {
   const out: Array<{ module: string; name: string; title: string }> = [];
-  for (const mod of moduleOrder(modules)) {
+  for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of [...mod.components].sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (comp.home && comp.place === "block" && !comp.home_as) out.push({ module: mod.name, name: comp.name, title: comp.title });
+      if (comp.home && comp.place === "block" && !comp.home_as && !comp.panel && !comp.pin_kind) out.push({ module: mod.name, name: comp.name, title: comp.title });
     }
   }
   return out;
 }
+
+/** A block that takes a place in a side panel on Home. */
+export interface PanelBlock {
+  module: string;
+  name: string;
+  side: "left" | "right";
+  title: string;
+  /** A glyph's name; "" for none. */
+  icon: string;
+  order: number;
+}
+
+/** The panel blocks of present modules: by `order`, then module, then name. */
+export function panelBlocks(modules: ReadonlyArray<{ name: string; state: string; components: ReadonlyArray<{
+  name: string; title: string; place: string; order?: number | null; panel?: string | null; icon?: string | null }> }>,
+): PanelBlock[] {
+  const out: PanelBlock[] = [];
+  for (const mod of modules) {
+    if (mod.state !== "present") continue;
+    for (const comp of mod.components) {
+      if (comp.place !== "block" || (comp.panel !== "left" && comp.panel !== "right")) continue;
+      out.push({ module: mod.name, name: comp.name, side: comp.panel, title: comp.title,
+                 icon: iconName(comp.icon),
+                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER });
+    }
+  }
+  const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  return out.sort((a, b) => a.order - b.order || text(a.module, b.module) || text(a.name, b.name));
+}
+
+/** A kind of thing a module's block announces that a person can pin, and the block that
+ * draws a pin of it. */
+export interface PinKind {
+  kind: string;
+  module: string;
+  /** The block's name: `moxi-<module>-<name>` draws a pin's row of the kind. */
+  name: string;
+  title: string;
+  /** A glyph's name; "" for none. */
+  icon: string;
+}
+
+/** The kinds of pin present modules announce, by module, then name; of two blocks that
+ * announce one kind, the first stands. */
+export function pinKinds(modules: ReadonlyArray<{ name: string; state: string; components: ReadonlyArray<{
+  name: string; title: string; place: string; pin_kind?: string | null; icon?: string | null }> }>,
+): PinKind[] {
+  const found: PinKind[] = [];
+  for (const mod of modules) {
+    if (mod.state !== "present") continue;
+    for (const comp of mod.components) {
+      if (comp.place !== "block" || typeof comp.pin_kind !== "string" || comp.pin_kind === "") continue;
+      found.push({ kind: comp.pin_kind, module: mod.name, name: comp.name, title: comp.title, icon: iconName(comp.icon) });
+    }
+  }
+  const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  found.sort((a, b) => text(a.module, b.module) || text(a.name, b.name));
+  const out: PinKind[] = [];
+  const seen = new Set<string>();
+  for (const item of found) {
+    if (seen.has(item.kind)) continue;
+    seen.add(item.kind);
+    out.push(item);
+  }
+  return out;
+}
+
+/** Where a home block sits on Home. */
+export type HomeAs = "main" | "row" | "facts" | Section;
+
+/** The desk's sections, in the order Home draws them under the main spot. */
+export const SECTIONS = ["agents", "projects", "tools", "log"] as const;
+export type Section = (typeof SECTIONS)[number];
+
+/** A kind of key Home joins facts by. */
+export type About = "session" | "harness";
 
 /** A component with a seat on Home. */
 export interface HomeSeat {
@@ -202,24 +264,34 @@ export interface HomeSeat {
   name: string;
   title: string;
   order: number;
-  /** What a facts component reports about, or the kind of thing a row takes facts about;
-   * null for none. */
-  about: "session" | "harness" | null;
+  /** Where it sits. */
+  as: HomeAs;
+  /** What a facts component reports about, or the kinds of thing a row or a section takes
+   * facts about; empty for none. */
+  about: About[];
 }
 
 /** The order a seat reads as when it names none. */
 const SEAT_ORDER = 500;
 
-function seats(modules: readonly ModuleView[], seat: "main" | "row" | "facts"): HomeSeat[] {
+/** The kinds of `about`, a word or a list of words, that are kinds of key. */
+function abouts(value: unknown): About[] {
+  const words = Array.isArray(value) ? value : [value];
+  return words.filter((word, at): word is About =>
+    (word === "session" || word === "harness") && words.indexOf(word) === at);
+}
+
+function seats(modules: readonly ModuleView[], wanted: readonly HomeAs[]): HomeSeat[] {
   const out: HomeSeat[] = [];
   for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of mod.components) {
-      if (!comp.home || comp.place !== "block" || comp.home_as !== seat) continue;
-      const about = comp.about === "session" || comp.about === "harness" ? comp.about : null;
-      if (seat === "facts" && about === null) continue;
+      const as = comp.home_as;
+      if (!comp.home || comp.place !== "block" || as == null || !wanted.includes(as)) continue;
+      const about = as === "main" ? [] : abouts(comp.about);
+      if (as === "facts" && about.length === 0) continue;
       out.push({ module: mod.name, name: comp.name, title: comp.title,
-                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER, about: seat === "main" ? null : about });
+                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER, as, about });
     }
   }
   const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -229,20 +301,34 @@ function seats(modules: readonly ModuleView[], seat: "main" | "row" | "facts"): 
 /** Home's row components, of present modules, in their fixed places: by `order`, then
  * module, then name. */
 export function homeRows(modules: readonly ModuleView[]): HomeSeat[] {
-  return seats(modules, "row");
+  return seats(modules, ["row"]);
+}
+
+/** The components of the desk's sections, of present modules, in the same order as
+ * `homeRows`; each says its section in `as`. */
+export function homeSections(modules: readonly ModuleView[]): HomeSeat[] {
+  return seats(modules, SECTIONS);
+}
+
+/** The row and section components of present modules that the shell refused, each with
+ * the title it declared, else its module's name. */
+export function refusedSeats(modules: readonly ModuleView[]): Array<{ key: string; module: string; title: string }> {
+  return modules.filter((mod) => mod.state === "present").flatMap((mod) => mod.refused
+    .filter((item) => item.home_as === "row" || (SECTIONS as readonly unknown[]).includes(item.home_as))
+    .map((item) => ({ key: `${mod.name}.${item.name}`, module: mod.name, title: item.title || mod.name })));
 }
 
 /** Home's facts components, of present modules, each with what it reports about: by
  * `order`, then module, then name, so the first of two that report one field of one key
  * is the one whose fact counts. */
 export function homeFacts(modules: readonly ModuleView[]): HomeSeat[] {
-  return seats(modules, "facts");
+  return seats(modules, ["facts"]);
 }
 
 /** The piece for Home's one main spot: the main piece with the lowest `order` among
  * present modules, ties by module name; null when none announces one. */
 export function mainPiece(modules: readonly ModuleView[]): HomeSeat | null {
-  return seats(modules, "main")[0] ?? null;
+  return seats(modules, ["main"])[0] ?? null;
 }
 
 /** One doctor row, as `/m/ui/api/doctor` gives it. */
@@ -252,14 +338,8 @@ export interface DoctorRow {
   state: string;
   detail: string;
   fix: string | null;
-}
-
-const ORDER: Record<string, number> = { fail: 0, warn: 1, off: 2, ok: 3 };
-
-/** The doctor's rows, the worst first; a state the view doesn't know reads as warn. */
-export function doctorRows(rows: readonly DoctorRow[]): Array<DoctorRow & { tone: Tone }> {
-  return rows.map((row) => ({ ...row, tone: (row.state in ORDER ? row.state : "warn") as Tone }))
-    .sort((a, b) => ORDER[a.tone] - ORDER[b.tone]);
+  /** The module the row is about when it was not installed, on an `off` row; else null. */
+  needs?: string | null;
 }
 
 /**

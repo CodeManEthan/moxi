@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import generated_kit as kit
+import settled_kit
 from moxi_rounds import rebuilding
 
 NO_HOOKS = pytest.mark.skipif(sys.platform == "win32",
@@ -97,7 +98,24 @@ def test_a_command_that_writes_a_source_fails_the_rebuild(git_repo, no_repo):
     assert done.state == rebuilding.FAILED
     assert done.failure == ("a command wrote a path outside generated_files.paths: "
                             "src/extra.txt")
+    assert done.step == rebuilding.CHECK_STEP
     assert rebuilding.unmerged(rebuilding.Git(git_repo.root)) == [kit.STAMP]
+
+
+@pytest.mark.parametrize("mode, wrote", [("stage-source", "src/extra.txt"), ("add", None)])
+def test_a_command_that_stages_a_source_fails_the_rebuild_and_one_staging_outputs_passes(
+        git_repo, no_repo, mode, wrote):
+    side = kit.diverge(git_repo)
+    main = git_repo.rev()
+    assert kit.merge(git_repo, side) != 0
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(mode), kit.MESSAGE)
+    if wrote is None:
+        assert done.ok, done
+        assert kit.STAMP in done.staged and parents(git_repo, done.commit) == [main, side]
+        return
+    assert done.state == rebuilding.FAILED and done.step == rebuilding.CHECK_STEP
+    assert done.failure == f"a command wrote a path outside generated_files.paths: {wrote}"
+    assert git_repo.rev() == main
 
 
 def test_commands_that_leave_a_conflicted_path_as_it_was_fail_the_rebuild(git_repo,
@@ -166,6 +184,8 @@ def test_a_command_that_fails_names_its_first_line_and_keeps_its_output(git_repo
     assert done.failure == (f"{kit.command('fail')!r} exited 3: broken build: src/a.txt "
                             "does not parse")
     assert "broken build" in done.output
+    assert done.step == rebuilding.COMMANDS_STEP
+    assert not done.refused
 
 
 def test_a_command_not_on_path_or_past_the_time_limit_fails_the_rebuild(git_repo,
@@ -193,6 +213,7 @@ def test_a_hook_that_refuses_the_commit_fails_the_rebuild_with_its_output(git_re
     assert done.state == rebuilding.FAILED
     assert done.failure == ("the commit was refused: scan refused: a secret (the repo "
                             "module is not installed)")
+    assert (done.step, done.code, done.refused) == (rebuilding.COMMIT_STEP, 1, True)
     assert rebuilding.Git(git_repo.root)._run(
         "rev-parse", "--verify", "--quiet", "MERGE_HEAD", ok=(0, 1))[0] == 0
 
@@ -214,6 +235,7 @@ def test_a_file_error_or_a_process_error_fails_the_rebuild_with_the_merge_under_
     assert done.failure.startswith("the rebuild could not read or write a file: "
                                    "[Errno 13] Permission denied")
     assert done.generated_paths == (kit.STAMP,)
+    assert done.step == rebuilding.COMMANDS_STEP
 
     def unreadable(place):
         raise psutil.AccessDenied(4321)
@@ -348,8 +370,125 @@ def test_with_no_tag_file_there_is_nothing_to_end(git_repo):
     assert rebuilding.end_leftovers(git_repo.root) == []
 
 
+# -- the install in a check's worktree ---------------------------------------------------
+
+INSTALL = ("import pathlib, sys; "
+           "open(sys.argv[1], 'a', encoding='utf-8').write(pathlib.Path.cwd().name + '\\n')")
+
+
+def installs(tmp_path, code: str = INSTALL) -> tuple[dict, object]:
+    """A `generated_files` table whose first command runs `code`, which logs to a file
+    outside the repo, and whose second would fail; and the log."""
+    import shlex
+
+    log = tmp_path / "install.log"
+    first = shlex.join([sys.executable, "-c", code, str(log)])
+    return {"paths": ["out/*"], "commands": [first, kit.command("fail")],
+            "timeout_s": 60}, log
+
+
+def ran(log) -> int:
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+def test_the_install_runs_the_first_command_alone_and_again_only_for_new_lockfiles(
+        git_repo, tmp_path):
+    generated, log = installs(tmp_path)
+    (git_repo.root / "web").mkdir()
+    git_repo.commit("web/yarn.lock", "one")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 1
+    marker = rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE
+    assert marker.read_text(encoding="utf-8") == rebuilding.lockfiles(git_repo.root)
+    assert rebuilding.lockfiles(git_repo.root).endswith(" web/yarn.lock\n")
+
+    git_repo.commit("notes.txt", "not a lockfile")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 1
+
+    git_repo.commit("web/yarn.lock", "two")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 2
+
+
+def test_a_failed_install_keeps_no_mark_and_runs_again(git_repo, tmp_path):
+    generated, log = installs(tmp_path, INSTALL + "; sys.exit(5)")
+    why, _output = rebuilding.install(git_repo.root, generated)
+    assert why is not None and "exited 5" in why
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE).exists()
+    rebuilding.install(git_repo.root, generated)
+    assert ran(log) == 2
+
+
+def test_with_no_command_the_install_runs_nothing(git_repo):
+    assert rebuilding.install(git_repo.root, {"paths": [], "commands": [],
+                                              "timeout_s": 60}) == (None, "")
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE).exists()
+
+
 def test_the_way_to_merge_the_target_names_merge_target_only_with_generated_files():
-    assert rebuilding.merge_way("main", has_generated_files=True) == (
+    assert rebuilding.merge_way("main", has_merge_target=True) == (
         "moxi rounds merge-target in the build's worktree")
-    assert rebuilding.merge_way("main", has_generated_files=False) == (
+    assert rebuilding.merge_way("main", has_merge_target=False) == (
         "git merge --no-ff main in the build's worktree")
+
+
+# -- the settled files ---------------------------------------------------------------------
+
+def settling(repo, mode: str) -> dict:
+    """A merge of `side` into `main` stopped before its commit, both having changed the
+    news since they parted: the `settled_files` table it owes, with the command `mode`."""
+    settled_kit.start(repo)
+    repo.switch("side", new_from=repo.rev())
+    side = repo.commit("news.txt", settled_kit.news("side"))
+    repo.switch("main")
+    main = repo.commit("news.txt", settled_kit.news("main"))
+    repo.git("merge", "--no-ff", "--no-commit", "-q", "side")
+    table = {"paths": ["news.txt"], "commands": [settled_kit.command(mode)],
+             "timeout_s": 60}
+    owed = rebuilding.to_settle(rebuilding.Git(repo.root), table, target=main, tip=side)
+    assert owed is not None
+    return owed
+
+
+@pytest.mark.parametrize("mode, text", [
+    ("stage", "# main | side\nmain\nold\nside\n"),
+    ("remove", None),
+], ids=["staged", "removed with git rm"])
+def test_a_path_of_paths_a_command_staged_or_removed_itself_is_settled(git_repo, no_repo,
+                                                                      mode, text):
+    table = settling(git_repo, mode)
+    main, side = git_repo.rev(), git_repo.rev("side")
+    done = rebuilding.rebuild(git_repo.root, None, kit.MESSAGE, settled_files=table)
+    assert done.ok, done
+    assert done.settled == ("news.txt",) and done.staged == ("news.txt",)
+    assert parents(git_repo, done.commit) == [main, side]
+    listed = git_repo.git("ls-tree", "--name-only", done.commit).splitlines()
+    if text is None:
+        assert "news.txt" not in listed
+    else:
+        assert git_repo.git("show", f"{done.commit}:news.txt") + "\n" == text
+    assert kit.status(git_repo) == ""
+
+
+def test_a_command_that_stages_a_path_outside_paths_fails_the_settling(git_repo, no_repo):
+    table = settling(git_repo, "stage-other")
+    main = git_repo.rev()
+    done = rebuilding.rebuild(git_repo.root, None, kit.MESSAGE, settled_files=table)
+    assert done.unsettled
+    assert done.failure == "a command wrote a path outside settled_files.paths: extra.txt"
+    assert git_repo.rev() == main and done.moved_from is None
+
+
+@pytest.mark.parametrize("mode", ["commit", "commit-fail"])
+def test_a_command_that_commits_fails_the_settling_first_whatever_it_exits(git_repo,
+                                                                          no_repo, mode):
+    table = settling(git_repo, mode)
+    main, side = git_repo.rev(), git_repo.rev("side")
+    done = rebuilding.rebuild(git_repo.root, None, kit.MESSAGE, settled_files=table)
+    made = git_repo.rev()
+    assert made != main and done.unsettled and done.moved_from == main
+    assert done.failure == ("a command committed or ended the merge: "
+                            f"HEAD was {main} and is {made}; MERGE_HEAD was {side} and is "
+                            "none")
+    assert ("the news can't be sorted" in done.output) == (mode == "commit-fail")

@@ -59,6 +59,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 from moxi import files
@@ -129,12 +130,14 @@ class Where:
 class Entry:
     """One event a verb appends: its type, its fields, and the log it goes to (`ROUND` or
     `PROJECT`). `at` is the event's own time, for an event that holds something counted
-    up to it; left out, the write's."""
+    up to it; left out, the write's. An append error raises unless `on_error` handles it.
+    An error skips the remaining consecutive entries with that same handler."""
 
     type: str
     fields: Mapping[str, object]
     log: str = ROUND
     at: str | None = None
+    on_error: Callable[[Entry, Exception], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -372,12 +375,15 @@ def _render_lock(path: Path, wait_s: float) -> Iterator[None]:
     """Queue this process's threads, then hold the render file lock within one wait."""
     path = Path(path)
     started = time.monotonic()
+    deadline = started + wait_s
     with _RENDER_GATES_LOCK:
         gate = _RENDER_GATES.setdefault(path, threading.Lock())
-    if not gate.acquire(timeout=max(0.0, wait_s)):
-        raise _RenderLocked(path, None, wait_s)
+    # a timed acquire can return a little before its timeout on Windows
+    while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            raise _RenderLocked(path, None, wait_s)
     try:
-        left_s = max(0.0, wait_s - (time.monotonic() - started))
+        left_s = max(0.0, deadline - time.monotonic())
         held = files.lock(path, timeout_s=left_s)
         try:
             held.__enter__()
@@ -463,12 +469,21 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
     where = view.where
     appended = []
     after = {ROUND: list(view.events), PROJECT: list(view.project_events)}
-    for entry in entries:
-        path = where.round_log if entry.log == ROUND else where.project_log
-        written = log.append(path, entry.type, entry.fields, by=by,
-                             at=at if entry.at is None else entry.at)
-        appended.append(written)
-        after[entry.log].append(written)
+    for on_error, group in groupby(entries, key=lambda entry: entry.on_error):
+        for entry in group:
+            path = where.round_log if entry.log == ROUND else where.project_log
+            try:
+                written = log.append(path, entry.type, entry.fields, by=by,
+                                     at=at if entry.at is None else entry.at)
+            except UnfencedTest:
+                raise
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                on_error(entry, exc)
+                break
+            appended.append(written)
+            after[entry.log].append(written)
     failed = []
     closed = None
     try:

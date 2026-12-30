@@ -32,6 +32,19 @@ def test_the_skill_states_the_dir_and_the_file_name_rule():
     assert "`-2`, then `-3`" in text
 
 
+def test_the_skill_asks_first_for_the_line_the_launcher_reads(tmp_path):
+    section = skill_text().split("## What goes in it", 1)[1].split("\n## ", 1)[0]
+    first, second = section.strip().split("\n- ")[:2]
+    assert "Right under the title" in first and "120 characters" in first
+    assert "private things out" in first and "description of your session" in first
+    assert second.startswith("Where the work is")
+    example = next(line for line in first.splitlines() if "About this session:" in line)
+    path = tmp_path / "handoff.md"
+    path.write_text(f"# lead handoff\n{example.strip()}\n", encoding="utf-8")
+    assert handoffs.about_session(path).strip().startswith("Moved the checkout form")
+    assert len(handoffs.about_session(path).strip()) <= 120
+
+
 def test_the_skill_states_the_recycle_steps():
     text = skill_text()
     section = text.split("## Recycling yourself", 1)[1]
@@ -41,8 +54,38 @@ def test_the_skill_states_the_recycle_steps():
     assert "End your turn" in section
     assert "start nothing new" in section and "`no-self-recycle`" in section
     assert "`relaunched`" in section and "read the handoff" in section
-    assert section.index("Stop your background shells") < section.index(
-        "moxi launcher relaunch --self")
+    stop_shells = ("Stop your background shells. "
+                   "One that should keep running is registered with moxi services first.")
+    assert section.index(stop_shells) < section.index("moxi launcher relaunch --self")
+
+
+def test_the_skill_gives_both_reasons_to_recycle_with_the_same_steps():
+    text = skill_text()
+    front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+    assert "context warning" in front and "updated while your session ran" in front
+    section = text.split("## Recycling yourself", 1)[1]
+    reasons = section.split("1. Reach a pause point", 1)[0]
+    assert "the context warning has said this launch lets you recycle yourself" in reasons
+    assert "Moxi was updated while your session ran" in reasons
+    assert "still runs the old" in reasons and "if the person is talking with you" in reasons
+    assert "not by the person" in reasons
+    # One list of steps serves both reasons.
+    assert section.count("moxi launcher relaunch --self --handoff <file>") == 1
+
+
+def test_the_skill_says_what_to_do_when_the_person_typed_relaunch():
+    text = skill_text()
+    front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+    assert "the person typed /relaunch" in front
+    section = text.split("## Recycling yourself", 1)[1]
+    reasons = section.split("1. Reach a pause point", 1)[0]
+    assert "Moxi says the person typed /relaunch. Recycle now, at the end of a task too" in (
+        " ".join(reasons.split()))
+    # The prompt the person's /relaunch hands the agent: write nothing twice.
+    assert "write nothing twice" in " ".join(reasons.split())
+    assert "takes the request back" in " ".join(reasons.split())
+    assert "For the first two, recycle only when you are mid-work" in " ".join(
+        reasons.split())
 
 
 def test_the_skill_gives_each_reason_a_session_has_no_handoff_dir():

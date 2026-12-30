@@ -42,6 +42,16 @@ def _sql(path, *statements) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def _make_roots(store_path, base) -> None:
     """Point every golden row at a directory of its own under `base`, made. The golden
     roots' own base is shared by every test, so nothing is made there."""
@@ -78,7 +88,12 @@ def test_a_healthy_store_is_ok_on_every_row(golden_copy, store_path, tmp_path):
 def test_a_newer_store_fails_naming_the_upgrade(golden_copy, store_path):
     _sql(store_path, f"PRAGMA user_version = {api._VERSION + 1}")
     row = one(by_name(), "store")
-    assert row.state == "fail" and "moxi install projects" in row.fix
+    assert row.state == "fail"
+    assert row.problem == "This version of Projects is too old to read the database"
+    assert row.fix_words == ("Install a newer version of Projects the same way "
+                             "this copy was installed")
+    assert row.fix == row.fix_words and row.fix_command is None
+    assert "moxi install" not in row.fix
 
 
 def test_a_store_older_than_the_code_reads_fails_naming_the_install(
@@ -86,6 +101,8 @@ def test_a_store_older_than_the_code_reads_fails_naming_the_install(
     monkeypatch.setattr(api, "_READS", frozenset({next_version}))
     row = one(by_name(), "store")
     assert row.state == "fail" and "moxi install projects" in row.fix
+    assert row.problem == "The projects database uses a format too old for this version to read"
+    assert row.fix_command == "moxi install projects"
 
 
 def test_an_older_store_still_read_warns_and_is_not_migrated(golden_copy, store_path,
@@ -94,7 +111,10 @@ def test_an_older_store_still_read_warns_and_is_not_migrated(golden_copy, store_
     before = store_path.read_bytes()
     rows = by_name()
     assert one(rows, "store").state == "ok"
-    assert one(rows, "store version").state == "warn"
+    row = one(rows, "store version")
+    assert row.state == "warn"
+    assert row.problem == "Projects can read the database but has yet to update its format"
+    assert row.fix_command == "moxi install projects"
     assert one(rows, "root spelling").state == "ok"
     assert store_path.read_bytes() == before
 
@@ -104,6 +124,7 @@ def test_a_corrupt_store_fails(store_path):
     store_path.write_bytes(b"not a database at all, " * 300)
     row = one(by_name(), "store")
     assert row.state == "fail" and row.fix
+    assert row.problem == "Projects cannot read its database" and row.fix_command is None
 
 
 # --- the rows ----------------------------------------------------------------------------
@@ -111,6 +132,7 @@ def test_a_corrupt_store_fails(store_path):
 def test_a_missing_root_warns(golden_copy):
     row = one(by_name(), "roots")
     assert row.state == "warn" and "alpha" in row.detail and "moxi projects set" in row.fix
+    assert row.problem == "Some project root folders are missing" and row.fix_command is None
 
 
 def test_a_stale_resolved_root_is_refreshed_through_the_write_sequence(tmp_path,
@@ -154,6 +176,8 @@ def test_a_stale_resolved_root_in_an_older_store_warns_and_writes_nothing(
     before = store_path.read_bytes()
     row = one(by_name(), "root spelling")
     assert row.state == "warn" and "moxi install projects" in row.fix
+    assert row.problem == "Some roots now resolve elsewhere and the database needs updating first"
+    assert row.fix_command == "moxi install projects"
     assert store_path.read_bytes() == before
 
 
@@ -171,6 +195,8 @@ def test_two_roots_naming_one_dir_warn(tmp_path):
     row = one(by_name(), "same directory")
     assert row.state == "warn" and "Alpha and zeta" in row.detail
     assert "find picks Alpha" in row.detail
+    assert row.problem == "Multiple projects share a root folder, so path lookup picks only one"
+    assert row.fix_command is None
 
 
 def test_a_kind_no_module_declares_warns(golden_copy, store_path, site):
@@ -180,6 +206,8 @@ def test_a_kind_no_module_declares_warns(golden_copy, store_path, site):
     row = one(by_name(), "kinds")
     assert row.state == "warn" and "'gone' (alpha)" in row.detail
     assert "topic" not in row.detail
+    assert row.problem == "Some projects use kinds that no installed module provides"
+    assert row.fix_command is None
 
 
 def test_a_kind_past_an_entry_that_wont_load_names_it(golden_copy, store_path, site):
@@ -187,6 +215,9 @@ def test_a_kind_past_an_entry_that_wont_load_names_it(golden_copy, store_path, s
     _sql(store_path, "UPDATE projects SET kind = 'gone' WHERE key = 'alpha'")
     row = one(by_name(), "kinds")
     assert row.state == "warn" and "broken won't load" in row.detail
+    assert row.problem == (
+        "Some project kinds are unknown and a module that may provide them failed to load")
+    assert row.fix_command is None
 
 
 def test_a_hand_edited_lead_in_the_set_or_a_bad_name_fails(golden_copy, store_path):
@@ -195,6 +226,8 @@ def test_a_hand_edited_lead_in_the_set_or_a_bad_name_fails(golden_copy, store_pa
     row = one(by_name(), "agents")
     assert row.state == "fail"
     assert "gamma: the lead lead-a" in row.detail and "'two words'" in row.detail
+    assert row.problem == "Project agent assignments include invalid names and leads listed twice"
+    assert row.fix_command is None
 
 
 def test_the_contributions_row_splits_by_cause(golden_copy, site):
@@ -208,8 +241,14 @@ def test_the_contributions_row_splits_by_cause(golden_copy, site):
     assert "blocks remove, and add or set of a kind" in unloadable[0].detail
     assert "any other add goes ahead without it" in unloadable[0].detail
     assert "moxi uninstall broken" in unloadable[0].fix
+    assert unloadable[0].problem == (
+        "A module's Projects contribution failed to load and blocks project removal")
+    assert unloadable[0].fix_command == "moxi uninstall broken"
     assert "blocks add and set of kind 'topic' alone" in collision[0].detail
-    assert "uninstall all but one of notes, other" in collision[0].fix
+    assert collision[0].fix_words == "Uninstall all but one of notes, other"
+    assert collision[0].problem == (
+        "The same project kind is declared more than once, so it cannot be used")
+    assert collision[0].fix_command is None
 
 
 def test_a_malformed_kind_fails_for_that_kind_alone(site):
@@ -219,6 +258,8 @@ KINDS = {"topic": ("doc", lambda f: None, "zip")}
 ''')
     row = one(by_name(), "contributions")
     assert row.state == "fail" and "'topic'" in row.detail and "moxi uninstall notes" in row.fix
+    assert row.problem == "A module declares a project kind incorrectly, so that kind cannot be used"
+    assert row.fix_command == "moxi uninstall notes"
 
 
 def test_notes_roots_kept_without_notes_are_counted(golden_copy, store_path, site):
@@ -258,12 +299,30 @@ def test_setup_of_a_newer_store_is_exit_3(golden_copy, store_path, capsys):
     assert "moxi install projects" in capsys.readouterr().err
 
 
+def test_setup_of_a_refused_migration_exits_3_with_the_words_once(golden_copy, store_path,
+                                                                 capsys, monkeypatch):
+    _sql(store_path, f"PRAGMA user_version = {api._VERSION - 1}")
+    _refuse_loose(monkeypatch)
+    assert store.setup() == 3
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install projects" not in err
+    assert "  fix:" not in err
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == api._VERSION - 1
+    finally:
+        conn.close()
+
+
 # --- the announcement --------------------------------------------------------------------
 
 def test_the_announcement_declares_the_verb_store_doctor_and_setup():
     found = moxi.modules.load("projects", interface=1)
     assert found.ok, found.reason
     assert found.cli == "moxi_projects.cli:main"
+    assert found.short_summary == "named places: projects and their folders"
     assert module.SETUP == "moxi_projects.store:setup"
     assert module.DOCTOR == "moxi_projects.doctor:rows"
     entry = module.STORES["projects"]

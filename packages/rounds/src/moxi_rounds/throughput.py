@@ -41,16 +41,14 @@ comparison, and the expected effects due or under way (`report`, `as_text`, `as_
 
 from __future__ import annotations
 
+import os
 import re
 import statistics
-import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-from moxi import proc
 
 from . import (batching, ci_times, design_block, folders, gitreads, log, queue_file,
                telling, versions, write)
@@ -170,9 +168,8 @@ class Records:
                 and lo <= _when(one["at"]) < hi]
 
     def check_before(self, tip: str, at: datetime) -> datetime | None:
-        """The newest passing check of `tip` at or before `at`."""
-        found = [one for one in self.checks.get(str(tip), ()) if one <= at]
-        return max(found) if found else None
+        """The newest passing check of `tip` at or before `at` (`check_before`)."""
+        return check_before(self.checks, tip, at)
 
     def waiting_at(self, at: datetime) -> list[tuple[str, str, str]]:
         """The members joined by `at` with no `landed`, `ejected` or `left` for the same
@@ -188,6 +185,37 @@ class Records:
                                         queue_file.LEFT) and key in state:
                 state[key] = False
         return [key for key, waits in state.items() if waits]
+
+
+def is_passing_check(event: Mapping) -> bool:
+    """Whether the record is a passing run of the project's check at a commit."""
+    return (event.get("type") == "check.ran" and event.get("step") == "check"
+            and event.get("exit_code") == 0 and bool(event.get("commit")))
+
+
+def passing_checks(events: Iterable[Mapping], *,
+                   into: dict[str, list[datetime]] | None = None) -> dict[str, list[datetime]]:
+    """When each commit's check passed, by commit, from a round's `events`: each
+    readable time of a run that `is_passing_check` accepts, added to `into` where given."""
+    found: dict[str, list[datetime]] = {} if into is None else into
+    for event in events:
+        if not is_passing_check(event):
+            continue
+        try:
+            at = _when(event.get("at")).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            continue
+        found.setdefault(str(event["commit"]), []).append(at)
+    return found
+
+
+def check_before(checks: Mapping[str, Sequence[datetime]], tip: object,
+                 at: datetime) -> datetime | None:
+    """The newest passing check of `tip` at or before `at`, of the passing checks
+    `checks` (`passing_checks`): where waiting to be merged starts, for a landing at
+    `at` of the tip `tip`."""
+    found = [one for one in checks.get(str(tip), ()) if one <= at]
+    return max(found) if found else None
 
 
 def _member(event: Mapping) -> tuple[str, str, str]:
@@ -207,12 +235,24 @@ def _runs_of(event: Mapping) -> list[str]:
     return [str(one) for one in found if one not in (None, "")]
 
 
-def round_events(name: str, settings=None) -> list[dict]:
-    """The events of the round `name`'s log, empty when it can't be read."""
+def round_events(name: str, settings=None, *, home: folders.Home | None = None,
+                 unread: list[RoundsError] | None = None) -> list[dict]:
+    """The events of the round `name`'s log, empty when it can't be read.
+
+    `home` is the round's project as `folders.home` or `folders.homes` gave it, for a
+    caller that has worked it out already; left out, it is worked out here. With
+    `unread`, a list, the log is read as a round's log (`log.read_round`), so a log that
+    holds no event, or that does not start with the round's opening, can't be read
+    either, and the error of a log that can't be read is appended to `unread` beside the
+    empty list given back."""
     try:
         project, slug = folders.split(name)
-        return log.read(log.round_log(folders.home(project, settings).round_dir(slug)))
-    except RoundsError:
+        where = folders.home(project, settings) if home is None else home
+        path = log.round_log(where.round_dir(slug))
+        return log.read(path) if unread is None else log.read_round(path)
+    except RoundsError as exc:
+        if unread is not None:
+            unread.append(exc)
         return []
 
 
@@ -246,10 +286,7 @@ def load(repo: str, *, now: datetime, since: datetime, settings=None, env=None,
     found = Records(repo=repo, now=now, events=events)
     for name in dict.fromkeys(str(one.get(write.ROUND)) for one in found.events
                               if one.get("event") in (queue_file.JOIN, queue_file.LANDED)):
-        for event in round_events(name, settings):
-            if (event.get("type") == "check.ran" and event.get("step") == "check"
-                    and event.get("exit_code") == 0 and event.get("commit")):
-                found.checks.setdefault(str(event["commit"]), []).append(_when(event["at"]))
+        passing_checks(round_events(name, settings), into=found.checks)
     found.rulings = rulings_of(repo, settings)
     for event in found.events:
         for run in _runs_of(event):
@@ -554,20 +591,26 @@ def landings_on(records: Records, settings, lo: datetime, hi: datetime) -> tuple
         return None, [], "the queue names no target"
     try:
         where = place(settings, records.repo)
-        done = proc.run(["git", "log", "--first-parent", "--format=%H %cI %s",
-                         f"--since={lo.isoformat()}", str(target), "--"],
-                        timeout_s=GIT_TIMEOUT_S, env=gitreads.git_env(), cwd=where)
-    except (RoundsError, OSError, subprocess.TimeoutExpired) as exc:
+    except (RoundsError, OSError) as exc:
         return target, [], str(exc) or type(exc).__name__
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip().splitlines()
-        return target, [], f"git log exited {done.returncode}" + (f": {said[-1]}" if said else "")
+    answer = gitreads.Git(where).answer(
+        "log", "--first-parent", "--format=%H %cI %s", f"--since={lo.isoformat()}",
+        str(target), "--", timeout_s=GIT_TIMEOUT_S)
+    if not answer.answered:
+        return target, [], answer.said
+    if not answer.ok:
+        try:
+            os.scandir(where).close()
+        except OSError as exc:  # git could not enter the folder
+            return target, [], str(exc)
+        said = answer.err.decode("utf-8", "replace").strip().splitlines()
+        return target, [], f"git log exited {answer.code}" + (f": {said[-1]}" if said else "")
     named = {}
     for one in records.events:
         if one.get("event") == queue_file.LANDED and one.get("landing"):
             named[str(one["landing"])] = f"{one.get(write.ROUND)} {one.get('stage')}"
     found = []
-    for line in (done.stdout or b"").decode(errors="replace").splitlines():
+    for line in answer.shown.splitlines():
         commit, _space, rest = line.partition(" ")
         stamp, _space, subject = rest.partition(" ")
         try:
@@ -1044,7 +1087,8 @@ def as_words(found: Sequence[Effect]) -> list[str]:
 __all__ = ["WATCH_S", "WATCH_READS", "ABOUT", "METRICS", "CAUSES", "FACTOR",
            "LANDED_FLOOR", "FLOORS", "BASE_LEAST", "WINDOW_LEAST", "READ_SHARE", "DAYS",
            "EXPECT_DAYS", "RULINGS_SHOWN", "LANDINGS_SHOWN", "WORSE", "BETTER", "SAME",
-           "TOO_FEW", "Ruling", "Records", "Figures", "Measure", "Comparison", "Landing",
+           "TOO_FEW", "Ruling", "Records", "check_before", "passing_checks", "Figures",
+           "Measure", "Comparison", "Landing",
            "Tie", "Effect", "Report", "Watcher", "load", "figures", "cause_of", "measure",
            "verdict", "way_of", "compare", "worse_line", "message", "tie", "effects",
            "expected_of", "recent_effects", "told_today", "utc_now", "report", "as_text", "as_json",

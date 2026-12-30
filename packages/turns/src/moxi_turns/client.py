@@ -57,7 +57,6 @@ caller that names the session by its id and holds no `Delivery`.
 from __future__ import annotations
 
 import concurrent.futures
-import contextlib
 import logging
 import math
 import threading
@@ -77,6 +76,7 @@ from .results import (COMMAND_WAIT_S, COMMANDS, ERROR_CAPABILITY, ERROR_GONE, FA
                       LOST_UNANSWERED, LOST_UNKNOWN, MCP_SETTLE_S, REFUSED_GONE, STOP_SHELLS_WAIT_S, Agents, Ended,
                       Facts, Failed, Gone, Lost, Passed, Ran, Refused, Started, StopFacts,
                       check_ref, from_notification, from_wire)
+from .results import PutIn, Shown
 
 log = logging.getLogger("moxi.turns.client")
 
@@ -338,10 +338,12 @@ class Session:
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
     `mod_version`, optional `transport`, `trouble` when the endpoint has some,
-    `cache_source` (the harness's session database) and `agent_model` (`{"agent": name,
-    "model": "provider/model" or None}`, the agent a prompt that names none runs on) when
-    the harness read them (the OpenCode host does), and `after_tool_dropped` once an
-    after-tool row has had a call's input and result dropped.
+    `cache_source` (where the harness keeps its sessions: OpenCode's database, Codex's
+    `sessions` folder) and `agent_model` (`{"agent": name, "model": "provider/model" or
+    None}`, the agent a prompt that names none runs on) when the host reports them (the
+    OpenCode host both, the Codex host the first), `after_tool_dropped` once an
+    after-tool row has had a call's input and result dropped, and `window` and `guards`
+    when the endpoint knows them (`window` and `guards` below).
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
@@ -400,8 +402,9 @@ class Session:
 
     @property
     def cache_source(self) -> str | None:
-        """Where the harness keeps the session's data, as its host read it; None when
-        it did not."""
+        """Where the harness keeps its sessions, as its host read it: OpenCode's session
+        database, or the `sessions` folder of the Codex home. None when the host reports
+        none."""
         return self._info.get("cache_source")
 
     @property
@@ -410,6 +413,30 @@ class Session:
         them; None when it did not."""
         value = self._info.get("agent_model")
         return dict(value) if isinstance(value, dict) else None
+
+    @property
+    def window(self) -> bool | None:
+        """Whether the session has a window: True only when Claude Code itself said a
+        person is at the prompt, False when it said nobody is (a `claude -p` run, the
+        SDK) and for turns' headless Claude host, None when turns can't tell (any other
+        harness, an endpoint that doesn't answer it, no ready yet, or a word that was no
+        boolean). None is "can't tell": a caller counts it as no window. From the last
+        `session` answer; `refresh()` asks again."""
+        value = self._info.get("window")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def guards(self) -> frozenset[str] | None:
+        """The ids of the guards the session runs now: the table it read at its last
+        start, clear or compaction, so a guard switched on since is not among them until
+        the next. None when that is not known (any harness but Claude Code's own endpoint,
+        an endpoint that doesn't answer it, or no table handed over yet); an empty set
+        when the table is empty. From the last `session` answer; `refresh()` asks
+        again."""
+        value = self._info.get("guards")
+        if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+            return None
+        return frozenset(value)
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -469,6 +496,24 @@ class Session:
         """One observation of the session. Raises `TurnsError`."""
         return self._value(self._read(self._reads, "facts", LIVE_READ_S), "facts", Facts)
 
+    def relaunch_ask(self, session_id: str) -> float | None:
+        """The epoch seconds of the person's standing relaunch request, or None.
+
+        Names the session explicitly because an endpoint can move to another id.
+        An unreachable or older endpoint raises `TurnsError`.
+        """
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("session_id is a non-empty string")
+        answer = self._read(self._short, "relaunch.ask", READ_S, {"session_id": session_id})
+        if isinstance(answer, dict) and "asked_at" in answer:
+            at = answer["asked_at"]
+            if at is None:
+                return None
+            if type(at) in (int, float) and 0 < at < math.inf:
+                return float(at)
+        raise TurnsError(f"the endpoint at {self.address} answered relaunch.ask "
+                         "with something turns cannot read", why="unreadable")
+
     def agents(self) -> Agents:
         """The session's subagents as the harness records them. Raises `TurnsError`."""
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
@@ -497,7 +542,11 @@ class Session:
         return raw["taken"]
 
     def chat(self, since: int = 0) -> dict[str, Any]:
-        """Changed in-memory chat items after ``since``, and the newest cursor."""
+        """Changed in-memory chat items after ``since``, and the cursor to read on from.
+
+        ``more`` is true when the host had more than one answer carries: ``cursor`` is
+        then the last carried item's, and a read from it goes on. A host from before
+        ``more`` answers without it, which reads as false."""
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
             raise ValueError("since is a non-negative integer")
         answer = self._read(self._short, "chat", READ_S, {"since": since})
@@ -508,6 +557,7 @@ class Session:
             raise TurnsError(f"the endpoint at {self.address} answered chat with "
                              "something turns cannot read")
         return {"items": [dict(item) for item in items], "cursor": cursor,
+                "more": answer.get("more") is True,
                 "turn_self_started": answer.get("turn_self_started") is True}
 
     def options(self) -> list[dict[str, Any]]:
@@ -573,6 +623,39 @@ class Session:
                                  "something turns cannot read")
         return {"entries": [dict(entry) for entry in entries], "complete": complete,
                 "at": at}
+
+    def put_in(self, text: str | None = None, *, ref: str | None = None,
+               sender: str | None = None) -> PutIn:
+        """Put `text` into the conversation a terminal host's tool shows, by the tool's
+        own way in, under the caller's `ref` (at most 256 bytes as UTF-8). `taken`, or
+        `refused` with its code and reason. With no text (and no ref) nothing goes in:
+        `can`, or `refused` with the reason, and from interface 14 `sessions`, how many
+        sessions the terminal holds open (None from an older host). `sender` names who the text is from, kept
+        with the ref. Nothing is held and nothing runs out; `shown(ref)` says what became
+        of it. Raises `TurnsError`: the `capability` error on a session without
+        `put-in`."""
+        if (text is None) != (ref is None):
+            raise ValueError("put_in takes a text with its ref, or neither")
+        params: dict[str, Any] = {}
+        if text is not None:
+            _check_text(text)
+            params.update(text=text, ref=check_ref(ref))
+        if sender is not None:
+            if not isinstance(sender, str) or not sender:
+                raise ValueError("sender is a non-empty string")
+            params["sender"] = sender
+        return self._value(self._read(self._short, "put_in", READ_S, params), "put_in",
+                           PutIn)
+
+    def shown(self, ref: str) -> Shown:
+        """Whether the text put in under `ref` showed in the tool's conversation:
+        `shown`, `refused` with its code and reason, `not-yet`, or `never-had-it` (the
+        host then refuses `ref` for good). Raises `TurnsError`: the `capability` error on
+        a session without `put-in`."""
+        if check_ref(ref) is None:
+            raise ValueError("ref is the put-in text's ref, a string")
+        return self._value(self._read(self._short, "shown", READ_S, {"ref": ref}),
+                           "shown", Shown)
 
     def env(self, names: Iterable[str]) -> dict[str, str | None]:
         """The values of the named variables in the session's own environment, None for
@@ -1386,8 +1469,10 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
     under `v2/`, and version 1's directly under the runtime directory, each with its
     version. A version 2 directory with no readable `hello.json` is an endpoint
     starting, or one that ended before it opened, which `protocol.sweep_unopened`
-    clears."""
+    clears. On Windows a life lock file left with no directory goes too
+    (`protocol.sweep_lone_locks`)."""
     root = runtime_dir()
+    protocol.sweep_lone_locks(root)
     found = []
     for endpoint_dir in protocol.v2_endpoint_dirs(root):
         hello = protocol.read_hello(endpoint_dir)
@@ -1411,7 +1496,7 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
 def _probe(endpoint_dir: Path, hello: dict[str, Any]) -> Session | None:
     """The version 2 endpoint in `directory` as a `Session`, when a connection to its
     address passes the hello and `session`. When the connect fails, the directory is
-    cleared on `moxi.ipc.sweep`'s word. Raises `VersionError` when the endpoint refuses
+    cleared on the word of its life lock or of `moxi.ipc.sweep` (`protocol.sweep`). Raises `VersionError` when the endpoint refuses
     this library's versions."""
     address = hello.get("address")
     if not isinstance(address, str) or not address:

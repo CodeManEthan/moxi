@@ -30,7 +30,8 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
    the worktree holds now (its path, its `sha256` as read here, its bytes), then
    `frames.FILES_END`. stdin then stays open, unused.
 4. **The run**: `frames.NOT_READY` (a brought file, a preflight line or the far tree
-   failed) raises `NotReady`; `frames.STARTED`, then the command's output, kept in
+   failed) raises `NotReady`; `frames.STARTED`, which says the preflight lines passed
+   (kept for the doctor, `preflight_passes`), then the command's output, kept in
    memory and written whole to the output file (`files.atomic_write`) every
    `LOG_EVERY_S` while output not yet written waits, whether more arrives or not, at
    each waiting line and at the end, so the file trails the output received by up to
@@ -38,8 +39,10 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
 
 **How it ends.** After the result, stdin is closed and ssh is waited for. An interrupt
 (`KeyboardInterrupt`) closes stdin, which ends the far run by the far side's own end,
-waits for ssh up to `checking.GRACE_S` plus `END_WAIT_S`, then kills it; a second
-interrupt kills it at once. Once the far side has answered with a place, a session that
+waits for ssh up to `checking.GRACE_S` plus `END_WAIT_S`, then asks it to end (SIGTERM),
+so it closes its connection and the far side's session goes at once, and kills it only
+when it is still there after machines' `SSH_END_GRACE_S` (`_end_grace_s`); a second
+interrupt asks it to end the same way at once, and is raised. Once the far side has answered with a place, a session that
 ends with no result raises `Lost`, and so does one with no result by the time limit plus
 `checking.GRACE_S` plus `BACKSTOP_S` after the command started: the run may have started
 there, so it is never sent anywhere else. `Busy`, `Unreachable` and `NotReady` mean
@@ -48,7 +51,8 @@ nothing ran.
 **The doctor's probe** (`probe`): the same session with the far word `<moxi> rounds
 serve --probe`; the request names each project's preflight lines for the lane, then a
 payload of every byte value, then stdin closes. The far side answers what it read and
-what it has (`serving.probe`); nothing is taken or kept there.
+what it has (`serving.probe`); nothing is taken or kept there. A probe still open when
+this process exits is ended with it (`_Probes`).
 
 Automatic selection uses `PollSession`, request version 2. It sends the request once,
 then one `TRY` at a time. A `BUSY` answer keeps no far ticket or lock; a later `TRY`
@@ -58,6 +62,7 @@ probes stay on version 1.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import hashlib
 import json
@@ -66,12 +71,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import files, proc
 
-from . import check_line, checking, frames, gitreads, serving, write
+from . import check_line, checking, frames, preflight_passes, serving, write
 from .errors import RoundsError
 from .gitreads import Git
 
@@ -84,10 +90,17 @@ LOG_EVERY_S = 2.0
 #: result before the session is ended, in seconds.
 BACKSTOP_S = 60.0
 #: How long past `checking.GRACE_S` an interrupted session's ssh is waited for, in
-#: seconds, before it is killed.
+#: seconds, before it is asked to end.
 END_WAIT_S = 15.0
+#: How long ssh, asked to end, may take to end by itself before it is killed, in seconds,
+#: where the machines at hand names no figure: one that offers no `GRACE_INTERFACE`.
+END_GRACE_S = 3.0
+#: The machines interface that names `SSH_END_GRACE_S`. rounds still loads machines at
+#: `settings.MACHINES_INTERFACE`, so an older machines keeps its lanes.
+GRACE_INTERFACE = 2
 #: How long an unreachable session gets to report the status it reaches after its input
-#: closes, even where its caller was polling and asked for no prior wait.
+#: closes, even where its caller was polling and asked for no prior wait; and, once ssh
+#: has exited, how long its stderr gets to be read to its end.
 _EXIT_WAIT_S = 1.0
 #: How many of the last lines ssh wrote to stderr a refusal gives.
 STDERR_LINES = 20
@@ -127,7 +140,13 @@ class NotReady(LaneError):
 
 class Lost(LaneError):
     """The session ended with no result after the far side held a place: the run may
-    have started there."""
+    have started there. `cut` is the reason in the record of a project that names its
+    check places, which keeps such a run."""
+
+    def __init__(self, lane: str, reason: str, fix: str | None = None, *,
+                 cut: str | None = None):
+        super().__init__(lane, reason, fix)
+        self.cut = reason if cut is None else cut
 
 
 @dataclass(frozen=True)
@@ -170,6 +189,20 @@ def _machines():
     return api
 
 
+def _end_grace_s() -> float:
+    """How long ssh, asked to end, may take to end by itself before it is killed, in
+    seconds: machines' `SSH_END_GRACE_S` where the machines at hand offers
+    `GRACE_INTERFACE`, else `END_GRACE_S`."""
+    from moxi import modules
+
+    from . import settings
+
+    found = modules.load(settings.MACHINES, interface=settings.MACHINES_INTERFACE)
+    if found.ok and found.api is not None and GRACE_INTERFACE in found.interfaces:
+        return float(found.api.SSH_END_GRACE_S)
+    return END_GRACE_S
+
+
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
                into: str, into_head: str | None, argv: Sequence[str], timeout_s: float,
                memory_mib: int | None, preflight: Iterable[str], wait: bool,
@@ -201,19 +234,20 @@ def bundle_of(worktree: Path, branch: str, into: str | None, held: Iterable[str]
     refs = [f"refs/heads/{branch}"]
     if into is not None and into != branch:
         refs.append(f"refs/heads/{into}")
-    have = Git(worktree).present(list(held))
-    argv = ["git", "-C", str(worktree), "bundle", "create", "--quiet", "-", *refs,
-            *[f"^{one}" for one in have]]
-    try:
-        done = proc.run(argv, timeout_s=BUNDLE_TIMEOUT_S, env=gitreads.git_env())
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RoundsError(f"the bundle for the lane could not be made: {exc}") from None
-    said = (done.stderr or b"").decode(errors="replace").strip()
-    if done.returncode != 0:
-        if "empty bundle" in said:
+    git = Git(worktree)
+    wanted = [*refs, *[f"^{one}" for one in git.present(list(held))]]
+    answer = git.answer("bundle", "create", "--quiet", "-", *wanted,
+                        timeout_s=BUNDLE_TIMEOUT_S)
+    if answer.ok:
+        return answer.out
+    if answer.answered:
+        # git makes no bundle that holds nothing, and says so only in words.
+        lacks = git.answer("rev-list", "-n", "1", *wanted, "--")
+        if lacks.ok and not lacks.out.strip():
             return b""
-        raise RoundsError(f"the bundle for the lane could not be made: {said}")
-    return done.stdout or b""
+    said = (answer.err.decode("utf-8", "replace").strip() if answer.answered else "") \
+        or answer.said
+    raise RoundsError(f"the bundle for the lane could not be made: {said}")
 
 
 def brought_files(worktree: Path, brought: object) -> list[tuple[dict, bytes]]:
@@ -315,27 +349,45 @@ class _Session:
             pass
 
     def end(self, wait_s: float) -> int | None:
-        """Close stdin, wait up to `wait_s` for ssh, kill it after; its exit code. A
-        second interrupt during the wait kills it at once."""
+        """Close stdin and wait up to `wait_s` for ssh to end, then stop it (`_stop`);
+        its exit code. A second interrupt during the wait stops it the same way at once
+        and is raised."""
         self.close_stdin()
         try:
             self.popen.wait(timeout=wait_s)
         except subprocess.TimeoutExpired:
-            self.popen.kill()
+            self._stop()
         except KeyboardInterrupt:
-            self.popen.kill()
-            self.popen.wait()
+            self._stop()
             raise
         code = self.popen.wait()
         for thread in self.threads:
             thread.join(timeout=5)
         return code
 
+    def _stop(self) -> None:
+        """Ask ssh to end (`terminate`, SIGTERM), so it tells the far side it is leaving
+        and the session there goes at once, and kill it only when it is still there after
+        `_end_grace_s`. An interrupt during that wait kills it at once and is raised. On
+        Windows the two are the same call."""
+        self.popen.terminate()
+        try:
+            self.popen.wait(timeout=_end_grace_s())
+        except subprocess.TimeoutExpired:
+            self.popen.kill()
+        except KeyboardInterrupt:
+            self.popen.kill()
+            self.popen.wait()
+            raise
+        self.popen.wait()
+
     def close_now(self) -> None:
-        """Close the lifeline without waiting for ssh or its readers."""
+        """Close the lifeline without waiting for ssh or its readers (`wait_ended`)."""
         self.close_stdin()
-        threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
-                         name="rounds-lane-end").start()
+        ending = threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
+                                  name="rounds-lane-end")
+        ending.start()
+        _ending[:] = [*(one for one in _ending if one.is_alive()), ending]
 
     def left_output(self) -> bytes:
         """The output frames read but not taken yet, as one piece."""
@@ -348,8 +400,23 @@ class _Session:
             if isinstance(one, tuple) and one[0] == frames.OUT:
                 found += one[1]
 
-    def stderr_words(self) -> str:
+    def stderr_words(self, wait_s: float = 0.0) -> str:
+        """The last lines ssh wrote to stderr, as one line. Waits up to `wait_s` for the
+        thread reading it to reach its end; with 0, gives what is read so far."""
+        self.threads[1].join(timeout=wait_s)
         return " | ".join(line for line in self.err if line.strip())
+
+
+#: The threads that end the sessions closed without waiting (`_Session.close_now`).
+_ending: list[threading.Thread] = []
+
+
+def wait_ended() -> None:
+    """Wait until each session closed without waiting has ended, its ssh killed once it had
+    `END_WAIT_S` for that. A process about to start itself again asks, so that no session
+    of its own stands in a lane's line beside the fresh one's."""
+    while _ending:
+        _ending.pop().join()
 
 
 class _Log:
@@ -401,11 +468,16 @@ def _message(payload: bytes) -> dict:
 
 def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
          output: Path, brought: object = (),
-         say: Callable[[str], None] | None = None) -> LaneRan:
+         say: Callable[[str], None] | None = None,
+         on_poll: Callable[[], None] | None = None,
+         on_place: Callable[[], None] | None = None) -> LaneRan:
     """Run `request` on the lane `lane_name`, as rounds' settings give it
     (`settings.lane`), by the steps above: send the build's
     commits from `worktree` and its brought private files (`brought`, the commission's
-    entries), write the command's output to `output`, and give the result. Raises
+    entries), write the command's output to `output`, and give the result. `on_poll` is
+    called while the far side's locks are waited for, at least every half second, and
+    `on_place` once they are had, before the build is sent; what either raises ends the
+    session, with nothing run. Raises
     `Busy`, `Unreachable` or `NotReady` when nothing ran, `Lost` when the run may have
     started and no result came, and `RoundsError` when the far side could not start the
     command."""
@@ -418,8 +490,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
     log = _Log(output)
     ended = False
     try:
-        found = _Exchange(session, lane_name, lane, request, log, say).run(
-            worktree=worktree, brought=brought)
+        found = _Exchange(session, lane_name, lane, request, log, say, on_poll=on_poll,
+                          on_place=on_place).run(worktree=worktree, brought=brought)
         session.end(checking.GRACE_S + END_WAIT_S)
         ended = True
         return LaneRan(exit_code=found.get("exit_code"),
@@ -455,7 +527,9 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
         code = session.popen.wait(timeout=max(wait_s, _EXIT_WAIT_S))
     except subprocess.TimeoutExpired:
         code = None
-    err = session.stderr_words()
+        err = session.stderr_words()
+    else:
+        err = session.stderr_words(wait_s=_EXIT_WAIT_S)
     host, moxi = str(lane["host"]), lane["moxi"]
     fix = serving.fix_line(host)
     if code == SSH_FAILED:
@@ -473,7 +547,11 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
 
 class _Exchange:
     def __init__(self, session: _Session, lane_name: str, lane: Mapping,
-                 request: Mapping, log: _Log, say: Callable[[str], None]):
+                 request: Mapping, log: _Log, say: Callable[[str], None], *,
+                 on_poll: Callable[[], None] | None = None,
+                 on_place: Callable[[], None] | None = None):
+        self.on_poll = on_poll
+        self.on_place = on_place
         self.session = session
         self.name = lane_name
         self.lane = lane
@@ -496,13 +574,22 @@ class _Exchange:
         if not self.session.send(frames.REQUEST, _json(self.request)):
             raise self.unreachable("the session ended before the request was sent")
         placed = self.answer(answer_by)
+        # The far side's shared lock is waited for up to here.
         refs = self.refs(answer_by, placed)
+        self.on_poll = None
+        if self.on_place is not None:
+            self.on_place()
         self.send_build(worktree, brought, refs)
         return self.result()
 
+    def tick(self) -> float | None:
+        if self.on_poll is not None:
+            self.on_poll()
+        return self.log.tick()
+
     def frame(self, deadline: float | None, *, before: str):
         try:
-            return self.session.next(deadline, self.log.tick)
+            return self.session.next(deadline, self.tick)
         except _Late:
             raise _LateFor(before) from None
 
@@ -540,9 +627,9 @@ class _Exchange:
                                        "answer")
 
     def lost(self, why: str) -> Lost:
-        return Lost(self.name, f"lane {self.name} ({self.host}) was lost mid-run, so "
-                    f"nothing is recorded: {why}",
-                    "run the check again; it may have run there")
+        what = f"lane {self.name} ({self.host}) was lost mid-run"
+        return Lost(self.name, f"{what}, so nothing is recorded: {why}",
+                    "run the check again; it may have run there", cut=f"{what}: {why}")
 
     def refs(self, deadline: float | None, placed: dict) -> list[str]:
         """The commits the far side holds; its shared lock's answer comes first."""
@@ -571,6 +658,7 @@ class _Exchange:
                 raise self.lost(f"a {kind} frame came where the refs were due")
 
     def not_ready(self, value: Mapping) -> NotReady:
+        preflight_passes.failed(self.name, self.host, str(self.request.get("repo")))
         reason = str(value.get("reason"))
         tail = value.get("tail")
         if tail:
@@ -636,13 +724,21 @@ class _Exchange:
                 started = True
                 deadline = (time.monotonic() + float(self.request["timeout_s"])
                             + checking.GRACE_S + BACKSTOP_S)
+                if self.request.get("preflight"):
+                    preflight_passes.passed(self.name, self.host, str(self.request["repo"]),
+                                            self.request["preflight"])
             elif kind == frames.RESULT:
                 return value
             else:
                 raise self.lost(f"a {kind} frame came during the run")
 
     def ended_words(self) -> str:
-        err = self.session.stderr_words()
+        try:
+            self.session.popen.wait(timeout=_EXIT_WAIT_S)
+        except subprocess.TimeoutExpired:
+            err = self.session.stderr_words()
+        else:
+            err = self.session.stderr_words(wait_s=_EXIT_WAIT_S)
         return "the session ended with no result" + (f": {err}" if err else "")
 
 
@@ -680,6 +776,12 @@ class PollSession:
                                "the session ended before its try was sent", wait_s=0.0)
         self.answer_by = now + float(self.lane["connect_timeout_s"]) + ANSWER_WAIT_S
 
+    @property
+    def no_answer(self) -> str:
+        """What `read` says of a lane that gave no polling answer in its time."""
+        return (f"lane {self.name}: {self.lane['host']} gave no answer from its check lock "
+                f"within {deadline_words(self.lane)}")
+
     def read(self, until: float) -> tuple[str, object] | None:
         """Read one polling answer without waiting past `until`. None means no frame
         was due by then."""
@@ -693,8 +795,7 @@ class PollSession:
                 return None
             self.close()
             raise Unreachable(
-                self.name, f"lane {self.name}: {self.lane['host']} gave no answer from "
-                f"its check lock within {deadline_words(self.lane)}",
+                self.name, self.no_answer,
                 f"check that ssh {self.lane['host']} works here, then run the check "
                 "again") from None
         except frames.FrameError as exc:
@@ -763,6 +864,53 @@ class PollSession:
 
 # -- the doctor's probe ------------------------------------------------------------------
 
+class _Probes:
+    """The sessions of the probes under way. The doctor asks its lanes in threads its own
+    end doesn't wait for, so this process ends the ones still open as it exits."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._open: set[_Session] = set()
+        self._over = False
+        atexit.register(self.end_all)
+
+    def start(self, argv: list[str]) -> _Session:
+        """A session for a probe; `RuntimeError` once this process is exiting."""
+        with self._lock:
+            if self._over:
+                raise RuntimeError("no probe starts while the process ends")
+            session = _Session(argv)
+            self._open.add(session)
+            return session
+
+    def ended(self, session: _Session) -> None:
+        with self._lock:
+            self._open.discard(session)
+
+    def end_all(self) -> None:
+        """Ask every open session's ssh to end at once, and kill each one still there
+        after `_end_grace_s` for them all together or when the wait is interrupted."""
+        with self._lock:
+            self._over = True
+            left = [session.popen for session in self._open]
+        try:
+            for popen in left:
+                with suppress(OSError):
+                    popen.terminate()
+            until = time.monotonic() + (_end_grace_s() if left else 0.0)
+            for popen in left:
+                with suppress(subprocess.TimeoutExpired):
+                    popen.wait(timeout=max(0.0, until - time.monotonic()))
+        finally:
+            for popen in left:
+                with suppress(OSError):
+                    if popen.poll() is None:
+                        popen.kill()
+
+
+_probes = _Probes()
+
+
 def probe_argv(lane: Mapping) -> list[str]:
     """The words that open the doctor's probe of a lane: the session's (`session_argv`),
     with the far word `<moxi> rounds serve --probe`."""
@@ -783,7 +931,7 @@ def probe(lane_name: str, lane: Mapping, preflight: Mapping[str, Sequence[str]])
     wait_s = (float(lane["connect_timeout_s"]) + ANSWER_WAIT_S + serving.PROBE_EOF_WAIT_S
               + serving.PREFLIGHT_TIMEOUT_S * sum(len(one) for one in lines.values()))
     try:
-        session = _Session(probe_argv(lane))
+        session = _probes.start(probe_argv(lane))
     except OSError as exc:
         raise _no_client(lane_name, lane, exc) from None
     deadline = time.monotonic() + wait_s
@@ -820,6 +968,7 @@ def probe(lane_name: str, lane: Mapping, preflight: Mapping[str, Sequence[str]])
                                f"a {kind} frame came where the probe's answer was due")
     finally:
         session.end(END_WAIT_S)
+        _probes.ended(session)
 
 
 class _LateFor(Exception):
@@ -840,4 +989,4 @@ __all__ = ["ANSWER_WAIT_S", "LOG_EVERY_S", "BACKSTOP_S", "END_WAIT_S", "STDERR_L
            "BUNDLE_TIMEOUT_S", "SSH_FAILED", "NOT_FOUND", "LaneError", "Unreachable",
            "Busy", "NotReady", "Lost", "LaneRan", "SESSION_OPTIONS", "session_argv", "request_of",
            "bundle_of", "brought_files", "send", "PollSession", "PROBE_PAYLOAD",
-           "probe_argv", "probe"]
+           "probe_argv", "probe", "wait_ended"]

@@ -3,6 +3,8 @@
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage limits [--harness H] [--usage-account ID] [--no-pull] [--json]
+    moxi usage points group GROUP [--json]
+    moxi usage points record REPO [--json]
     moxi usage room HARNESS [--usage-account ID] [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
@@ -17,6 +19,10 @@
     moxi usage skills [--utc] [--no-pass] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
 
+An agent the launcher starts runs these at its launch's `usage_cli` level
+(`moxi_usage.access`): `off` none, `own` only those naming its own session, `all` every
+one. A refusal prints one line on stderr and exits 3.
+
 `prices MODEL` prints the model's facts and where each came from, and exits 1 when the
 table does not know the model; `prices` alone prints the layers in effect. `prices update`
 fetches LiteLLM's price file and writes the snapshot layer (`moxi_usage.prices`); a fetch
@@ -25,7 +31,27 @@ JSON object.
 
 `limits` prints one line per harness: each window's percent used, when it resets and,
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
-reading on the line. A window it cannot state says why. It exits 0 whatever the states.
+reading on the line. A window it cannot state says why. Under the line, a window that
+reset ahead of schedule in its current period says when, from what percent, and ahead
+of which reset. It exits 0 whatever the states.
+
+`points group GROUP` prints what each opening of a group of labelled runs used, oldest
+first: when it opened and closed, whether it is complete and why not, then the whole
+and each part with its runs counted and not counted and its cost on each account's
+window that has a figure, `at least` where the figure is a lower bound, and each run
+not counted with its reason. A window whose conservative rate is more than three times
+its optimistic one shows no figure: `rate not steady yet`. It exits 1 when the group
+has no opening on record.
+
+`points record REPO` prints the record of a repo's builds, the openings of its groups
+that saved a guess or a result: first the share that held, over the newest 40 judged
+(a complete build with a saved range), and how many landed builds were left out as
+incomplete, how many of those were already above their range, and how many had no
+guess; then each closed build, oldest first, with how it held and, on each account its
+runs ran on that has a weekly rate, its result and the range it was given in points of
+that account's week, as if all of it had run there. A build whose total is a lower
+bound reads `at least`; an account whose rate is not steady shows no figure. It exits
+1 when the repo has no closed build on record.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -58,7 +84,9 @@ from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC wi
 `--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `YYYYMMDD`, `Nov 5`, `today`),
 both included, or times (`YYYY-MM-DDTHH:MM`) in the same zone. A cost the model table
 cannot give is never printed as $0: the row is marked and the tokens are counted as
-unpriced.
+unpriced. A report that counts a stored cloud copy says once, under its rows, that its
+figures are a lower bound, with what sessions says the copies lack
+(`lower_bound_lines`); its `--json` holds the same as `lower_bound`.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
 price it paid and the dollars, adding up to the group's cost; then the total and the cost
@@ -94,12 +122,14 @@ import json
 import math
 import sys
 from collections.abc import Sequence
+from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Any
 
 from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
+from . import access
 from . import harnesses
 
 #: How many model ids `prices update` names per change before it counts the rest.
@@ -108,8 +138,15 @@ SHOWN = 20
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    level = access.level()
+    if level == access.CLI_OFF:
+        return access.print_refusal(access.OFF_LINE.format(prog=prog))
     if args[:2] == ["prices", "update"]:
-        return _update(_update_parser(prog).parse_args(args[2:]), prog)
+        parsed_update = _update_parser(prog).parse_args(args[2:])
+        if level == access.CLI_OWN:
+            return access.print_refusal(
+                access.OWN_LINE.format(prog=prog, command="prices update"))
+        return _update(parsed_update, prog)
     parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, room "
                                      "under a limit rule, context and token costs.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
@@ -133,6 +170,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                         help="never runs a harness's usage command, even when the newest "
                              "reading is stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
+    account_rows = verbs.add_parser(
+        "accounts", help="read every account's sign-in and plan tier",
+        description="Read every account's sign-in on demand, then print its state and "
+                    "plan tier.")
+    account_rows.add_argument("--json", action="store_true", help="print one JSON object")
+    _points_parser(verbs)
     _room_parser(verbs)
     _context_parser(verbs)
     _restart_parser(verbs)
@@ -141,9 +184,17 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     _skills_parser(verbs)
     _index_parser(verbs)
     parsed = parser.parse_args(args)
+    if level == access.CLI_OWN:
+        line = access.refusal(prog, *access.command(parsed))
+        if line is not None:
+            return access.print_refusal(line)
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
+        if parsed.verb == "accounts":
+            return _accounts(parsed, prog)
+        if parsed.verb == "points":
+            return _points(parsed, prog)
         if parsed.verb == "room":
             return _room(parsed, prog)
         if parsed.verb == "context":
@@ -327,6 +378,45 @@ def _print_in_index(found: Any) -> None:
 
 # --- limits ---------------------------------------------------------------------------
 
+def _accounts(args: argparse.Namespace, prog: str) -> int:
+    from moxi.store import StoreTooNew
+
+    from . import accounts, signin
+
+    try:
+        found = accounts.all_accounts()
+        states = {result.usage_account_id: result
+                  for result in signin.refresh_all(force=True)}
+    except StoreTooNew as exc:
+        print(f"{prog} accounts: {exc}", file=sys.stderr)
+        return exc.exit_code
+    rows = []
+    for account in found:
+        status = states.get(account.id)
+        if status is None:
+            continue
+        row = {
+            "id": account.id,
+            "name": account.name,
+            "harness": account.harness,
+            "default": account.default,
+            "sign_in": status.as_dict(),
+            "configured_plan": None if account.plan is None else account.plan.as_dict(),
+        }
+        rows.append(row)
+    if args.json:
+        print(json.dumps({"accounts": rows}, indent=2))
+    else:
+        for row in rows:
+            status = states[row["id"]]
+            print(signin.words(status, name=f"{row['name']} ({row['id']}, {row['harness']})"))
+            plan = row["configured_plan"]
+            if (plan is not None and status.state == signin.SIGNED_IN
+                    and plan["tier"] is not None and status.tier is not None
+                    and plan["tier"] != status.tier):
+                print(f"  configured tier {plan['tier']} is not used")
+    return codes.OK
+
 def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) -> int:
     from moxi.store import StoreTooNew
 
@@ -351,8 +441,14 @@ def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) ->
 
 def limits_lines(result: Any) -> list[str]:
     """The text of `moxi usage limits`: per harness one line of cells, the oldest age on
-    it, then any note under it."""
+    it, then any note, early reset and fall under it. A window Claude reports no longer
+    does not age the line: the oldest age is taken among the other cells, and among all of
+    them only when every window is such a one."""
     from moxi_sessions.api import UNKNOWN
+
+    from .claude_limits import NO_WINDOW
+    from .limits import fall_words
+    from .limits import unscheduled_reset_words
 
     lines = []
     groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
@@ -365,23 +461,31 @@ def limits_lines(result: Any) -> list[str]:
         named.append((name, rows))
     width = max((len(name) for name, _ in named), default=0)
     for name, rows in named:
-        cells = [f"{name:<{width}}"] + [_cell(row, result.now) for row in rows]
+        cells = [f"{name:<{width}}"] + [_cell(row, result.now, result.projection_minutes)
+                                        for row in rows]
         line = "   ".join(cells)
-        ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
+        aged = [row for row in rows if row.age_s is not UNKNOWN]
+        ages = ([row.age_s for row in aged if row.reason != NO_WINDOW]
+                or [row.age_s for row in aged])
         if ages:
             line += f"   as of {format_age(max(ages))} ago"
         lines.append(line)
         for note in dict.fromkeys(row.note for row in rows if row.note):
             lines.append(f"{'':<{width}}   {note}")
+        lines.extend(f"{'':<{width}}   {words}" for words in (
+            unscheduled_reset_words(row, now=result.now) for row in rows) if words)
+        lines.extend(f"{'':<{width}}   {words}" for words in (
+            fall_words(row, now=result.now) for row in rows) if words)
     for note in result.notes:
         lines.append(f"note: {note}")
     return lines
 
 
-def _cell(row: Any, now: float) -> str:
+def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
+    from .claude_limits import NO_WINDOW
     from .limits import NOT_REPORTED, dollars, format_reset
 
     shown = dollars(row.extra)
@@ -393,12 +497,23 @@ def _cell(row: Any, now: float) -> str:
                 f"{format_reset(row.resets_at, now)}")
         if row.full_at is not None:
             text += f", full by {format_reset(row.full_at, now)}"
+            if projection_minutes is not None:
+                text += f" on a straight line over {_last_minutes(projection_minutes)}"
         return text + extra
     if row.state == "reset":
+        if row.reason == NO_WINDOW:
+            return f"{row.label} {row.reason}"
         if row.reason == NOT_REPORTED:
             return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"
     return f"{row.label} unavailable ({row.reason}){extra}"
+
+
+def _last_minutes(minutes: float) -> str:
+    """`the last 60 minutes`, or `the last minute` for 1."""
+    if minutes == 1:
+        return "the last minute"
+    return f"the last {minutes:g} minutes"
 
 
 def format_age(seconds: float) -> str:
@@ -412,6 +527,399 @@ def format_age(seconds: float) -> str:
     if seconds < 86400:
         return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
+
+
+# --- usage points ---------------------------------------------------------------------
+
+def _points_parser(verbs: Any) -> None:
+    points = verbs.add_parser(
+        "points", help="print each usage account's windows in usage points: used, left, "
+                       "burn and fill",
+        description="Print one table per window length, each with every usage account: "
+                    "used and left points (a point is one percent of the window), burn "
+                    "per hour and fill time, with the provider's evidence and each "
+                    "number's provenance labels.")
+    points.add_argument("--usage-account", help="only this stable usage-account id")
+    points.add_argument("--harness", choices=harnesses.SESSIONS,
+                        help="only this harness's accounts")
+    points.add_argument("--window", help="only this window name, such as 5h or 7d")
+    points.add_argument("--no-pull", dest="pull", action="store_false",
+                        help="do not run a harness's usage command")
+    points.add_argument("--no-pass", dest="fresh", action="store_false",
+                        help="read the token index without updating it")
+    points.add_argument("--json", action="store_true", help="print one JSON object")
+    children = points.add_subparsers(dest="points_verb", metavar="VERB")
+    jobs = children.add_parser(
+        "jobs", help="print what recent work costs on each window, by work label and harness")
+    jobs.add_argument("--work", help="only this work label")
+    jobs.add_argument("--since", metavar="WHEN",
+                      help="look back to this time instead of the last 30 days")
+    jobs.add_argument("--json", action="store_true", help="print one JSON object")
+    group = children.add_parser(
+        "group", help="print what each opening of a group of labelled runs used, by part")
+    group.add_argument("group", metavar="GROUP", help="the group's label")
+    group.add_argument("--json", action="store_true", help="print one JSON object")
+    record = children.add_parser(
+        "record", help="print a repo's builds with the usual range each was given, what "
+                       "it used and whether that held")
+    record.add_argument("repo", metavar="REPO", help="the repo the builds were made in")
+    record.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _points(args: argparse.Namespace, prog: str) -> int:
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import points
+
+    try:
+        if args.points_verb == "group":
+            return _points_group(args)
+        if args.points_verb == "record":
+            return _points_record(args)
+        if args.points_verb == "jobs":
+            since = _point_since(args.since) if args.since else None
+            result = points.usage_point_jobs(work=args.work, since=since)
+            lines = point_job_lines(result)
+        else:
+            result = points.usage_points(
+                usage_account=args.usage_account, harness=args.harness,
+                window=args.window, fresh=args.fresh, pull=args.pull)
+            lines = point_lines(result)
+    except (ValueError, ConfigError) as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return codes.USAGE
+    except LockTimeout as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return codes.TEMPFAIL
+    except StoreError as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return getattr(exc, "exit_code", codes.ERROR)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        for line in lines:
+            print(line)
+    return codes.OK
+
+
+def _points_group(args: argparse.Namespace) -> int:
+    from . import groups, points
+
+    group = groups._text(args.group, "group")
+    results = points._group_usage_results(group)
+    if args.json:
+        print(json.dumps({"group": group,
+                          "openings": [item.as_dict() for item in results]}, indent=2))
+    elif not results:
+        print(f"{group}: no opening on record")
+    else:
+        for line in point_group_lines(results):
+            print(line)
+    return codes.OK if results else codes.ERROR
+
+
+def _points_record(args: argparse.Namespace) -> int:
+    from . import groups, usual
+
+    repo = groups._text(args.repo, "repo")
+    result = usual.usage_record(repo)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    elif not result.entries:
+        print(f"{repo}: no closed build on record")
+    else:
+        for line in point_record_lines(result):
+            print(line)
+    return codes.OK if result.entries else codes.ERROR
+
+
+#: How each state of a build reads in `points record`.
+_HELD_WORDS = {
+    "inside": "inside its usual range",
+    "above": "above its usual range",
+    "below": "below its usual range",
+    "not known": "not known",
+    "no guess": "no guess was saved",
+    "no range": "no usual range was known when it was guessed",
+    "dropped": "dropped",
+    "no result": "no result was saved",
+}
+
+
+def point_record_lines(result: Any) -> list[str]:
+    """The text of ``moxi usage points record``: the share that held and what was left
+    out, then a line per closed build."""
+    if result.judged:
+        head = (f"{result.repo}: inside its usual range {result.inside} of the last "
+                f"{result.judged} judged ({result.share:.0%})")
+    else:
+        head = f"{result.repo}: no build judged yet"
+    left = [f"{result.incomplete} incomplete"]
+    if result.incomplete_above:
+        left[0] += f" ({result.incomplete_above} of them already above)"
+    left.append(f"{result.no_guess} with no guess")
+    lines = [f"{head}; left out: {', '.join(left)}"]
+    lines.extend("  " + _record_line(item) for item in result.entries)
+    return lines
+
+
+def _record_line(entry: Any) -> str:
+    """One closed build of a record: when it closed, how it held, its figures."""
+    record = entry.record
+    opening = record.opening
+    words = _HELD_WORDS.get(entry.held.state, entry.held.state)
+    result = record.result
+    is_bound = result is not None and not result.is_complete
+    if is_bound and entry.held.state != "not known":
+        words += ", incomplete"
+    shown = []
+    for item in entry.figures:
+        if item.reason is not None:
+            shown.append(f"{item.account_name}: {item.reason}")
+            continue
+        text = "?" if item.used is None else (
+            _point_lower_bound_text(item.used) if is_bound else _points_text(item.used))
+        if item.low is not None and item.high is not None:
+            low = "under 0.1" if item.low < 0.1 else _points_text(item.low)
+            text += f" (usual {low} to {_points_text(item.high)})"
+        shown.append(f"{item.account_name}'s week: {text} of 100")
+    line = f"{opening.group}: closed {times.moment(opening.closed_at)}: {words}"
+    if shown:
+        line += "; " + "; ".join(shown)
+    if result is not None and result.cloud_checks:
+        line += "; cloud checks not counted"
+    return line
+
+
+def point_group_lines(results: Sequence[Any]) -> list[str]:
+    """The text of ``moxi usage points group``: per opening, a line that says when it
+    opened and closed and whether it is complete, the whole, each part, and each run
+    not counted; then each unpriced model once with its fix."""
+    from . import groups, points
+
+    lines = []
+    for result in results:
+        opening = result.opening
+        closed = ("still open" if opening.is_open else
+                  f"{'closed' if opening.outcome == groups.FINISHED else opening.outcome} "
+                  f"{times.moment(opening.closed_at)}")
+        state = ("complete" if result.is_complete
+                 else "incomplete (" + "; ".join(result.reasons) + ")")
+        lines.append(f"{opening.group}: opened {times.moment(opening.opened_at)}, "
+                     f"{closed}: {state}")
+        for item in (result.whole, *result.parts):
+            lines.append("  " + _group_part_line(item))
+        lines.extend(
+            f"  not counted: {run.run_id} ({run.part}): {run.state}"
+            for run in result.runs if not run.is_counted and run.state != points.NO_TURN)
+    unpriced = dict.fromkeys(model for result in results
+                             for model in result.unpriced_models)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in unpriced)
+    return lines
+
+
+def _group_part_line(item: Any) -> str:
+    """One part of an opening, or the whole: its runs, its share and its cost on each
+    window that has a figure, or why the first has none."""
+    runs = f"{item.counted_runs} {'run' if item.counted_runs == 1 else 'runs'} counted"
+    if item.uncounted_runs:
+        runs += f", {item.uncounted_runs} not counted"
+    if item.no_turn_runs:
+        runs += f", {item.no_turn_runs} started no turn"
+    if item.share is not None:
+        runs += f", {item.share:.0%} of the whole"
+    costs = []
+    for found in item.costs:
+        value = found.points.typical
+        if found.window is None or value.value is None:
+            continue
+        name = found.account_name
+        if found.limit_id is not None and found.limit_id not in _main_limits():
+            name = f"{name} [{found.limit_id}]"
+        amount = (_point_lower_bound_text(value.value) if item.is_lower_bound
+                  else _points_text(value.value))
+        costs.append(f"{name} {found.window} {amount} of 100" + _point_marks(value))
+    if not costs:
+        reason = next((found.reason for found in item.costs if found.reason), None)
+        costs = ["no usage account" if reason is None else f"? ({reason})"]
+    return f"{'whole' if item.part is None else item.part}: {runs}; " + "; ".join(costs)
+
+
+def _point_lower_bound_text(value: float) -> str:
+    """Round a lower bound down, keeping the first nonzero place below a tenth."""
+    bound = Decimal(str(value))
+    places = max(1, -bound.adjusted())
+    with localcontext(rounding=ROUND_FLOOR):
+        return f"at least {bound:.{places}f}"
+
+
+#: The window lengths `points` always tables, in this order, with every account.
+_POINT_TABLES = (300, 10_080)
+
+
+def point_lines(result: Any) -> list[str]:
+    """The text of ``moxi usage points``: one table per window length, `5h` and `7d`
+    with every account, then any other length with the accounts that have it."""
+    from moxi.harnesses import display_name
+
+    from . import points, windows
+
+    lengths = list(_POINT_TABLES)
+    lengths += sorted({window.window_minutes for account in result.accounts
+                       for window in account.windows} - set(lengths))
+    lines = []
+    for minutes in lengths:
+        if lines:
+            lines.append("")
+        lines.append(f"{windows.LABELS.get(minutes, f'{minutes}m')} windows")
+        lines.append("account  harness  plan  used  left  burn  fills  evidence")
+        for account in result.accounts:
+            plan = (account.plan or {}).get("tier") or "incomplete"
+            head = f"{account.name}  {display_name(account.harness)}  {plan}"
+            found = [window for window in account.windows
+                     if window.window_minutes == minutes]
+            if account.reason is not None:
+                if minutes in _POINT_TABLES:
+                    lines.append(f"{head}  ?  ?  ?  ?  {account.reason}")
+                continue
+            if not found:
+                if minutes in _POINT_TABLES:
+                    lines.append(f"{head}  {points.NO_SUCH_WINDOW}")
+                continue
+            for window in found:
+                name = account.name
+                if window.limit_id != windows.MAIN_LIMIT.get(account.harness):
+                    name = f"{name} [{window.limit_id}]"
+                lines.append(f"{name}  {display_name(account.harness)}  {plan}  "
+                             + "  ".join(_point_row(window)))
+    lines.extend(f"note: {note}" for note in result.notes)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in result.unpriced_models)
+    return lines
+
+
+def _point_row(window: Any) -> list[str]:
+    """A window's used, left, burn, fills and evidence cells."""
+    calibration = window.calibration
+    ready = calibration.state == "ready"
+    burn = (_point_cell(window.burn_per_hour, per_hour=True) if ready
+            else calibration.state)
+    if window.usage_points_left.value is None:
+        fills = "?"
+    elif not ready:
+        fills = calibration.state
+    elif window.fills_at.value is None:
+        fills = f"? ({window.fill_reason})"
+    elif window.fill_reason == "resets first":
+        fills = "resets first"
+    else:
+        fills = (times.moment(window.fills_at.value, show_seconds=True)
+                 + _point_marks(window.fills_at))
+    reset = "?" if window.resets_at is None else times.moment(
+        window.resets_at, show_seconds=True)
+    age = "?" if window.reading_age_s is None else times.duration(window.reading_age_s)
+    pace = _percent_rate_cell(window.provider_percent_per_hour)
+    evidence = (f"age {age}, reset {reset}, provider pace {pace}; {calibration.state}: "
+                f"{calibration.intervals} intervals, {calibration.partial_intervals} "
+                f"left out, {calibration.quanta:.1f} points of movement")
+    if calibration.reasons:
+        evidence += "; " + "; ".join(calibration.reasons)
+    if ready and window.fills_at.value is None and window.usage_points_left.value is not None:
+        evidence += f"; {window.fill_reason}"
+    return [_point_cell(window.usage_points_used), _point_cell(window.usage_points_left),
+            burn, fills, evidence]
+
+
+def point_job_lines(result: Any) -> list[str]:
+    """The text of ``moxi usage points jobs``: one line per work label and harness, with
+    its typical job's cost and the low-to-high range on every window of every account,
+    then each unpriced model once with its fix."""
+    from moxi.harnesses import display_name
+
+    from . import points
+
+    lines = []
+    for profile in result.profiles:
+        head = (f"{profile.work} on {display_name(profile.harness)}, {profile.jobs} "
+                f"{'job' if profile.jobs == 1 else 'jobs'}: ")
+        if profile.reason is not None:
+            body = f"? ({profile.reason}"
+            if profile.no_tokens_clear_at is not None:
+                body += f"; the last leaves on {times.day(profile.no_tokens_clear_at)}"
+            body += ")"
+        else:
+            parts = []
+            for item in profile.costs:
+                name = item.account_name
+                if item.window is None:
+                    parts.append((f"{name} ? ({item.reason})", False))
+                    continue
+                if item.limit_id is not None and item.limit_id not in _main_limits():
+                    name = f"{name} [{item.limit_id}]"
+                if item.typical.typical.value is None:
+                    parts.append((f"{name} {item.window} ? ({item.reason})", False))
+                    continue
+                first = not any(part[1] for part in parts)
+                word, range_word = ("typical ", "range ") if first else ("", "")
+                parts.append((
+                    f"{name} {item.window} {word}{_points_text(item.typical.typical.value)} "
+                    f"of 100 ({range_word}{_points_text(item.low.typical.value)}-"
+                    f"{_points_text(item.high.typical.value)})"
+                    + _point_marks(item.typical.typical), True))
+            body = "; ".join(part[0] for part in parts) or "no usage account"
+        if profile.no_end_runs:
+            count = profile.no_end_runs
+            body += (f"; {count} {'run has' if count == 1 else 'runs have'} "
+                     "no end recorded")
+        lines.append(head + body)
+    unpriced = dict.fromkeys(model for profile in result.profiles
+                             for model in profile.unpriced_models)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in unpriced)
+    return lines
+
+
+def _main_limits() -> set[str]:
+    from . import windows
+
+    return set(windows.MAIN_LIMIT.values())
+
+
+def _points_text(value: float | None) -> str:
+    """A usage point in text: one decimal, `under 0.1` for a small share."""
+    from .points import shown_points
+
+    return "?" if value is None else shown_points(value)
+
+
+def _point_marks(value: Any) -> str:
+    """A value's labels and the token classes missing from it."""
+    marks = list(value.provenance_labels)
+    if value.absent_classes:
+        marks.append("absent " + " and ".join(value.absent_classes))
+    return " [" + ", ".join(marks) + "]"
+
+
+def _point_cell(value: Any, *, per_hour: bool = False) -> str:
+    if value.value is None:
+        return "?" + _point_marks(value)
+    return f"{_points_text(value.value)}{'/h' if per_hour else ''}" + _point_marks(value)
+
+
+def _percent_rate_cell(value: Any) -> str:
+    shown = "?" if value.value is None else f"{value.value:.1f}%/h"
+    return shown + _point_marks(value)
+
+
+def _point_since(value: str) -> float:
+    from . import reports
+
+    text = _bound_text(value, utc=False)
+    found = reports.bound(text, reports.Zone(), end=False)
+    assert found is not None
+    return found
 
 
 # --- room -----------------------------------------------------------------------------
@@ -447,6 +955,12 @@ def _room_parser(verbs: Any) -> None:
                       help="a wrap mark at a percent; repeat for more than one")
     room.add_argument("--when-unknown", choices=("wait", "go"),
                       help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--min-usage-points-left", type=float, metavar="POINTS",
+                      help="the usage points of 100 each window must keep after the job")
+    room.add_argument("--when-usage-points-unknown", choices=("wait", "go"),
+                      help="what to answer when the floor cannot be told on a window; "
+                           "wait by default")
+    room.add_argument("--work", help="the job's work label, whose profile the floor reads")
     room.add_argument("--no-pull", dest="pull", action="store_false",
                       help="never runs a harness's usage command, even when the newest "
                            "reading is stale")
@@ -465,7 +979,7 @@ def _room(args: argparse.Namespace, prog: str) -> int:
         return codes.USAGE
     try:
         answer = room(args.harness, mapping, pull=args.pull,
-                      usage_account=args.usage_account)
+                      usage_account=args.usage_account, work=args.work)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
@@ -510,6 +1024,10 @@ def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         mapping["wrap_marks"] = wrap_marks
     if args.when_unknown is not None:
         mapping["when_unknown"] = args.when_unknown
+    if args.min_usage_points_left is not None:
+        mapping["min_usage_points_left"] = args.min_usage_points_left
+    if args.when_usage_points_unknown is not None:
+        mapping["when_usage_points_unknown"] = args.when_usage_points_unknown
     problems.extend(_shape_problems(mapping))
     return mapping, problems
 
@@ -886,11 +1404,25 @@ def _footnotes(found: Any, *, days: bool) -> list[str]:
     if total.get("unknown_rows"):
         lines.append(f"?: {total['unknown_rows']} requests had a token count their harness "
                      "did not report; those totals are at least the sums shown.")
+    lines.extend(lower_bound_lines(found))
     lines.extend(f"rule: {rule}" for rule in found.rules)
     zone = "local time" if found.tz == "local" else found.tz
     lines.extend(line for line in (f"days in {zone}" if days else None,
                                    found.index.get("note")) if line)
     return lines
+
+
+def lower_bound_lines(found: Any) -> list[str]:
+    """A report's word that it counts stored cloud copies, so its figures are at least
+    what they show: one line, then what sessions says the copies lack, a line each; none
+    for a report that counts no copy."""
+    bound = getattr(found, "lower_bound", None)
+    if not bound:
+        return []
+    count = bound["copies"]
+    said = f"{count} cloud cop{'y' if count == 1 else 'ies'}"
+    return [f"lower bound: these figures count {said}, so they are at least what they "
+            "show.", *(f"  {line}" for line in bound["lacks"])]
 
 
 #: Where the dollars start on a line of `terms`'s text.

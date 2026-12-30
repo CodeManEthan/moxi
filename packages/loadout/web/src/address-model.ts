@@ -144,6 +144,15 @@ export function sameAddress(a: Address, b: Address): boolean {
   return a.piece === b.piece && routeOf(a) === routeOf(b);
 }
 
+/** `address` with the lens and the filter of `from` where it names none of its own. One
+ * whose `show` or `only` is there but undefined turns that off, and takes nothing. */
+export function withOptions(address: Address, from: Address): Address {
+  const out: Address = { ...address };
+  if (!("show" in address) && from.show !== undefined) out.show = from.show;
+  if (!("only" in address) && from.only !== undefined) out.only = from.only;
+  return out;
+}
+
 /** The opened item `kind` `name` of section `section` (`user` or a project section's name). */
 export function itemAddress(section: string, kind: string, name: string): Address {
   return { piece: "item", section, kind, name };

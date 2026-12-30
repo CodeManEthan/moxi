@@ -2,10 +2,324 @@
 
 ## Unreleased
 
+- The phone's offline page shows when Moxi last answered as a row between rules, the
+  key on the left and the day and time on the right, and leaves the row out when it
+  isn't known. The retry line sits close under `Try again`, and a last line says that
+  nothing from Moxi is kept on the phone, so its pages show again when it answers.
+- The phone's gate pages no longer carry the error colour: each says a problem in heavy
+  words, and their shared sheet holds only the colours they draw.
+- The phone's offline page has the gate pages' top line with `Offline` in place of a
+  heading, and the title `Offline - Moxi`. It says `Can't reach the computer.` or `The
+  computer answered, but Moxi didn't.` in heavy words, then the sentence for that case,
+  which names the whole host and no tunnel provider, then when Moxi last answered, as
+  `today` or `yesterday` and the time in the desk's zone and clock. A signed-in page's
+  band says the same in one line. Like the other gate pages, it carries the default
+  theme's background as a `theme-color` per scheme.
+- Explain UI doctor warnings and failures in plain language, with a copyable command
+  when it can run on its own. Describe the browser shell in Services.
+- A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
+  page before any tap when its cookie names a session the removal ended, and after its
+  passkey's tap otherwise; a reload offers the sign-in again. Any other refused passkey
+  shows `Moxi didn't take this phone's passkey.` with `Try again`, which fetches a new
+  challenge. The signed-out page names the computer and says how long a sign-in lasts.
+- The phone's pairing page checks its link as it opens, without spending it, and shows
+  `This pairing link no longer works.` before a name is typed for a link that expired,
+  was used, was reloaded or holds no code. The second step says the name it took and
+  `Finish within two minutes.`; a refused finish, more than 20 phones, an empty name and
+  a refused name each have their own words.
+- The phone's pairing and sign-in pages have a top line with `Moxi` and the page's plain
+  name in place of a heading, the title `<name> - Moxi`, one column at most 400 px wide and
+  the accent only on the page's one button, and say a problem in heavy words. Each carries
+  the default theme's background as a `theme-color` per scheme, and the gateway's shell
+  document the colour of the theme it is drawn in. A 503, no answer and any other status
+  each have the page's own words, naming the computer by its tailnet name's first label;
+  no text from an answer is shown.
+- Scale the full install's Settings timing limits by the machine's measured start of the
+  core's CLI, at most to where a section that waits out its read's limit still fails.
+- Drop the README's and the panels doc's word that no shipped module announces a pin
+  kind: launcher and rounds announce theirs, and their pages place the control.
+- Record the take count in the screenshot index when a shot needs more than two.
+- Collect Settings timing marks in the browser from the start of navigation.
+- Give step labels room below the selected marker's ring.
+- Seed install-choice answers in one step when setting up Settings browser tests.
+- Read all Settings sections in a single helper process on requests for the full list.
+- For module authors: ui's interface 5 adds a job runner to the page library,
+  `loopback.jobs`. A page's slow act runs on one thread apart from its request, the
+  handler answers 202 at once, the status route reads the job's record as `running` and
+  then `done`, `failed` or `refused`, and a second press of the same job runs nothing.
+- On the gateway, the 403 the request check gives a request with no live session
+  carries `Moxi-Refused: session`. The gateway's router takes that header out of every
+  answer it sends, so a 403 with it always means the session is not live, and a 403
+  without it is one refused read.
+- The gateway answers `GET /gw/phone` with `{"name"}`, the name the phone whose session
+  asks was paired under. It needs the cookie and the key, whether or not the phone's
+  acts are mounted, and is a 403 once the device is revoked. The desk has no such path.
+- The gateway's `POST /api/signin/begin` answers `ended` beside `options`: `"removed"`
+  when the request's cookie names a session that ended because its phone was revoked,
+  else null. The shell keeps that in memory only, so after a restart a revoked phone
+  learns it from its passkey's sign-in. `SessionStore.end_owners` takes `on_dropped`,
+  called with the `(id hash, owner)` pairs of the sessions it ended, and no longer
+  counts a session already past its age or idle limit.
+- A phone whose passkey was revoked is told so when it signs in: the gateway answers
+  `POST /api/signin/finish` with a 403 and `{"reason": "removed"}`. It holds after a
+  restart and for a revoke by `moxi ui gateway revoke`, because the gateway's device
+  file now keeps the last 20 revoked devices in `removed`. Every other refused sign-in
+  stays a 403 with no body.
+- The gateway answers `POST /api/pair/check` with `{"code"}` in the body: `{"live"}`
+  says whether a pairing code is unspent and unexpired. The check spends nothing, so
+  the code still pairs afterwards. `Tickets.is_live` is the read behind it.
+- Disable partial raster in the Chromium test browser so repeated shots of a still
+  page match.
+- Render tests keep a picture after two consecutive identical takes and fail if
+  four takes produce no matching pair.
+- Start each Chromium screenshot context with one shell load, after fixing its clock.
+- For module authors: when a press of the Pages button misses during a layout check,
+  the test kit lets the page settle and presses again if the band is still in the
+  wrong state.
+- The browser test kit checks an ellipsized or line-clamped element's own box against
+  enclosing boxes when the element hides an allowed share of its text.
+
+- The collapsed right side shows the first letter of each entry without an icon.
+  Launch rows in the right feed shorten the description before the name and keep
+  the harness mark at full size.
+
+- On the right side, three or more count tiles keep their figures on one line and their
+  captions on one line, and each label stays whole. A feed line's harness mark stays
+  beside its title.
+
+- Keep Home's parts in place when the shell's side panels appear or disappear, and keep
+  the launch spot mounted when Home switches layouts.
+
+- Settings shows settled install choices as switches you can change through Save. The
+  review count covers choices still open, and the removal guard shows `suggested on`
+  while it is settled off.
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
+- A press in Home's Pinned list counts while the one before it is still being saved.
+  Unpin, `Alt+Up`, `Alt+Down` and dragging a row run in the order they were pressed. A
+  move uses the order as it stands when its turn comes, so `Alt+Down` three times moves
+  a pin three places. A press for a pin that has gone is left out, and a refusal still
+  shows its message while the presses after it go on.
+
+- In a simulated small install, Could add uses the core catalogue to include hidden
+  dependencies and leaves out the list when their requirements are unknown.
+
+- The Modules page and Home's Health lead each problem with its module's sentence when it
+  gives one, the detail moving under it, and draw the fix's words before its command, whose
+  `Copy` takes the command alone; words with no command have nothing to copy. Installed
+  shows each module's short line, with the whole summary in the opened row; a module with
+  no page says on which installed page its work shows; and Could add says what else each
+  install brings. `/api/checks` rows gain `problem`, `fix_words` and `fix_command` (null
+  on the phone), `/api/modules` gains `short_summary` and `shown_on`, and `/api/catalogue`
+  rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
+  declares its own short line.
+
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
+- Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
+  `]` the right, and `\` closes both or brings back what was open; `P`, with or without
+  Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A
+  held key acts once, and none acts in an open modal dialog. They match the typed
+  character, so AltGr and Option layouts work, and leave Ctrl (without AltGraph) and Meta
+  to the browser. The toggles' tooltips name them. The new `ui` setting
+  `panels.keys` (Panel keys, on) turns all four off; the document carries it as
+  `data-panel-keys`, and a save sets it in the tab at once.
+- A section announced while Home fills in joins the same wait. Once Home is filled, a new
+  section takes its place when it reports, fails, or reaches the one-second limit.
+- Home's desk shows its sections from the top down as they fill in, each once those above it
+  have reported, or after a second, so a late answer no longer pushes a row away from under
+  the pointer; and a press counts though the page moved its link or button before the release.
+- Keep focus while moving pins or reading new strip reports, move focus to a nearby
+  control when its pin disappears, and keep long strip labels within the window. Restore
+  the Escape order for ordinary popovers over a side. A cancelled drag leaves the next
+  click alone, and fractional pin counts are ignored.
+
+- While a module announces a kind of pin, Home's left side opens with a Pinned section at
+  its top: each pin's row drawn by its kind's block (`moxi-pin-state`), `Pin` and a finder
+  that asks each kind what fits the text typed (`moxi-pin-options`), `Remove`, Alt+Up and
+  Alt+Down or a drag to put the pins in another order, 12 rows before `Show all`, a line
+  for a pins file that can't be read, and an item per pin on the closed side's strip with
+  its state and count. The section hears `ui.pins` on the tab's one subscription; the
+  phone reads the pins and changes none. The icon set gains `pin`. No shipped module
+  announces a kind, so every page looks as it did.
+- A Home fact may carry `yours: true` beside its `words`, to say the words are a need of
+  the person's. Home hands it on with the words of the component whose words it hands, and
+  leaves out any other value or a `yours` with no words.
+- `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
+  switch, with its state, its name from `label` and one tab stop; `disabled` and
+  `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,
+  sends `moxi-toggle-change` with `{on}`, and the page sets `on`. The Settings page draws a
+  `bool` and each entry of a switch table as one, looking and working as before. The
+  README's "The popover and the switch" has its attributes and its event.
+- Pinning accepts long names and shortens their stored labels. The shell refuses invalid
+  UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
+  replies ask you to check the pin before retrying.
+- A person can pin a thing from any page. The shell keeps the pins in `pins/pins.json` in
+  its state directory, a declared store, reads them at `GET /m/ui/api/pins` and changes
+  them with `POST /m/ui/api/pin` (`add`, `remove`, `move`), and sends them as the topic
+  `ui.pins`; the phone reads them and changes none. A block may announce a kind of pin
+  with `pin_kind`. `/m/ui/client.js` gains `pins`, `pin` and `unpin`, and defines
+  `<moxi-ui-pin>`, the control a page puts in its rows. No shipped module announces a
+  kind and no shipped page places the control, so every page looks as it did.
+- The clipped-text check accounts for vertical scrolling inside a clipped container.
+- Side panel blocks load when you open Home and disconnect when you leave it.
+- Home's side panels stay off other modules' pages, giving those pages their full width.
+- On Home's desk layout the column narrows to the room beside a main piece's side panel, so
+  the panel covers none of it, and on the phone a `log` section's component is a row.
+- Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
+  counts and per-tool counts all reach the count line; a fact still keeps 6.
+- The Settings and Modules pages are drawn with the shared kit. Each has a page header with
+  its title and a summary line of counts; the Modules page's checked time and Check again
+  sit at the header's right. Settings lists its modules in two groups, Core and shell and
+  Modules, with count chips and All changed at the foot; a module's settings are one box,
+  each row its text and a 340 px control, a changed row edged in the text colour, More the
+  box's foot, and the Save line held at the window's foot. Modules' Health shows failing
+  checks as failure notices and warnings as waiting notices; Installed is one table whose
+  rows open by their chevron, a plain mark before each state, columns left out in a
+  narrow window and each row a card at a phone's width. The top line is 52 px tall (40 px
+  at a phone's width) with its own bottom edge, each line under it shows one edge, and the
+  band's current page is in the accent at 600 with an underline, each name keeping its
+  width at 600 so the band wraps the same on every page.
+
+## 0.2.10 (2026-12-24)
+
+- In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
+  written to that day's file. After midnight it went to the new day's file before.
+- A module can fill Home's side panels. A block component that declares `panel`
+  (`left` or `right`), with an `order` and an `icon`, is placed in that side. A right
+  section sends `moxi-panel-feed`, and the right side shows its tile beside Waiting on
+  you over one feed in time order: All, Needs you and Live, with runs of one kind in a
+  minute folded to one line and `N new` while scrolled. Waiting on you shows the number
+  Home's count line does, from one list the shell keeps, and names its parts by an
+  item's new optional `noun`. `panels.open` now puts the focus inside the side's content.
+- Home can show a collapsible panel at each side. Nothing is drawn until a section fills
+  a side, so Home is unchanged until then. With one installed, each side opens and closes
+  to a 44 px strip, the page area is the window less what the sides take, and
+  `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
+- `moxi ui shots` runs git through the core. `--root` alone decides the repository it
+  reads, not a `GIT_DIR` its caller had set, and a git that hangs ends the run after ten
+  minutes with exit 1 and a line that says so.
+- The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
+  the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
+  row's one control, the problem line under it, and a card at 720 px and under.
+  `<moxi-ui-mark plain>` draws a state's shape alone before its word, and marks gain the
+  row states `running`, `scheduled`, `idle`, `held` and `off`. New `<moxi-ui-empty>` and
+  `<moxi-ui-notice>`, and `kitStyles`, a stylesheet for a page's header, sections, tables,
+  chips, buttons, tiles and links. No page of Moxi's uses them yet.
+- An icon whose name isn't in the set now takes no room in a flex or grid row either; it
+  took the parent's gap before.
+- Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
+  `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
+  each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
+  which read as states. Each holds 3:1 on `--moxi-bg-raised`.
+- `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`.
+- The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
+  scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
+  `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
+- On a cold or loaded machine, the shell's first module listing no longer leaves every
+  module's address answering 404 for minutes. Each `moxi modules --json` now has 30 s,
+  not 10 s, until one has listed the modules; later ones keep 10 s. Until then a module's
+  address answers 503 `{"error": "listing"}` with `Retry-After: 2`, and an address of no
+  module answers 404 once there is a listing. For module authors: `TestShell.start` (and
+  so `ui_shell`) waits until the shell has listed its modules without an error, and
+  raises `ShellError` with that error when it hasn't in its `start_timeout`.
+- For module authors: Home has a desk layout, drawn on the desk while an installed component
+  declares `home_as: "tools"`: the title and a count line (`12 running · 6 need you · 2 jobs
+  running, 110 waiting · 3 checks failing`), whose button opens the counted items in place,
+  grouped by sender; then the main piece and the sections `agents`, `projects`, `tools` and
+  `log`, each component drawing itself at the column's full width. Rows draw no line there
+  and reach the page only through the count line. Without a `tools` component, and on the
+  phone, Home is the rows as before. A row's report may carry `also` (`{text, href}`) and
+  `unread: true`; `about` may be a list (`["session", "harness"]`) and is sent as a list in
+  the modules list; a fact may carry `figures`, `work` and `since`, and a harness's facts
+  gain `notes`, its items at `needs` 40 or more. A refused component's entry carries its
+  `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
+  it. See docs/home.md.
+- The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
+  that starts cold, or a link from `--print` typed into another browser, gets there in
+  time. It still works once, and an unused one is still removed once its time is over.
+- For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
+  as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
+  the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
+  60 s now waits at most 30 s; before, its wait of up to two minutes ran past its bound
+  and ended its pytest-xdist worker. A `margin_s` given to `Days` or `wait_out_midnight`
+  is kept as it is.
+- A page server whose stop its watchdog has to end now waits for its last line, "the stop
+  passed its exit deadline", until the exit deadline itself. Before, it waited only
+  0.05 s, so on a loaded machine the process could end with exit 1 and no line saying
+  why. It still ends by 2.5 s after the stop when stderr is stuck.
+- `moxi ui gateway enable` turns the gateway on only for the operator at their own terminal,
+  by the test `moxi config set` now takes before it turns a daemon on. From any other run (an
+  agent's, one with no terminal, a window Moxi started) it changes nothing, says why, and
+  exits 3; with the gateway on already it goes on as before. `disable` is open to every run.
+- Settings turns a module's timer or daemon on only from a page signed in with `moxi ui
+  open` at the operator's own terminal. From another page that one change is refused, with
+  the core's reason; the rest of the save is made, and turning off works from every page.
+- For module authors: `moxi_ui.testing.browser.fetch_read(route, **fetch_args)` is
+  `route.fetch` for a read (GET or HEAD), sent again up to twice when its kept-alive
+  connection is reset before any answer, as when the shell's listener closes it as idle
+  just then. It refuses any other method, since an act goes out once.
+- A press on a tab of a strip that goes down before a line drawn above the strip arrives,
+  such as usage's band once its limits are read, and comes up after it, now selects the
+  tab (or closes it, from its close button) when the pointer stayed where it went down.
+  It did nothing before, since the tab had moved from under the pointer. A press dragged
+  off the tab's place first still does nothing.
+- `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
+  project's: the tracked pages of a static site under `--site`, or the routes of the
+  project's own server, started from the words after `--`. It serves them on the
+  loopback, shoots them in Playwright's headless browser at the asked widths, and writes
+  `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
+  The README's "A generic shot runner" has the config line to copy.
+- For module authors: `/m/ui/client.js` has `upload(module, path, file, onProgress)`,
+  which sends a file to a page's upload route with the session key and
+  `Content-Type: application/octet-stream`, reports the bytes sent as they go, and
+  resolves as `api` does.
+- The Modules page, at `/m/ui/modules`, replaces the modules view. Health leads: the
+  failing checks and then the warnings, each with its module and its fix to copy, under
+  Home's Health line, `checked <time>` and `Check again`. Then one row per installed
+  module and the core, with its verdict from the kept run, failing modules first; opened,
+  a row shows its checks with `Check <name>`, the checks not in use, ui's page servers,
+  what it requires and what uses it, its page and settings, and its Components, whose
+  `Show` places the blocks the modules view showed. Could add, folded and only when there
+  is something, lists the catalogue's modules and the extras that aren't installed, each
+  with its install line to copy. `modules/<name>`, `modules/<name>/checks`,
+  `modules/<name>/components`, `modules/ui/servers` and `modules/add` open each piece, and
+  the band holds Modules current on them. A check row a module marks with `needs` shows
+  nowhere on the page. On the phone the page reads only, with no fix, `Copy`, links or
+  Could add.
+- `GET /m/ui/api/modules` and `ui.modules` carry the core's version as `core`, and each
+  module's `requires`, `optional` (`{extra, sentence, installed}`) and `has_settings`.
+- `GET /m/ui/api/catalogue`, not a gateway route: the local catalogue's modules, each
+  with its summary, install line and state here. The shell reads it with `moxi modules
+  --available --json` beside each read of the listing, never with `--refresh`; a failed
+  read keeps the last good rows and is tried again as a failed listing is.
+- `<moxi-ui-row>` takes `fact-strong`: the fact in the text colour at normal weight.
+- For module authors: `TestShell(kept=…)`, and `kept` in `ui_shell_options`, writes a
+  doctor run to ui's `checks.json` before the shell starts. `leave_out` also takes
+  `<module>[<extra>]`, an extra that then reads not installed, and a module left out is
+  left out of each module's `requires` and reads `absent` in the catalogue. A module's
+  blocks are read on the Modules page at `modules/<module>/components`, under
+  `moxi-ui-modules .blocks`, each in a `section[data-block=<module>.<name>]`.
+- For module authors: the test kit's one sign-in opens no page, so on WebKit it no
+  longer starts a module's page server while its sign-in context closes.
+- A browser session opened from the operator's own terminal, and a phone paired from one,
+  now carries that person mark. Module page servers can read it through ui interface 4's
+  `person()`; the shell adds `X-Moxi-Person: 1` only to marked proxied requests and strips
+  a browser-supplied copy. Settings passes a marked request to each of its own `moxi config`
+  write children as `MOXI_UI_PERSON=1`; unmarked children carry no value.
 - For module authors: every test shell puts a failing stand-in for every core harness
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer
   reach a real harness merely because it is installed on the machine running the tests.
+  `TestShell(without=…)`, and `without` in `ui_shell_options`, names harness programs the
+  shell must not find: their stand-ins are left out, and so is every `PATH` directory that
+  holds one.
 
 ## 0.2.9 (2026-12-18)
 

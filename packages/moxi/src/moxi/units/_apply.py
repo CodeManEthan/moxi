@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import replace as _replaced
 from pathlib import Path
 
-from . import _backend, _state
+from . import _backend, _state, _written
 from ._backend import ApplyIO
 from ._fence import Fence
 from ._types import Applied, UnitChange
@@ -42,7 +42,8 @@ from ._types import Applied, UnitChange
 
 @contextmanager
 def core_lock():
-    """The core lock, held for `apply`, `remove`, the acts, `resume`, `wrap` and `unwrap`.
+    """The core lock, held for `apply`, `remove`, the acts, `resume`, `hold`, `release`,
+    `wrap` and `unwrap`.
 
     Every unit call that writes or acts takes it here, and only here. It is taken with
     `nested=True`: under an install (its own process, or a settle child that adopted
@@ -67,7 +68,9 @@ def apply(changes: Iterable[UnitChange], *, replace: bool = False, restart: bool
     their text is unchanged. `runner` replaces the supervisor runner (tests); `say`
     prints each line.
 
-    A `keep` is ok with no line; a `skip` is ok with its reason; a `refuse` prints its
+    A `keep` is ok with no line, and goes to the backend only with `restart=True`, or when
+    the backend loads a current unit its supervisor has not loaded (`loads_kept`:
+    launchd), which says so in a line; a `skip` is ok with its reason; a `refuse` prints its
     reason and is `ok=False`, except for cause `editable`, which is how a development
     install reads and is ok. A failed step prints the command and the supervisor's text
     and one remedy line, makes that change `ok=False`, and the rest go on.
@@ -91,6 +94,7 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
     done: dict[int, Applied] = {}
     order: list[UnitChange] = []
     act: list[UnitChange] = []
+    kept: list[UnitChange] = []
     recorded = _state.read()
     for change in changes:
         displaced = False
@@ -107,7 +111,7 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             say(change.reason)
             done[id(change)] = Applied(change, ok=True, lines=(change.reason,))
         elif change.action == "keep" and not restart:
-            done[id(change)] = Applied(change, ok=True)
+            kept.append(change)
         elif timer and cleared is not None:
             if change.unit in cleared:
                 act.append(change)
@@ -121,6 +125,12 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             act.append(change)
         else:
             raise ValueError(f"{change.unit}: no such action {change.action!r}")
+    if kept:
+        impl = _loader()
+        if impl is not None:
+            act.extend(kept)
+        for change in kept if impl is None else ():
+            done[id(change)] = Applied(change, ok=True)
     if act:
         impl = _backend.implementation()
         if impl is None:
@@ -136,6 +146,16 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
     return [done[id(change)] for change in order]
 
 
+def _loader():
+    """The backend when it loads a current unit its supervisor has not loaded
+    (`loads_kept`), else None; None too where there is no writer."""
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    return impl if getattr(impl, "loads_kept", False) else None
+
+
 def remove(module: str, *, runner=None, say: Callable[[str], object] = print
            ) -> list[Applied]:
     """Remove every unit carrying `module`'s mark, unwrap every foreign timer it wrapped,
@@ -145,6 +165,7 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
         impl = _backend.implementation()
         if impl is None:
             _state.forget(module)
+            _forget_written(module, say)
             return []
         changes = [UnitChange(module, ref.name, ref.kind, "remove", None, ref.paths, None,
                               "uninstalled", enabled_before=ref.enabled)
@@ -159,7 +180,15 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
                                 "unwrapped")
             out.append(Applied(change, acted.ok, acted.lines))
         _state.forget(module)
+        _forget_written(module, say)
         return out
+
+
+def _forget_written(module: str, say: Callable[[str], object]) -> None:
+    try:
+        _written.forget(module)
+    except _written.WriteRecordError as exc:
+        say(f"{module}: its unit write records are not forgotten: {exc}")
 
 
 def fence(impl, runner=None) -> Fence:
@@ -170,8 +199,22 @@ def fence(impl, runner=None) -> Fence:
 
 def _io(impl, runner, say, *, replace: bool) -> ApplyIO:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
+
+    def recorded(write: Callable[[UnitChange], None]) -> Callable[[UnitChange], None]:
+        # The unit's files are already changed; a record Moxi can't read is left alone
+        # and the change is not ok, its line naming the file.
+        def run(change: UnitChange) -> None:
+            try:
+                write(change)
+            except _written.WriteRecordError as exc:
+                io.failed.add(id(change))
+                io.say(change, f"{change.unit}: its write is not recorded: {exc}")
+        return run
+
     io = ApplyIO(fence(impl, runner), say=say, replace=replace,
-                 on_displaced=lambda path: _displaced(stamp, path))
+                 on_displaced=lambda path: _displaced(stamp, path),
+                 on_written=recorded(_written.record),
+                 on_deleted=recorded(_written.unrecord))
     io.encoding = impl.encoding
     return io
 

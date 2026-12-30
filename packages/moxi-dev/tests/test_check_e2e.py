@@ -103,8 +103,8 @@ def test_the_check_syncs_its_own_env_and_runs_the_picked_suites(workspace, capsy
     assert check.main(["--with-dependents"]) == 0
     line = last_line(capsys)
     assert ("packages: low, high | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | times pass | reads pass | stamps none | web none | "
-            "sync pass | lint none | low pass") \
+            "release pass | pronouns pass | machine pass | times pass | reads pass | stamps none | web none | "
+            "sync pass | starts pass | lint none | low pass") \
         in line, line
     assert ", high pass " in line and line.endswith("exit 0")
     assert check.venv_program(workspace / ".moxi-dev/env-3.12", "python").exists()
@@ -114,15 +114,25 @@ def test_the_check_syncs_its_own_env_and_runs_the_picked_suites(workspace, capsy
     git(workspace, "add", "-A")
     git(workspace, "commit", "-q", "-m", "more")
     git(workspace, "branch", "mark")
-    (workspace / "packages/high/tests/test_it.py").write_text("def test_no():\n    assert 0\n")
+    (workspace / "packages/high/tests/test_it.py").write_text(
+        'def test_no():\n    assert not "low"\n')
     git(workspace, "add", "-A")
     git(workspace, "commit", "-q", "-m", "break high")
     assert check.main(["--base", "mark"]) == 1
     line = last_line(capsys)
     assert ("packages: high | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | times pass | reads pass | stamps none | web none | "
-            "sync pass | lint none | high fail ") \
+            "release pass | pronouns pass | machine pass | times pass | reads pass | stamps none | web none | "
+            "sync pass | starts pass | lint none | high fail ") \
         in line, line
+    assert line.endswith("exit 1")
+
+    git(workspace, "branch", "reader-base")
+    (workspace / "packages/low/tests/test_added.py").write_text(UNDER_WORKERS)
+    assert check.main(["--base", "reader-base", "--target", "reader-base"]) == 1
+    out = capsys.readouterr().out
+    assert "reader high/tests/test_it.py reads low via distribution" in out
+    line = out.strip().splitlines()[-1]
+    assert "packages: low |" in line and "| readers: high fail " in line, line
     assert line.endswith("exit 1")
 
 
@@ -132,6 +142,29 @@ def test_a_stale_lock_fails_the_check(workspace, capsys):
         .replace("dependencies = []", 'dependencies = ["iniconfig"]'))
     assert check.main(["--full"]) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
-            "renames not run | release not run | pronouns not run | machine not run | times not run | reads not run | "
-            "stamps not run | web not run | sync not run") in (
+            "release not run | pronouns not run | machine not run | times not run | reads not run | "
+            "stamps not run | web not run | sync not run | starts not run") in (
         last_line(capsys))
+
+
+@pytest.mark.parametrize("planted, code, ruff, machine", [
+    (None, 0, "pass", "pass"),
+    ("ruff", 1, "fail", "pass"),
+    ("machine", 1, "pass", "fail"),
+])
+def test_static_names_the_step_a_planted_finding_fails(workspace, capsys, planted, code,
+                                                       ruff, machine):
+    if planted == "ruff":
+        (workspace / "packages/low/bad.py").write_text("def BadName():\n    pass\n")
+    elif planted == "machine":
+        (workspace / "packages/low/notes.md").write_text("See /home/bob/notes.\n")
+    assert check.main(["--static"]) == code
+    out = capsys.readouterr().out
+    line = out.strip().splitlines()[-1]
+    assert (f"| names pass | ruff {ruff} | release pass | pronouns pass | "
+            f"machine {machine} | times pass | reads pass |") in line, line
+    assert line.endswith(f"exit {code}") and "renames" not in out
+    if planted == "ruff":
+        assert "moxi-dev check: packages/low/bad.py:1: N802: ruff:" in out, out
+    if planted == "machine":
+        assert "moxi-dev check: packages/low/notes.md:1: machine text: home folder" in out, out

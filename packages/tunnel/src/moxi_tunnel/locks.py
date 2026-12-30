@@ -90,10 +90,16 @@ def tunnel(timeout: float | None = WAIT) -> Iterator[None]:
                            "is not re-entrant")
     path = lock_path()
     start = time.monotonic()
-    if not _gate.acquire(timeout=-1 if timeout is None else max(timeout, 0)):
-        raise files.LockTimeout(path, os.getpid())
+    deadline = None if timeout is None else start + max(timeout, 0.0)
+    if deadline is None:
+        _gate.acquire()
+    else:
+        # A timed acquire can return a little before its timeout on Windows.
+        while not _gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise files.LockTimeout(path, os.getpid())
     try:
-        left = None if timeout is None else max(0.0, timeout - (time.monotonic() - start))
+        left = None if deadline is None else max(0.0, deadline - time.monotonic())
         with files.lock(path, timeout_s=left):
             _local.tunnel = True
             try:

@@ -1,7 +1,8 @@
 // <moxi-usage-row>: usage's row on Home. It says on one line how full the plan windows of
-// the harness read last are and what today cost, from `/api/summary`, and reports that
-// line to Home with a `moxi-home-row` event. It draws nothing itself: Home draws the row,
-// as a link to the usage page.
+// the harness read last are and what today cost, from `/api/summary`, with a meter per
+// plan window of every harness and an item per window that fills before it resets, and
+// reports that to Home with a `moxi-home-row` event. It draws nothing itself: Home draws
+// the row, as a link to the usage page.
 //
 // It reads the summary when it is connected, when the document is shown again, and every
 // 30 s while the document is visible, at the desk and on the phone alike. A read that

@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import loadout_kit as kit
 import pytest
+from moxi.git import FAILED, OK, Answer
 
 from moxi_loadout import install, itemfacts, pagejob
 from moxi_loadout import view as view_mod
@@ -16,9 +18,9 @@ class Git:
         self.log = log
         self.calls: list[list[str]] = []
 
-    def run(self, argv, stdin):
-        self.calls.append(argv)
-        return SimpleNamespace(returncode=0, stdout=self.status if "status" in argv else self.log)
+    def run(self, root, *args):
+        self.calls.append([str(root), *args])
+        return Answer((), OK, 0, self.status if "status" in args else self.log, b"", 1.0)
 
 
 def test_git_reads_status_and_history_once_per_work_tree(tmp_path):
@@ -32,7 +34,7 @@ def test_git_reads_status_and_history_once_per_work_tree(tmp_path):
            b"\x1e2026-11-29T12:00:00+00:00\x1fFirst\0a.md\0")
     git = Git(b" M a.md\0?? skills/b/SKILL.md\0", log)
     facts = itemfacts.git_facts([first, second], git)
-    assert [call[4] for call in git.calls] == ["status", "log"]
+    assert [call[2] for call in git.calls] == ["status", "log"]
     first_key, second_key = itemfacts._source_key(first), itemfacts._source_key(second)
     assert set(facts) == {first_key, second_key}
     assert facts[first_key].uncommitted is True
@@ -75,13 +77,13 @@ class FailingGit(Git):
         self.bad = str(bad)
         self.exc = exc
 
-    def run(self, argv, stdin):
-        if self.bad in argv:
-            self.calls.append(argv)
+    def run(self, root, *args):
+        if self.bad == str(root):
+            self.calls.append([str(root), *args])
             if self.exc is not None:
                 raise self.exc
-            return SimpleNamespace(returncode=128, stdout=b"")
-        return super().run(argv, stdin)
+            return Answer((), FAILED, 128, b"", b"", 1.0)
+        return super().run(root, *args)
 
 
 @pytest.mark.parametrize("exc", [GitError("git took longer than 2 s", timed_out=True),
@@ -120,6 +122,27 @@ def test_a_hook_has_no_source_so_no_git_facts_from_the_manifest(tmp_path):
     assert all("loadout.toml" not in call for call in git.calls)
 
 
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_form_speaks_for_every_row_of_its_item(monkeypatch, turn):
+    def form(*rows):
+        rows = [{"scope": "user", "kind": "permissions", "name": "git", "harness": "opencode",
+                 "form": "entry", "state": state, "reason": reason, "target": "/t/opencode.json"}
+                for state, reason in rows][::turn]
+        rows.append({**rows[0], "name": "*", "harness": "codex", "state": "ok", "reason": ""})
+        done = SimpleNamespace(plan=SimpleNamespace(harnesses=["codex", "opencode"], wants=[]),
+                               outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
+        monkeypatch.setattr(view_mod, "row_facts", lambda done: [
+            {"covers": ["git", "net"] if row["name"] == "*" else None} for row in rows])
+        codex, opencode = itemfacts._forms(done, "user", "permissions", "git", None)
+        assert (codex["form"], codex["state"]) == ("entry", "ok")   # the rules file holds it
+        return opencode["state"], opencode["reason"]
+
+    assert form(("ok", ""), ("partly", "a deny doesn't hold")) == ("partly", "a deny doesn't hold")
+    assert form(("partly", "a deny doesn't hold"), ("blocked", "in the way")) == (
+        "blocked", "in the way. a deny doesn't hold")
+    assert form(("ok", ""), ("off", "none there")) == ("ok", "none there")
+
+
 def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     source = tmp_path / "rev.md"
     # Bytes, so the file holds LF endings on every system: the form serves the file's
@@ -134,7 +157,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
                   notes=("codex agent rev: dropped model",)),
             _want("user", "agent", "rev", "codex", source=source, generated=(
                 "/g/rev.toml", b"name = 'rev'\n", None), notes=(
-                "codex agent rev: dropped model", "codex agent rev: dropped tools",
+                "codex agent rev: dropped model", "codex agent rev: dropped color",
                 "codex agent other: dropped model")),
         ]),
         outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
@@ -142,10 +165,31 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(itemfacts, "codex_agents_off", lambda: False)
     forms = {form["harness"]: form for form in itemfacts._forms(done, "user", "agent", "rev", source)}
     assert forms["claude"]["losses"] == []
-    assert forms["codex"]["losses"] == ["dropped model", "dropped tools"]
+    assert forms["codex"]["losses"] == ["dropped model", "dropped color"]
     assert forms["codex"]["text"] == "name = 'rev'\n"
     assert forms["claude"]["text"].endswith("Review.\n")
     assert (forms["opencode"]["state"], forms["opencode"]["text"]) == ("not-given", None)
+
+
+@pytest.mark.parametrize(("present", "recipient", "state"), [
+    (False, "grok", "missing"),
+    (True, "claude", "not-given"),
+])
+def test_a_grok_lane_shows_a_named_placement_or_a_present_home(loadout_dir, present,
+                                                              recipient, state):
+    kit.configure(loadout_dir)
+    kit.skill(loadout_dir / "skills", "review")
+    kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n'
+                              f'[skill.review]\nharnesses = ["{recipient}"]\n')
+    if present:
+        kit.use_grok()
+
+    done = install.status_plan()
+    assert ("grok" not in done.plan.absent) == present
+    detail = itemfacts.detail(done, "user", "skill", "review", Git(b"", b""))
+    assert detail is not None
+    [lane] = [form for form in detail["forms"] if form["harness"] == "grok"]
+    assert lane["state"] == state
 
 
 def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_path):
@@ -160,7 +204,7 @@ def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_
         ("claude", "global.md"), ("codex", "global.md\n\ncodex.md")]
     assert [Path(file["path"]).name for file in found["files"]] == ["global.md", "codex.md"]
     assert [commit["subject"] for commit in found["commits"]] == ["Both", "Shared"]
-    assert [call[4] for call in git.calls] == ["status", "log"]
+    assert [call[2] for call in git.calls] == ["status", "log"]
 
 
 def test_the_global_pane_orders_commits_by_instant_across_zones(monkeypatch, tmp_path):

@@ -1,4 +1,5 @@
-"""`CodexRollout`: a Codex rollout written line by line, as Codex 0.153.0 writes one.
+"""`CodexRollout`: a Codex rollout written line by line, as Codex 0.153.0 writes one, or
+in Codex 0.172.0's shape with a `cli_version` of 0.172 or later.
 
     r = CodexRollout(sessions_root)          # line 1, `session_meta`, is written for you
     turn = r.turn()                          # `task_started` and `turn_context`
@@ -18,9 +19,19 @@ seconds apart) and an `ordinal`. Methods that add a line return its 1-based line
 `turn` returns the turn id, `tool_call` the call id and `request` the response id.
 `offset(n)` is the byte offset where line `n` starts once written.
 
+In 0.172.0's shape line 1 also holds `account_scoped` and `runtime_workspace_roots`, every
+`response_item` line carries a top-level `metadata` object beside its `ordinal`, and
+`additional_tools` writes the `response_item` that line kind holds:
+
+    r = CodexRollout(sessions_root, cli_version="0.172.0")
+    r.turn()
+    r.additional_tools()
+
 A spawn writes, in the parent, the `spawn_agent` call, the `SubAgentActivity` items that
 name the child thread and the call's output, and returns the child's own rollout, its line
-1 naming the parent as Codex 0.153.0 writes it:
+1 naming the parent as Codex 0.153.0 and 0.172.0 write it: the root thread's id at
+`session_id`, on line 1 and in every `token_usage_record`, at any depth, and the child's
+own at `id` and `thread_id`:
 
     child = r.spawn("0190c000-0000-7000-8000-0000000c0de9", "explore")
     child.turn()
@@ -67,13 +78,26 @@ ROOT_PATH = "/root"
 #: The nickname a builder's spawned threads take when none is given.
 NICKNAME = "Hopper"
 
+#: The first Codex version whose rollout shape the builder writes as 0.172.0's.
+_NEWER_SHAPE = (0, 172)
+
+
+def _newer_shape(cli_version: str) -> bool:
+    parts = cli_version.split(".")
+    if not all(part.isdigit() for part in parts):
+        return False
+    return tuple(int(part) for part in parts) >= _NEWER_SHAPE
+
 
 def spawn_meta(parent_thread: str, *, depth: int = 1, agent_path: str = "/root/task",
-               nickname: str | None = NICKNAME, role: str | None = None) -> dict:
-    """Line 1's payload keys for a thread `parent_thread` spawned, as Codex 0.153.0 writes
-    them, for `CodexRollout(meta_fields=...)`: the parent at `session_id`,
-    `forked_from_id`, `parent_thread_id` and `source.subagent.thread_spawn`."""
-    return {"session_id": parent_thread, "forked_from_id": parent_thread,
+               nickname: str | None = NICKNAME, role: str | None = None,
+               root_thread: str | None = None) -> dict:
+    """Line 1's payload keys for a thread `parent_thread` spawned, as Codex 0.153.0 and
+    0.172.0 write them, for `CodexRollout(meta_fields=...)`: the root thread
+    (`root_thread`, by default the parent, as it is one level down) at `session_id`, and
+    the parent at `forked_from_id`, `parent_thread_id` and
+    `source.subagent.thread_spawn`."""
+    return {"session_id": root_thread or parent_thread, "forked_from_id": parent_thread,
             "parent_thread_id": parent_thread,
             "source": {"subagent": {"thread_spawn": {
                 "parent_thread_id": parent_thread, "depth": depth,
@@ -171,9 +195,13 @@ class CodexRollout:
             / f"rollout-{moment.strftime('%Y-%m-%dT%H-%M-%S')}-{thread_id}.jsonl")
         self.lines: list[str] = []
         self.turn_id: str | None = None
-        #: The thread's agent path and spawn depth; `spawn` sets a child's.
+        #: The thread's agent path, spawn depth and root thread; `spawn` sets a child's.
         self.agent_path = ROOT_PATH
         self.depth = 0
+        self.root_thread = thread_id
+        #: Whether lines are written in 0.172.0's shape.
+        self.newer = _newer_shape(cli_version)
+        self._sequence = 0
         self.info: dict | None = None
         self._count = 0
         self._written = 0
@@ -187,6 +215,12 @@ class CodexRollout:
                 "history_mode": history_mode, "multi_agent_version": "disabled",
                 "context_window": {"window_id": f"{thread_id[:-4]}cafe"},
             }
+            if self.newer:
+                payload = {"account_scoped": True, **payload}
+                at = list(payload).index("cwd") + 1
+                items = list(payload.items())
+                items.insert(at, ("runtime_workspace_roots", [cwd]))
+                payload = dict(items)
             for key, value in (meta_fields or {}).items():
                 if value is None:
                     payload.pop(key, None)
@@ -226,9 +260,16 @@ class CodexRollout:
         return len(self.lines)
 
     def line(self, kind: str, payload: Any) -> int:
-        """A line of top-level `kind` with `payload`, stamped and numbered."""
-        return self.add({"timestamp": self._tick(), "ordinal": len(self.lines),
-                         "type": kind, "payload": payload})
+        """A line of top-level `kind` with `payload`, stamped and numbered. In 0.172.0's
+        shape a `response_item` line also gets a top-level `metadata` object."""
+        line = {"timestamp": self._tick(), "ordinal": len(self.lines), "type": kind,
+                "payload": payload}
+        if self.newer and kind == "response_item":
+            self._sequence += 1
+            line["metadata"] = {"history_sequence": self._sequence,
+                                "sampled_through_sequence": self._sequence - 1,
+                                "client_authored": False}
+        return self.add(line)
 
     def event(self, sub: str, **payload: Any) -> int:
         """An `event_msg` line of payload type `sub`."""
@@ -273,6 +314,19 @@ class CodexRollout:
         return self.event("thread_settings_applied", thread_id=self.thread_id,
                           thread_settings={"model": model, "model_provider_id": provider,
                                            "approval_policy": "never", **fields})
+
+    def additional_tools(self, tools: list | None = None) -> int:
+        """A `response_item` of type `additional_tools`, as Codex 0.172.0 writes near a
+        new thread's start: `tools` (by default one namespace holding one tool), from the
+        developer role."""
+        if tools is None:
+            tools = [{"type": "namespace", "name": "functions", "description": "",
+                      "tools": [{"type": "custom", "name": "exec",
+                                 "description": "Run a command.",
+                                 "format": {"type": "text"}}]}]
+        return self.line("response_item", {
+            "type": "additional_tools", "id": f"at_{self.thread_id[:-4]}a{self._serial():03d}",
+            "role": "developer", "tools": tools})
 
     def world_state(self) -> int:
         return self.line("world_state", {"full": True, "state": {"model": MODEL}})
@@ -337,7 +391,7 @@ class CodexRollout:
         if not self.legacy:
             self.line("token_usage_record", {
                 "thread_id": self.thread_id, "turn_id": self.turn_id,
-                "session_id": self.thread_id, "root_turn_id": self.turn_id,
+                "session_id": self.root_thread, "root_turn_id": self.turn_id,
                 "response_id": response_id, "usage": usage, "turn_token_usage": usage,
                 "thread_token_usage": usage})
         if count or self.legacy:
@@ -421,12 +475,13 @@ class CodexRollout:
         if completed:
             self.spawn_item(thread_id, "completed", agent_path=path)
         fields = spawn_meta(self.thread_id, depth=self.depth + 1, agent_path=path,
-                            nickname=nickname, role=role)
+                            nickname=nickname, role=role, root_thread=self.root_thread)
         fields.update(child.pop("meta_fields", None) or {})
         rollout = CodexRollout(self.root, thread_id=thread_id, start=self.clock,
                                meta_fields=fields, **child)
         rollout.agent_path = path
         rollout.depth = self.depth + 1
+        rollout.root_thread = self.root_thread
         return rollout
 
     # -- writing -------------------------------------------------------------------------

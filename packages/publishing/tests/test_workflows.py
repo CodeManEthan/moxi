@@ -108,6 +108,33 @@ def test_the_build_is_made_once_and_passed_on():
     assert "attestations: true" in found["publish"]
 
 
+def test_the_siblings_test_runs_each_resolution_in_a_job_of_its_own():
+    found = jobs(release.template("release.yml").decode())
+    block = found["siblings"]
+    # A matrix over the resolution: a job for each, side by side, under one name.
+    assert re.search(r"^    strategy:\n      fail-fast: false\n      matrix:\n"
+                     r"        resolution: \[highest, lowest-direct\]\n", block, re.M), block
+    assert tuple(re.search(r"resolution: \[(.*)\]", block).group(1).split(", ")) == (
+        release.RESOLUTIONS)
+    # Each runs the suite once, at its own resolution, within the limit each job has.
+    (run,) = re.findall(r"^        run: (.*)$", block, re.M)
+    assert run == 'uv run --locked moxi publishing ci siblings "$TAG" --artifact dist ' \
+                  '--resolution "$RESOLUTION"'
+    assert "RESOLUTION: ${{ matrix.resolution }}" in block
+    assert re.search(r"^    timeout-minutes: 120$", block, re.M)
+    # verify needs the job, so it waits for every job of the matrix.
+    assert needs(found["verify"]) == "siblings"
+    assert [job for job, b in found.items() if "matrix" in b] == ["siblings"]
+
+
+def test_each_job_that_runs_the_suite_has_room_for_the_install_and_the_suite():
+    found = jobs(release.template("release.yml").decode())
+    for job in ("build", "siblings"):
+        (limit,) = re.findall(r"^    timeout-minutes: (\d+)$", found[job], re.M)
+        assert int(limit) == 120, job
+        assert release.INSTALL_TIMEOUT_S + release.SUITE_TIMEOUT_S < int(limit) * 60, job
+
+
 def test_each_job_holds_only_the_permissions_it_needs():
     text = release.template("release.yml").decode()
     found = jobs(text)
@@ -148,3 +175,46 @@ def test_the_scan_runs_on_every_branch_and_tag_with_the_pushed_commits():
     assert 'moxi publishing scan --ci --rev "$rev" --from "$base"' in text
     assert 'base="origin/$DEFAULT_BRANCH"' in text
     assert "permissions:\n  contents: read\n" in text
+
+
+def test_the_build_takes_the_build_constraints_when_the_repo_has_them():
+    step = jobs(release.template("release.yml").decode())["build"]
+    assert f"if [ -f {release.BUILD_CONSTRAINTS} ]; then" in step
+    assert f"--build-constraints {release.BUILD_CONSTRAINTS} --require-hashes" in step
+    assert "::warning::the build tools aren't pinned" in step
+
+
+def pinned_build_tools(text: str) -> dict[str, tuple[str, list[str]]]:
+    """Each `name==version` of a constraints file, with its hashes, by canonical name."""
+    from packaging.utils import canonicalize_name
+
+    found = {}
+    for entry in text.replace("\\\n", " ").splitlines():
+        words = entry.split("#", 1)[0].split()
+        if not words:
+            continue
+        name, _, version = words[0].partition("==")
+        found[canonicalize_name(name)] = (version, [w for w in words[1:]
+                                                    if w.startswith("--hash=sha256:")])
+    return found
+
+
+def test_the_build_constraints_cover_every_packages_build_system():
+    import tomllib
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    pins = pinned_build_tools((REPO_ROOT / release.BUILD_CONSTRAINTS).read_text())
+    assert pins and all(version and hashes for version, hashes in pins.values()), pins
+    projects = sorted(REPO_ROOT.glob("packages/*/pyproject.toml"))
+    assert projects
+    for project in projects:
+        build = tomllib.loads(project.read_text()).get("build-system", {})
+        for text in build.get("requires", []):
+            need = Requirement(text)
+            pinned = pins.get(canonicalize_name(need.name))
+            assert pinned is not None, f"{project}: {text} has no line in " \
+                f"{release.BUILD_CONSTRAINTS}"
+            assert need.specifier.contains(pinned[0], prereleases=True), \
+                f"{project}: {text} doesn't admit {need.name}=={pinned[0]}"

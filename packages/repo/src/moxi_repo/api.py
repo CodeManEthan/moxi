@@ -104,14 +104,18 @@ class Problem(str):
 
     It also carries what kind of problem it is, for a reader that words it itself: `code`
     (one of `PROBLEM_CODES`), its subject, `piece` and `event` (each None when it has
-    none), and `refresh`, true when its fix is `git-hooks refresh` of this repo."""
+    none), and `refresh`, true when its fix is `git-hooks refresh` of this repo. A
+    `no-module` problem's `uninstalled_at` is when the piece's module was uninstalled, in
+    epoch seconds, as repo's install listener noted it; None when nothing noted one."""
 
     def __new__(cls, detail: str, fix: str | None = None, *, state: str = "fail",
                 how: str = "run", code: str | None = None, piece: str | None = None,
-                event: str | None = None, refresh: bool = False):
+                event: str | None = None, refresh: bool = False,
+                uninstalled_at: float | None = None):
         self = super().__new__(cls, detail if fix is None else f"{detail}; {how}: {fix}")
         self.detail, self.fix, self.state = detail, fix, state
         self.code, self.piece, self.event, self.refresh = code, piece, event, refresh
+        self.uninstalled_at = uninstalled_at
         return self
 
 
@@ -451,8 +455,10 @@ def _hooks_lock(repo: Repo) -> Iterator[None]:
     with _QUEUES_GUARD:
         queue = _QUEUES.setdefault(os.path.abspath(path), threading.RLock())
     deadline = time.monotonic() + LOCK_WAIT_S
-    if not queue.acquire(timeout=LOCK_WAIT_S):
-        raise _busy(repo, os.getpid())
+    # a timed acquire can return a little before its timeout on Windows
+    while not queue.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            raise _busy(repo, os.getpid())
     try:
         with contextlib.ExitStack() as held:
             try:
@@ -528,6 +534,14 @@ def _sweep(repo: Repo) -> None:
     _records.sweep(repo.common_dir)
 
 
+def _trim(repo: Repo) -> None:
+    """Delete the git hooks' history files of days past keeping; one that can't be
+    deleted is left for the next time."""
+    from moxi_repo import _history
+
+    _history.trim(repo.common_dir)
+
+
 # -- verbs --------------------------------------------------------------------------------
 
 def available() -> dict:
@@ -589,6 +603,7 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
         # A plan that writes nothing in the repo takes no lock there.
         report = _write(plan, expect)
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1034,6 +1049,7 @@ def disable(path: str | os.PathLike, piece_id: str) -> Report:
             raise Failure(str(exc)) from None
     report.lines.append(f"disabled {piece_id} in {repo.root}")
     _sweep(repo)
+    _trim(repo)
     return report
 
 
@@ -1076,6 +1092,7 @@ def refresh(path: str | os.PathLike | None = None, *, expect: str | None = None,
         if not done:
             continue
         _sweep(repo)
+        _trim(repo)
         if not report.already:
             report.lines.append(f"refreshed {repo.root}")
     if path is None:
@@ -1661,8 +1678,11 @@ def status(path: str | os.PathLike | None = None, *, with_rules: bool = False
 
 def _status_of(repo: Repo, *, in_index: bool, version, good: dict,
                with_rules: bool = False) -> dict:
+    from moxi_repo import _uninstalls
+
     state = _state(repo)
     problems: list[Problem] = []
+    left: dict[str, float] | None = None
     listed = []
     for pid, section in state.pieces.items():
         listed.append({"id": pid, "event": last(section, "event"),
@@ -1672,12 +1692,15 @@ def _status_of(repo: Repo, *, in_index: bool, version, good: dict,
         if pid not in good:
             # Enabled and closed, it refuses every event it runs on.
             closing = enabled(section) and fail_policy(section) == "closed"
+            if left is None:
+                left = _uninstalls.read()
             problems.append(Problem(f"{pid} is registered but no installed module "
                                     "declares it",
                                     f"moxi repo git-hooks remove {_arg(repo.root)} {pid}",
                                     state="fail" if closing else "warn",
                                     how="remove it with", code="no-module", piece=pid,
-                                    event=last(section, "event")))
+                                    event=last(section, "event"),
+                                    uninstalled_at=left.get(module_of(pid))))
         if last(section, "event") not in EVENTS:
             problems.append(Problem(f"{pid} names {last(section, 'event')!r}, not a git "
                                     "event", state="warn", code="not-an-event", piece=pid,
@@ -1839,31 +1862,49 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
 
 
 #: Each name this module hands out for another module -> the module it comes from. This
-#: includes the package exports, the added-data reader, and supporting names from repo's
-#: committer, git hooks, project resolver and commit-proof reader.
+#: includes the package exports, the added-data reader, the push reader and scanner,
+#: supporting names from repo's committer, git hooks, project resolver and commit-proof
+#: reader, and one from the core's git call.
 REEXPORTS = {
     **_PACKAGE_EXPORTS,
     "Added": "moxi_repo.added",
+    "BlobReadError": "moxi_repo.push_scan",
     "CommitProof": "moxi_repo.proof_read",
     "FileChange": "moxi_repo.added",
     "NotARepo": "moxi_repo.gitconf",
-    "PATHSPEC_VARS": "moxi_repo.gitrun",
+    "Outgoing": "moxi_repo.outgoing",
+    "OversizedBlob": "moxi_repo.push_scan",
+    "PATHSPEC_VARS": "moxi.git",
     "ProjectUnavailable": "moxi_repo.projects",
     "Proof": "moxi_repo.proof_read",
+    "PushFinding": "moxi_repo.push_scan",
+    "PushScan": "moxi_repo.push_scan",
     "ReadError": "moxi_repo.added",
+    "Scan": "moxi_repo.push_scan",
     "ScanError": "moxi_repo.added",
+    "ScanMatch": "moxi_repo.push_scan",
+    "ScanPlace": "moxi_repo.push_scan",
     "SpecError": "moxi_repo.committer",
+    "Unanswered": "moxi_repo.outgoing",
+    "blob_contents": "moxi_repo.push_scan",
+    "blob_sizes": "moxi_repo.push_scan",
     "comment_prefix": "moxi_repo.commit_rules",
     "identity": "moxi_repo.added",
+    "in_parts": "moxi_repo.outgoing",
     "interpreter": "moxi_repo.gitconf",
     "last_commit_time": "moxi_repo.committer",
+    "outgoing": "moxi_repo.outgoing",
     "parse_patch": "moxi_repo.added",
     "quote_arg": "moxi_repo.run",
     "read_added": "moxi_repo.added",
+    "read_blobs": "moxi_repo.push_scan",
     "reads_anonymously": "moxi_repo.anonymous",
+    "redacted": "moxi_repo.outgoing",
     "resolve_project": "moxi_repo.projects",
     "resolve_repo": "moxi_repo.gitconf",
     "saved_spec": "moxi_repo.committer",
+    "scan_push": "moxi_repo.push_scan",
+    "shown_url": "moxi_repo.outgoing",
 }
 
 

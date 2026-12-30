@@ -18,7 +18,7 @@ from conftest import write_config
 from moxi_turns.acp.hookcmd import form_command
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import test_profile as make_test_profile
-from moxi_turns.guards import Allow, Found, Guard, Loaded, On
+from moxi_turns.guards import Allow, Deny, Found, Guard, Loaded, On
 from moxi_turns.guards.run import GuardRunner, entry_for
 from moxi_turns.harness import Live
 from moxi_turns.results import Agent, Passed
@@ -29,6 +29,14 @@ FAKE = Path(__file__).with_name("fake_acp_agent.py")
 def launch_test_host(profile=None, *, cwd, env=None, **kw):
     profile = profile or make_test_profile((sys.executable, str(FAKE)))
     return launch(profile, cwd=cwd, env=env, **kw)
+
+
+def put_guards(host, runner):
+    """Put `runner` in place of `host`'s guard runner, and close the one it replaces: the
+    host closes only the runner it holds as it closes."""
+    replaced, host.guards = host.guards, runner
+    if replaced is not None:
+        replaced.close()
 
 
 def wait_open(endpoint, timeout=5.0):
@@ -181,7 +189,7 @@ def test_a_subagents_permission_carries_its_agent_id(turns_env, tmp_path):
             "status": "running", "title": "background"})
         delivery = endpoint.deliver("ask-permission-child", by="test")
         record = wait_open(endpoint)
-        assert record["session_id"] == "child-9"
+        assert record["session_id"] == host.session_id
         assert record["agent_id"] == "child-9"
         assert endpoint.answer_interaction(record["interaction"],
                                            {"option": "once"}) is True
@@ -199,9 +207,9 @@ def test_a_deny_with_a_reject_fallback_selects_the_fallback_option(
     try:
         deny = Found("t.deny", Guard(name="deny", calls={"acp": ("execute",)},
                                      deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission-fallback", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -221,9 +229,9 @@ def test_calls_acp_matches_per_call_when_the_reader_reads_no_name(
         deny = Found("t.deny", Guard(
             name="deny", calls={"test-acp": ("named-tool",), "acp": ("execute",)},
             deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            reads_name=True, load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            reads_name=True, load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -267,9 +275,9 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
     try:
         deny = Found("t.deny", Guard(name="deny", calls={"acp": ("execute",)},
                                      deny="no", step="ask"), "py", path="/g/t.py")
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(deny, ("list",)),)))
+            load=lambda on: Loaded(on=(On(deny, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -278,9 +286,9 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
         allow = Found("t.allow", Guard(
             name="allow", calls={"acp": ("execute",)}, judge=":j", step="ask"),
             "py", path="/g/t.py", space=SimpleNamespace(j=lambda call: Allow()))
-        host.guards = GuardRunner(
+        put_guards(host, GuardRunner(
             host.name, settings=lambda: ([], 3000), acp_match=True,
-            load=lambda on: Loaded(on=(On(allow, ("list",)),)))
+            load=lambda on: Loaded(on=(On(allow, ("list",)),))))
         host.guards.reload()
         delivery = endpoint.deliver("ask-permission", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
@@ -289,6 +297,32 @@ def test_a_deny_guard_picks_reject_once_and_an_allow_picks_allow_once(
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
+
+
+def test_a_closed_host_leaves_no_guard_thread_of_its_own(turns_env, tmp_path):
+    before = set(threading.enumerate())
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        allow = Found("t.allow", Guard(
+            name="allow", calls={"acp": ("execute",)}, judge=":j", step="ask"),
+            "py", path="/g/t.py", space=SimpleNamespace(j=lambda call: Allow()))
+        put_guards(host, GuardRunner(
+            host.name, settings=lambda: ([], 3000), acp_match=True,
+            load=lambda on: Loaded(on=(On(allow, ("list",)),))))
+        host.guards.reload()
+        delivery = endpoint.deliver("ask-permission", by="test")
+        ended = endpoint.wait(delivery.id, "ended", 5)
+        assert '"optionId": "once"' in (ended.answer or "")
+        # The judge ran on a lane thread of the host's runner, which waits for its next job.
+        guard_threads = [t for t in set(threading.enumerate()) - before
+                         if t.name.startswith("turns-guard")]
+        assert any(t.name == "turns-guard-t.allow" for t in guard_threads)
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+    for worker in guard_threads:
+        worker.join(5)
+    assert [t.name for t in guard_threads if t.is_alive()] == []
 
 
 def test_unreported_work_never_keeps_the_session_busy(turns_env, tmp_path):
@@ -327,6 +361,24 @@ def test_patterns_for_prefers_the_harness_entry_only_when_a_name_is_read():
     assert guard.patterns_for("copilot", reads_name=True) == ("execute",)
 
 
+def found(calls, **more):
+    given = {"name": "g", "calls": calls, "deny": "no", **more}
+    return On(Found("t.g", Guard(**given), "py", path="/g/t.py"), ("list",))
+
+
+def entry(calls, **more):
+    return entry_for(found(calls, **more), "opencode", 3000, reads_name=True,
+                     acp_match=True)
+
+
+def test_a_custom_file_guard_with_only_acp_kinds_is_matched_by_kind():
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
+
+
 def test_an_allow_at_the_interaction_point_is_a_verdict():
     from moxi_turns.guards import ToolCall
 
@@ -338,10 +390,13 @@ def test_an_allow_at_the_interaction_point_is_a_verdict():
     runner.reload()
     call = ToolCall(harness="copilot", session_id="s", agent_id=None,
                     tool="execute", input={})
-    answer = runner.ask(call, ("t.allow",), step="ask", interaction=True)
-    assert answer.allowed is True and answer.deny is None
-    plain = runner.ask(call, ("t.allow",), step="ask")
-    assert plain.allowed is False
+    try:
+        answer = runner.ask(call, ("t.allow",), step="ask", interaction=True)
+        assert answer.allowed is True and answer.deny is None
+        plain = runner.ask(call, ("t.allow",), step="ask")
+        assert plain.allowed is False
+    finally:
+        runner.close()
 
 
 def test_hook_commands_are_formed_for_each_shell():
@@ -390,5 +445,123 @@ def test_a_permission_option_is_read_by_its_acp_option_id(turns_env, tmp_path):
             ("once", "allow_once"), ("always", "allow_always"), ("no", "reject_once")]
         assert not any("optionId" in o for o in options)
     finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def told_to_listeners(endpoint) -> list[tuple[str, str | None]]:
+    """What the endpoint tells its `interaction` listeners from here on, as it tells it:
+    each record's kind, and who closed it (None while it is open)."""
+    told: list[tuple[str, str | None]] = []
+    ask = endpoint._ask  # noqa: SLF001 -- seam test
+
+    def record(event, **kw):
+        if event.event == "interaction":
+            told.append((event.interaction["kind"], event.interaction["by"]))
+        return ask(event, **kw)
+
+    endpoint._ask = record  # noqa: SLF001 -- seam test
+    return told
+
+
+def guarded_host(tmp_path, judge):
+    """A host whose one ask-step guard, `judge`, covers the fake agent's permission
+    request and its question; no guards at all where `judge` is None."""
+    profile = replace(make_test_profile((sys.executable, str(FAKE))),
+                      question_tool="question")
+    host, endpoint = launch_test_host(profile, cwd=tmp_path)
+    put_guards(host, None)
+    if judge is not None:
+        found = Found("t.g", Guard(
+            name="g", calls={"acp": ("execute", "question")}, judge=":j", step="ask"),
+            "py", path="/g/t.py", space=SimpleNamespace(j=judge))
+        put_guards(host, GuardRunner(
+            host.name, settings=lambda: ([], 3000), acp_match=True,
+            load=lambda on: Loaded(on=(On(found, ("list",)),))))
+        host.guards.reload()
+    return endpoint
+
+
+ANSWERS = {"permission": {"option": "once"}, "question": {"action": "decline"}}
+
+
+@pytest.mark.parametrize(("kind", "judge"), [
+    ("permission", lambda call: Allow()),
+    ("permission", lambda call: Deny("no")),
+    ("question", lambda call: Deny("no")),
+])
+def test_a_request_policy_answers_is_told_to_listeners_only_as_it_closes(
+        turns_env, tmp_path, kind, judge):
+    endpoint = guarded_host(tmp_path, judge)
+    try:
+        told = told_to_listeners(endpoint)
+        delivery = endpoint.deliver(f"ask-{kind}", by="test")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        assert told == [(kind, "policy")]
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+@pytest.mark.parametrize(("kind", "judge"), [
+    ("permission", None),
+    ("permission", lambda call: None),
+    ("question", None),
+    ("question", lambda call: None),
+    ("question", lambda call: Allow()),  # a guard's allow never answers a question
+])
+def test_a_request_policy_leaves_open_is_told_to_listeners(turns_env, tmp_path, kind, judge):
+    endpoint = guarded_host(tmp_path, judge)
+    try:
+        told = told_to_listeners(endpoint)
+        delivery = endpoint.deliver(f"ask-{kind}", by="test")
+        record = wait_open(endpoint)
+        deadline = time.monotonic() + 5
+        while not told and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert told == [(kind, None)]
+        assert endpoint.answer_interaction(record["interaction"], ANSWERS[kind]) is True
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        assert told == [(kind, None), (kind, "socket")]
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+@pytest.mark.parametrize("kind", ["permission", "question"])
+@pytest.mark.parametrize("then", ["policy denies", "policy leaves it", "a person answers first"])
+def test_listeners_hear_nothing_while_a_guard_is_judging(turns_env, tmp_path, kind, then):
+    judging, go_on = threading.Event(), threading.Event()
+
+    def judge(call):
+        judging.set()
+        go_on.wait(5)
+        return Deny("no") if then == "policy denies" else None
+
+    endpoint = guarded_host(tmp_path, judge)
+    try:
+        told = told_to_listeners(endpoint)
+        delivery = endpoint.deliver(f"ask-{kind}", by="test")
+        assert judging.wait(5)
+        # The request list and the chat show it at once; the listeners hear nothing yet.
+        record = wait_open(endpoint)
+        item, = [one for one in endpoint.chat()["items"] if one["kind"] == "interaction"]
+        assert item["state"] == "open"
+        assert told == []
+        by = "policy" if then == "policy denies" else "socket"
+        if then == "a person answers first":
+            assert endpoint.answer_interaction(record["interaction"], ANSWERS[kind]) is True
+        go_on.set()
+        if then == "policy leaves it":
+            deadline = time.monotonic() + 5
+            while not told and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert told == [(kind, None)]
+            assert endpoint.answer_interaction(record["interaction"], ANSWERS[kind]) is True
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        opened = [(kind, None)] if then == "policy leaves it" else []
+        assert told == [*opened, (kind, by)]
+    finally:
+        go_on.set()
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)

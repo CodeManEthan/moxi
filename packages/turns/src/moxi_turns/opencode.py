@@ -112,9 +112,17 @@ message id the host mints and keeps as its own, so no loop runs, no turn opens a
 turn takes the id. A busy session, or a post that fails, keeps the answer as start
 context for the next delivery.
 
-**The report.** After each server start the host asks OpenCode, under the server's
-environment and in its directory, where its database is (`opencode db path`) and its
-merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. `cache_source`
+**The version.** Before each server start the host reads `opencode --version` and picks
+its wire (`opencode_wire`) by the major number: 1 or 2. A version that can't be read, and
+any other major, is refused before a server starts, with the way on; so is a major that
+changed since the session's first start, which ends the session. A server that ends
+before it listens fails the launch with the last lines it printed, the host's password
+masked.
+
+**The report.** On OpenCode 1, after each server start the host asks OpenCode, under the
+server's environment and in its directory, where its database is (`opencode db path`)
+and its merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. On
+OpenCode 2 it asks neither, and names its store (`cache_store`, "opencode-2"). `cache_source`
 is the path and `agent_model` the default agent's model (`default_agent_model`); the
 `session` answer carries each that was read, and a read that failed leaves its key out.
 
@@ -125,7 +133,11 @@ is no box, and `draft` is False.
 
 **The session.** A launch creates a session, or with `resume` loads the one it names
 (`GET /session/:id`), or with `fork` forks the one it names (`POST /session/:id/fork`)
-and hosts the new copy. A server started again later reloads the same session.
+and hosts the new copy. A server started again later reloads the same session. That
+request is the first a server takes, and OpenCode may install its plugins' packages
+before it answers it, so it is waited for while the server runs, up to
+`FIRST_START_WAIT_S`, not the 10 s of every other request; once it has taken
+`FIRST_START_SAY_S` the host says in its terminal what it waits for.
 
 **Permission asks.** With `asks` set, the host answers every permission ask of its
 session and of the child sessions the stream announced, as `opencode run` does:
@@ -157,14 +169,14 @@ import random
 import re
 import secrets
 import shutil
-import string
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from moxi import doctor as moxi_doctor
 
@@ -174,6 +186,8 @@ from .doctor import MODULE
 from .endpoint import EXPIRED, Endpoint
 from .harness import CommandRequest, Delivery, Harness, Live
 from .opencode_server import EventStream, Http, NoAnswer, Server, Unreachable
+from .opencode_wire import Wire1
+from .opencode_wire import context_of as _context_of
 from .results import Agent, Agents, Failed, Ran, Refused, StopFacts
 
 log = logging.getLogger("moxi.turns.opencode")
@@ -183,12 +197,18 @@ EXPERIMENTAL = True
 BINARY = "opencode"
 #: Where OpenCode's installer puts the binary when it is not on PATH.
 INSTALL_DIR = Path("~/.opencode/bin")
-#: The OpenCode versions turns is measured on.
-MEASURED = "1.18 to 1.19"
-#: How to install an OpenCode 1.x, the major version turns' plugin and host speak.
-INSTALL_1X = "npm install -g opencode-ai@1"
+#: The newest OpenCode 2 turns' host was tried on; a newer 2.x runs all the same.
+NEWEST_TRIED = "2.7.0"
+#: How to install an OpenCode 1.x.
+_OPENCODE_INSTALL = ["npm", "install", "-g", "opencode-ai@1"]
+INSTALL_1X = " ".join(_OPENCODE_INSTALL)
+#: How to install an OpenCode 2.x, the way on from a version the host refuses.
+_OPENCODE_INSTALL_2 = ["npm", "install", "-g", "@opencode/cli@2"]
+INSTALL_2X = " ".join(_OPENCODE_INSTALL_2)
 #: Seconds `opencode --version` may take.
 VERSION_TIMEOUT_S = 10.0
+#: The longest the host's own stop waits to take its mail out of the inbox.
+CLOSE_WAIT = 2.0
 #: The top-level config keys turns owns.
 OWNED_OPTIONS = frozenset({"instructions"})
 #: The server environment variables turns owns.
@@ -242,6 +262,23 @@ BACKOFF_FACTOR = 2.0
 BACKOFF_JITTER = 0.2
 #: The longest a waiting delivery sleeps before it looks at the host again.
 WAIT_STEP = 1.0
+#: The longest an OpenCode 2 host waits for `GET /api/plugin` to show turns' guards
+#: active before its first post, in seconds.
+GUARDS_WAIT = 20.0
+#: What a headless OpenCode 2 host answers a refused permission and a deleted form with,
+#: so the model goes on instead of the turn being interrupted.
+NOBODY = "Nobody is at this session to answer; go on without it."
+#: The added sentence of a `--resume` OpenCode 2 doesn't know.
+UNKNOWN_ON_2 = "OpenCode 2 may not know a session started on OpenCode 1"
+#: How many pages of a session's messages, newest first, an OpenCode 2 host reads to
+#: find one of its own ids.
+MESSAGE_PAGES = 10
+#: How many times an OpenCode 2 host posts one of its items again without a 2xx, and
+#: tries to delete an item it gave up, before it ends the item as lost.
+REPOSTS = 3
+#: How many times a reconcile reads again when the stream spoke of the session during
+#: its reads, before the stream's word stands for what can age.
+RECONCILE_READS = 3
 #: How long the host waits for `summarize` to answer, in seconds: the server may answer
 #: only once the compaction has run. The core's own bound settles a command first.
 SUMMARIZE_WAIT = 330.0
@@ -262,31 +299,49 @@ class OpenCodeOffline(OSError):
     """The server, or the session, could not be reached."""
 
 
+class OpenCodeRefused(OpenCodeOffline):
+    """The host doesn't run this OpenCode: the reason says what is wrong and the way on.
+    No retry mends it."""
+
+
+def unknown_major_words(version: str) -> str:
+    """The refusal of a major version turns doesn't run."""
+    return (f"turns can't run OpenCode {version}; it runs 1.x and 2.x. Install a 2.x: "
+            f"{INSTALL_2X}")
+
+
+def unreadable_words(binary: str, text: str | None, said: str | None = None) -> str:
+    """The refusal of a binary whose version can't be read; `said`, when given, is what
+    the command did (`VersionRead.said`)."""
+    return f"{_unread_words(binary, text, said)}. Install a 2.x: {INSTALL_2X}"
+
+
+def _unread_words(binary: str, text: str | None, said: str | None) -> str:
+    if said is None:
+        said = f"it printed {text!r}" if text else "it printed nothing"
+    return f"{binary} didn't say its version; {said}"
+
+
+def pick_wire(binary: str, text: str | None, said: str | None = None):
+    """The wire for the version line `text` of `binary`; raises `OpenCodeRefused` for a
+    version that can't be read, saying what the command did (`said`), and for a major
+    turns doesn't run."""
+    from .opencode_wire import wire_for
+
+    number = version_number(text)
+    if number is None:
+        raise OpenCodeRefused(unreadable_words(binary, text, said))
+    wire = wire_for(major_version(number))
+    if wire is None:
+        raise OpenCodeRefused(unknown_major_words(number))
+    return wire
+
+
 def backoff_delays(rng=random):
     delay = RECONNECT_WAIT
     while True:
         yield min(delay, BACKOFF_MAX) * (1 + rng.uniform(-BACKOFF_JITTER, BACKOFF_JITTER))
         delay = min(delay * BACKOFF_FACTOR, BACKOFF_MAX)
-
-
-def mint_message_id(n: int = 1) -> str:
-    """A message id in OpenCode's own `msg_` format: 12 hex digits of
-    `milliseconds * 4096 + n`, then 14 base62 characters. The server keeps it."""
-    ms = int(time.time() * 1000)
-    tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(14))
-    return f"msg_{(ms * 0x1000 + n) & 0xFFFFFFFFFFFF:012x}{tail}"
-
-
-def idle_from_status(status: int, body, session_id: str) -> bool:
-    """Whether a `GET /session/status` answer says the session is idle. Only a 200 whose
-    body is a JSON object with no entry for the session, or an entry of type idle, does;
-    an error, an empty or malformed body, or any other entry is not idle."""
-    if status != 200 or not isinstance(body, dict):
-        return False
-    entry = body.get(session_id)
-    if entry is None:
-        return True
-    return isinstance(entry, dict) and entry.get("type") == "idle"
 
 
 def _overlay_config(base: Mapping, additions: Mapping) -> dict:
@@ -470,14 +525,53 @@ def resolve_binary(path: str | None = None) -> str | None:
     return None
 
 
+#: How many lines of what `--version` printed a refusal shows, and how long each may be.
+SAID_LINES, SAID_WIDTH = 5, 200
+
+
+class VersionRead(NamedTuple):
+    """What `binary --version` gave: the version line (`version_text`'s), and in words
+    what the command did, for a refusal: its exit code and the last lines it printed,
+    stdout and stderr, or that it timed out or couldn't be started."""
+
+    text: str | None
+    said: str
+
+
+def version_read(binary: str) -> VersionRead:
+    """Run `binary --version` once: the first stdout line, stripped, when it exits 0
+    and prints one, and what it did."""
+    from moxi import proc
+
+    try:
+        done = proc.run([binary, "--version"], timeout_s=VERSION_TIMEOUT_S,
+                        env=dict(os.environ), cwd=os.getcwd(), end_tree=True)
+    except subprocess.TimeoutExpired:
+        return VersionRead(None, f"it did not end within {VERSION_TIMEOUT_S:g} s")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return VersionRead(None, f"it could not be started ({exc})")
+
+    def text(value) -> str:
+        return value.decode("utf-8", errors="replace") \
+            if isinstance(value, bytes) else (value or "")
+
+    out, err = text(done.stdout), text(done.stderr)
+    lines = out.strip().splitlines()
+    first = lines[0].strip() if done.returncode == 0 and lines else None
+    if done.returncode == 0:
+        return VersionRead(first, f"it printed {first!r}" if lines else "it printed nothing")
+    printed = [line.rstrip()[:SAID_WIDTH] for line in f"{out}\n{err}".splitlines()
+               if line.strip()][-SAID_LINES:]
+    shown = ("printed:\n" + "\n".join(f"  {line}" for line in printed)) if printed \
+        else "printed nothing"
+    return VersionRead(None, f"it exited {done.returncode} and {shown}")
+
+
 def version_text(binary: str) -> str | None:
     """The first line `binary --version` prints, stripped: `1.18.34` on OpenCode 1,
     `opencode v2.4.3` on OpenCode 2. None when it can't be run, exits non-zero or
     prints nothing."""
-    code, output = run_opencode(binary, ["--version"], env=os.environ,
-                                cwd=os.getcwd(), timeout_s=VERSION_TIMEOUT_S)
-    lines = output.strip().splitlines()
-    return lines[0].strip() if code == 0 and lines else None
+    return version_read(binary).text
 
 
 def major_version(text: str | None) -> int | None:
@@ -494,26 +588,46 @@ def version_number(text: str | None) -> str | None:
 
 @dataclass
 class _Post:
-    """The delivery in flight: posted, or about to be, under `mid`."""
+    """The delivery in flight: posted, or about to be, under `mid`. On OpenCode 2 a held
+    post is one too, with no delivery."""
 
-    delivery: Delivery
+    delivery: Delivery | None
     mid: str
+    text: str = ""              # what was posted, sent again under the same id
     admitted: bool = False      # its user message was seen
-    uncertain: bool = False     # the post had no answer; the reconcile decides
+    uncertain: bool = False     # the post or its delete is unsettled; the reconcile decides
+    restarted: bool = False     # out when its server was lost (OpenCode 2)
+    # OpenCode 2: where it went, and what became of its posts.
+    sid: str | None = None      # the session it was posted to
+    at: float = 0.0             # when it was first posted, in ms: older messages aren't it
+    tries: int = 0              # posts again without a 2xx
+    spent: bool = False         # posted again once with a 2xx
+    ending: bool = False        # out of the inbox for good: it ends once that is shown
+    sending: bool = False       # a post of it is on its way
+    answer: str = ""            # the server's last answer to a post that failed
+
+
+@dataclass
+class _GivenUp:
+    """An item of the host's in an OpenCode 2 inbox that the host gave up and has not
+    yet seen out of it; `delivery_id` is told once its end is shown."""
+
+    sid: str
+    mid: str
+    delivery_id: str | None = None
+    post: _Post | None = None
+    at: float = 0.0
+    deleted: bool = False
+    fails: int = 0
+
+
+class _SessionGone(Exception):
+    """The first page of a session's messages answered 404."""
 
 
 class OpenCodeHarness(Harness):
     name = "opencode"
-    can = frozenset({
-        "agents",
-        "clear",
-        "compact",
-        "deliver",
-        "environ",
-        "keep",
-        "only-if-idle",
-        "stop-handler",
-    })
+    can = Wire1.can
     mod_version = None
 
     def __init__(self, cwd, *, instructions: str | None = None,
@@ -521,7 +635,8 @@ class OpenCodeHarness(Harness):
                  binary: str | None = None, server_factory=None, backoff_factory=None,
                  silence: float | None = None, resume: str | None = None,
                  fork: str | None = None, asks: str | None = None,
-                 watched: bool = False, reader=None):
+                 watched: bool = False, reader=None, version=None,
+                 guards_wait: float = GUARDS_WAIT):
         if resume is not None and fork is not None:
             raise ValueError("a launch resumes a session or forks one, not both")
         for flag, value in (("resume", resume), ("fork", fork)):
@@ -552,6 +667,8 @@ class OpenCodeHarness(Harness):
         self.env = {k: v for k, v in os.environ.items() if k not in OWNED_ENV}
         self.env.update(caller_env)
         self.binary = binary
+        #: What this host says to OpenCode's server (`opencode_wire`).
+        self.wire = Wire1()
         self.password = secrets.token_urlsafe(24)
         self.instructions_path: Path | None = None
         self.pid = os.getpid()
@@ -566,6 +683,16 @@ class OpenCodeHarness(Harness):
         self._silence = silence
         #: Runs `opencode` for the report's reads, `run_opencode`'s form.
         self._reader = reader or run_opencode
+        #: Reads the binary's version before each server start: a `VersionRead`, or
+        #: the line alone in `version_text`'s form.
+        self._version = version or version_read
+        #: The OpenCode version the server runs, as the last start read it.
+        self.version: str | None = None
+        #: The kind of store the session is kept in, named for a reader of its cache:
+        #: "opencode-2" on OpenCode 2, None on 1.
+        self.cache_store: str | None = None
+        #: The features the server's description lacks a route for, turned off.
+        self.off: frozenset = frozenset()
         #: OpenCode's database path, as the last server start's read found it; None
         #: when that read failed.
         self.cache_source: str | None = None
@@ -596,6 +723,10 @@ class OpenCodeHarness(Harness):
         self._turns = 0
         self._post: _Post | None = None
         self._children: set[str] = set()     # child sessions the stream announced
+        #: The folder the hosted session lives in, as its record names it.
+        self.session_dir: str | None = None
+        #: Shells that ran when the host moved to another session: the old one's.
+        self._old_shells: set[str] = set()
         self._foreign: set[str] = set()      # sessions whose hooks were logged as not ours
         #: The listeners' context at `Ready(startup)`, until the first delivery takes it.
         self._start_context: str | None = None
@@ -636,6 +767,30 @@ class OpenCodeHarness(Harness):
         self._created_noted: list[str] | None = None
         #: Sessions the host's own clear created, which the window-follow path skips.
         self._own_sessions: set[str] = set()
+        # OpenCode 2 (`Wire2`): the inbox and the turn's edges.
+        self._guards_wait = guards_wait
+        #: Inbox items by id, as `session.inbox.enqueued` typed them.
+        self._items: dict[str, str] = {}
+        #: Whether a step has run in the open turn, and its last finish.
+        self._stepped = False
+        self._finish: str | None = None
+        #: OpenCode's words for the last failed execution or step.
+        self._last_error: str | None = None
+        #: The held post on OpenCode 2, kept as a post is, while `_hold_mid` names it.
+        self._hold_post: _Post | None = None
+        #: Items whose cancellation may be the host's own. The stream clears the mark
+        #: on cancellation or enqueue. An inbox read can also show a failed delete
+        #: left the item waiting.
+        self._cancelling: set[str] = set()
+        #: Items the host gave up and has not yet seen out of their session's inbox.
+        self._given_up: list[_GivenUp] = []
+        #: How often the stream has spoken of the hosted session; a reconcile applies
+        #: what can age only when this is unchanged over its reads.
+        self._said = 0
+        #: The event stream in use, by number: an event of a replaced one is dropped.
+        self._stream_no = 0
+        #: One sweep at a time.
+        self._sweeping = threading.RLock()
 
     # -- life ----------------------------------------------------------------------------
 
@@ -666,6 +821,9 @@ class OpenCodeHarness(Harness):
 
     def server_env(self) -> dict:
         env = dict(self.env)
+        if self.wire.major == 2:
+            # OpenCode 2 prefers it to the server password: turns owns it there.
+            env.pop("OPENCODE_PASSWORD", None)
         env["OPENCODE_SERVER_PASSWORD"] = self.password
         if self.hooks is not None:
             from .opencode_plugin import HOST_ENV
@@ -720,22 +878,110 @@ class OpenCodeHarness(Harness):
             raise OpenCodeOffline("no opencode binary resolves (`opencode` on PATH, or "
                                   f"{INSTALL_DIR}/opencode)")
         if self.server is not None:
-            self.server.stop()
+            # The next server starts once the last one and what it started are gone,
+            # also while its version waits to be read again.
+            self.server.stop(wait=True)
+        self._pick_wire(binary)
         from .opencode_plugin import points as plugin_points
 
         points = plugin_points()
         log.info("OpenCode tool points at server start: pre %s, after %s%s",
                  points["pre"], points["after"],
                  f" ({points['reason']})" if points.get("reason") else "")
+        # OpenCode 1's argv is the server's own default.
+        argv = {} if self.wire.major == 1 else {"argv": self.wire.serve_argv(binary)}
         server = self._server_factory(binary, env=self.server_env(), cwd=self.cwd,
-                                      on_line=_log_line)
-        self.server = server.start()
+                                      on_line=_log_line, **argv)
+        try:
+            self.server = server.start()
+        except OSError as exc:
+            # Never untied: the first start fails, a restart tries again.
+            raise OpenCodeOffline(f"the OpenCode {self.version} server could not be "
+                                  f"started tied to the host: {exc}") from exc
         url = server.wait_listening()
         if not url:
-            raise OpenCodeOffline(f"the opencode server never said where it listens "
-                                  f"(exit {server.returncode})")
+            last = list(getattr(server, "last_lines", ()) or ())
+            said = ("; its last lines:\n" + "\n".join(last)) if last else ""
+            raise OpenCodeOffline(f"the OpenCode {self.version} server never said where "
+                                  f"it listens (exit {server.returncode}){said}")
         self.http = Http(url, self.password)
-        self._read_report(binary)
+        if self.wire.major == 2:
+            try:
+                self._check_server()
+            except OpenCodeRefused:
+                raise
+            except OpenCodeOffline:
+                # A restart's description that couldn't be read: this server goes, and
+                # the next round starts one again and reads it.
+                server.stop(wait=True)
+                raise
+            self._wait_guards()
+        if self.wire.major == 1:
+            # OpenCode 2's `db path` is gone and its `debug config` starts a background
+            # service that stays: on 2.x the host asks neither.
+            self._read_report(binary)
+
+    def _check_server(self) -> None:
+        """Read an OpenCode 2 server's `/openapi.json` once: refuse it when it lacks what
+        a start, a session, a delivery or a turn needs, or can't be read, and turn off
+        each feature whose route is missing, logged."""
+        from .opencode_wire import check_openapi
+
+        tried = " ".join([*_OPENCODE_INSTALL_2[:-1], f"@opencode/cli@{NEWEST_TRIED}"])
+        way_on = f"The newest version turns was tried on is {NEWEST_TRIED}: {tried}"
+        # At a restart only a description that was read and lacks a piece ends the
+        # session; one that can't be read is read again after the supervisor's delay.
+        unread = OpenCodeOffline if self.started.is_set() else OpenCodeRefused
+        try:
+            status, doc = self.http.json("GET", self.wire.description)
+        except (Unreachable, NoAnswer) as exc:
+            raise unread(f"OpenCode {self.version}'s /openapi.json could not be "
+                         f"read ({exc}). {way_on}") from exc
+        if status != 200 or not isinstance(doc, dict):
+            raise unread(f"OpenCode {self.version}'s /openapi.json could not be "
+                         f"read (it answered {status}). {way_on}")
+        missing, off = check_openapi(doc)
+        if missing:
+            raise OpenCodeRefused(f"OpenCode {self.version} no longer has "
+                                  f"{', '.join(missing)}, which turns needs. {way_on}")
+        with self._lock:
+            self.off = frozenset(off)
+        if off:
+            log.warning("OpenCode %s has no route for %s: turned off", self.version,
+                        ", ".join(off))
+        if self.fork is not None and "fork" in self.off:
+            raise OpenCodeOffline(f"forking session {self.fork}: OpenCode {self.version} "
+                                  "has no fork route")
+
+    def _pick_wire(self, binary: str) -> None:
+        """Read the binary's version and pick the wire by its major. Raises
+        `OpenCodeRefused` for a version the host doesn't run, and for a major that
+        changed since the session's first server start."""
+        read = self._version(binary)
+        text, said = (read.text, read.said) if isinstance(read, VersionRead) \
+            else (read, None)
+        number = version_number(text)
+        if number is None and self.started.is_set():
+            # A restart ends the session only on a version that was read: this one is
+            # read again after the supervisor's delay, and no server starts before.
+            raise OpenCodeOffline("waiting to read the OpenCode version again: "
+                                  + _unread_words(binary, text, said))
+        wire = pick_wire(binary, text, said)
+        if self.server is not None and wire.major != self.wire.major:
+            raise OpenCodeRefused(
+                f"{binary} is OpenCode {number} now, a major version other than the "
+                f"{self.version} this session started on; start the session again")
+        log.info("OpenCode %s at %s: wire %d", number, binary, wire.major)
+        with self._lock:
+            self.version = number
+            if self.server is None:
+                self.wire = wire
+                self.can = wire.can
+                self.cache_store = "opencode-2" if wire.major == 2 else None
+                if wire.major == 2:
+                    # The instance's own answer shadows the class's, which the doctor
+                    # reads.
+                    self.tool_points = self._tool_points_2
 
     def _read_report(self, binary: str) -> None:
         """Ask OpenCode, under the server's environment, for the database path and the
@@ -762,27 +1008,21 @@ class OpenCodeHarness(Harness):
     def _load_session(self) -> None:
         """The session this launch hosts: a new one, the one `resume` names, or a fork of
         the one `fork` names."""
-        if self.resume is not None:
-            doing, method, path = (f"loading session {self.resume}", "GET",
-                                   f"/session/{self.resume}")
-        elif self.fork is not None:
-            doing, method, path = (f"forking session {self.fork}", "POST",
-                                   f"/session/{self.fork}/fork")
-        else:
-            doing, method, path = "creating the session", "POST", "/session"
-        try:
-            status, body = self.http.json(method, path, None if method == "GET" else {})
-        except (Unreachable, NoAnswer) as exc:
-            raise OpenCodeOffline(f"{doing}: {exc}") from exc
+        doing, method, path, request = self.wire.session_request(resume=self.resume,
+                                                                 fork=self.fork)
+        status, body = self._first_answer(doing, method, path, request)
         if status == 404 and (self.resume is not None or self.fork is not None):
+            more = f". {UNKNOWN_ON_2}" if self.wire.major == 2 else ""
             raise OpenCodeOffline(f"{doing}: the server has no such session in "
-                                  f"{self.cwd}")
-        if status != 200 or not isinstance(body, dict) or not body.get("id"):
+                                  f"{self.cwd}{more}")
+        body = self.wire.session_of(body) if status == 200 else None
+        if body is None or not body.get("id"):
             raise OpenCodeOffline(f"{doing} answered {status}")
         if self.resume is not None and body["id"] != self.resume:
             raise OpenCodeOffline(f"{doing} answered session {body['id']}")
         with self._lock:
             self.session_id = body["id"]
+            self.session_dir = _work_dir_of(body)
         if self.resume is not None:
             log.info("resumed OpenCode session %s", self.session_id)
         elif self.fork is not None:
@@ -790,21 +1030,77 @@ class OpenCodeHarness(Harness):
         else:
             log.info("started OpenCode session %s", self.session_id)
 
+    def _first_answer(self, doing: str, method: str, path: str, body) -> tuple:
+        """The session's request, the first the server takes: OpenCode may install its
+        plugins' packages before it answers it. It is waited for while the server runs,
+        up to `FIRST_START_WAIT_S`, and once it has taken `FIRST_START_SAY_S` the host
+        says in its terminal what it waits for. Raises `OpenCodeOffline`."""
+        from . import opencode_server as server_mod
+
+        wait_s, say_s = server_mod.FIRST_START_WAIT_S, server_mod.FIRST_START_SAY_S
+        got: list = []
+
+        def ask() -> None:
+            try:
+                got.append(self.http.json(method, path, body, timeout=wait_s))
+            except (Unreachable, NoAnswer) as exc:
+                got.append(exc)
+
+        asking = threading.Thread(target=ask, daemon=True, name="turns-opencode-first")
+        asking.start()
+        began = time.monotonic()
+        said = False
+        while not got:
+            asking.join(0.1)
+            if got:
+                break
+            if self._stop.is_set():
+                raise OpenCodeOffline(f"{doing}: the launch was stopped")
+            server = self.server
+            if server is not None and not server.alive:
+                raise OpenCodeOffline(f"{doing}: the opencode server ended before it "
+                                      f"answered (exit {server.returncode})")
+            waited = time.monotonic() - began
+            if waited >= wait_s:
+                raise OpenCodeOffline(f"{doing}: OpenCode didn't answer within "
+                                      f"{wait_s:g} s")
+            if not said and waited >= say_s:
+                print(f"Waiting for OpenCode to make its first session: on a first start "
+                      f"it installs its plugins' packages first, which can take minutes "
+                      f"on a slow network. Moxi waits while its server runs, up to "
+                      f"{wait_s / 60:g} minutes.", file=sys.stderr, flush=True)
+                said = True
+        if isinstance(got[0], Exception):
+            raise OpenCodeOffline(f"{doing}: {got[0]}") from got[0]
+        return got[0]
+
     def _connect_stream(self) -> None:
         with self._lock:
             self._ready = False
         old, self.stream = self.stream, None
         if old is not None:
             old.close("replaced")
-        kw = {} if self._silence is None else {"silence": self._silence}
-        stream = EventStream(self.http, on_event=self.on_event,
-                             on_close=self._on_stream_close, **kw)
+        silence = self.wire.silence if self._silence is None else self._silence
+        with self._lock:
+            self._stream_no += 1
+            number = self._stream_no
+        stream = EventStream(self.http, on_event=lambda event: self._from_stream(
+                                 number, event),
+                             on_close=self._on_stream_close, silence=silence,
+                             path=self.wire.events)
         try:
             stream.start()
         except (Unreachable, NoAnswer) as exc:
             raise OpenCodeOffline(f"the event stream did not open: {exc}") from exc
         self.stream = stream
         self.reconcile()
+
+    def _from_stream(self, number: int, event: dict) -> None:
+        """An event of the stream `number`: dropped once another stream replaced it."""
+        with self._lock:
+            if number != self._stream_no:
+                return
+        self.on_event(event)
 
     def _on_stream_close(self, reason: str) -> None:
         with self._lock:
@@ -820,6 +1116,37 @@ class OpenCodeHarness(Harness):
         window, self.window = self.window, None
         if window is not None:
             window.stop()
+        if self.wire.major == 2 and self.http is not None and self.server is not None:
+            # The host stopping gives up what it put in the inbox.
+            with self._lock:
+                self._post = None
+                self._hold_mid, self._hold_post = None, None
+            failed: list = []
+
+            def sweep() -> None:
+                try:
+                    self._sweep(timeout=CLOSE_WAIT)
+                except (OpenCodeOffline, Unreachable, NoAnswer) as exc:
+                    failed.append(exc)
+
+            # At most its 2 s, a sweep under way included: what is left the next start
+            # deletes.
+            sweeping = threading.Thread(target=sweep, daemon=True,
+                                        name="turns-opencode-close-sweep")
+            sweeping.start()
+            sweeping.join(CLOSE_WAIT)
+            if sweeping.is_alive():
+                failed.append(f"it took more than {CLOSE_WAIT:g} s")
+            for exc in failed[:1]:
+                log.warning("the host stops and could not read the inbox (%s): its own "
+                            "mail there may still run; the session's next start "
+                            "deletes it", exc)
+            with self._lock:
+                left = [g.mid for g in self._given_up if not g.deleted]
+            if left and not failed:
+                log.warning("the host stops and could not take %s out of the inbox: "
+                            "that mail may still run; the session's next start deletes "
+                            "it", ", ".join(left))
         with self._lock:
             self._ready = False
             self._changed.notify_all()
@@ -855,6 +1182,13 @@ class OpenCodeHarness(Harness):
                     self.reconcile()
                 self._delays = None
                 self.trouble = None
+            except OpenCodeRefused as exc:
+                if self._stop.is_set():
+                    return
+                self.trouble = str(exc)
+                log.error("%s", exc)
+                self.endpoint.on_gone(str(exc))
+                return
             except (OpenCodeOffline, Unreachable, NoAnswer) as exc:
                 if self._stop.is_set():
                     return
@@ -875,12 +1209,14 @@ class OpenCodeHarness(Harness):
         with self._lock:
             self._ready = False
             self._busy = False
+            self._cancelling.clear()
             self._end_turn_locked("error")
             post = self._post
             if post is not None and not post.admitted:
                 # Not seen on the stream: the reconcile reads the new server's messages
                 # and posts it again if it never went in.
                 post.uncertain = True
+                post.restarted = True
             elif post is not None:
                 self._post = None
                 self.endpoint.lost(post.delivery.id,
@@ -891,15 +1227,27 @@ class OpenCodeHarness(Harness):
 
     def reconcile(self) -> None:
         """After the stream (re)opens, or a post had no answer: read the session's status
-        and its messages, settle what the stream missed, then let posts go in."""
+        and its messages, settle what the stream missed, then let posts go in. One that
+        fails, at any step, stays wanted."""
+        try:
+            if self.wire.major == 2:
+                self._reconcile_2()
+            else:
+                self._reconcile_1()
+        except BaseException:
+            with self._lock:
+                self._reconcile_wanted = True
+            raise
+
+    def _reconcile_1(self) -> None:
         sid = self.session_id
         with self._lock:
             # The held post waiting before the reads: one posted after them is
             # not settled by what they say.
             hold_mid, hold_uncertain = self._hold_mid, self._hold_uncertain
         try:
-            status, body = self.http.json("GET", "/session/status")
-            mstatus, messages = self.http.json("GET", f"/session/{sid}/message")
+            status, body = self.http.json("GET", self.wire.status)
+            mstatus, messages = self.http.json("GET", self.wire.messages(sid))
         except (Unreachable, NoAnswer) as exc:
             raise OpenCodeOffline(f"reconciling: {exc}") from exc
         if status != 200 or not isinstance(body, dict):
@@ -909,7 +1257,7 @@ class OpenCodeHarness(Harness):
             return
         if mstatus != 200 or not isinstance(messages, list):
             raise OpenCodeOffline(f"reading the session's messages answered {mstatus}")
-        idle = idle_from_status(status, body, sid)
+        idle = self.wire.idle(status, body, sid)
         infos = [((m or {}).get("info") or {}) for m in messages]
         by_id = {i.get("id"): i for i in infos}
         last = next((i for i in reversed(infos) if i.get("role") == "assistant"), {})
@@ -1002,11 +1350,17 @@ class OpenCodeHarness(Harness):
         """Both points where turns' plugin placed for this process's environment is this
         turns' own and names this environment's ping (`opencode_plugin.points`), else
         neither: the plugin hands the host each call before and after it runs. In the
-        host this is the environment its server runs in; in the doctor, the doctor's."""
+        host this is the environment its server runs in; in the doctor, the doctor's.
+        A host on OpenCode 2 answers `after: false` (`_tool_points_2`)."""
         from .opencode_plugin import points
 
         read = points()
         return {"pre": read["pre"], "after": read["after"]}
+
+    def _tool_points_2(self) -> dict[str, bool]:
+        """OpenCode 2's points: turns' plugin registers no after-tool hook there yet, so
+        nobody counts on it."""
+        return {"pre": OpenCodeHarness.tool_points()["pre"], "after": False}
 
     def owns_session(self, session_id) -> bool:
         """Whether a tool hook from `session_id` is this host's: its session's own or a
@@ -1073,6 +1427,9 @@ class OpenCodeHarness(Harness):
         return {"context": text} if text else {}
 
     def on_event(self, event: dict) -> None:
+        if self.wire.major == 2:
+            self._on_event_2(event)
+            return
         kind = event.get("type")
         props = event.get("properties") or {}
         compacted = False
@@ -1173,13 +1530,17 @@ class OpenCodeHarness(Harness):
         http = self.http
         if http is None or self._stop.is_set():
             return
-        if kind == PERMISSION_ASKED:
-            answer, path, body = self.asks, f"/permission/{request_id}/reply", {
-                "reply": self.asks}
+        method = "POST"
+        if self.wire.major == 2:
+            method, path, body, answer = self._ask_request_2(kind, request_id, owner)
+        elif kind == PERMISSION_ASKED:
+            answer = self.asks
+            path, body = self.wire.permission_reply(request_id, self.asks)
         else:
-            answer, path, body = "reject", f"/question/{request_id}/reject", None
+            answer = "reject"
+            path, body = self.wire.question_reject(request_id)
         try:
-            code, text = http.request("POST", path, body)
+            code, text = http.request(method, path, body)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the ask %s (%s) of session %s had no answer sent: %s; the next "
                         "reconcile reads it again", request_id, what, owner, exc)
@@ -1194,7 +1555,7 @@ class OpenCodeHarness(Harness):
             log.info("answered the ask %s of session %s, %s: %s", request_id, owner, what,
                      answer)
             return
-        if code == 404:
+        if code == 404 or (code == 409 and self.wire.major == 2):
             log.info("the ask %s (%s) of session %s was no longer open", request_id, what,
                      owner)
             return
@@ -1202,6 +1563,100 @@ class OpenCodeHarness(Harness):
                     "reconcile reads it again", request_id, what, owner, code,
                     str(text or "").strip()[:300])
         self._ask_again(kind, request_id)
+
+    def _ask_2_locked(self, fact, sid: str | None) -> tuple | None:
+        """An OpenCode 2 ask the host answers now, as `_ask_of`'s tuple; None when the
+        host answers no asks, for another session's ask, for one already answered, and
+        while the feature that answers it is off. Called under the lock."""
+        if self.asks is None or sid is None:
+            return None
+        owner = fact.session
+        if owner != sid and owner not in self._children:
+            return None
+        if ("permissions" if fact.reason == "permission" else "forms") in self.off:
+            log.warning("the %s %s of session %s is left waiting: OpenCode %s has no "
+                        "route to answer it", fact.reason, fact.id, owner, self.version)
+            return None
+        key = f"{fact.reason}/{fact.id}"
+        if key in self._asks_done:
+            return None
+        self._asks_done[key] = None
+        while len(self._asks_done) > ASKS_REMEMBERED:
+            del self._asks_done[next(iter(self._asks_done))]
+        return fact.reason, fact.id, owner, fact.detail or fact.reason
+
+    def _ask_request_2(self, kind: str, request_id: str, owner: str) -> tuple:
+        """`(method, path, body, answer)` of an OpenCode 2 ask's answer. A refusal
+        always carries a message, so the model goes on instead of the turn being
+        interrupted; a form is deleted with the same message."""
+        if kind == "permission":
+            message = NOBODY if self.asks == "reject" else None
+            path, body = self.wire.permission_reply_2(owner, request_id, self.asks,
+                                                      message)
+            return "POST", path, body, self.asks
+        return "DELETE", self.wire.form_cancel(owner, request_id, NOBODY), None, "reject"
+
+    def _answer_open_asks_2(self, sid: str | None) -> None:
+        """Answer the open asks OpenCode 2 lists for this session and the children the
+        stream announced, which the stream may have missed. A list that can't be read
+        is passed over."""
+        from .opencode_wire import ask_fact
+
+        with self._lock:
+            sessions = [sid, *sorted(self._children)] if sid else []
+        for session in sessions:
+            for reason, feature, path in self.wire.open_asks(session):
+                if feature in self.off:
+                    continue
+                try:
+                    status, body = self.http.json("GET", path)
+                except (Unreachable, NoAnswer) as exc:
+                    log.warning("the open asks could not be read (%s): %s", path, exc)
+                    continue
+                records = self.wire.data(body) if status == 200 else None
+                for record in records if isinstance(records, list) else ():
+                    fact = ask_fact(reason, record)
+                    if fact is None:
+                        continue
+                    with self._lock:
+                        ask = self._ask_2_locked(fact, sid)
+                    if ask is not None:
+                        self._answer_ask(*ask)
+
+    def _learn_children(self, http: Http, sid: str | None) -> None:
+        """Learn the session's children, and theirs, from the server, every page of
+        them, so an ask of a subagent the stream never announced is answered. A list
+        that can't be read is passed over, logged: the stream's word stands."""
+        if not sid:
+            return
+        todo, seen = [sid], {sid}
+        while todo:
+            parent = todo.pop()
+            cursor = None
+            for _ in range(MESSAGE_PAGES):
+                try:
+                    status, body = http.json("GET", self.wire.children(parent,
+                                                                       cursor=cursor))
+                except (Unreachable, NoAnswer) as exc:
+                    log.warning("the children of %s could not be read: %s", parent, exc)
+                    break
+                page = self.wire.data(body) if status == 200 else None
+                if not isinstance(page, list):
+                    log.warning("the children of %s could not be read: it answered %s",
+                                parent, status)
+                    break
+                for child in page:
+                    child_id = child.get("id") if isinstance(child, dict) else None
+                    if isinstance(child_id, str) and child_id and child_id not in seen:
+                        seen.add(child_id)
+                        todo.append(child_id)
+                cursor = ((body.get("cursor") or {}).get("next")
+                          if isinstance(body.get("cursor"), dict) else None)
+                if not page or not cursor:
+                    break
+        with self._lock:
+            if self.session_id == sid:
+                self._children |= seen - {sid}
 
     def _ask_again(self, kind: str, request_id: str) -> None:
         with self._lock:
@@ -1211,7 +1666,7 @@ class OpenCodeHarness(Harness):
     def _answer_open_asks(self, sid: str | None) -> None:
         """Answer the open asks the server lists for this session and its children, which
         the stream may have missed. A list that can't be read is passed over."""
-        for kind, path in ((PERMISSION_ASKED, "/permission"), (QUESTION_ASKED, "/question")):
+        for kind, path in self.wire.ask_lists:
             try:
                 status, body = self.http.json("GET", path)
             except (Unreachable, NoAnswer) as exc:
@@ -1256,7 +1711,8 @@ class OpenCodeHarness(Harness):
         with self._lock:
             sid, http, ready = self.session_id, self.http, self._ready
         posted = False
-        if ready and http is not None and sid:
+        if ready and http is not None and sid and self.wire.major == 1:
+            # On OpenCode 2 it waits for the next delivery.
             posted = self._post_no_reply(http, sid, context)
         if posted:
             log.info("the listeners' context at %s (%d characters) went into session %s "
@@ -1272,22 +1728,20 @@ class OpenCodeHarness(Harness):
         """One status read and a no-reply post into an idle `sid`; whether the server
         took it."""
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before the start "
                         "text: %s", exc)
             return False
-        mid = mint_message_id()
+        mid = self.wire.mint_id()
         with self._lock:
-            if (not idle_from_status(status, body, sid) or self._turn_id is not None
+            if (not self.wire.idle(status, body, sid) or self._turn_id is not None
                     or self._busy or self._post is not None or sid != self.session_id):
                 return False
             self._own_mids.add(mid)
         try:
-            code, _answer = http.request(
-                "POST", f"/session/{sid}/prompt_async",
-                {"messageID": mid, "noReply": True,
-                 "parts": [{"type": "text", "text": text, "synthetic": True}]})
+            code, _answer = http.request("POST", self.wire.prompt(sid),
+                                         self.wire.no_reply_body(mid, text))
         except (Unreachable, NoAnswer) as exc:
             log.warning("the start text's post had no answer: %s", exc)
             return False
@@ -1386,8 +1840,12 @@ class OpenCodeHarness(Harness):
                       held_before: bool) -> list[str]:
         """The endpoint's answer for one idle, after its report, listener and handler
         walk, as the held post's one entry."""
+        task_types: tuple | None = ()
+        if self.wire.major == 2:
+            shells = self._running_shells()
+            task_types = None if shells is None else tuple("shell" for _ in shells)
         facts = StopFacts(turn_id=turn_id, session_id=sid,
-                          stop_hook_active=held_before, task_types=(), crons=0)
+                          stop_hook_active=held_before, task_types=task_types, crons=0)
         answer = self.endpoint.on_stop(facts)
         return [answer] if answer else []
 
@@ -1412,9 +1870,11 @@ class OpenCodeHarness(Harness):
         text = "\n\n".join(a for a in answers if a)
         if not text or sid is None:
             return False
-        mid = mint_message_id()
+        mid = self.wire.mint_id()
+        held = _Post(None, mid, text, sid=sid, at=time.time() * 1000, sending=True)
         with self._lock:
-            if self._turn_id != turn_id or self._stop.is_set():
+            if (self._turn_id != turn_id or self._stop.is_set()
+                    or self.session_id != sid):
                 return False
             http = self.http
             if http is None:
@@ -1422,28 +1882,37 @@ class OpenCodeHarness(Harness):
             self._stop_held = True
             self._hold_mid = mid
             self._held_mids.add(mid)
+            if self.wire.major == 2:
+                self._hold_post = held
         try:
-            code, _answer = http.request(
-                "POST", f"/session/{sid}/prompt_async",
-                {"messageID": mid, "parts": [{"type": "text", "text": text}]})
+            code, answer = http.request("POST", self.wire.prompt(sid),
+                                        self.wire.prompt_body(mid, text))
         except Unreachable as exc:
             log.warning("the held post for turn %s found no server: %s; the turn "
                         "ends", turn_id, exc)
+            held.sending = False
             self._drop_hold(mid)
             return False
         except NoAnswer as exc:
             log.warning("the held post for turn %s had no answer: %s; the "
                         "session's messages will say whether it was admitted",
                         turn_id, exc)
+            code, answer = None, str(exc)
+        if code is None or (self.wire.major == 2 and code >= 500):
+            # It may have gone in: the session's messages and its inbox decide.
             with self._lock:
+                held.uncertain, held.answer = True, str(answer or "")[:300]
                 if self._hold_mid == mid:
                     self._hold_uncertain = True
                     self._reconcile_wanted = True
+            self._after_post(held)
             return True
         if 200 <= code < 300:
+            self._after_post(held)
             return True
         log.warning("the held post for turn %s answered %s; the turn ends",
                     turn_id, code)
+        held.sending = False
         self._drop_hold(mid)
         return False
 
@@ -1454,6 +1923,7 @@ class OpenCodeHarness(Harness):
             self._held_mids.discard(mid)
             if self._hold_mid == mid:
                 self._hold_mid, self._hold_uncertain = None, False
+                self._hold_post = None
 
     def _settle_hold(self, mid: str) -> None:
         """`_settle_hold_locked` for the held post `mid`, if it still waits."""
@@ -1466,6 +1936,7 @@ class OpenCodeHarness(Harness):
         post waits, and the next idle is asked. Called under the lock."""
         self._hold_mid = None
         self._hold_uncertain = False
+        self._hold_post = None
         self._stop_asking = False
 
     def _open_turn_locked(self) -> None:
@@ -1504,6 +1975,814 @@ class OpenCodeHarness(Harness):
         self._settle_hold_locked()
         self.endpoint.turn_ended(turn_id, outcome)
 
+    # -- OpenCode 2 ----------------------------------------------------------------------
+
+    def _wait_guards(self) -> None:
+        """Before the first post on OpenCode 2: wait, at most `guards_wait` seconds, until
+        `GET /api/plugin` shows turns' guards active. When they failed, or the time ran
+        out, log that and go on, as an unplaced plugin does."""
+        from .opencode_plugin import points as plugin_points
+
+        if not plugin_points()["pre"]:
+            return
+        deadline = time.monotonic() + self._guards_wait
+        while not self._stop.is_set():
+            try:
+                status, body = self.http.json("GET", self.wire.plugins, timeout=2.0)
+            except (Unreachable, NoAnswer):
+                status, body = None, None
+            state = _guards_state(self.wire.data(body) if status == 200 else None)
+            if state == "active":
+                log.info("turns' guards are active in OpenCode %s", self.version)
+                return
+            if state is not None:
+                log.warning("turns' guards failed in OpenCode %s (%s): the session goes "
+                            "on unguarded", self.version, state)
+                return
+            if time.monotonic() >= deadline:
+                log.warning("turns' guards were not active in OpenCode %s after %gs: the "
+                            "session goes on", self.version, self._guards_wait)
+                return
+            self._stop.wait(0.1)
+
+    def _on_event_2(self, event: dict) -> None:
+        """One OpenCode 2 event, read as its fact (`opencode_wire.fact_of`)."""
+        fact = self.wire.fact(event)
+        if fact is None:
+            return
+        ended = None
+        lost = None
+        follow: tuple[str, str | None] | None = None
+        given_up = None
+        hold_given_up = None
+        hold_gone = False
+        compacted = False
+        ask = None
+        with self._lock:
+            sid = self.session_id
+            if fact.kind in ("new session", "forked") or (
+                    fact.session == sid and fact.kind != "ask"):
+                self._said += 1
+            if fact.kind == "child":
+                if fact.session == sid or fact.session in self._children:
+                    self._children.add(fact.id)
+            elif fact.kind in ("new session", "forked"):
+                given_up, hold_given_up = self._post, self._hold_post
+                follow = self._new_session_locked(fact, sid)
+            elif fact.kind == "ask":
+                ask = self._ask_2_locked(fact, sid)
+            elif fact.session != sid:
+                pass
+            elif fact.kind == "busy":
+                self._busy = True
+            elif fact.kind == "enqueued":
+                self._items[fact.id] = fact.detail or "user"
+                # Posted again: the stream's order puts any `cancelled` of the host's
+                # own delete before this.
+                self._cancelling.discard(fact.id)
+            elif fact.kind == "delivered":
+                self._delivered_locked(fact.id)
+            elif fact.kind == "cancelled":
+                self._items.pop(fact.id, None)
+                post = self._post
+                if fact.id in self._cancelling:
+                    self._cancelling.discard(fact.id)
+                elif post is not None and post.mid == fact.id:
+                    # Taken back in the window.
+                    self._post = None
+                    lost = (post.delivery.id, "cancelled: taken out of OpenCode's inbox "
+                                              "in the window")
+                elif self._hold_mid is not None and self._hold_mid == fact.id:
+                    # The held post taken back in the window: its turn ends.
+                    hold_gone = True
+            elif fact.kind == "step":
+                self._stepped = True
+                self._finish = fact.detail
+                if fact.error:
+                    self._last_error = fact.error
+                context = _context_of({"tokens": fact.tokens}) if fact.tokens else None
+                if context is not None:
+                    self._context = context
+            elif fact.kind == "idle":
+                self._busy = False
+                if fact.error:
+                    self._last_error = fact.error
+                ended = fact
+            elif fact.kind == "compacted":
+                compacted = True
+            self._changed.notify_all()
+        if lost is not None:
+            self.endpoint.lost(*lost)
+        if hold_gone:
+            self._hold_ends(fact.id)
+        if follow is not None:
+            new_id, lost_id = follow
+            self._let_go(sid, lost_id, given_up, hold_given_up)
+            self._ready_event("clear", new_id)
+        if ended is not None:
+            self._execution_ended(ended)
+        if compacted:
+            self._ready_event("compact", sid)
+        if ask is not None:
+            threading.Thread(target=self._answer_ask, args=ask, daemon=True,
+                             name="turns-opencode-ask").start()
+
+    def _let_go(self, old_sid: str | None, lost_id: str | None,
+                post: _Post | None, held: _Post | None = None) -> None:
+        """The host followed the window to a new session: what it put in the old
+        session's inbox is given up there and taken out. A delivery still out reads
+        `Lost` once its end is shown: it went into the old session in that instant, or
+        it was taken out and never runs; or, when it can't be taken out, that it may
+        still run there."""
+        self._shells_moved()
+        if not old_sid:
+            if lost_id is not None:
+                self.endpoint.lost(lost_id, "moved")
+            return
+        if post is not None:
+            self._give_up(old_sid, post, lost_id)
+        elif lost_id is not None:
+            self.endpoint.lost(lost_id, "moved")
+        if held is not None:
+            self._give_up(old_sid, held, None)
+        try:
+            self._sweep(sid=old_sid)
+        except (OpenCodeOffline, Unreachable, NoAnswer) as exc:
+            log.warning("the old session %s's inbox could not be swept: %s", old_sid, exc)
+            with self._lock:
+                self._reconcile_wanted = True
+
+    def _new_session_locked(self, fact, sid) -> tuple | None:
+        """A top-level session or a fork of the hosted one, under the lock: the window's
+        person now works there, so the host follows it. The host's own sessions, its own
+        fork at the start among them, are not followed."""
+        new_id = fact.id
+        if not new_id or new_id == sid or new_id in self._own_sessions:
+            return None
+        if fact.kind == "forked" and fact.session != sid:
+            return None
+        if self._created_noted is not None:
+            self._created_noted.append(new_id)
+            return None
+        if self.window is None:
+            return None
+        return new_id, self._follow_locked(new_id)
+
+    def _delivered_locked(self, item_id: str) -> None:
+        """An inbox item went into the transcript, under the lock. A turn opens when a
+        user or synthetic item is delivered and none is open, held while a post of the
+        host's is out; the host's post is tied to a turn when its own id is delivered,
+        and when that comes after a step ran in the open turn, the open turn ends as one
+        nobody posted and the post's own turn opens at once. A compaction, and the host's
+        own start text, open no turn; a held post stays in the turn it holds."""
+        typed = self._items.pop(item_id, None)
+        if typed in ("compaction", "move") or item_id in self._own_mids:
+            return
+        if item_id in self._held_mids:
+            if item_id == self._hold_mid:
+                if self._hold_post is not None:
+                    self._hold_post.admitted = True
+                self._settle_hold_locked()
+            if self._turn_id is None:
+                self._open_turn_2_locked(item_id)
+            return
+        post = self._post
+        if post is not None and post.mid == item_id:
+            post.admitted, post.uncertain = True, False
+            if self._turn_id is not None and self._held and not self._stepped:
+                self._tie_locked(post)
+                return
+            if self._turn_id is not None:
+                self._end_turn_locked(self.wire.outcome(None, None, self._finish,
+                                                        stepped=self._stepped))
+            self._post = None
+            self._open_turn_2_locked(item_id, post.delivery.id)
+            return
+        if self._turn_id is None:
+            self._open_turn_2_locked(item_id)
+
+    def _open_turn_2_locked(self, turn_id: str, delivery_id: str | None = None) -> None:
+        """Open a turn named by the item that opened it, under the lock: tied to
+        `delivery_id`, held while a post of the host's is out, else the person's."""
+        self._turns += 1
+        self._turn_id, self._errored, self._last = turn_id, False, {}
+        self._stepped, self._finish = False, None
+        self._stop_held = False
+        self._settle_hold_locked()
+        if delivery_id is not None:
+            self._held = False
+            self.endpoint.turn_started(turn_id, delivery_id)
+        elif self._post is not None:
+            self._held = True
+            self.endpoint.turn_started(turn_id, held=True)
+        else:
+            self._held = False
+            self.endpoint.turn_started(turn_id, None)
+
+    def _execution_ended(self, fact) -> None:
+        """An execution ended, however it ended: its turn is ended first, by its id and
+        with its outcome, and only then is mail posted (`_end_execution`)."""
+        with self._lock:
+            turn_id = self._turn_id
+            outcome = self.wire.outcome(fact.detail, fact.reason, self._finish,
+                                        stepped=self._stepped)
+        later = self._end_execution(turn_id, outcome, self._sweep_quietly)
+        self._post_later(later)
+
+    def _end_execution(self, turn_id: str | None, outcome: str,
+                       sweep: Callable[[list], bool]) -> list:
+        """The turn `turn_id`, whose execution ended with `outcome`, ends before any mail
+        is posted: the stream's road and the reconcile's. While a delivery of the
+        host's is still out, no turn took it: the ended turn is released and ends with
+        its own outcome, and the stop walk isn't asked for it, since the mail runs next
+        and the walk is asked at that turn's end. Else the stop walk is asked after the
+        sweep, as at every end; a held post still in the inbox keeps its turn open. The
+        sweep (`sweep(later)`, True when a held post was dropped) deletes what waits;
+        the deliveries to post again are returned, for the caller to post."""
+        with self._lock:
+            out = (turn_id is not None and self._turn_id == turn_id
+                   and self._post is not None and self._post.sid == self.session_id
+                   and self._hold_mid is None)
+            if out:
+                self._busy = False
+                self._end_turn_locked(outcome)
+        later: list[_Post] = []
+        dropped = sweep(later)
+        if not out and turn_id is not None:
+            self._turn_over(outcome, dropped=dropped, turn_id=turn_id)
+        elif not out and dropped:
+            with self._lock:
+                outcome = self.wire.outcome(None, None, self._finish,
+                                            stepped=self._stepped)
+            self._turn_over(outcome, dropped=True)
+        return later
+
+    def _turn_over(self, outcome: str, *, dropped: bool = False,
+                   turn_id: str | None = None) -> None:
+        """The session is idle with a turn open: ask the stop handler, unless a held
+        post still waits or one was just given up; a hold keeps the turn open, else it
+        ends with `outcome`. With `turn_id`, only that turn."""
+        with self._lock:
+            wanted, (turn_id, held_before) = turn_id, (self._turn_id, self._stop_held)
+            sid = self.session_id
+            if turn_id is None or (self._hold_mid is not None and not dropped):
+                return
+            if wanted is not None and turn_id != wanted:
+                return
+        if not dropped and self._attempt_hold(turn_id, sid, held_before=held_before):
+            return
+        with self._lock:
+            if self._turn_id != turn_id or (self._hold_mid is not None and not dropped):
+                return
+            self._busy = False
+            self._end_turn_locked(outcome)
+
+    def _hold_ends(self, mid: str) -> None:
+        """The held post `mid` is gone, shown in neither the inbox nor the messages, or
+        taken out in the window: its hold drops and its turn ends."""
+        with self._lock:
+            if self._hold_mid != mid:
+                return
+            outcome = self.wire.outcome(None, None, self._finish, stepped=self._stepped)
+        self._drop_hold(mid)
+        self._turn_over(outcome, dropped=True)
+
+    def _sweep_quietly(self, later: list | None = None) -> bool:
+        """`_sweep`, logging a server it can't reach; whether a held post was dropped."""
+        try:
+            return self._sweep(later=later)
+        except (OpenCodeOffline, Unreachable, NoAnswer) as exc:
+            log.warning("the inbox sweep could not run: %s", exc)
+            with self._lock:
+                self._reconcile_wanted = True
+            return False
+
+    # The rule on OpenCode 2: every step reads its answer, and "don't know" is never "no".
+
+    def _own_locked(self, item_id: str, sid: str) -> _Post | None:
+        """The host's posted delivery or held post under `item_id` in `sid`, while the
+        host still wants it; else None. Under the lock."""
+        for own in (self._post, self._hold_post):
+            if own is not None and own.mid == item_id and own.sid == sid:
+                if own is self._hold_post and self._hold_mid != item_id:
+                    continue
+                return own
+        return None
+
+    def _wanted_locked(self, own: _Post) -> bool:
+        """Whether the host still wants `own`, in the session it hosts."""
+        return (own.sid == self.session_id
+                and (own is self._post or (own is self._hold_post
+                                           and self._hold_mid == own.mid)))
+
+    def _sweep(self, *, timeout: float | None = None, sid: str | None = None,
+               later: list | None = None) -> bool:
+        """Read the inbox and settle every item with turns' mark. The posted delivery and
+        a held post are deleted and posted again under their id, once; at the next sweep
+        they are deleted and end once their absence from the messages is shown, a
+        delivery `Lost` with OpenCode's error, a held post dropping its hold. Any other
+        marked item is deleted, and remembered when that fails. An item whose delete
+        isn't answered 2xx or 404 may still be there. With `later`, a delivery is
+        posted again by the caller, once its turn is settled. True when a held post was
+        dropped. `sid` names another session than the hosted one, whose items the host
+        has given up."""
+        sid, http = sid or self.session_id, self.http
+        if http is None or not sid:
+            return False
+        dropped = False
+        with self._sweeping:
+            self._clean_given_up(http, timeout=timeout)
+            items = self._inbox_ids(http, sid, timeout=timeout)
+            if items is None:
+                raise OpenCodeOffline("the inbox could not be read")
+            for item_id in items:
+                if not self.wire.is_ours(item_id):
+                    continue
+                with self._lock:
+                    own = self._own_locked(item_id, sid)
+                    known = any(g.mid == item_id for g in self._given_up)
+                if own is None:
+                    if known:
+                        continue                # `_clean_given_up` has it
+                    gone, answer = self._delete_2(http, sid, item_id, timeout=timeout)
+                    if gone:
+                        log.info("deleted %s from the inbox: given up", item_id)
+                    else:
+                        log.warning("%s, given up, could not be deleted from the inbox "
+                                    "(%s); it is tried again", item_id, answer)
+                        with self._lock:
+                            self._given_up.append(_GivenUp(sid, item_id))
+                            self._reconcile_wanted = True
+                    continue
+                dropped |= self._settle_waiting(http, own, timeout=timeout, later=later)
+        return dropped
+
+    def _settle_waiting(self, http: Http, own: _Post, *, timeout=None,
+                        later: list | None = None) -> bool:
+        """`own` waits in its inbox: delete it, then post it again once, or end it.
+        True when a held post was dropped."""
+        gone, answer = self._delete_2(http, own.sid, own.mid, timeout=timeout)
+        if not gone:
+            # An inbox item still present after the failed delete can be taken out in
+            # the window. Keep the mark if the delete may already have taken it out.
+            inbox = self._inbox_ids(http, own.sid, timeout=timeout)
+            with self._lock:
+                own.uncertain = True
+                if inbox is not None and own.mid in inbox:
+                    self._cancelling.discard(own.mid)
+                self._reconcile_wanted = True
+            log.warning("could not confirm deleting %s (%s); the reconcile decides",
+                        own.mid, answer)
+            return False
+        with self._lock:
+            own.uncertain = True        # out of the inbox: posted again, or it ends
+            again = not own.spent and not own.ending and own.tries < REPOSTS
+            if not again:
+                own.ending = True
+        if not again:
+            return self._end_own(http, own, timeout=timeout)
+        if later is not None and own.delivery is not None:
+            later.append(own)
+            return False
+        self._repost(http, own, timeout=timeout)
+        return False
+
+    def _post_later(self, later: Sequence[_Post]) -> None:
+        """Post again what a sweep took out of the inbox, once the turn is settled; a
+        failure there leaves the reconcile to decide."""
+        http = self.http
+        for own in later:
+            if http is None:
+                break
+            try:
+                self._repost(http, own)
+            except OpenCodeOffline as exc:
+                log.warning("posting %s again: %s", own.mid, exc)
+
+    def _repost(self, http: Http, own: _Post, *, timeout=None) -> None:
+        """Post `own` again under its id. Only a 2xx spends the one repost; any other
+        answer, or none, leaves it unposted and uncertain, a try counted, and a reconcile
+        asked for. A 4xx the first post would end the session with ends it here too."""
+        with self._lock:
+            if not self._wanted_locked(own):
+                return                  # given up meanwhile: its delete is owed
+            own.sending = True
+        log.info("posting %s again under its id", own.mid)
+        try:
+            code, answer = http.request("POST", self.wire.prompt(own.sid),
+                                        self.wire.prompt_body(own.mid, own.text),
+                                        timeout=timeout)
+        except (Unreachable, NoAnswer) as exc:
+            code, answer = None, str(exc)
+        if code is not None and 200 <= code < 300:
+            with self._lock:
+                own.spent, own.uncertain = True, False
+            self._after_post(own)
+            return
+        with self._lock:
+            own.tries += 1
+            own.uncertain = True
+            own.answer = (f"{code}: {str(answer or '').strip()[:200] or '(no body)'}"
+                          if code is not None else str(answer))
+            self._reconcile_wanted = True
+        log.warning("posting %s again failed (%s); the reconcile decides", own.mid,
+                    own.answer)
+        if code is not None and 400 <= code < 500 and code not in (404, 409, 429):
+            self._after_post(own)
+            with self._lock:
+                mine = own is self._post
+                if mine:
+                    self._post = None
+            if mine and own.delivery is not None:
+                self.endpoint.lost(own.delivery.id, f"untied: OpenCode refused it again "
+                                                    f"({own.answer})")
+            self._fatal(code, answer)
+            return
+        self._after_post(own)
+
+    def _after_post(self, own: _Post) -> None:
+        """A post of `own` came back: when the host gave it up meanwhile, or moved to
+        another session, it goes on the list of items to delete (OpenCode 2)."""
+        with self._lock:
+            own.sending = False
+            if self.wire.major != 2 or own.admitted or self._wanted_locked(own):
+                return
+            if not any(g.mid == own.mid for g in self._given_up):
+                self._given_up.append(_GivenUp(own.sid or "", own.mid, at=own.at))
+            self._reconcile_wanted = True
+        threading.Thread(target=self._sweep_quietly, daemon=True,
+                         name="turns-opencode-sweep").start()
+
+    def _give_up(self, sid: str, own: _Post, delivery_id: str | None) -> None:
+        """The host gave up `own` in `sid`: it is deleted there before anybody is told,
+        and `delivery_id` reads `Lost` once its end is shown."""
+        with self._lock:
+            if any(g.mid == own.mid for g in self._given_up):
+                return
+            self._given_up.append(_GivenUp(sid, own.mid, delivery_id, own, at=own.at))
+            self._reconcile_wanted = True
+
+    def _clean_given_up(self, http: Http, *, timeout=None) -> None:
+        """Delete each item the host gave up, and tell a delivery's end once it is
+        shown: in the messages, or in neither the inbox nor the messages. One that can't
+        be deleted after `REPOSTS` tries is told it may still run there. Under
+        `_sweeping`."""
+        with self._lock:
+            pending = list(self._given_up)
+        for gone_up in pending:
+            if gone_up.post is not None and gone_up.post.sending:
+                continue                # its post comes back first
+            tell = None
+            if not gone_up.deleted:
+                gone, answer = self._delete_2(http, gone_up.sid, gone_up.mid,
+                                              timeout=timeout)
+                if gone:
+                    gone_up.deleted = True
+                else:
+                    gone_up.fails += 1
+                    if gone_up.fails < REPOSTS:
+                        with self._lock:
+                            self._reconcile_wanted = True
+                        continue
+                    log.warning("%s could not be taken out of the inbox of %s (%s): it "
+                                "may still run there", gone_up.mid, gone_up.sid, answer)
+                    tell = (f"moved: it could not be taken out of the old session's "
+                            f"inbox ({answer}) and may still run there")
+            if tell is None and gone_up.delivery_id is not None:
+                found = self._found_2(http, gone_up.sid, gone_up.mid, gone_up.at,
+                                      timeout=timeout)
+                if found is None:
+                    with self._lock:
+                        self._reconcile_wanted = True
+                    continue
+                tell = ("moved: it went into the old session" if found
+                        else "moved: taken out of the old session's inbox")
+            with self._lock:
+                if gone_up in self._given_up:
+                    self._given_up.remove(gone_up)
+            if tell is not None and gone_up.delivery_id is not None:
+                self.endpoint.lost(gone_up.delivery_id, tell)
+
+    def _blocked_locked(self, sid: str) -> bool:
+        """Whether an item the host gave up may still wait in `sid`'s inbox, where a new
+        post would start it."""
+        return any(g.sid == sid and not g.deleted for g in self._given_up)
+
+    def _end_own(self, http: Http, own: _Post, *, timeout=None) -> bool:
+        """`own` is out of its inbox for good: it ends once the messages show it isn't
+        there, a delivery `Lost`, a held post dropping its hold; there, it went in and
+        is tied as delivered. True when a held post was dropped."""
+        found = self._found_2(http, own.sid, own.mid, own.at, timeout=timeout)
+        if found is None:
+            with self._lock:
+                self._reconcile_wanted = True
+            return False
+        if found:
+            return False                # delivered in that instant: it ties itself
+        with self._lock:
+            error = own.answer or self._last_error or "no reason given"
+            post = own if own is self._post else None
+            if post is not None:
+                self._post = None
+            held = own is self._hold_post and self._hold_mid == own.mid
+        if post is not None and post.delivery is not None:
+            self.endpoint.lost(post.delivery.id,
+                               f"untied: OpenCode did not take it in ({error})")
+        if held:
+            self._drop_hold(own.mid)
+            return True
+        return False
+
+    def _delete_2(self, http: Http, sid: str, item_id: str, *,
+                  timeout: float | None = None) -> tuple[bool, str]:
+        """Delete one inbox item: (True, "") once it is out, by a 2xx or a 404; else
+        (False, the answer), and its removal is unconfirmed."""
+        with self._lock:
+            self._cancelling.add(item_id)
+        try:
+            code, answer = http.request("DELETE", self.wire.inbox_item(sid, item_id),
+                                        timeout=timeout)
+        except (Unreachable, NoAnswer) as exc:
+            return False, str(exc)
+        if 200 <= code < 300 or code == 404:
+            return True, ""
+        return False, f"{code}: {str(answer or '').strip()[:200] or '(no body)'}"
+
+    def _inbox_ids(self, http: Http, sid: str, *, timeout: float | None = None
+                   ) -> list | None:
+        """The ids in `sid`'s inbox; None when it can't be read."""
+        try:
+            status, body = http.json("GET", self.wire.inbox(sid), timeout=timeout)
+        except (Unreachable, NoAnswer):
+            return None
+        items = self.wire.data(body) if status == 200 else None
+        if not isinstance(items, list):
+            return None
+        return [item.get("id") if isinstance(item, dict) else None for item in items]
+
+    def _messages_2(self, http: Http, sid: str, *, timeout: float | None = None,
+                    want: Sequence[str] = (), since: float | None = None
+                    ) -> tuple[list, bool]:
+        """The session's messages newest first, page by page, and whether the reading
+        shows that an id of `want` it lacks is not there: it found them all, or reached
+        a message older than `since` (ms), or the session's first message. With neither
+        `want` nor `since` one page is read. Reading `MESSAGE_PAGES` pages short of that
+        shows nothing. `_SessionGone` for a 404 on the first page; `OpenCodeOffline` for
+        any other read that fails."""
+        found: list = []
+        cursor = None
+        for number in range(MESSAGE_PAGES):
+            try:
+                status, body = http.json("GET", self.wire.messages(sid, cursor=cursor),
+                                         timeout=timeout)
+            except (Unreachable, NoAnswer) as exc:
+                raise OpenCodeOffline(f"reading the session's messages: {exc}") from exc
+            if status == 404 and number == 0:
+                raise _SessionGone(sid)
+            page = self.wire.data(body) if status == 200 else None
+            if not isinstance(page, list):
+                raise OpenCodeOffline(f"reading the session's messages answered {status}")
+            page = [m for m in page if isinstance(m, dict)]
+            found.extend(page)
+            ids = {m.get("id") for m in found}
+            if not want and since is None:
+                return found, True
+            if want and all(w in ids for w in want):
+                return found, True
+            if since is not None and any(_created(m) < since for m in page):
+                return found, True
+            cursor = ((body.get("cursor") or {}).get("next")
+                      if isinstance(body.get("cursor"), dict) else None)
+            if not page or not cursor:
+                # An empty page is the session's beginning, whatever cursor it gives.
+                return found, True
+        return found, False
+
+    def _found_2(self, http: Http, sid: str, item_id: str, since: float, *,
+                 timeout: float | None = None) -> bool | None:
+        """Whether `item_id` is in `sid`'s messages: None when that can't be shown. A
+        session that is gone holds nothing that can still run."""
+        try:
+            messages, shown = self._messages_2(http, sid, timeout=timeout,
+                                               want=(item_id,), since=since)
+        except _SessionGone:
+            return False
+        except OpenCodeOffline as exc:
+            log.warning("whether %s went in can't be read yet: %s", item_id, exc)
+            return None
+        if any(m.get("id") == item_id for m in messages):
+            return True
+        return False if shown else None
+
+    def _reconcile_2(self) -> None:
+        """After the stream (re)opens on OpenCode 2, or a post had no answer: read the
+        active list, the inbox and the messages, newest first. A reading is applied only
+        when the stream said nothing of the session during it; after `RECONCILE_READS`
+        readings overtaken, only what can't age is taken from it: an id in the messages
+        was delivered. A post is tied when its id is a message; its turn is over when an
+        `idle` message is newer than it, which carries the outcome. Then, in an idle
+        session, the inbox is swept, a turn the reading shows ended is ended, and only
+        then is a delivery posted again."""
+        http = self.http
+        with self._lock:
+            self._reconcile_wanted = False      # what this one leaves open asks again
+        with self._sweeping:
+            self._clean_given_up(http)
+        for reading in range(RECONCILE_READS):
+            with self._lock:
+                sid, turn, said = self.session_id, self._turn_id, self._said
+                owns = [o for o in (self._post, self._hold_post)
+                        if o is not None and o.sid == sid]
+            try:
+                status, body = http.json("GET", self.wire.status)
+            except (Unreachable, NoAnswer) as exc:
+                raise OpenCodeOffline(f"reconciling: {exc}") from exc
+            running = self.wire.running(status, body)
+            if running is None:
+                raise OpenCodeOffline(f"the active list read answered {status}")
+            inbox = self._inbox_ids(http, sid)
+            if inbox is None:
+                raise OpenCodeOffline("reconciling: the inbox could not be read")
+            try:
+                messages, shown = self._messages_2(
+                    http, sid, want=tuple(o.mid for o in owns),
+                    since=min((o.at for o in owns), default=None))
+            except _SessionGone:
+                self._fatal(404, "this launch's session is no longer on the server")
+                return
+            with self._lock:
+                fresh = (self.session_id, self._turn_id, self._said) == (sid, turn, said)
+            if fresh or reading == RECONCILE_READS - 1:
+                break
+            log.info("the stream spoke of the session during the reconcile's reads; "
+                     "reading again")
+        order = [m.get("id") for m in messages]
+        idles = [n for n, m in enumerate(messages) if m.get("type") == "idle"]
+
+        def done_after(mid) -> dict | None:
+            # The newest idle message newer than `mid` (newest first: a lower index).
+            at = order.index(mid)
+            newer = [n for n in idles if n < at]
+            return messages[newer[-1]] if newer else None
+
+        def finish_before(n) -> tuple[str | None, bool]:
+            reply = next((m for m in messages[n:] if m.get("type") == "assistant"), None)
+            return (reply or {}).get("finish"), reply is not None
+
+        lost = None
+        decide: list[_Post] = []
+        with self._lock:
+            fresh = (self.session_id, self._turn_id, self._said) == (sid, turn, said)
+            same = self.session_id == sid
+            if fresh:
+                self._busy = sid in running
+            idle = same and not self._busy
+            hold_mid = self._hold_mid if same else None
+            if hold_mid is not None and hold_mid in order:
+                self._settle_hold_locked()
+            post = self._post if same else None
+            if post is not None and post.sid == sid and post.mid in order:
+                self._items.pop(post.mid, None)
+                if post.restarted:
+                    # Its server was lost after it went in, as on OpenCode 1.
+                    self._post = None
+                    lost = (post.delivery.id, "untied: the opencode server exited")
+                else:
+                    self._delivered_locked(post.mid)
+                    over = done_after(post.mid)
+                    if fresh and over is not None and self._turn_id == post.mid:
+                        finish, stepped = finish_before(order.index(over.get("id")))
+                        self._busy = False
+                        self._end_turn_locked(self.wire.outcome(
+                            over.get("outcome"), None, finish, stepped=stepped))
+            elif post is not None and fresh:
+                post.restarted = False
+            for own in (self._post, self._hold_post) if same else ():
+                if (own is not None and own.sid == sid and own.uncertain
+                        and own.mid not in order and own.mid not in inbox
+                        and not own.sending):
+                    decide.append(own)
+            open_turn = fresh and idle and self._turn_id is not None \
+                and self._turn_id == turn
+            if open_turn:
+                last = messages[0] if messages else {}
+                finish, stepped = finish_before(0)
+                outcome = self.wire.outcome(last.get("outcome") if last.get(
+                    "type") == "idle" else "succeeded", None, finish, stepped=stepped)
+            self._changed.notify_all()
+        if lost is not None:
+            self.endpoint.lost(*lost)
+        unshown = False
+
+        def settle(later: list) -> bool:
+            # The sweep, then what is in neither the inbox nor the messages: a held
+            # post's hold drops, a delivery goes in again, or ends after its bound.
+            # Unshown, the next reconcile looks.
+            nonlocal unshown
+            dropped = self._sweep(sid=sid, later=later) if idle else False
+            for own in decide:
+                if not fresh or not shown:
+                    unshown = True
+                    continue
+                if own.delivery is None:
+                    with self._lock:
+                        mine = self._hold_post is own and self._hold_mid == own.mid
+                    if mine:
+                        self._drop_hold(own.mid)
+                        dropped = True
+                    continue
+                if own.spent or own.ending or own.tries >= REPOSTS:
+                    with self._lock:
+                        own.ending = True
+                    self._end_own(http, own)
+                elif idle:
+                    later.append(own)
+                else:
+                    unshown = True          # posted again once the session is idle
+            return dropped
+
+        # Ended first, by the stream's own road: mail posted after it opens a turn of
+        # its own.
+        later = self._end_execution(turn if open_turn else None,
+                                    outcome if open_turn else "", settle)
+        for own in later:
+            self._repost(http, own)
+        with self._lock:
+            again = (any(o.uncertain for o in later) or unshown
+                     or self._reconcile_wanted)
+            self._reconcile_wanted = again
+            self._ready = True
+            self._changed.notify_all()
+        if self.asks is not None:
+            self._learn_children(http, sid)
+            self._answer_open_asks_2(sid)
+        if again:
+            # Asked again after the supervisor's delay.
+            raise OpenCodeOffline("reconciling: an item of the host's is not settled yet")
+
+    def _running_shells(self) -> list | None:
+        """The background shells running in the session's own folder (`GET /api/shell`
+        with its `location`), but for those that ran when the host moved to another
+        session: they are the old one's. None when they can't be read, or OpenCode
+        lists none. A shell the host can't place counts as running."""
+        http = self.http
+        if http is None or "shells" in self.off:
+            return None
+        with self._lock:
+            work_dir, old = self.session_dir or self.cwd, set(self._old_shells)
+        try:
+            status, body = http.json("GET", self.wire.shells_of(str(work_dir)),
+                                     timeout=2.0)
+        except (Unreachable, NoAnswer):
+            return None
+        shells = self.wire.data(body) if status == 200 else None
+        if not isinstance(shells, list):
+            return None
+        return [s for s in shells if isinstance(s, dict) and s.get("status") == "running"
+                and isinstance(s.get("id"), str) and s["id"] not in old]
+
+    def _shells_moved(self) -> None:
+        """The host moved to another session: the shells running now are the old
+        one's. Unread, none is placed, and each counts for the new one."""
+        shells = self._running_shells()
+        if shells is None:
+            return
+        with self._lock:
+            self._old_shells |= {s["id"] for s in shells}
+
+    def _agents_2(self, http: Http, sid: str) -> Agents:
+        """The child sessions, each `running` while the active list names it, and the
+        running background shells. A read that fails is not complete, never none."""
+        try:
+            cstatus, children = http.json("GET", self.wire.children(sid), timeout=2.0)
+            astatus, active = http.json("GET", self.wire.status, timeout=2.0)
+        except (Unreachable, NoAnswer):
+            return Agents((), complete=False, at=time.time())
+        children = self.wire.data(children) if cstatus == 200 else None
+        running = self.wire.running(astatus, active)
+        if not isinstance(children, list) or running is None:
+            return Agents((), complete=False, at=time.time())
+        entries = []
+        complete = True
+        for child in children:
+            child_id = child.get("id") if isinstance(child, dict) else None
+            if not isinstance(child_id, str) or not child_id:
+                complete = False
+                continue
+            title = child.get("title")
+            entries.append(Agent(child_id, "subagent",
+                                 "running" if child_id in running else "idle", None,
+                                 title if isinstance(title, str) and title else None))
+        shells = self._running_shells()
+        if shells is None:
+            complete = complete and "shells" in self.off
+        for shell in shells or ():
+            command = shell.get("command")
+            entries.append(Agent(shell["id"], "shell", "running", final=False,
+                                 description=command if isinstance(command, str)
+                                 and command else None))
+        return Agents(tuple(entries), complete, time.time())
+
     # -- the core's calls ----------------------------------------------------------------
 
     def live(self) -> Live:
@@ -1519,9 +2798,11 @@ class OpenCodeHarness(Harness):
         sid, http = self.session_id, self.http
         if not sid or http is None:
             return Agents((), complete=False, at=time.time())
+        if self.wire.major == 2:
+            return self._agents_2(http, sid)
         try:
-            cstatus, children = http.json("GET", f"/session/{sid}/children", timeout=2.0)
-            sstatus, status = http.json("GET", "/session/status", timeout=2.0)
+            cstatus, children = http.json("GET", self.wire.children(sid), timeout=2.0)
+            sstatus, status = http.json("GET", self.wire.status, timeout=2.0)
         except (Unreachable, NoAnswer):
             return Agents((), complete=False, at=time.time())
         if cstatus != 200 or sstatus != 200 or not isinstance(children, list) \
@@ -1534,7 +2815,7 @@ class OpenCodeHarness(Harness):
             if not isinstance(child_id, str) or not child_id:
                 complete = False          # a child turns cannot name: not whole
                 continue
-            state = "idle" if idle_from_status(200, status, child_id) else "running"
+            state = "idle" if self.wire.idle(200, status, child_id) else "running"
             title = child.get("title")
             entries.append(Agent(child_id, "subagent", state, None,
                                  title if isinstance(title, str) and title else None))
@@ -1549,7 +2830,7 @@ class OpenCodeHarness(Harness):
         self.endpoint.on_refused(delivery.id, "unsupported")
 
     def command(self, request: CommandRequest) -> None:
-        if request.name not in ("clear", "compact"):
+        if request.name not in ("clear", "compact") or request.name not in self.can:
             self.endpoint.command_settled(request.id, Failed("unsupported"))
             return
         target = self._clear if request.name == "clear" else self._compact
@@ -1567,21 +2848,21 @@ class OpenCodeHarness(Harness):
         if self.endpoint.command_entering(request.id) is not None:
             return
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before /clear: %s", exc)
             self.endpoint.command_settled(request.id, Refused("loading"))
             return
         with self._lock:
             busy = self._turn_id is not None or self._busy or self._post is not None
-            if not busy and idle_from_status(status, body, sid):
+            if not busy and self.wire.idle(status, body, sid):
                 self._created_noted = []
-        if busy or not idle_from_status(status, body, sid):
+        if busy or not self.wire.idle(status, body, sid):
             self.endpoint.command_settled(request.id, Refused("busy-turn"))
             return
         new_id, failed = None, None
         try:
-            code, made = http.json("POST", "/session", {})
+            code, made = http.json("POST", self.wire.sessions, {})
         except (Unreachable, NoAnswer) as exc:
             failed = f"creating the new session: {exc}"
         else:
@@ -1614,8 +2895,8 @@ class OpenCodeHarness(Harness):
         if self.window is None:
             return None
         try:
-            code, answer = http.request("POST", "/tui/select-session",
-                                        {"sessionID": new_id})
+            code, answer = http.request("POST", self.wire.select_session,
+                                        self.wire.select_body(new_id))
         except (Unreachable, NoAnswer) as exc:
             return (f"the OpenCode window was not asked to show the new session {new_id} "
                     f"({exc}); it stays on the old one")
@@ -1657,20 +2938,20 @@ class OpenCodeHarness(Harness):
         if self.endpoint.command_entering(request.id) is not None:
             return
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before /compact: %s", exc)
             self.endpoint.command_settled(request.id, Refused("loading"))
             return
         with self._lock:
             busy = self._turn_id is not None or self._busy
-        if busy or not idle_from_status(status, body, sid):
+        if busy or not self.wire.idle(status, body, sid):
             self.endpoint.command_settled(request.id, Refused("busy-turn"))
             return
         provider, model_id = model
         try:
-            code, answer = http.request("POST", f"/session/{sid}/summarize",
-                                        {"providerID": provider, "modelID": model_id},
+            code, answer = http.request("POST", self.wire.summarize(sid),
+                                        self.wire.summarize_body(provider, model_id),
                                         timeout=SUMMARIZE_WAIT)
         except Unreachable as exc:
             log.warning("/compact found no server: %s", exc)
@@ -1708,7 +2989,7 @@ class OpenCodeHarness(Harness):
         """The model to compact with: the session's last assistant message's, else the
         launch's `model` option."""
         try:
-            status, messages = http.json("GET", f"/session/{sid}/message")
+            status, messages = http.json("GET", self.wire.messages(sid))
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's messages could not be read for /compact: %s", exc)
             messages = None
@@ -1725,9 +3006,18 @@ class OpenCodeHarness(Harness):
 
     def on_expired(self, delivery_id: str) -> None:
         with self._lock:
-            if self._post is not None and self._post.delivery.id == delivery_id:
+            given_up = False
+            post = self._post
+            if post is not None and post.delivery.id == delivery_id:
                 self._post = None
+                given_up = True
             self._changed.notify_all()
+        if given_up and self.wire.major == 2:
+            # Let go of its id only once it is out of the inbox.
+            if post.sid:
+                self._give_up(post.sid, post, None)
+            threading.Thread(target=self._sweep_quietly, daemon=True,
+                             name="turns-opencode-sweep").start()
 
     def _wait(self) -> None:
         with self._lock:
@@ -1736,13 +3026,15 @@ class OpenCodeHarness(Harness):
     def _prompted(self, d: Delivery, start: str | None = None) -> str:
         """`d`'s text with the start context `start` and the `prompt` listeners' context
         before it, each separated by a blank line."""
-        context = self.endpoint.prompt(d.text, None, delivery_id=d.id, opens=True)
+        context = self.endpoint.prompt(d.text, None, delivery_id=d.id, opens=True,
+                                       answer_loan=True)
         return "\n\n".join(part for part in (start, context, d.text) if part)
 
     def _submit(self, d: Delivery) -> None:
         """Post `d` once the host is ready and the session idle; settle it on every
         road (the adapter's duty, `harness.py`). The first delivery posted carries the
-        start context; one that ends unposted leaves it for the next."""
+        start context; one that ends unposted leaves it for the next, and so does the
+        old-code line its prompt answer took."""
         while True:
             if self._stop.is_set():
                 self.endpoint.on_refused(d.id, "gone")
@@ -1755,16 +3047,27 @@ class OpenCodeHarness(Harness):
                     break
                 self._changed.wait(WAIT_STEP)
         posted = False
+        loan = None
         try:
-            posted = self._submit_text(d, self._prompted(d, start))
+            text = self._prompted(d, start)
+            loan = self.endpoint.detach_wake_loan()
+            posted = self._submit_text(d, text)
         finally:
             if start is not None and not posted:
                 with self._lock:
                     if self._start_context is None:
                         self._start_context = start
+            if loan is not None:
+                if posted:
+                    self.endpoint.accept_wake_loan(loan)
+                else:
+                    # Its wake items stay taken, as before this line was owed.
+                    self.endpoint.restore_wake_loan(replace(loan, wake=None))
 
     def _submit_text(self, d: Delivery, text: str) -> bool:
-        """`_submit`'s loop; whether `d` was posted."""
+        """`_submit`'s loop; whether `d` was posted. On OpenCode 2 every post of `d`
+        carries the one id `kept` holds."""
+        kept: dict = {}
         while True:
             if self._stop.is_set():
                 self.endpoint.on_refused(d.id, "gone")
@@ -1787,7 +3090,7 @@ class OpenCodeHarness(Harness):
                 if reason != EXPIRED:
                     self.endpoint.on_refused(d.id, reason)
                 return False
-            outcome = self._post_once(d, text)
+            outcome = self._post_once(d, text, kept)
             if outcome == "posted":
                 return True
             if outcome == "busy" and d.only_if_idle:
@@ -1798,28 +3101,54 @@ class OpenCodeHarness(Harness):
             else:
                 self._wait()
 
-    def _post_once(self, d: Delivery, text: str) -> str:
+    def _post_once(self, d: Delivery, text: str, kept: dict | None = None) -> str:
         """One status read and post: "posted" (the stream or the reconcile settles it),
-        "busy", "offline" or "retry" (nothing was admitted), or "refused" (settled)."""
+        "busy", "offline" or "retry" (nothing was admitted), or "refused" (settled).
+        On OpenCode 2 `kept` holds the delivery's id over every call: a 5xx is "don't
+        know", as no answer is, and a 429 took nothing, so both keep it; a new id comes
+        only after a 409, once the old one is shown in neither the inbox nor the messages
+        of the session it was posted to."""
+        kept = {} if kept is None else kept
+        two = self.wire.major == 2
         sid, http = self.session_id, self.http
         try:
-            status, body = http.json("GET", "/session/status")
+            status, body = http.json("GET", self.wire.status)
         except (Unreachable, NoAnswer) as exc:
             log.warning("the session's status could not be read before a post: %s", exc)
             return "offline"
-        if not idle_from_status(status, body, sid):
+        if not self.wire.idle(status, body, sid):
             return "busy"
-        mid = mint_message_id()
-        post = _Post(d, mid)
+        old = kept.get("post")
+        if two and old is not None and kept.get("conflict"):
+            where = self._found_2(http, old.sid, old.mid, old.at)
+            inbox = self._inbox_ids(http, old.sid) if where is False else None
+            if where is not False or inbox is None or old.mid in inbox:
+                return "retry"          # the old id isn't shown gone yet
+            kept.clear()
+            old = None
+        if two and old is not None and old.sid == sid:
+            mid, at = old.mid, old.at
+        else:
+            mid, at = self.wire.mint_id(), time.time() * 1000
+        post = _Post(d, mid, text, sid=sid, at=at)
         with self._lock:
             if self._turn_id is not None or self._busy:
                 return "busy"
+            if self.session_id != sid:
+                return "offline"        # moved meanwhile: the next look posts there
+            if two and self._blocked_locked(sid):
+                # An item given up may still wait there, and a post would start it.
+                self._reconcile_wanted = True
+                return "offline"
             self._post = post
+            post.sending = two
+        if two:
+            kept["post"] = post
         try:
-            code, answer = http.request("POST", f"/session/{sid}/prompt_async",
-                                        {"messageID": mid,
-                                         "parts": [{"type": "text", "text": text}]})
+            code, answer = http.request("POST", self.wire.prompt(sid),
+                                        self.wire.prompt_body(mid, text))
         except Unreachable as exc:
+            post.sending = False
             self._unpost(post)
             log.warning("a post found no server: %s", exc)
             return "offline"
@@ -1829,11 +3158,25 @@ class OpenCodeHarness(Harness):
                 self._reconcile_wanted = True
             log.warning("post %s had no answer (%s); the session's messages will say "
                         "whether it was admitted", mid, exc)
+            self._after_post(post)
             return "posted"
         if 200 <= code < 300:
+            self._after_post(post)
             return "posted"
+        if two and code >= 500:
+            with self._lock:
+                post.uncertain = True
+                post.answer = f"{code}: {str(answer or '').strip()[:200] or '(no body)'}"
+                self._reconcile_wanted = True
+            log.warning("post %s answered %s; the session's messages and its inbox will "
+                        "say whether it was taken in", mid, code)
+            self._after_post(post)
+            return "posted"
+        post.sending = False
         self._unpost(post)
-        if code >= 500 or code == 429:
+        if code >= 500 or code == 429 or (code == 409 and two):
+            if code == 409:
+                kept["conflict"] = True
             log.warning("post %s answered %s; trying again", mid, code)
             return "retry"
         self.endpoint.on_refused(d.id, "unsupported")     # the server turned the post down
@@ -1865,6 +3208,41 @@ class OpenCodeHarness(Harness):
                          name="turns-opencode-gone").start()
 
 
+def _work_dir_of(session) -> str | None:
+    """The folder a session record names (OpenCode 2's `location.directory`), or None."""
+    location = session.get("location") if isinstance(session, dict) else None
+    work_dir = location.get("directory") if isinstance(location, dict) else None
+    return work_dir if isinstance(work_dir, str) and work_dir else None
+
+
+def _created(message: dict) -> float:
+    """When an OpenCode 2 message was created, in ms; never older than anything when it
+    doesn't say."""
+    when = message.get("time")
+    created = when.get("created") if isinstance(when, dict) else None
+    return created if isinstance(created, (int, float)) else float("inf")
+
+
+def _guards_state(plugins) -> str | None:
+    """turns' guards in OpenCode 2's plugin list: "active", the words of a failure, or
+    None while the list doesn't name them yet."""
+    from .opencode_plugin import PLUGIN_FILE, PLUGIN_ID
+
+    for plugin in plugins if isinstance(plugins, list) else ():
+        if not isinstance(plugin, dict):
+            continue
+        source = plugin.get("source") if isinstance(plugin.get("source"), dict) else {}
+        path = str(source.get("path") or "").replace("\\", "/")
+        if plugin.get("id") != PLUGIN_ID and not path.endswith(f"/{PLUGIN_FILE}"):
+            continue
+        state = plugin.get("state") if isinstance(plugin.get("state"), dict) else {}
+        if state.get("status") == "active":
+            return "active"
+        if state.get("status") == "failed":
+            return str(state.get("error") or "failed")
+    return None
+
+
 def _json_or_empty(raw) -> bool:
     """Whether an answer's body is JSON, or empty: anything else is a page."""
     text = str(raw or "").strip()
@@ -1885,21 +3263,6 @@ def _not_found_error(raw) -> bool:
     except ValueError:
         return False
     return isinstance(body, dict) and body.get("name") == "NotFoundError"
-
-
-def _context_of(info: dict) -> int | None:
-    """An assistant message's context in tokens: `tokens.input + cache.read +
-    cache.write`, or None when it gives no positive count."""
-    tokens = info.get("tokens")
-    if not isinstance(tokens, dict):
-        return None
-    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-    total = 0
-    for value in (tokens.get("input"), cache.get("read"), cache.get("write")):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            value = 0
-        total += int(value)
-    return total if total > 0 else None
 
 
 def _brief(info: dict) -> dict:
@@ -2007,38 +3370,45 @@ _UNREAD = object()
 
 
 def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
-    """The binary row, read against the OpenCode versions turns is measured on."""
+    """The binary row: ok for an OpenCode 1.x or 2.x, the host's two wires, saying when a
+    2.x is newer than the newest turns was tried on; a fail for any other major and for
+    a version that can't be read, with the host's own refusal."""
     name = "OpenCode binary (experimental host)"
-    fix = f"install an OpenCode 1.x: {INSTALL_1X}"
+    words = "Install OpenCode 2, a version turns can run sessions with"
     if text is _UNREAD:
         text = version_text(binary)
     if major is _UNREAD:
         major = major_version(text)
-    if major == 1:
-        return moxi_doctor.Row(MODULE, name, "ok", f"{binary}, OpenCode {text}")
-    if major is not None and major >= 2:
-        version = version_number(text) or text
-        return moxi_doctor.Row(
-            MODULE, name, "fail",
-            f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
-            f"yet; turns' guards still hold there through its plugin; turns is "
-            f"measured on OpenCode {MEASURED}",
-            fix)
-    if major is not None:
-        said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
-    elif text is None:
-        said = f"{binary} didn't say its version (`opencode --version` failed)"
+    number = version_number(text)
+    if major in (1, 2) and number is not None:
+        detail = f"{binary}, OpenCode {text}"
+        if major == 2 and _newer(number, NEWEST_TRIED):
+            detail += (f"; newer than {NEWEST_TRIED}, the newest OpenCode 2 turns was "
+                       f"tried on")
+        return moxi_doctor.Row(MODULE, name, "ok", detail)
+    if number is not None:
+        said = unknown_major_words(number)
+        problem = "Turns runs sessions on OpenCode 1.x and 2.x only"
     else:
-        said = f"{binary} printed {text!r} for its version, with no version number"
-    return moxi_doctor.Row(MODULE, name, "warn",
-                           f"{said}; turns is measured on OpenCode {MEASURED}", fix)
+        said = unreadable_words(binary, text)
+        problem = ("OpenCode did not report a version turns can read, so turns does not "
+                   "run sessions with it")
+    return moxi_doctor.Row(MODULE, name, "fail", said, problem=problem, fix_words=words,
+                           fix_command=_OPENCODE_INSTALL_2)
+
+
+def _newer(number: str, than: str) -> bool:
+    def key(text: str) -> tuple:
+        return tuple(int(part) for part in text.split("."))
+
+    return key(number) > key(than)
 
 
 def rows() -> list[moxi_doctor.Row]:
     """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
-    is `off`; when installed, its version (`version_text`) is ok on 1.x, fails on 2 or
-    later because turns' host doesn't run on OpenCode 2 yet, and warns when it can't be
-    read; and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
+    is `off`; when installed, its version (`version_text`) is ok on 1.x and 2.x and fails
+    on any other major or when it can't be read (`_binary_row`); and turns' guards plugin
+    in the user's plugin folder (`opencode_plugin.row`)."""
     from .opencode_plugin import row
 
     binary = resolve_binary()

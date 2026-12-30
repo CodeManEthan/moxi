@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+import design_kit
 import pytest
 
 from moxi import times as moxi_times
@@ -68,7 +69,7 @@ def question(id_, **more) -> str:
 
 def stage(id_) -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', "after = []", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       "  minutes = 40"])
 
@@ -79,7 +80,7 @@ _folds = iter(range(1, 1000))
 def fold(round_dir, *entries):
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -89,7 +90,7 @@ _reports = iter(range(1, 1000))
 def verdict(round_dir, word="publishable", *, design=1):
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', 'pass = "full"',
-            'by = "critic"', 'model = "a-model"', f"design = {design}"]
+            'by = "critic"', 'model = "a-model"', f"design = {design}", 'exists = "searched"']
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -579,7 +580,8 @@ def report(round_dir, word="publishable"):
     path = round_dir / "a-report.md"
     path.write_text('# A report\n\n```toml rounds\nkind = "design"\n'
                     f'verdict = "{word}"\npass = "full"\nby = "critic"\n'
-                    'model = "a-model"\ndesign = 1\n```\n', encoding="utf-8")
+                    'model = "a-model"\ndesign = 1\nexists = "searched"\n```\n',
+                    encoding="utf-8")
     return str(path)
 
 
@@ -604,9 +606,9 @@ def test_a_verdict_that_closes_nothing_does_not_say_closed(round_dir, capsys):
 def test_the_ruling_that_answers_the_last_question_says_it_closed_the_round(
         opened, capsys):
     round_dir = opened("sketch")
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n" + question("Q1", blocks='"none"')
-        + "\n```\n", encoding="utf-8")
+        + "\n```\n")), encoding="utf-8")
     assert CLOSED_LINE not in run(capsys, "fold", ROUND).splitlines()
     assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--said", "the operator's words", "--record",
                PTR).splitlines()[-1] == CLOSED_LINE
@@ -850,12 +852,15 @@ def test_a_round_at_no_step_is_told_what_keeps_it_open(round_dir, capsys):
     verdict(round_dir)
     rule("park:Q1", until="round:proj-a/another")
 
-    assert run(capsys, "next", ROUND).splitlines()[:2] == [
+    ruled = (f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is "
+             "comms:<digits>] --record PTR")
+    assert run(capsys, "next", ROUND).splitlines()[:3] == [
         f"round {ROUND}   flow paper   step none: every step of the flow is done or "
         "skipped",
-        "close waits for: question Q1, parked"]
+        "close waits for: question Q1, parked",
+        f"  fix: {ruled}"]
     assert json.loads(run(capsys, "next", ROUND, "--json"))["close"] == {
-        "waits": ["question Q1, parked"]}
+        "waits": ["question Q1, parked"], "ends": [ruled]}
 
 
 def test_a_parked_question_whose_wait_is_over_has_one_state_in_what_show_prints(
@@ -874,7 +879,9 @@ def test_a_parked_question_whose_wait_is_over_has_one_state_in_what_show_prints(
     assert as_data["close"] == {"waits": ["question Q1, open"]}
     assert [one["state"] for one in as_data["questions"]] == ["open"]
     assert json.loads(run(capsys, "next", ROUND, "--json"))["close"] == {
-        "waits": ["question Q1, open"]}
+        "waits": ["question Q1, open"],
+        "ends": [f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is "
+                 "comms:<digits>] --record PTR"]}
     assert api.round_data(ROUND)["close"] == {"waits": ["question Q1, open"]}
     # Whether the round closes reads its own log alone, and is the same either way.
     assert waits(round_dir) == ("question Q1, parked",)

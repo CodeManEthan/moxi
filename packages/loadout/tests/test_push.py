@@ -23,7 +23,8 @@ from moxi_loadout import api, cli, doctor, push, settings
 
 GLOBS = ("packages/loadout/src/moxi_loadout/push.py",
          "packages/loadout/tests/test_push.py",
-         "packages/repo/src/moxi_repo/added.py")
+         "packages/repo/src/moxi_repo/added.py",
+         "packages/repo/src/moxi_repo/outgoing.py")
 
 
 def token(seed: int = 7) -> str:
@@ -392,6 +393,104 @@ def test_a_remote_with_a_public_second_push_url_is_public(world, monkeypatch, tm
     assert world.remote_tip() is None
 
 
+def held_at_the_fetch_address(world) -> str:
+    """A planted credential committed by hand, then taken out, both on the remote's fetch
+    address already: the commit that holds it."""
+    (world.loadout_dir / "global.md").write_text(f"key {token(21)}\n", encoding="utf-8")
+    planted = commit_by_hand(world.work, "a hand commit")
+    (world.loadout_dir / "global.md").write_text("Be brief.\n", encoding="utf-8")
+    commit_by_hand(world.work, "fixed")
+    run(world.work, "push", "-q", "origin", "main")
+    return planted
+
+
+def bare(tmp_path: Path, name: str) -> Path:
+    path = tmp_path / name
+    run(tmp_path, "init", "-q", "--bare", "-b", "main", str(path))
+    return path
+
+
+def tip_of(remote: Path) -> str | None:
+    done = subprocess.run(["git", "-C", str(remote), "rev-parse", "-q", "--verify",
+                           "refs/heads/main"], capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_separate_push_address(world, tmp_path):
+    planted = held_at_the_fetch_address(world)
+    other = bare(tmp_path, "other.git")
+    run(world.work, "remote", "set-url", "--push", "origin", str(other))
+    (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")
+
+    result = push.push()
+
+    assert result.status == "refused", result.line()
+    assert [h.commit for h in result.hits] == [planted]
+    assert tip_of(other) is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_second_push_address(world, tmp_path):
+    planted = held_at_the_fetch_address(world)
+    sent = world.remote_tip()
+    other = bare(tmp_path, "other.git")
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(world.remote))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(other))
+
+    result = push.push()
+
+    assert result.status == "refused", result.line()
+    assert [h.commit for h in result.hits] == [planted]
+    assert tip_of(other) is None and world.remote_tip() == sent
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_push_address_that_gives_no_answer_fails_with_nothing_sent(world, tmp_path,
+                                                                      monkeypatch):
+    monkeypatch.setattr("moxi_repo.outgoing._sleep", lambda s: None)
+    gone = tmp_path / "gone.git"
+    run(world.work, "remote", "set-url", "--push", "origin", str(gone))
+    (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")
+
+    result = push.push()
+
+    assert result.status == "failed" and result.exit_code == 1
+    assert result.detail.startswith(f"can't tell what {gone} already has: "), result.line()
+    assert result.fix.startswith("git ls-remote ")
+    assert run(world.work, "rev-parse", "HEAD").strip() == world.first
+    assert world.remote_tip() is None
+
+
+def empty_commits(work: Path, n: int) -> None:
+    """`n` commits on `main` that change nothing, made at once by `git fast-import`."""
+    head = run(work, "rev-parse", "HEAD").strip()
+    script = []
+    for i in range(n):
+        message = f"step {i}\n"
+        script.append(f"commit refs/heads/main\ncommitter Test <test@example.invalid> "
+                      f"{1700000000 + i} +0000\ndata {len(message)}\n{message}"
+                      + (f"from {head}\n" if i == 0 else "") + "\n")
+    subprocess.run(["git", "-C", str(work), "fast-import", "--quiet"],
+                   input="".join(script).encode(), check=True, capture_output=True)
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_long_push_is_judged_in_parts(world, capsys):
+    empty_commits(world.work, 230)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert result.pushed == 231
+    assert "checking 231 commits for origin" in capsys.readouterr().err
+    assert world.remote_tip() == run(world.work, "rev-parse", "HEAD").strip()
+
+
 @pytest.mark.slow
 @pytest.mark.touches(*GLOBS)
 @pytest.mark.parametrize("answer", [False, None])
@@ -546,8 +645,10 @@ def test_the_push_state_reads_never_pushed_then_ahead_then_the_last_refusal(worl
     row = doctor.push_row(state)
     assert row.state == "warn"
     assert row.detail.endswith("refused: not pushed: 1 hit in 1 commit (1 in file lines)")
-    assert row.fix.startswith("rewrite the commits that hold them (git rebase -i "
-                              "--rebase-merges ")
+    assert row.problem == "A scan stopped the last push from sending everything"
+    assert row.fix_command is None
+    assert row.fix_words.startswith("Rewrite the commits that hold them (git rebase -i "
+                                    "--rebase-merges ")
     assert "push" in {r.name for r in doctor.rows()}
 
 
@@ -622,7 +723,14 @@ def test_a_remote_that_moved_on_fails_saying_to_pull_first_as_the_row_does(world
     assert row.state == "warn"
     assert row.detail.startswith("origin main has 1 commit this clone lacks, and this "
                                  "clone 1 commit it lacks")
-    assert row.fix.endswith("pull origin main, then moxi loadout push")
+    from moxi.terminal import pasted_line
+
+    assert row.problem == ("The remote has commits this clone lacks, so a push cannot "
+                           "send")
+    assert row.fix_words == ("Pull the commits the remote has, then push the loadout "
+                             "folder")
+    assert row.fix_command == pasted_line(
+        ["git", "-C", os.fspath(settings.read().source), "pull", "origin", "main"])
 
 
 @pytest.mark.slow
@@ -939,7 +1047,9 @@ def test_the_push_row_after_a_refusal_counts_the_hits_and_says_what_clears_them(
     row = doctor.push_row(state)
     assert row.state == "warn"
     assert "skills/a/SKILL.md" not in row.detail and "line 3" not in row.detail
-    assert row.fix.startswith(fix)
+    assert row.problem == "A scan stopped the last push from sending everything"
+    assert row.fix_words.startswith(fix[:1].upper() + fix[1:])
+    assert row.fix_command is None
     assert row.fix != "moxi loadout push"
 
 
@@ -958,4 +1068,122 @@ def test_the_push_row_counts_the_hits_by_commit_and_kind():
                          branch="main", at=0)
     row = doctor.push_row(push.PushState(enabled=True, remote="origin", branch="main",
                                          last=failed))
-    assert row.detail.endswith(failed.line()) and row.fix == "moxi loadout push"
+    assert row.detail.endswith(failed.line())
+    assert row.problem == "The last push of the loadout folder did not succeed"
+    assert row.fix_words == "Try the push again"
+    assert row.fix_command == "moxi loadout push"
+
+
+def test_a_detached_checkout_is_not_offered_the_push():
+    state = push.PushState(enabled=True, remote="origin", problem="HEAD is detached")
+    row = doctor.push_row(state)
+    assert row.problem == ("The loadout folder's git checkout has no branch, so a push "
+                           "cannot send")
+    assert row.fix_words == "Check out a branch, then try the push again"
+    assert row.fix_command is None
+    failed = push.Result("failed", "no", remote="origin", branch="main", at=0)
+    row = doctor.push_row(push.PushState(enabled=True, remote="origin", last=failed,
+                                         problem="HEAD is detached"))
+    assert row.problem == ("The loadout folder's git checkout has no branch, and the "
+                           "last push did not succeed")
+    assert row.fix_command is None
+
+
+def _refused_on_hits():
+    last = push.Result("refused", "", (hit(),), remote="origin", branch="main", at=0)
+    return last, last.next_step()
+
+
+def test_a_refusal_on_hits_and_a_detached_checkout_name_both():
+    last, step = _refused_on_hits()
+    state = push.PushState(enabled=True, remote="origin", last=last,
+                           problem="HEAD is detached")
+    row = doctor.push_row(state)
+    assert row.name == "push" and row.state == "warn"
+    assert row.detail == state.line() and "HEAD is detached" in row.detail
+    assert row.problem == ("The loadout folder's git checkout has no branch, and a "
+                           "scan stopped the last push from sending")
+    assert row.fix_words == f"Check out a branch, then {step}"
+    assert row.fix_command is None
+    assert len(row.problem) <= 100
+
+
+def test_a_refusal_on_hits_when_git_could_not_answer_names_both():
+    last, step = _refused_on_hits()
+    problems = ("git did not answer in 0.9 s", "git couldn't run (not found)",
+                "git can't count the commits ahead: git exited 1")
+    for problem in problems:
+        state = push.PushState(enabled=True, remote="origin", branch="main", last=last,
+                               problem=problem)
+        row = doctor.push_row(state)
+        assert row.name == "push" and row.state == "warn"
+        assert row.detail == state.line() and problem in row.detail
+        assert row.problem == ("Loadout could not tell how this clone stands against "
+                               "the remote, and a scan stopped the last push")
+        assert row.fix_words == (f"Once loadout can tell how this clone stands, {step}")
+        assert row.fix_command is None
+        assert len(row.problem) <= 100
+
+
+def test_a_refusal_on_hits_when_the_clone_is_behind_names_both(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi.terminal import pasted_line
+
+    last, step = _refused_on_hits()
+    monkeypatch.setattr(settings, "read",
+                        lambda: SimpleNamespace(source="/home/ann smith/loadout"))
+    state = push.PushState(enabled=True, remote="origin", branch="main", behind=1,
+                           last=last)
+    row = doctor.push_row(state)
+    assert row.name == "push" and row.state == "warn"
+    assert row.detail == state.line()
+    assert row.problem == ("The remote has commits this clone lacks, so a push cannot "
+                           "send, and a scan stopped the last push")
+    assert row.fix_words == f"Pull the commits the remote has, then {step}"
+    assert row.fix_command == pasted_line(
+        ["git", "-C", "/home/ann smith/loadout", "pull", "origin", "main"])
+    assert len(row.problem) <= 100
+    fix = "git -C /home/ann smith/loadout pull origin main, then moxi loadout push"
+    bare = push.PushState(enabled=True, behind=1, last=last, fix=fix)
+    row = doctor.push_row(bare)
+    assert row.fix_command is None
+    assert row.problem == ("The remote has commits this clone lacks, so a push cannot "
+                           "send, and a scan stopped the last push")
+    assert row.fix_words == (f"Git -C /home/ann smith/loadout pull origin main, then "
+                             f"{step}")
+
+
+def test_a_push_git_problem_says_to_try_again():
+    state = push.PushState(enabled=True, remote="origin", branch="main",
+                           problem="git did not answer in 0.9 s")
+    row = doctor.push_row(state)
+    assert row.problem == ("Loadout could not tell how this clone stands against the "
+                           "remote")
+    assert row.fix_words == "Try the push again"
+    assert row.fix_command == "moxi loadout push"
+    refused = push.Result("refused", "no hits", remote="origin", branch="main", at=0)
+    row = doctor.push_row(push.PushState(enabled=True, remote="origin", branch="main",
+                                         last=refused))
+    assert row.problem == "The last push of the loadout folder did not send"
+    assert row.fix_command == "moxi loadout push"
+
+
+def test_the_pull_command_keeps_a_path_with_a_space_and_one_with_backslashes(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi.terminal import pasted_line
+
+    for path in (r"C:\Users\Ann Smith\loadout", "/home/ann smith/loadout"):
+        monkeypatch.setattr(settings, "read", lambda path=path: SimpleNamespace(source=path))
+        state = push.PushState(enabled=True, remote="origin", branch="main", behind=1,
+                                fix=f"git -C {path} pull origin main, then moxi loadout push")
+        row = doctor.push_row(state)
+        words = ["git", "-C", path, "pull", "origin", "main"]
+        assert row.fix_command == pasted_line(words)
+        assert row.problem == ("The remote has commits this clone lacks, so a push "
+                               "cannot send")
+        for windows in (False, True):
+            line = pasted_line(words, windows=windows)
+            assert path in line
+            assert "usersann" not in line.casefold()

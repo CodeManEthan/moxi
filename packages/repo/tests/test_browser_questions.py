@@ -7,8 +7,8 @@ server, on five repos made inside the shell's anchor folder (`repo_page_kit.seed
 3. Where is a piece on, and where isn't it? `Pieces`' where, and each row's.
 4. What does commit-rules check here? `Rules`, with no Commit-Check line, and no object
    written to the repo by reading it.
-5. Did a gate refuse anything today? Moxi keeps no refusal, so none is drawn; a piece
-   that broke twice shows its last break.
+5. Did a gate refuse anything today? The refusal is in Latest and Today. A piece
+   that broke twice still has one open problem with its last break.
 6. Will the pieces run under the git I use? Each repo's `Git` line.
 7. Did the auto-commit commit and push? A refused pass, a throttled one after it, and a
    failed push, with the shas under the opened `Auto-commit` row.
@@ -25,10 +25,14 @@ from __future__ import annotations
 import json
 import re
 import sys
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 import repo_page_kit as kit
 from playwright.sync_api import expect
+
+from tests.conftest import NEEDS_CONFIG_GIT
 
 pytestmark = kit.MARKS
 
@@ -90,20 +94,19 @@ def test_what_needs_him_comes_first_each_with_its_fix(cast, page, ui_shell, ui_t
     first = rows(panel).first
     expect(first).to_have_attribute("data-key", str(lumen))
     expect(first).to_have_attribute("name", "~/code/lumen-docs")
-    expect(first).to_have_attribute("fact", "refuses every commit")
-    expect(first).to_have_attribute("fact-heavy", "")
-    expect(first).to_have_attribute("lead", f"lint broke at {when}")
+    expect(kit.cell(first, "state").locator(".moxi-need")).to_have_text("refuses every commit")
+    expect(first).to_have_attribute("note", f"lint broke at {when}")
     for other in ("atlas-api", "harbor-infra", "kestrel-web", "my-loadout"):
-        expect(kit.row(panel, cast[other])).not_to_have_attribute("fact", re.compile("."))
+        expect(kit.cell(kit.row(panel, cast[other]), "state").locator(".moxi-need")).to_have_count(0)
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_an_opened_repo_says_what_runs_in_its_commits_and_pushes(cast, page, ui_times):
     panel = kit.open_page(page)
     atlas = cast["atlas-api"]
-    expect(kit.row(panel, atlas)).to_have_attribute(
-        "where", "gate · commit-rules · commit-proof · commit-proof-record · "
-                 "commit-proof-replay · push-check")
+    expect(kit.cell(kit.row(panel, atlas), "pieces")).to_have_text(
+        "gate · commit-rules · commit-proof · commit-proof-record · commit-proof-replay · push-check")
     opened = kit.opened(panel, atlas)
     page.wait_for_url("**/m/repo/repo/~!2Fcode!2Fatlas-api")
     events = opened.locator("[data-event]")
@@ -155,7 +158,7 @@ def test_pieces_and_the_rows_say_where_a_piece_is_on_and_where_it_isnt(cast, pag
                         ("kestrel-web", "gate off · commit-rules"),
                         ("lumen-docs", "prose-check · lint"),
                         ("my-loadout", "commit-rules · its own hook before a commit")):
-        expect(kit.row(panel, cast[name])).to_have_attribute("where", where)
+        expect(kit.cell(kit.row(panel, cast[name]), "pieces")).to_have_text(where)
     # Opened, the piece that is off says so and offers to turn it on.
     opened = kit.opened(panel, cast["kestrel-web"])
     off = opened.locator('[data-piece="demo/gate"]')
@@ -196,46 +199,52 @@ def test_rules_say_what_commit_rules_checks_and_reading_them_writes_nothing(cast
     ui_times.check(panel)
 
 
-def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
-        ui_shells, ui_shell_options, ui_contexts, ui_times, hook_env):
-    shell = kit.own_shell(ui_shells, ui_shell_options)
+@pytest.mark.parametrize("offset_s", [-2, 2], ids=["before-midnight", "after-midnight"])
+def test_a_refusal_is_news_and_two_breaks_make_one_open_problem(
+        ui_shells, ui_shell_options, ui_contexts, ui_times, hook_env, offset_s):
+    midnight = datetime(2026, 12, 7, tzinfo=ZoneInfo(ui_times.zone))
+    now = midnight + timedelta(seconds=offset_s)
+    options = {**ui_shell_options,
+               "env": {**ui_shell_options["env"], "DEMO_NOW": str(now.timestamp())}}
+    shell = kit.own_shell(ui_shells, options)
     # Set first, so every text the commits write is in the arrangement's zone and clock.
     ui_times.apply(shell)
     atlas = kit.make_repo(shell, "code/atlas-api")
     kit.hooked(shell, hook_env, atlas, "demo/gate", "demo/lint")
     refused = kit.commit(shell, atlas, "a.md", {"DEMO_GATE": "refuse"})
     assert refused.returncode != 0 and "gate says no" in refused.stderr
-    assert kit.commit(shell, atlas, "b.md", {"DEMO_LINT": "raise"}).returncode == 0
-    # The first break is put two hours back, so the page's time tells the two apart.
-    store = kit.records_file(shell)
-    records = json.loads(store.read_text(encoding="utf-8"))
-    (key,) = records
-    records[key]["at"] = "2026-01-01T03:00:00Z"
-    store.write_text(json.dumps(records), encoding="utf-8")
+    first_break = {"DEMO_LINT": "raise", "DEMO_NOW": str(now.timestamp() - 1)}
+    assert kit.commit(shell, atlas, "b.md", first_break).returncode == 0
     assert kit.commit(shell, atlas, "c.md", {"DEMO_LINT": "raise"}).returncode == 0
-    last = json.loads(store.read_text(encoding="utf-8"))[key]["at"]
-    assert last != "2026-01-01T03:00:00Z"
+    last = kit.record_at(shell, "demo/lint broke")
+    assert last == now.timestamp()
     # Written again with the shell's Python, the entries read as this environment's.
     kit.moxi(shell, "repo", "git-hooks", "refresh", str(atlas))
 
     page = ui_times.context(shell).pages[0]
+    page.clock.set_fixed_time(now)
     panel = kit.open_page(page)
     expect(panel.locator("[data-line=verdict]")).to_have_text("1 thing needs you")
     hooks = panel.locator("[data-group=hooks]")
     expect(hooks.locator(".prob")).to_have_count(1)
     broke = kit.item(panel, "~/code/atlas-api: lint broke")
-    when = kit.shown_when(kit.record_at(shell, "demo/lint broke"), ui_times)
+    when = kit.shown_when(last, ui_times, now=now.timestamp())
     expect(broke.locator("[data-line=time]")).to_have_text(when)
     row = kit.row(panel, atlas)
-    expect(row).to_have_attribute("lead", f"lint broke at {when}")
+    expect(row).to_have_attribute("note", f"lint broke at {when}")
+    expect(kit.cell(row, "latest")).to_have_text(re.compile(r"^1 refused today: gate \d"))
     opened = kit.opened(panel, atlas)
-    expect(opened.locator("[data-line=today]")).to_have_count(1)
+    today = opened.locator("[data-line=today]")
+    expect(today).to_have_count(2)
+    expect(today.filter(has_text="lint broke, 2 times")).to_have_count(1)
+    expect(today.filter(has_text="gate refused a commit")).to_have_count(1)
     for text in ("says no", "refused"):
         expect(hooks).not_to_contain_text(text)
-        expect(panel.locator("[data-group=repos]")).not_to_contain_text(text)
+    expect(opened).not_to_contain_text("gate says no")
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_each_repo_says_which_git_runs_its_pieces_and_how(cast, page, ui_times):
     version = kit.git_version()
     panel = kit.open_page(page)
@@ -306,8 +315,8 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     expect(push.locator("[data-line=fix]")).to_have_text("The next pass pushes.")
 
     row = kit.row(panel, notes)
-    expect(row).to_have_attribute("fact", "auto-commit refused")
-    expect(row).to_have_attribute("lead", re.compile(
+    expect(kit.cell(row, "state").locator(".moxi-need")).to_have_text("auto-commit refused")
+    expect(row).to_have_attribute("note", re.compile(
         r"^Auto-commit notes/snapshot: refused since .+ · last commit "))
     auto = kit.opened(panel, notes).locator('[data-part=auto-commit] [data-spec="notes/snapshot"]')
     expect(auto.locator("[data-line=state]")).to_contain_text("refused since ")
@@ -315,19 +324,20 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     expect(lines).to_have_count(2)
     expect(lines.nth(0)).to_have_text(
         f"last commit {last[:7]} at {kit.shown_when(committed, ui_times)}")
-    expect(lines.nth(1)).to_have_text(f"main pushed {pushed[:7]}")
+    expect(lines.nth(1)).to_have_text(re.compile(rf"^main pushed {pushed[:7]} at .+$"))
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_a_repo_says_what_else_runs_on_its_commits(cast, page, ui_times):
     panel = kit.open_page(page)
     harbor = cast["harbor-infra"]
-    expect(kit.row(panel, harbor)).to_have_attribute("where", "gate, then its own hook · commit-rules")
+    expect(kit.cell(kit.row(panel, harbor), "pieces")).to_have_text("gate, then its own hook · commit-rules")
     opened = kit.opened(panel, harbor)
     expect(opened.locator("[data-event=pre-commit] [data-line=own]")).to_have_text(
         "then its own hook, ~/code/harbor-infra/.git/hooks/pre-commit")
     expect(opened.locator("[data-event=commit-msg] [data-line=own]")).to_have_count(0)
     loadout = cast["my-loadout"]
-    expect(kit.row(panel, loadout)).to_have_attribute(
-        "where", "commit-rules · its own hook before a commit")
+    expect(kit.cell(kit.row(panel, loadout), "pieces")).to_have_text(
+        "commit-rules · its own hook before a commit")
     ui_times.check(panel)

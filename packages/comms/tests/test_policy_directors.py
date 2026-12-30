@@ -368,11 +368,12 @@ def test_opencodes_instructions_key_on_launch_declared_only(held, policy, presen
 
     written = []
     launch = SimpleNamespace(
-        agent=SimpleNamespace(directors=held, policy_directors=policy),
+        agent=SimpleNamespace(directors=held, policy_directors=policy, qualified="worker"),
         caller_instructions=None,
         comms_path="comms",
         comms_path_class=None,
         write_instructions=written.append,
+        writes_layer_one=True,
     )
     opencode_wrapper._write_instructions(launch, {}, roster={})
     assert written[0].startswith(CONTEXT_BLOCK)

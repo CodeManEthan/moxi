@@ -72,7 +72,7 @@ def a_pair(rig):
 
 @pytest.mark.timed
 @pytest.mark.parametrize("backend", ["local"], indirect=True)
-def test_an_agent_post_delivers_within_50ms(rig, cli_record, notified):
+def test_an_agent_post_delivers_within_50ms(rig, cli_record, notified, timed_reading):
     """The daemon writes and fans out an agent post on the same call."""
     bound_s = 0.05 * timed_slack()
     planner, reviewer = a_pair(rig)
@@ -86,9 +86,11 @@ def test_an_agent_post_delivers_within_50ms(rig, cli_record, notified):
     assert code == 0 and "sent" in out
     assert "nudge" not in notified
 
-    assert wait_until(lambda: len(reviewer.queue) >= 1, timeout=bound_s), \
-        "the daemon's own record committed and fanned out the row"
-    assert time.monotonic() - t0 < bound_s
+    delivered = wait_until(lambda: len(reviewer.queue) >= 1)
+    took = time.monotonic() - t0
+    timed_reading(took, 0.05, "s")
+    assert delivered, "the daemon's own record committed and fanned out the row"
+    assert took < bound_s
     assert reviewer.queue[0]["text"] == "the daemon carries this"
 
 

@@ -2,7 +2,10 @@
 
 The core writes it as a unit behind the `enabled` switch, with a socket unit that holds
 `127.0.0.1:<port>` while the process restarts. Started by hand with the switch off, it
-refuses and exits 3.
+refuses and exits 3. It reads its config through one live reader
+(`moxi_connector.settings.reader`): a file that doesn't read at the start refuses the start,
+and the facilitate reminder's words are read through it at each reply, the last good ones
+kept while the file is in error.
 
 What one run does, in order:
 
@@ -12,7 +15,8 @@ What one run does, in order:
 2. serves its control socket (`control.Control`), so `status` answers from here on, and
    `mint_code` mints a sign-in code behind the providers' mint gates (`codes`);
 3. loads every provider of `moxi.connector.providers` and runs each start (`Registry`),
-   serving none of the tools `tools.withheld` lists;
+   serving none of the tools `tools.withheld` lists, and brings a facilitate file that
+   keeps no labels over (`facilitate.Facilitate.bring_over`);
 4. reads the origin and builds the app from it (`origin.read`, `app.build_app`), then
    serves it (`server.Endpoint`);
 5. every `origin.POLL` seconds reads the origin again and swaps the app when the swap
@@ -21,7 +25,8 @@ What one run does, in order:
    at the first flush of a UTC day);
 6. at SIGTERM, SIGINT or SIGHUP: stops listening, closes the control socket, stops the apps, reads the switch again
    and tells the sign-in (`SignIn.stopping(switch_on)`), stops the providers, closes the
-   call log.
+   call log. Only a switch read as off is told as off: a config file that can't be read
+   at the stop is told as on, so it revokes nothing, and the log says why in one line.
 
 `Daemon` is that run without the process around it: tests drive it on their own loop.
 """
@@ -40,7 +45,7 @@ from importlib import metadata
 from moxi import aio, doctor
 from moxi import exit as codes
 
-from . import calllog, grants, instructions, listen
+from . import calllog, checks, facilitate, grants, instructions, listen
 from .callbacks import Callbacks
 from .codes import mint_key_method, mint_method
 from .control import Control, Method
@@ -56,6 +61,31 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
+_APPLY_PORT = ("run moxi install connector to apply the new port to the server. "
+               "If you use tunnel, run moxi tunnel repair to forward connector/mcp to "
+               "the new port")
+#: A free port is the person's to choose, so the port change goes in the words alone.
+_SET_PORT = ("set the connector's port to a free one with moxi config set connector port "
+             f"PORT, putting the free port in place of PORT. Then {_APPLY_PORT}")
+#: The record's words for each reason `listen.take` gives (`Taken.why`), as `(problem,
+#: words, command)`.
+LISTEN_FAULTS = {
+    "port-taken": ("Another program holds the door's port, so the connector could not listen "
+                   "for chat apps",
+                   "Stop the program that holds the port, or " + _SET_PORT, None),
+    "bind-failed": ("The door could not listen on its port, so chat apps cannot reach the "
+                    "connector",
+                    "If the detail names a listener that is not the connector's own server, "
+                    + _SET_PORT, None),
+    "supervised": ("The door was started by hand while its server holds the port, so this "
+                   "start did not listen",
+                   "Leave the door to its server, which holds the port. If you changed the "
+                   f"connector's port, {_APPLY_PORT}", None),
+    "failed": ("The door could not use the socket its server handed it, so the connector "
+               "could not listen",
+               "Check the server log and its socket configuration. Once the socket is fixed, "
+               + checks.START_WORDS, None),
+}
 #: Seconds calls in flight get to finish before the stop cuts them.
 DRAIN_S = 5.0
 #: Seconds a cut tool gets to end before its restart answer goes out anyway.
@@ -91,6 +121,8 @@ class Daemon:
     async def start(self) -> None:
         await self.control.start()
         await self.host.registry.start(self.env)
+        # Before anything is served, so a sign-in that was on keeps its label's switch.
+        await _blocking(self.host.registry.facilitate.bring_over)
         signin = self.host.signin
         if hasattr(signin, "identities"):
             loop = asyncio.get_running_loop()
@@ -165,9 +197,10 @@ class Daemon:
             await self.front.close()
         try:
             switch_on = bool(await _blocking(self.switch))
-        except Exception:  # noqa: BLE001 - a switch that can't be read reads off
-            log.exception("the switch couldn't be read at the stop; it reads off")
-            switch_on = False
+        except Exception as exc:  # noqa: BLE001 - only a switch read as off revokes
+            log.warning("the switch couldn't be read at the stop, so every sign-in is kept: "
+                        "%s", " ".join(str(exc).split()) or type(exc).__name__)
+            switch_on = True
         try:
             await self.host.signin.stopping(switch_on=switch_on)
         except Exception:  # noqa: BLE001
@@ -234,13 +267,20 @@ def _stop_method(stopping: asyncio.Event) -> Method:
     return request
 
 
+def _report_config(exc: Exception) -> None:
+    log.error("the config file doesn't read, so the last good settings stay: %s", exc)
+
+
 def main(argv: list[str] | None = None) -> int:
     """The daemon's entry point."""
     import moxi.log
 
     moxi.log.setup(MODULE, "info")
+    # The one live reader of the config: the start's load, then the facilitate reminder's
+    # words at each reply, the last good ones kept while the file is in error.
+    settings_reader = connector_settings.reader(report=_report_config)
     try:
-        values = connector_settings.load()
+        values = settings_reader.start()
     except Exception as exc:  # noqa: BLE001 - a config the door can't read stops it
         print(f"moxi-connector-server: {exc}", file=sys.stderr)
         return codes.ERROR
@@ -251,9 +291,11 @@ def main(argv: list[str] | None = None) -> int:
     taken = listen.take(values["port"])
     if taken.sock is None:
         log.error("the connector can't listen (%s): %s", taken.why, taken.detail)
+        problem, words, command = LISTEN_FAULTS.get(taken.why, LISTEN_FAULTS["failed"])
         with contextlib.suppress(Exception):
             doctor.record(MODULE, f"the door couldn't listen ({taken.why}): {taken.detail}",
-                          key=LISTEN_RECORD, fix="moxi config set connector port <free port>")
+                          key=LISTEN_RECORD, problem=problem, fix_words=words,
+                          fix_command=list(command) if command else None)
         return codes.ERROR
     with contextlib.suppress(Exception):
         doctor.clear(MODULE, LISTEN_RECORD)
@@ -264,7 +306,9 @@ def main(argv: list[str] | None = None) -> int:
     signin = OAuth(grants.Store(days=int(values["refresh_days"])), calls,
                    callbacks=callbacks)
     host = Host(Registry.from_group(withheld=values["tools.withheld"]), signin=signin,
-                calllog=calls, redirect_uris=callbacks.entries, version=_version())
+                calllog=calls, redirect_uris=callbacks.entries, version=_version(),
+                reminder=facilitate.Reminder(
+                    lambda: settings_reader.use(facilitate.REMINDER_KEY)))
     daemon = Daemon(taken.sock, host, read_origin=_read_origin,
                     switch=connector_settings.enabled,
                     methods={"mint_code": mint_method(signin, host.registry),
@@ -275,4 +319,4 @@ def main(argv: list[str] | None = None) -> int:
     return aio.run(lambda: _serve(daemon))
 
 
-__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_RECORD", "main"]
+__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_FAULTS", "LISTEN_RECORD", "main"]

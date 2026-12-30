@@ -19,8 +19,6 @@ from moxi_memory import cli, doctor, index, ingest, links, module, roots, search
 ClaudeTranscript = sessions_api.testing.ClaudeTranscript
 CoworkAudit = sessions_api.testing.CoworkAudit
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 SID_LIVE = "0190b000-0000-7000-8000-00000000a001"
 SID_CW_TRANS = "0190b000-0000-7000-8000-00000000a002"
@@ -40,14 +38,20 @@ def _walk(**kw):
 
 @pytest.fixture
 def cowork_env(tmp_path, monkeypatch):
-    home = tmp_path / "own-home"
+    home = tmp_path / "h"
     home.mkdir()
     xdg_config = home / ".config"
     # Claude Desktop's folder is where the product looks for it: under the XDG config
-    # folder on Linux, and under Library on macOS.
+    # folder on Linux, under Library on macOS, and under the roaming app data folder on
+    # Windows, which the test puts at the home folder itself to keep paths short of 260
+    # characters.
     desktop = xdg_config / "Claude"
     if sys.platform == "darwin":
         desktop = home / "Library" / "Application Support" / "Claude"
+    if sys.platform == "win32":
+        desktop = home / "Claude"
+        monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(home))
+        monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(home / "local"))
     cw_root = desktop / "local-agent-mode-sessions"
     cw_root.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -141,11 +145,11 @@ def test_two_subagents_of_one_audit_log_keep_separate_keys_and_cursors(cowork_en
 
     key_a = f"{audit_path}#{call_a}"
     key_b = f"{audit_path}#{call_b}"
-    assert ingest._claude_subagent("claude", key_a)
-    assert ingest._claude_subagent("claude", key_b)
-    assert not ingest._claude_subagent("claude", str(audit_path))
+    assert ingest._is_subagent_key("claude", key_a)
+    assert ingest._is_subagent_key("claude", key_b)
+    assert not ingest._is_subagent_key("claude", str(audit_path))
     assert ingest._lookup("claude", str(cowork_env["cowork"]), key_a) == SID_CW_AUDIT
-    assert not ingest._gone(key_a)
+    assert not ingest.is_gone("claude", key_a)
 
     with index.open_read() as reader:
         source_keys = {r[0] for r in reader.conn.execute(
@@ -160,7 +164,7 @@ def test_two_subagents_of_one_audit_log_keep_separate_keys_and_cursors(cowork_en
 
     # Removing audit.jsonl marks the subagent key gone
     audit_path.unlink()
-    assert ingest._gone(key_a)
+    assert ingest.is_gone("claude", key_a)
 
 
 def test_failed_cowork_read_retries_by_session_of_and_keeps_since(cowork_env, monkeypatch):

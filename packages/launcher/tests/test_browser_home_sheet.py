@@ -5,13 +5,16 @@ the sheet on that preset. `+ New project preset` and `+ New seat preset` open it
 for a preset that does not exist yet. Start from copies another preset of the same
 kind, or starts from the user's defaults with no rows set. The sheet draws the
 preset's own rows and every catalog row of its harness, each with where the value
-came from and `Clear` where the preset sets it. A project preset, saved or not, where
+came from and `Clear` where the preset sets it. Start texts left out is the
+start-cost part under the Preset group, not that row. A project preset, saved or not, where
 projects is installed, shows the names `/api/agent-names` gives it as the sheet has it as
 a line, `from the project` when it names one. `Save preset` and `Create preset`
 write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
-table that changed on disk is answered with `Reopen`. Opening the sheet closes
+table that changed on disk is answered with `Reopen`. A preset's harness draws each row some
+launch target of it takes. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen. The sheet has
 the focus from the moment it opens, so Escape closes it while its form is still read.
+A sheet opened before a save's presets read answers holds the table that save wrote.
 A names line that arrives after the Name field took the focus leaves the caret there.
 """
 
@@ -24,10 +27,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error as PlaywrightError, expect
 
 import launcher_page_kit as kit
 from moxi_launcher import presets
+from test_browser_start_cost import COUNT, TEXTS, _count, _row, _texts
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -227,6 +231,32 @@ def open_new(piece, kind: str):
     return sheet
 
 
+def test_project_and_place_menus_fit_the_box_beside_options(page):
+    piece = kit.open_home(page)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    piece.get_by_role("button", name="Options", exact=True).click()
+    panel = piece.get_by_role("complementary", name="Options")
+    expect(panel).to_be_visible()
+
+    project = open_palette(piece, "project")
+    row = project.locator('[data-preset="project:proj-a"]')
+    row.hover()
+    expect(row.locator(".nm")).to_have_text("proj-a")
+    project_box = project.bounding_box()
+    assert project_box["width"] == piece.locator(".box").bounding_box()["width"] == 536
+    assert project_box["x"] + project_box["width"] < panel.bounding_box()["x"]
+    row.get_by_role("button", name="Edit proj-a").click(trial=True)
+    project.get_by_role("combobox").press("Escape")
+    expect(project).to_have_count(0)
+
+    piece.locator(".where .face").click()
+    place = piece.locator('[data-menu="where"].tabbed')
+    expect(place).to_be_visible()
+    place_box = place.bounding_box()
+    assert place_box["width"] == 536
+    assert place_box["x"] + place_box["width"] < panel.bounding_box()["x"]
+
+
 def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_file):
     piece = kit.open_home(page)
     piece.get_by_role("button", name="Options", exact=True).click()
@@ -294,6 +324,24 @@ def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_fil
     expect(piece.locator("[data-panel]")).to_be_visible()
 
 
+def test_the_preset_sheet_saves_and_reopens_the_writing_skill(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "planner")
+    open_group(sheet, "seat")
+    sheet.get_by_role("button", name=re.compile(r"^Instructions\b")).click(timeout=5_000)
+    field = sheet.get_by_label("Writes in my name", exact=True)
+    expect(field).to_have_value("")
+    field.fill("write-as-anna")
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    assert tomllib.loads(preset_file.read_text())["seat"]["planner"]["writing_skill"] == "write-as-anna"
+
+    sheet = open_sheet(piece, "seat", "planner")
+    open_group(sheet, "seat")
+    sheet.get_by_role("button", name=re.compile(r"^Instructions\b")).click(timeout=5_000)
+    expect(sheet.get_by_label("Writes in my name", exact=True)).to_have_value("write-as-anna")
+
+
 def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")
@@ -307,6 +355,62 @@ def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_rea
     find = menu.locator(".find")
     kit.release_presets_read(page)
     expect(find).to_be_focused()
+
+
+HOLD_PRESETS_READS = """
+() => {
+  const fetchNow = window.fetch.bind(window);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  window.__releasePresetsReads = release;
+  window.__presetsReadsHeld = 0;
+  window.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "GET"
+        && new URL(request.url, location.href).pathname.endsWith("/m/launcher/api/presets")) {
+      window.__presetsReadsHeld += 1;
+      await gate;
+    }
+    return fetchNow(input, init);
+  };
+}
+"""
+
+
+def test_a_sheet_opened_before_the_presets_are_read_again_saves_over_the_table_just_saved(page, preset_file):
+    piece = kit.open_home(page)
+    saves = []
+    page.on("request", lambda request: saves.append(request.url) if request.method == "POST"
+            and request.url.endswith("/m/launcher/api/preset") else None)
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    # Every presets read is held: the save's own and the palette's.
+    page.evaluate(HOLD_PRESETS_READS)
+    try:
+        sheet.get_by_role("button", name="Save preset").click()
+        expect(sheet).to_have_count(0)
+        assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "opus"
+        sheet = open_sheet(piece, "project", "proj-a")
+        assert page.evaluate("() => window.__presetsReadsHeld") == 2
+        open_group(sheet, "model")
+        model = sheet.locator('[data-row="model"]')
+        expect(model.locator("input")).to_have_value("opus")
+        model.get_by_role("button", name="Clear Model").click()
+        expect(model.get_by_role("button", name="Clear Model")).to_have_count(0)
+        sheet.get_by_role("button", name="Save preset").click()
+        expect(sheet).to_have_count(0)
+        expect(piece.locator("[data-banner]")).to_have_count(0)
+        cleared = tomllib.loads(preset_file.read_text())["project"]["proj-a"]
+        assert "model" not in cleared, cleared
+        assert cleared["effort"] == "low", cleared
+    finally:
+        page.evaluate("() => window.__releasePresetsReads()")
+    # Once the held reads answer, the palette lists the preset as saved, and each click
+    # sent one save.
+    menu = open_palette(piece, "project")
+    expect(menu.locator('.pr[data-preset="project:proj-a"]')).to_have_count(1)
+    assert len(saves) == 2, saves
 
 
 def test_a_completed_remove_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
@@ -766,3 +870,455 @@ def test_remove_asks_once_then_takes_the_preset_out(page, preset_file):
         assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "sonnet"
     finally:
         page.unroute("**/m/launcher/api/preset-remove", answer)
+
+
+# --- the rows some launch target takes -------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def toy(ui_shells, module_fake, tmp_path_factory, on_path):
+    """A shell whose page servers ship the test harness `toy` (`kit.toy_site`), whose comms
+    rows its `acp` target and a slot take and its terminal doesn't, with a seat on it."""
+    options = module_fake.options()
+    site = kit.toy_site(tmp_path_factory.mktemp("toy-site"))
+    shell = ui_shells(**{**options, "site": [str(site), *options["site"]]})
+    write_presets(shell, '[seat.scout]\nharness = "toy"\n')
+    return shell
+
+
+def test_a_seats_sheet_draws_a_row_only_some_target_of_its_harness_takes(toy, ui_contexts):
+    kit.fresh_place(toy)
+    page = ui_contexts(toy, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "scout")
+    expect(sheet.locator('[data-row="identity"]')).to_have_count(1)
+    open_group(sheet, "seat")
+    sheet.locator('button[data-sub="seat/Comms"]').click()
+    takes = sheet.locator('[data-body="seat"] [data-row="takes_policy_directors"]')
+    expect(takes).to_be_visible()
+    # Saving checks the preset: a row some target takes is saved.
+    takes.get_by_label("Takes policy directors", exact=True).uncheck()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
+    assert saved == {"harness": "toy", "takes_policy_directors": False}, saved
+
+
+
+def test_a_seats_sheet_draws_who_may_steer_it_beside_the_directors_and_saves_it(
+        toy, ui_contexts):
+    write_presets(toy, '[seat.scout]\nharness = "toy"\n')
+    kit.fresh_place(toy)
+    page = ui_contexts(toy, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "scout")
+    open_group(sheet, "seat")
+    sheet.locator('button[data-sub="seat/Comms"]').click()
+    steer = sheet.locator('[data-body="seat"] [data-row="steered_by"]')
+    expect(steer).to_be_visible()
+    drawn = sheet.locator('[data-body="seat"] [data-row]').evaluate_all(
+        "rows => rows.map(row => row.dataset.row)")
+    assert drawn.index("director") < drawn.index("takes_policy_directors") \
+        < drawn.index("steered_by"), drawn
+    assert drawn.index("steered_by") == drawn.index("takes_policy_directors") + 1, drawn
+    expect(steer).to_contain_text("Who may steer it")
+    steer.locator("select").select_option("nobody")
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
+    assert saved == {"harness": "toy", "steered_by": "nobody"}, saved
+
+
+def test_a_seats_sheet_draws_always_gets_comms_tools_after_who_may_steer_it_and_saves_it(
+        toy, ui_contexts):
+    write_presets(toy, '[seat.scout]\nharness = "toy"\n')
+    kit.fresh_place(toy)
+    page = ui_contexts(toy, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "scout")
+    open_group(sheet, "seat")
+    sheet.locator('button[data-sub="seat/Comms"]').click()
+    tools = sheet.locator('[data-body="seat"] [data-row="comms_tools"]')
+    expect(tools).to_be_visible()
+    drawn = sheet.locator('[data-body="seat"] [data-row]').evaluate_all(
+        "rows => rows.map(row => row.dataset.row)")
+    assert drawn.index("comms_tools") == drawn.index("steered_by") + 1, drawn
+    tools.get_by_label("Always gets comms' tools", exact=True).check()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
+    assert saved == {"harness": "toy", "comms_tools": True}, saved
+
+
+# --- At its start on the sheet -----------------------------------------------------------
+
+LISTED = PRESETS.replace(
+    '[seat.planner]\nharness = "claude"\n',
+    '[seat.planner]\nharness = "claude"\nstart_text_off = ["memory"]\n',
+    1,
+)
+DEFAULTS_OFF = '[defaults]\nstart_text_off = ["memory"]\n\n' + PRESETS
+
+
+def _sheet_count(body):
+    """A count answer whose own-files line fits the sheet, named for the launch's tool."""
+    off = body.get("off") or []
+    harness = ((body.get("launch") or {}).get("values") or {}).get("harness")
+    rows = []
+    for key, label, tokens in (("memory", "Memory", 65), ("notes", "Notes", 42)):
+        rows.append(_row(key, label, None, is_off=True) if key in off else _row(key, label, tokens))
+    rows.append(_row("launcher", "Launcher", 100, fixed="always there"))
+    answer = _count(sum(row["tokens"] or 0 for row in rows), rows=rows,
+                    harness_name="Codex" if harness == "codex" else "Claude Code")
+    answer["own"]["reasons"] = ["global.md: once you allow it"]
+    return answer
+
+
+def _cost_routes(page, *, defaults=(), seen=None):
+    """Start texts and the count, answered here so the sheet does not wait on turns."""
+    page.route(TEXTS, lambda route: route.fulfill(json=_texts(off=list(defaults))))
+
+    def answer(route):
+        body = route.request.post_data_json or {}
+        if seen is not None:
+            seen.append(body)
+        route.fulfill(json=_sheet_count(body))
+
+    page.route(COUNT, answer)
+
+
+def _open_listed(page, shell, text, *, kind="seat", name="planner", defaults=(), settled=True):
+    write_presets(shell, text)
+    piece = kit.open_home(page)
+    sheet = open_new(piece, kind) if name is None else open_sheet(piece, kind, name)
+    part = sheet.get_by_role("group", name="At its start")
+    if settled:
+        expect(part.get_by_role("status")).to_have_text(re.compile(r"tokens from Moxi"))
+    else:
+        # A held count never reaches a total, and past its own wait the line is a failure.
+        expect(part.get_by_role("switch", name="Memory")).to_be_visible()
+    return piece, sheet, part
+
+
+def _tab_to(page, target, limit=80):
+    for _ in range(limit):
+        if target.evaluate("el => el.matches(':focus')"):
+            return
+        page.keyboard.press("Tab")
+    raise AssertionError("the control was not reached")
+
+
+def _drop(routes, *, answer=None):
+    """Finish routes a test held, so a failure does not leave them pending at teardown."""
+    while routes:
+        route = routes.pop()
+        try:
+            if answer is None:
+                route.abort()
+            else:
+                route.fulfill(json=answer)
+        except PlaywrightError:
+            pass
+
+
+def _within_panel(sheet):
+    boxes = sheet.evaluate("""el => {
+        const part = el.querySelector("[data-start-cost]");
+        const host = el.querySelector("moxi-launcher-start-cost");
+        const panel = el.getBoundingClientRect();
+        const box = part === null ? null : part.getBoundingClientRect();
+        return {
+            panel: {x: panel.x, right: panel.right},
+            part: box === null ? null : {x: box.x, right: box.right},
+            host: host === null ? null : {
+                scroll: host.scrollHeight, client: host.clientHeight,
+                wide: host.scrollWidth, box: host.clientWidth,
+            },
+        };
+    }""")
+    assert boxes["part"] is not None and boxes["host"] is not None, boxes
+    assert boxes["part"]["x"] >= boxes["panel"]["x"] - 1, boxes
+    assert boxes["part"]["right"] <= boxes["panel"]["right"] + 1, boxes
+    host = boxes["host"]
+    assert host["scroll"] <= host["client"] + 1, host
+    assert host["wide"] <= host["box"] + 1, host
+
+
+def test_a_saved_seat_opens_on_its_list_and_save_writes_a_switch(page, shell, preset_file):
+    """The switches open as the preset saved them. Turning one off and Save writes that
+    list. Closing Preset leaves the part. Options still draws the plain row."""
+    _cost_routes(page)
+    piece, sheet, part = _open_listed(page, shell, LISTED)
+    expect(sheet.locator('[data-row="start_text_off"]')).to_have_count(0)
+    expect(part.get_by_role("switch", name="Memory")).not_to_be_checked()
+    expect(part.get_by_role("switch", name="Notes")).to_be_checked()
+    expect(part.get_by_text("Your own instruction files:", exact=False)).to_be_visible()
+    expect(sheet.locator('[data-source="start_text_off"]')).to_contain_text("set by the seat planner")
+    sheet.locator('button[data-group="preset"]').click()
+    expect(sheet.locator('[data-body="preset"]')).to_have_count(0)
+    expect(part).to_be_visible()
+    expect(sheet.locator('button[data-group="seat"] .sum')).not_to_contain_text("Start texts")
+    part.get_by_role("switch", name="Notes").click()
+    expect(part.get_by_role("switch", name="Notes")).not_to_be_checked()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(preset_file.read_text())["seat"]["planner"]
+    assert saved["start_text_off"] == ["memory", "notes"], saved
+
+    piece.get_by_role("button", name="Options", exact=True).click()
+    panel = piece.locator("[data-panel]")
+    panel.locator('button[data-group="seat"]').click()
+    panel.locator('button[data-sub="seat/Instructions"]').click()
+    expect(panel.locator('[data-row="start_text_off"]')).to_be_visible()
+    expect(panel.locator("moxi-launcher-start-cost")).to_have_count(0)
+
+
+def test_turning_every_text_on_over_the_defaults_writes_an_empty_list(page, shell, preset_file):
+    _cost_routes(page, defaults=["memory"])
+    _piece, sheet, part = _open_listed(page, shell, DEFAULTS_OFF)
+    memory = part.get_by_role("switch", name="Memory")
+    expect(memory).not_to_be_checked()
+    memory.click()
+    expect(memory).to_be_checked()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(preset_file.read_text())["seat"]["planner"]
+    assert saved["start_text_off"] == [], saved
+
+
+def test_clear_drops_the_list_and_save_without_a_change_keeps_the_file(page, shell, preset_file):
+    _cost_routes(page)
+    _piece, sheet, part = _open_listed(page, shell, LISTED)
+    before = preset_file.read_bytes()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    assert preset_file.read_bytes() == before
+
+    _piece, sheet, part = _open_listed(page, shell, LISTED)
+    sheet.get_by_role("button", name="Clear Start texts left out").click()
+    expect(part.get_by_role("switch", name="Memory")).to_be_checked()
+    expect(part.get_by_role("switch", name="Notes")).to_be_checked()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    assert "start_text_off" not in tomllib.loads(preset_file.read_text())["seat"]["planner"]
+
+
+def test_find_shows_the_part_once_and_a_refusal_stands_under_it(page, shell, preset_file):
+    _cost_routes(page)
+
+    def refuse(route):
+        path = urlsplit(route.request.url).path
+        if route.request.method == "POST" and path.endswith("/api/preset"):
+            route.fulfill(json={
+                "refused": {"code": "bad-value", "row": "start_text_off",
+                            "problem": "notes is not a start text", "hint": "name one turns lists"},
+                "rows": [], "changed": False, "preset": None,
+                "problems": [{"where": "seat.planner", "key": "start_text_off",
+                              "problem": "notes is not a start text", "hint": "name one turns lists",
+                              "code": "bad-value", "level": "error"}],
+            })
+            return
+        route.fallback()
+
+    page.route("**/m/launcher/api/preset", refuse)
+    _piece, sheet, part = _open_listed(page, shell, LISTED)
+    find = sheet.get_by_role("textbox", name="Find an option")
+    for query in ("start texts", "start_text_off", "run:<path>"):
+        find.fill(query)
+        expect(sheet.locator("[data-start-cost]")).to_have_count(1)
+        expect(sheet.locator('[data-row="start_text_off"]')).to_have_count(0)
+        expect(sheet.locator("[data-start-cost] .at")).to_have_text("Seat › Instructions")
+    find.fill("no-such-option-zz")
+    expect(sheet.get_by_text("No option matches.")).to_be_visible()
+    expect(sheet.locator("[data-start-cost]")).to_have_count(0)
+    find.fill("")
+    expect(part).to_be_visible()
+    expect(sheet.locator('[data-body="preset"] [data-row="name"]')).to_be_visible()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet.locator('[data-problem="start_text_off"]')).to_have_text(
+        "notes is not a start text. name one turns lists.")
+    expect(sheet.locator("[data-banner]")).to_have_count(0)
+    expect(sheet.locator("[data-start-cost]")).to_contain_text("notes is not a start text")
+
+
+def test_save_while_the_count_hangs_still_writes_the_list(page, shell, preset_file):
+    held = []
+    saves = []
+    page.route(TEXTS, lambda route: route.fulfill(json=_texts()))
+    page.route(COUNT, lambda route: held.append(route))
+    try:
+        _piece, sheet, part = _open_listed(page, shell, LISTED, settled=False)
+        expect(part.get_by_role("status")).to_have_text("counting")
+        notes = part.get_by_role("switch", name="Notes")
+        notes.click()
+        expect(notes).not_to_be_checked()
+
+        def hold_save(route):
+            path = urlsplit(route.request.url).path
+            if route.request.method == "POST" and path.endswith("/api/preset"):
+                saves.append(route)
+                return
+            route.fallback()
+
+        page.route("**/m/launcher/api/preset", hold_save)
+        with page.expect_request(lambda request: request.method == "POST"
+                                  and urlsplit(request.url).path.endswith("/api/preset")) as sent:
+            sheet.get_by_role("button", name="Save preset").click()
+        assert sent.value.post_data_json["values"]["start_text_off"] == ["memory", "notes"]
+        expect(notes).to_be_disabled()
+        expect(sheet.get_by_role("button", name="Clear Start texts left out")).to_be_disabled()
+        assert held, "the count was not still out"
+        saves.pop().continue_()
+        expect(sheet).to_have_count(0)
+        saved = tomllib.loads(preset_file.read_text())["seat"]["planner"]
+        assert saved["start_text_off"] == ["memory", "notes"], saved
+    finally:
+        _drop(saves)
+        _drop(held, answer=_count())
+
+
+def test_a_switch_keeps_focus_through_the_count_and_escape_closes(page, shell, preset_file):
+    held = []
+    page.route(TEXTS, lambda route: route.fulfill(json=_texts()))
+    page.route(COUNT, lambda route: held.append(route))
+    try:
+        _piece, sheet, part = _open_listed(page, shell, LISTED, settled=False)
+        name = sheet.locator('[data-row="name"] input')
+        expect(name).to_be_focused()
+        switch = part.get_by_role("switch", name="Memory")
+        _tab_to(page, switch)
+        page.keyboard.press("Space")
+        expect(switch).to_be_checked()
+        expect(switch).to_be_focused()
+        expect(part.get_by_role("status")).to_have_text("counting")
+        # A press asks again once the open count returns, so later counts answer at once.
+        page.unroute(COUNT)
+        page.route(COUNT, lambda route: route.fulfill(json=_count()))
+        while held:
+            held.pop(0).fulfill(json=_count())
+        expect(part.get_by_role("status")).to_have_text(re.compile(r"tokens from Moxi"))
+        expect(switch).to_be_focused()
+        _tab_to(page, sheet.get_by_role("button", name="Save preset"))
+        switch.focus()
+        page.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+    finally:
+        _drop(held, answer=_count())
+
+
+def test_changing_the_tool_counts_once_when_the_new_form_is_in(page, shell, preset_file):
+    seen = []
+
+    def answer(route):
+        body = route.request.post_data_json or {}
+        seen.append(body)
+        payload = _sheet_count(body)
+        if ((body.get("launch") or {}).get("values") or {}).get("harness") == "codex":
+            payload["total_tokens"] = 321
+        route.fulfill(json=payload)
+
+    page.route(TEXTS, lambda route: route.fulfill(json=_texts()))
+    page.route(COUNT, answer)
+    _piece, sheet, part = _open_listed(page, shell, LISTED)
+    expect(part.locator(".heading")).to_contain_text("on Claude Code")
+    part.locator("[role=status]").evaluate("""el => {
+        window.costTotals = [];
+        new MutationObserver(() => window.costTotals.push(el.textContent.trim()))
+          .observe(el, {subtree: true, characterData: true, childList: true});
+    }""")
+    held = []
+
+    def gate(route):
+        if "harness=codex" in route.request.url and "seat=planner" in route.request.url:
+            held.append(route)
+            return
+        route.fallback()
+
+    page.route("**/m/launcher/api/form**", gate)
+    open_group(sheet, "model")
+    select = sheet.locator('[data-control="harness"]')
+    with page.expect_request(lambda request: "harness=codex" in request.url and "seat=planner" in request.url):
+        select.select_option("codex")
+    assert held
+    assert not any(((body.get("launch") or {}).get("values") or {}).get("harness") == "codex" for body in seen)
+    expect(part.locator(".heading")).to_contain_text("on Claude Code")
+    before = len(seen)
+    held.pop().fallback()
+    expect(part.locator(".heading")).to_contain_text("on Codex")
+    expect(part.get_by_role("status")).to_have_text("About 321 tokens from Moxi")
+    codex = [body for body in seen[before:]
+             if ((body.get("launch") or {}).get("values") or {}).get("harness") == "codex"]
+    assert len(codex) == 1, seen[before:]
+    assert codex[0]["own_folder"] is False
+    assert page.evaluate("window.costTotals") == ["About 321 tokens from Moxi"]
+
+
+def test_a_project_preset_and_an_address_show_the_part(page, shell, preset_file):
+    _cost_routes(page)
+    piece, sheet, _part = _open_listed(page, shell, LISTED, kind="project", name="proj-a")
+    expect(sheet.locator("[data-start-cost]")).to_have_count(1)
+    expect(sheet.locator('[data-row="start_text_off"]')).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    sheet = open_new(piece, "project")
+    expect(sheet.get_by_role("group", name="At its start")).to_be_visible()
+    sheet.get_by_role("button", name="Cancel").click()
+
+    page.goto("/m/ui/box/edit-seat/planner")
+    piece = kit.home_prompt(page)
+    sheet = piece.locator("[data-sheet]")
+    expect(sheet.get_by_role("button", name="Save preset")).to_be_enabled()
+    expect(sheet.get_by_role("switch", name="Memory")).not_to_be_checked()
+    page.keyboard.press("Escape")
+    expect(sheet).to_have_count(0)
+
+
+@pytest.mark.timeout(240, method="thread")
+def test_the_part_stays_inside_the_panel_at_each_width(page, shell, preset_file, ui_clip_check):
+    """At a desk, a narrow window and a phone, in light and dark, the part stays inside
+    the sheet and does not scroll on its own. The window is set before the sheet opens.
+    At 720 and under the sheet fills the page, so the clipped-text check leaves the band
+    as it is."""
+    _cost_routes(page)
+    sizes = ((1440, 900, True), (720, 900, False), (390, 844, False))
+    for scheme in ("light", "dark"):
+        page.emulate_media(color_scheme=scheme)
+        for width, height, band in sizes:
+            page.set_viewport_size({"width": width, "height": height})
+            _piece, sheet, part = _open_listed(page, shell, LISTED)
+            expect(part.get_by_text("Your own instruction files:", exact=False)).to_be_visible()
+            _within_panel(sheet)
+            ui_clip_check(page, widths=(width,), height=height, toggle_band=band)
+            expect(part).to_be_visible()
+            _within_panel(sheet)
+
+
+@pytest.mark.render
+def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_file, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+    write_presets(shell, LISTED)
+
+    def show(shown):
+        _cost_routes(shown)
+        shown.goto("/m/ui/box/edit-seat/planner")
+        piece = kit.home_prompt(shown)
+        part = piece.get_by_role("group", name="At its start")
+        expect(part.get_by_role("status")).to_have_text("About 142 tokens from Moxi")
+        expect(part.get_by_text("Your own instruction files:", exact=False)).to_be_visible()
+        expect(part.get_by_role("switch", name="Memory")).not_to_be_checked()
+        part.scroll_into_view_if_needed()
+
+    show(page)
+    open_page = browser._open_page
+    flip_band = browser._flip_band
+
+    def open_sheet_page(shown, module, route):
+        open_page(shown, module, "")
+        show(shown)
+
+    def flip_band_beside_sheet(shown, *, show):
+        # At 720 and under the sheet fills the page and covers the band's button.
+        if shown.viewport_size["width"] > 720:
+            flip_band(shown, show=show)
+
+    monkeypatch.setattr(browser, "_open_page", open_sheet_page)
+    monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
+    ui_render(page, module="ui", route="box/edit-seat/planner")

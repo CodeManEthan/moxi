@@ -37,6 +37,12 @@ A screen declared `answerable` False (Antigravity CLI's folder-trust screen and
 permission cards, Claude Code's first-run theme picker and welcome screen, and the
 Claude-in-Chrome dialog) is refused with a `UsageError` before anything is read or sent.
 
+A screen that names a directory (Claude Code's question about an added one) is answered only
+bound to one (`Screen.for_dir`); unbound it is refused the same way. Bound, it fully matches
+only while it names exactly that directory, so each read of steps 1 and 2 checks the name
+again, the read Enter rests on included. In step 3 the same screen naming another directory
+is the next question, so the answered one is `gone`.
+
 `wait_s` bounds steps 1 and 2, the Enter included, so a caller's bound holds; step 3 has
 its own bound. One call presses Enter at most once, and every key follows a read taken
 after the screen appeared. With `wait_s=0` on a screen that takes Enter alone (the exit
@@ -300,7 +306,7 @@ def drive(pane, screen: Screen, wait: float) -> Driven:
                                       "with its program running", frame, None if frame is None
                           else match(screen, frame.text, frame.width))
         held = match(screen, frame.text, frame.width, in_mode=frame.in_mode)
-        if not held.present:
+        if not held.present or held.names_own is False:
             return ending(GONE, "", frame, held)
         if pane.now() >= until:
             return ending("mismatch", f"the screen was still there {GONE_WAIT:g} s after "
@@ -329,7 +335,7 @@ def _screens(screens) -> tuple[Screen, ...]:
     if isinstance(screens, (str, bytes)) or not isinstance(screens, Sequence) \
             or not screens or not all(isinstance(s, Screen) for s in screens):
         raise UsageError("screens is a Screen or a list of them (AGY_CARD, AGY_FILE_ACCESS, "
-                         "AGY_TRUST_DIR, CLAUDE_TRUST_DIR, "
+                         "AGY_TRUST_DIR, CLAUDE_ADD_DIR, CLAUDE_TRUST_DIR, "
                          "CLAUDE_DEV_CHANNELS, CLAUDE_BYPASS_WARNING, CLAUDE_EXIT_DIALOG, "
                          "CLAUDE_THEME_PICKER, CLAUDE_WELCOME, CLAUDE_CHROME_DIALOG)")
     return tuple(screens)
@@ -348,8 +354,9 @@ def _seen(held: Match | None, frame: Frame | None, pane_id: str | None,
     if frame.dead:
         return Seen(held.screen, full=False,
                     why="the pane has ended; its last frame is not answered",
-                    rows=held.rows, dead=True, pane_id=pane_id)
-    return Seen(held.screen, held.full, held.why, held.rows, dead=False, pane_id=pane_id)
+                    rows=held.rows, dead=True, pane_id=pane_id, names_own=held.names_own)
+    return Seen(held.screen, held.full, held.why, held.rows, dead=False, pane_id=pane_id,
+                names_own=held.names_own)
 
 
 def read_screen(slot: int | str, screens) -> Seen:
@@ -385,12 +392,15 @@ def answer_screen(slot: int | str, screen: Screen, wait_s: float = 5) -> Answer:
     module's text for the steps. Returns an `Answer` and never raises for what it found
     on the pane."""
     if not isinstance(screen, Screen):
-        raise UsageError("screen is one answerable Screen (CLAUDE_TRUST_DIR, "
+        raise UsageError("screen is one answerable Screen (CLAUDE_ADD_DIR, CLAUDE_TRUST_DIR, "
                          "CLAUDE_DEV_CHANNELS, "
                          "CLAUDE_BYPASS_WARNING, CLAUDE_EXIT_DIALOG)")
     if not screen.answerable:
         raise UsageError(f"the {screen.name} screen is read, never answered: a person "
                          "answers it")
+    if screen.named_dir is not None and not screen.own_dirs:
+        raise UsageError(f"the {screen.name} screen names a directory: bind it to the one "
+                         "it may be answered for with Screen.for_dir")
     if isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or wait_s < 0:
         raise UsageError(f"wait_s is a number of seconds, not {wait_s!r}")
     number, pane_id = _run_pane(slot)

@@ -26,11 +26,16 @@ display, and that run passes no evidence.
 2. `load("cache", interface=1)`: when cache is not `present`, every agent reads
    `no-cache`, code `module-absent`, so comms holds nothing for a cold cache and refuses
    nothing for an unreadable one;
-3. a kind's evidence function, for a kind that declares one: it names the session to
+3. the store the binding's host named (`cache_store`), when it named one: it reads
+   `no-cache`, code `no-clock`, unless cache's api lists the store in `STORES` and the
+   host reported where the store is (`cache_source`). A cache with no `STORES` lists
+   none. An OpenCode whose version comms couldn't tell (`UNKNOWN_OPENCODE`) reads
+   `unknown`. A host that names no store is read as before;
+4. a kind's evidence function, for a kind that declares one: it names the session to
    read and whether the next delivery starts a new one, or says the record is unreadable;
    its session id names a session someone has run, so it is read with no root of its own
    and `turned=True`;
-4. cache's `read`, on the harness the kind names, with the evidence the binding's own
+5. cache's `read`, on the harness the kind names, with the evidence the binding's own
    adapter reported.
 
 Every `no-cache` and `unknown` carries a `code`; comms branches on the code, never on the
@@ -113,6 +118,9 @@ FREE = "free"
 #: cache's codes for a measured lifetime it cannot read from the drift record.
 DRIFT_HELD = "drift-held"
 NO_DRIFT_RECORD = "no-drift-record"
+#: cache's code for an `unknown` read of a session whose newest requests are all ones its
+#: harness made up, as a usage limit leaves it: a send to it is held, not refused.
+LIMIT_BLOCKED = "limit-blocked"
 
 #: The `no-cache` codes that mean "no clock to count by", which `spoken_line` says so.
 NO_CLOCK_CODES = (MODULE_ABSENT, NO_CLOCK, NO_ROW, UNKNOWN_HARNESS)
@@ -121,6 +129,58 @@ NO_CLOCK_CODES = (MODULE_ABSENT, NO_CLOCK, NO_ROW, UNKNOWN_HARNESS)
 def no_clock(adapter) -> str:
     """The reason for an adapter comms has no clock for."""
     return f"comms has no cache clock for {adapter or 'unknown'} agents"
+
+
+#: The words for a store a host names, where they differ from its name.
+_STORE_WORDS = {
+    "opencode-2": "OpenCode 2",
+}
+
+
+def _no_store_clock(store: str) -> str:
+    """The reason for a store cache lists no clock for."""
+    return f"cache has no clock for {_STORE_WORDS.get(store, store)} yet"
+
+
+def _no_store_source(store: str) -> str:
+    """The reason for a store cache has a clock for, whose host reported no place."""
+    return (f"the host reported no database for its {_STORE_WORDS.get(store, store)} "
+            "store, so cache's clock has nothing to read")
+
+
+#: The store comms' ACP adapter names for an OpenCode whose version it couldn't tell:
+#: it reads `unknown`, so a send to it is refused, and the refusal says why.
+UNKNOWN_OPENCODE = "opencode-unknown"
+
+
+def _listed(api) -> tuple:
+    """The stores `api` lists in `STORES`: none for a cache without it."""
+    stores = getattr(api, "STORES", ())
+    return tuple(stores) if isinstance(stores, (tuple, list, set, frozenset)) else ()
+
+
+def listed_stores() -> tuple:
+    """The stores the installed cache has a clock for (its `STORES`): none when cache is
+    absent or lists none."""
+    found = module()
+    return _listed(found.api) if found.state == "present" and found.api is not None else ()
+
+
+def store_clock(api, store, cache_source):
+    """`no-cache`, code `no-clock`, for a store a host named that cache can't read here:
+    one its api's `STORES` doesn't list (a cache without `STORES` lists none), or one
+    whose place the host didn't report. `unknown` for `UNKNOWN_OPENCODE`. None when the
+    store is read as today: no store named, or a listed store with its place."""
+    if not isinstance(store, str) or not store:
+        return None
+    if store == UNKNOWN_OPENCODE:
+        return Clock(UNKNOWN, reason="comms couldn't tell which OpenCode this is: its "
+                     "version read as neither 1.x nor 2.x", code=EVIDENCE_UNREADABLE)
+    if store not in _listed(api):
+        return Clock(NO_CACHE, reason=_no_store_clock(store), code=NO_CLOCK)
+    if not cache_source:
+        return Clock(NO_CACHE, reason=_no_store_source(store), code=NO_CLOCK)
+    return None
 
 
 # --------------------------------------------------------------------------- the clock
@@ -269,7 +329,7 @@ def _evidence_fn(target: str):
 
 def clock_state(adapter, session_id, *, projects_root=None, turned=True, name=None,
                 now=None, cache_source=None, new_session=False, agent_model=MISSING,
-                bound_at=None, store=None, kinds=None) -> Clock:
+                bound_at=None, store=None, kinds=None, cache_store=None) -> Clock:
     """THE function: one recipient's cache kind, its age, and why.
 
     `adapter` is the binding's kind, looked up in `kinds` (the daemon's registry; by
@@ -280,7 +340,8 @@ def clock_state(adapter, session_id, *, projects_root=None, turned=True, name=No
     this session id: together they are the evidence for reading a missing transcript as
     `fresh`. `cache_source`, `new_session` and `agent_model` are a Codex or OpenCode
     wrapper's report, `bound_at` when the binding registered, and `store` cache's drift
-    store (`open_store`).
+    store (`open_store`). `cache_store` is the kind of store the binding's host named its
+    session's (`store_clock`), None when it named none.
 
     `turned` defaults to True, `new_session` to False and `agent_model` to not reported,
     so a caller that passes no evidence gets `unknown` for a missing record. Never raises.
@@ -291,14 +352,14 @@ def clock_state(adapter, session_id, *, projects_root=None, turned=True, name=No
                             now=time.time() if now is None else now,
                             cache_source=cache_source, new_session=new_session,
                             agent_model=agent_model, bound_at=bound_at, store=store,
-                            kinds=kinds)
+                            kinds=kinds, cache_store=cache_store)
     except Exception as exc:                                         # noqa: BLE001
         return Clock(UNKNOWN, reason=f"the cache read failed ({type(exc).__name__}: {exc})",
                      code=READ_FAILED)
 
 
 def _clock_state(adapter, session_id, *, projects_root, turned, name, now, cache_source,
-                 new_session, agent_model, bound_at, store, kinds) -> Clock:
+                 new_session, agent_model, bound_at, store, kinds, cache_store) -> Clock:
     kind = (kinds if kinds is not None else _BUILT_IN).get(adapter)
     # 1. what answers without the module
     if kind is None:
@@ -313,7 +374,11 @@ def _clock_state(adapter, session_id, *, projects_root, turned, name, now, cache
                else f"cache does not load ({found.reason})")
         return Clock(NO_CACHE, reason=why, code=MODULE_ABSENT)
     api = found.api
-    # 3. a kind's evidence
+    # 3. the store the host named
+    named = store_clock(api, cache_store, cache_source)
+    if named is not None:
+        return named
+    # 4. a kind's evidence
     if kind.evidence:
         try:
             answer = _evidence_fn(kind.evidence)(name, session_id)
@@ -333,7 +398,7 @@ def _clock_state(adapter, session_id, *, projects_root, turned, name, now, cache
         # A session someone has run: no root of its own, and a request was made.
         session_id, new_session = answer
         projects_root, turned = None, True
-    # 4. cache's read
+    # 5. cache's read
     theirs = api.read(kind.harness, session_id, now=now, projects_root=projects_root,
                       turned=turned, cache_source=cache_source, new_session=new_session,
                       agent_model=api.MISSING if agent_model is MISSING else agent_model,
@@ -369,6 +434,15 @@ class Target:
     #: None when the daemon or the adapter reports no such state.
     endpoint: bool | None = None
     endpoint_for: float | None = None
+    #: Whether the binding asks the daemon before each text it puts into its terminal
+    #: (the daemon's `asks`); False when the daemon doesn't say.
+    asks: bool = False
+    #: The daemon's answer to a sender who asked to steer (`steers`: True, False, or
+    #: None where it can't say or wasn't asked), and for False why (`steers_not`:
+    #: `harness`, `director` or `nobody`). Information, never a promise: the
+    #: recipient's adapter decides when the message comes.
+    steers: bool | None = None
+    steers_not: str | None = None
 
 
 @dataclass
@@ -416,7 +490,8 @@ def target_for_name(qualified: str, reply: dict | None = None, *,
     base = dict(label=qualified, adapter=adapter, bound=True, session_id=session_id,
                 bound_at=reply.get("bound_at"), bound_for=reply.get("bound_for"),
                 endpoint=endpoint if isinstance(endpoint, bool) else None,
-                endpoint_for=float(endpoint_for) if _number(endpoint_for) else None)
+                endpoint_for=float(endpoint_for) if _number(endpoint_for) else None,
+                asks=reply.get("asks") is True, **_steers_of(reply))
     kind = reply.get("cache_kind")
     if kind not in (WARM, COLD, FRESH, NO_CACHE, UNKNOWN):
         kind = UNKNOWN
@@ -434,19 +509,39 @@ def target_for_name(qualified: str, reply: dict | None = None, *,
                   cache_source=source if isinstance(source, str) and source else None)
 
 
+#: The reasons a `session` answer gives for `steers` false.
+STEERS_NOT = ("director", "harness", "nobody")
+
+
+def _steers_of(reply: dict) -> dict:
+    """`steers` and `steers_not` as a `session` answer gives them; an answer that left
+    them out, or gave another value, says nothing."""
+    steers = reply.get("steers")
+    if steers is True:
+        return {"steers": True}
+    if steers is False and reply.get("steers_not") in STEERS_NOT:
+        return {"steers": False, "steers_not": reply["steers_not"]}
+    return {}
+
+
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def session_target(client, qualified: str) -> Target:
+def session_target(client, qualified: str, *, steer: dict | None = None) -> Target:
     """Ask the daemon which session sits behind `qualified`, with its verdict.
 
+    `steer` is a sender's question whether this message can steer the session
+    (`{"sender", "operator", "words"}`), asked in the same read; None asks nothing.
     A failed query is `unknown`, with its reason; the send refuses it.
     """
     from .client import DaemonError, DaemonOffline
 
+    frame = {"identity": qualified}
+    if steer is not None:
+        frame["steer"] = dict(steer)
     try:
-        reply = client.call("session", {"identity": qualified})
+        reply = client.call("session", frame)
     except DaemonOffline as exc:
         return target_for_name(qualified, error=f"the comms daemon is offline ({exc})")
     except DaemonError as exc:
@@ -560,15 +655,27 @@ def _harness_agent(state: CacheState) -> bool:
     return state.adapter in ("codex", "opencode")
 
 
+def waits(state: CacheState) -> bool:
+    """Whether a send to this recipient is posted and held for its next release point
+    whose read passes: a cold cache, or a session read `limit-blocked`. Any other
+    `unknown` refuses the send."""
+    return (state.kind == COLD
+            or (state.kind == UNKNOWN and state.code == LIMIT_BLOCKED))
+
+
 def hold_line(state: CacheState) -> str:
-    """One held (cold) recipient's line: why it is held. It ends after its cold
-    sentence.
+    """One held recipient's line (`waits`): why it is held.
 
     A cold read with both an age and a lifetime says how long ago it went cold: the age
     less the lifetime. A cold read with no lifetime (a changed model, a compressed
     rollout) says why it is counted cold and, where the age is known, when its last
-    request was; it never prints a cold duration. Only a cold read is held: a read comms
-    could not make refuses the send."""
+    request was; it never prints a cold duration. A `limit-blocked` read gives cache's
+    reason, which says since when, what lets the message go, and that sending it again
+    is not needed."""
+    if state.kind == UNKNOWN:
+        return (f"held: {state.target}'s session is taking no requests "
+                f"({state.reason or LIMIT_BLOCKED}). The message goes once the session makes "
+                "a real request, so there is no need to send it again.")
     age, ttl = state.age_s, state.ttl_s
     if state.kind == COLD and age is not None and ttl is not None:
         if _harness_agent(state) and state.key:
@@ -645,7 +752,8 @@ __all__ = ["WARM", "COLD", "FRESH", "NO_CACHE", "UNKNOWN", "KINDS", "PASSING", "
            "projects_root", "open_store", "close_store", "Target", "CacheState",
            "cache_state", "cache_states", "kind_of", "session_target", "target_for_name",
            "target_for_session_id", "hold_line", "spoken_line", "span", "spoken_span",
-           "no_clock", "MISSING", "MODULE_ABSENT", "NO_CLOCK", "PERSON",
+           "no_clock", "store_clock", "listed_stores", "UNKNOWN_OPENCODE", "MISSING",
+           "MODULE_ABSENT", "NO_CLOCK", "PERSON",
            "EVIDENCE_UNREADABLE", "EVIDENCE_FAILED", "READ_FAILED", "NO_ROW", "FREE",
-           "UNKNOWN_HARNESS", "DRIFT_HELD", "NO_DRIFT_RECORD", "NO_CLOCK_CODES",
-           "SESSION_ID_RE", "NOT_BOUND", "INSTALL"]
+           "UNKNOWN_HARNESS", "DRIFT_HELD", "LIMIT_BLOCKED", "NO_DRIFT_RECORD",
+           "NO_CLOCK_CODES", "SESSION_ID_RE", "NOT_BOUND", "INSTALL", "waits"]

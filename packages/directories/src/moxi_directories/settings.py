@@ -1,7 +1,8 @@
 """directories' own config keys, read through `moxi.config` at each use.
 
-The schema is `settings.toml` beside this file: the two backup switches. The kinds
-themselves are a table of their own, in `kinds.toml` (see `kinds`).
+The schema is `settings.toml` beside this file: the two backup switches and the two
+archive waits. The kinds themselves are a table of their own, in `kinds.toml` (see
+`kinds`).
 """
 
 from __future__ import annotations

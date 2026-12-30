@@ -65,14 +65,14 @@ def test_facts_components_are_placed_hidden_and_each_row_that_takes_facts_starts
         expect(component).to_be_hidden()
     expect(_handed(home, "row-one")).to_have_text("{}")
     expect(_handed(home, "row-two")).to_have_text("{}")
-    # A facts component is no block of the modules view, and is no row.
+    # A facts component is no block under the module's Components, and is no row.
     expect(home.locator(".entry[data-row^='fixture.facts']")).to_have_count(0)
-    home.page.goto("/m/ui/modules")
-    blocks = home.page.locator("#moxi-panel > moxi-ui-page #home section[data-block]")
+    home.page.goto("/m/ui/modules/fixture/components")
+    row = home.page.locator("#moxi-panel moxi-ui-modules .item[data-module=fixture]")
+    blocks = row.locator(".blocks section[data-block]")
     named = blocks.evaluate_all("all => all.map((one) => one.dataset.block)")
     assert not {"fixture.facts-one", "fixture.facts-two"} & set(named)
-    card = home.page.locator("#moxi-panel > moxi-ui-page .card[data-module=fixture]")
-    expect(card).to_contain_text("Fixture facts one")
+    expect(row).to_contain_text("Fixture facts one")
 
 
 def test_session_facts_reach_the_row_about_sessions_merged_by_key_the_lower_order_winning(home):

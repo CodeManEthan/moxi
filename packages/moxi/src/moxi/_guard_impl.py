@@ -207,6 +207,11 @@ def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], s
     pi = _shipped_row("pi")
     yield (lambda: paths.pi_agent_dir(env), "Pi's agent folder", HARNESS,
            lambda: pi["own_dir_env"] if env.get(pi["own_dir_env"]) else home_variable)
+    yield (lambda: os.path.join(_config_home(env), "muse"), "Muse's config folder",
+           HARNESS, lambda: "XDG_CONFIG_HOME" if env.get("XDG_CONFIG_HOME")
+           else home_variable)
+    yield (lambda: _under_home(env, ".gemini", "config"), "Antigravity's config folder",
+           HARNESS, lambda: home_variable)
     if not paths._WINDOWS:
         yield (lambda: os.path.join(_config_home(env), "systemd", "user"),
                "the systemd user unit folder", UNITS,

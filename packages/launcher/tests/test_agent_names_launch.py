@@ -114,6 +114,50 @@ def test_resolve_fills_no_name_for_a_plain_harness(with_comms, work):
         assert not any("not filled" in w for w in resolved.warnings)
 
 
+#: Every harness whose catalog has an `acp` mode.
+ACP_HARNESSES = sorted(h for h in catalog.HARNESSES if "acp" in catalog.load(h).modes)
+#: The host options comms' ACP wrapper hands on.
+ACP_WRAPPER_FLAGS = frozenset({"--add-dir", "--agent-arg", "--effort", "--keep-stricter",
+                               "--mode", "--model", "--needs-guards", "--off-posture",
+                               "--resume"})
+
+
+@pytest.fixture
+def on_acp(with_comms, monkeypatch):
+    """turns' ACP host and a comms with its ACP wrapper, beside `with_comms`."""
+    comms = presets.comms_api()
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        **vars(comms), ACP_WRAPPER_FLAGS=ACP_WRAPPER_FLAGS))
+    monkeypatch.setattr(slots, "links", lambda name: name in ("comms", "projects", "turns"))
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: "/env/bin/moxi-turns-acp-host")
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env=None: (harness,))
+    return with_comms
+
+
+@pytest.mark.parametrize("harness", ACP_HARNESSES)
+def test_a_project_preset_launch_on_acp_gets_the_next_free_name_for_every_acp_harness(
+        on_acp, work, harness):
+    on_acp["kestrel-lead"] = "held"
+    write_presets(f'[project.kx]\nproject = "kestrel"\nharness = "{harness}"\n')
+    resolved = presets.resolve(presets.Request(project_preset="kx", typed={"target": "acp"}))
+    assert (resolved.target, resolved.identity) == ("acp", "kestrel-helper")
+    assert resolved.sources["identity"] == presets.FILLED
+
+
+@pytest.mark.parametrize("target", ["slot", "terminal"])
+def test_a_grok_project_preset_launch_off_acp_gets_no_name(on_acp, work, target):
+    write_presets('[project.kx]\nproject = "kestrel"\nharness = "grok"\n'
+                  '[project.kslot]\nproject = "kestrel"\nharness = "grok"\n'
+                  f'target = "{target}"\n')
+    for resolved in (presets.resolve(presets.Request(project_preset="kx",
+                                                     typed={"target": target})),
+                     presets.resolve(presets.Request(project_preset="kslot"))):
+        assert (resolved.target, resolved.identity) == (target, None)
+        assert resolved.sources.get("identity") != presets.FILLED
+        assert not any("not filled" in w for w in resolved.warnings)
+
+
 def test_resolve_respects_typed_identity_preset_identity_and_leave_out(with_comms, work):
     write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
                   '[project.fixed]\nproject = "kestrel"\nharness = "claude"\n'
@@ -446,6 +490,39 @@ def test_cli_presets_show_prints_project_preset_names(with_comms, work, capsys):
     out = capsys.readouterr().out
     assert code == codes.OK
     assert "names:" not in out
+
+
+def test_cli_previews_of_one_grok_preset_name_it_on_acp_and_not_in_a_slot(on_acp, work,
+                                                                            capsys):
+    on_acp["kestrel-lead"] = "held"
+    write_presets('[project.kgrok]\nproject = "kestrel"\nharness = "grok"\n')
+    code = cli.main(["preview", "--project-preset", "kgrok", "--target", "acp", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert code == codes.OK
+    assert (data["target"], data["identity"]) == ("acp", "kestrel-helper")
+    code = cli.main(["preview", "--project-preset", "kgrok", "--target", "slot", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert code == codes.OK
+    assert (data["target"], data["identity"]) == ("slot", None)
+
+
+def test_cli_presets_show_says_a_grok_preset_s_names_hold_on_acp_only(on_acp, work, capsys):
+    on_acp["kestrel-lead"] = "held"
+    write_presets('[project.kgrok]\nproject = "kestrel"\nharness = "grok"\n'
+                  '[project.kacp]\nproject = "kestrel"\nharness = "grok"\ntarget = "acp"\n'
+                  '[project.kslot]\nproject = "kestrel"\nharness = "grok"\n'
+                  'target = "slot"\n'
+                  '[project.kcodex]\nproject = "kestrel"\nharness = "codex"\n')
+    shown = {}
+    for name in ("kgrok", "kacp", "kslot", "kcodex"):
+        assert cli.main(["presets", "show", name]) == codes.OK
+        shown[name] = [line for line in capsys.readouterr().out.splitlines()
+                       if line.startswith("names:")]
+    assert shown["kgrok"] == ["names: kestrel-lead (running), kestrel-helper (next), "
+                              "kestrel-worker-1 (then) (on acp only)"]
+    assert shown["kacp"] == [shown["kgrok"][0].removesuffix(" (on acp only)")]
+    assert shown["kcodex"] == shown["kacp"]
+    assert shown["kslot"] == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses posix fake harness")

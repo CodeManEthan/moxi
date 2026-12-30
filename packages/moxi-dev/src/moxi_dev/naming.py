@@ -7,7 +7,6 @@ import importlib
 import inspect
 import io
 import re
-import subprocess
 import sys
 import textwrap
 import tokenize
@@ -17,6 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gitcalls
 from .contract import CORE_MODULES
 
 VENDORED = "packages/moxi/src/moxi/_vendor/"
@@ -80,15 +80,8 @@ class Hit:
         return f"{self.path}:{self.line}: {self.code}: {self.part}: {self.message}; {self.fix}"
 
 
-def _files(root: Path, pattern: str | None = None) -> list[str]:
-    args = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-    if pattern:
-        args.append(pattern)
-    done = subprocess.run(args, cwd=root, capture_output=True, check=False)
-    if done.returncode == 0:
-        return sorted(p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0")
-                      if p)
-    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+def _files(root: Path) -> list[str]:
+    return gitcalls.files(root, walk=True)
 
 
 def _table_lines(text: str) -> dict[str, int]:

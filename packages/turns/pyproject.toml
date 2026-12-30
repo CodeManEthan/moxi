@@ -1,6 +1,6 @@
 [project]
 name = "moxi-turns"
-version = "0.2.12"
+version = "0.2.13"
 description = "Drive a coding-agent session's turns: start, hold, steer and read a turn on any harness."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -18,11 +18,12 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.15,<0.2", "psutil>=5.9"]
+# Raise the floor with the first core release that includes moxi.choices (0.1.17).
+dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 codex = ["websockets>=17.0.1"]
-ui = ["moxi-ui>=0.2.9,<0.3"]
+ui = ["moxi-ui>=0.2.10,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -35,11 +36,12 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # typed.
 moxi-turns-endpoint = "moxi_turns.claude_endpoint:main"
 moxi-turns-opencode-host = "moxi_turns.opencode_host:main"
-moxi-turns-ping = "moxi_turns.codex_hooks:main"
+moxi-turns-ping = "moxi_turns.ping:main"
 moxi-turns-codex-host = "moxi_turns.codex_host:main"
 moxi-turns-claude-host = "moxi_turns.claude_host:main"
 moxi-turns-acp-host = "moxi_turns.acp.host:main"
 moxi-turns-mcp-bridge = "moxi_turns.acp.bridge:main"
+moxi-turns-terminal-host = "moxi_turns.terminal.host:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
@@ -49,13 +51,12 @@ turns = "moxi_turns.module"
 [project.entry-points."moxi.turns.guards"]
 turns = "moxi_turns.guards"
 
-# Brings the Codex config in line with the removal guard once the install questions are
-# answered.
-[project.entry-points."moxi.installs"]
-turns = "moxi_turns.harness_setup"
-
 [project.entry-points."moxi.turns.listeners"]
 turns = "moxi_turns.guards"
+
+# turns' preview of its start line, for the start count.
+[project.entry-points."moxi.turns.start_previews"]
+turns = "moxi_turns.startline:preview"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs turns' page in a real shell; its testing extra brings the

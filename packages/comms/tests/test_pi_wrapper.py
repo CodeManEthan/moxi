@@ -5,9 +5,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from conftest import StartFails, WrapperHandle, startup_failure_logged
 
+from moxi import exit as moxi_exit
 from moxi_comms import kinds
-from moxi_comms.adapters import pi_wrapper
+from moxi_comms.adapters import pi_adapter, pi_wrapper
 from moxi_comms.adapters.pi_adapter import PiAdapter, PiAgent
 from moxi_comms.adapters.session import Session
 
@@ -187,3 +189,17 @@ def test_a_headless_launch_on_windows_is_refused(monkeypatch, capsys):
     assert got == 2
     err = capsys.readouterr().err
     assert "unguarded" in err and "turns" in err
+
+
+def test_an_adapter_startup_failure_names_pi(caplog):
+    from moxi_comms.adapters import word
+
+    cause = RuntimeError("the daemon refused the bind")
+    said = []
+    adapter = StartFails(cause, harness="pi")
+    code = pi_adapter.serve(adapter, WrapperHandle(),
+                            say=lambda kind, why="": said.append((kind, why)))
+    assert code == moxi_exit.ERROR
+    assert said == [(word.FAILED, str(cause))]
+    assert startup_failure_logged(caplog, adapter) == [
+        f"the Pi adapter for planner@proj-a failed during startup: {cause}"]

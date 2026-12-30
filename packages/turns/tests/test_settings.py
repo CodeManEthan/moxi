@@ -10,20 +10,21 @@ from moxi.config import COMMON_MAX, Schema
 
 #: The keys the settings page shows before More, in schema order.
 COMMON = ["guards.removal", "guards.no_nested_agents", "guards.question_mode", "guards.run",
-          "start.order", "commands.allow"]
+          "kill_guard.enabled", "start.order", "commands.allow"]
 #: The sub-heads and the keys under each, in schema order: Guards and Sessions hold the
-#: keys shown first, in that order; ACP, Waits and Codex are behind More.
+#: keys shown first, in that order; ACP, Waits and Codex are behind More, and so is the
+#: one key of Guards that is not shown first, `guards.own_pane_keys_allowed`.
 GROUPS = {
     "ACP": ["acp.v2_harnesses", "acp.commands", "acp.bundled_cli"],
     "Guards": ["guards.removal", "guards.no_nested_agents", "guards.question_mode",
-               "guards.run"],
+               "guards.own_pane_keys_allowed", "guards.run", "kill_guard.enabled"],
     "Sessions": ["start.order", "commands.allow"],
     "Waits": ["guards.max_wait_ms", "report.await_wait_ms", "report.flight_s",
               "stop_handler.wait_ms", "listen.wait_ms", "after_tool.wait_ms"],
     "Codex": ["codex.program", "codex.ready_wait_s"],
 }
 #: The keys with no sub-head, in the order More names them.
-LOOSE = ["start.limit_chars", "claude.endpoint", "run_limit.warn_percent",
+LOOSE = ["start.limit_chars", "start.left_out", "claude.endpoint", "run_limit.warn_percent",
          "run_limit.warning_text", "prompt.own_origins", "question_mode.prose_words"]
 
 
@@ -55,7 +56,10 @@ def test_show_json_shows_the_guards_and_sessions_first_and_groups_the_waits(caps
     first = [key["group"] for key in keys.values() if key["common"]]
     assert list(dict.fromkeys(first)) == ["Guards", "Sessions"]
     assert {key["group"] for key in keys.values() if not key["common"] and key["group"]} == {
-        "ACP", "Waits", "Codex"}
+        "ACP", "Waits", "Codex", "Guards"}
+    assert [name for name, key in keys.items()
+            if key["group"] == "Guards" and not key["common"]] == [
+        "guards.own_pane_keys_allowed"]
     for group, names in GROUPS.items():
         assert [name for name, key in keys.items() if key["group"] == group] == names
     assert [name for name, key in keys.items() if not key["group"]] == LOOSE
@@ -73,8 +77,9 @@ def test_show_json_marks_turning_a_guard_off_and_removing_one_as_able_to_hurt(ca
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert {name: hurt["when"] for name, hurt in hurts.items()} == {
-        "guards.removal": "off", "guards.no_nested_agents": "off",
-        "guards.question_mode": "off", "guards.run": "remove"}
+        "guards.removal": "off", "kill_guard.enabled": "off",
+        "guards.no_nested_agents": "off", "guards.question_mode": "off",
+        "guards.own_pane_keys_allowed": "on", "guards.run": "remove"}
     assert hurts["guards.no_nested_agents"]["says"] == "turns this guard off"
     assert hurts["guards.no_nested_agents"]["confirm"] == (
         "From its next tool call, a subagent in any session can start subagents of its own.")

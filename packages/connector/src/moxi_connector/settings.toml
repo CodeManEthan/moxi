@@ -87,6 +87,14 @@ read = "start"
 label = "Tools withheld from chat apps"
 line = "Left out of the tool list every app sees. Read when the connector starts."
 
+[facilitate.reminder]
+type = "string"
+default = ""
+doc = "The words every Moxi tool reply carries while facilitate mode is on, for every sign-in, in place of the shipped reminder. At most 800 characters after the scrub; each reply carries them twice, in its text and its structured value. Empty uses the shipped reminder. Read at each reply."
+read = "use"
+label = "Facilitate reminder"
+line = "Your own words for the reminder of every sign-in, at most 800 characters. Empty uses the shipped words. No restart."
+
 [startup.instructions.enabled]
 type = "bool"
 default = false

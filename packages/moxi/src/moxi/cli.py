@@ -3,7 +3,9 @@
     moxi <module> <verb> ...     runs the module's own command, in this process
     moxi modules [--json]        what this environment holds
     moxi modules --available     the first-party modules `moxi install` knows by name
-    moxi install <module> ...    installs a module, sets it up, offers its extras
+    moxi modules --choices [<module>]
+                                 what is on, what is yours, what is off, how to change each
+    moxi install <module> ...    installs a module, sets it up, lists what is on
     moxi install <module> --setup-only
                                  runs an installed module's setup again, installing nothing
     moxi install <module> --units-only
@@ -12,7 +14,7 @@
     moxi shortcut [<module>]     the opt-in bare command for a module
     moxi config <module> ...     a module's settings and its config file
     moxi config set ...          changes one of them (`moxi config unset` removes one)
-    moxi config answer ...       answers one of a module's install questions
+    moxi config answer ...       answers one of a module's install choices
     moxi paths <module> [--json] where a module keeps its files
     moxi doctor [<module>...]    checks every module, its units, stores and records
     moxi help [<verb>|<module>]  help
@@ -51,7 +53,10 @@ usage: moxi <module> <verb> ...
 commands:
   modules [--json]                   list the Moxi modules this environment holds
   modules --available [--refresh]    list the first-party modules, installed or not
-  install <module> [options]         install a module and offer its optional extras
+  modules --choices [<module>] [--json]
+                                     what is on, what is yours and what is off here,
+                                     with the command that changes each
+  install <module> [options]         install a module, set it up and list what is on
   install <module> --setup-only      run an installed module's setup again, installing
                                      nothing
   install <module> --units-only [--replace]
@@ -66,7 +71,7 @@ commands:
   config set|unset <module> <key> ...
                                      change one of a module's settings
   config answer <module> <key> on|off
-                                     answer one of a module's install questions
+                                     answer one of a module's install choices
   paths <module> [--json]            where a module keeps its files, and its stores
   doctor [<module>...] [--json] [--costs]
                                      check the modules, their settings, units and stores
@@ -354,15 +359,21 @@ def _distribution(name: str):
 
 def _applies(req, extra: str) -> bool:
     """True when `req` is installed here with extra `extra` asked for ("" for none)."""
+    return _marker_says(req, extra) is True
+
+
+def _marker_says(req, extra: str) -> bool | None:
+    """Whether `req` is installed here with extra `extra` asked for ("" for none), or
+    None when its marker cannot be evaluated."""
     if req.marker is None:
         return not extra
     from . import paths
 
     paths.uname()  # the marker reads `platform`; this fills it without a WMI query
     try:
-        return req.marker.evaluate({"extra": extra})
+        return bool(req.marker.evaluate({"extra": extra}))
     except (ValueError, KeyError):
-        return False
+        return None
 
 
 def requirements(dist_name: str, extra: str | None = None) -> list:
@@ -515,9 +526,13 @@ def users_of(name: str) -> list[str]:
 def describe() -> dict:
     """Everything `moxi modules --json` prints: one object for this environment.
 
-    It reads every module by the full scan, so a name two distributions claim, or a module
-    whose distribution is not named for it, shows as broken. Each module's object carries
-    every field of its `Found` but the imported API module, under the field's name;
+    At the top level, beside the core's version, the Python and its prefix, it gives the
+    core's own `short_summary` (`moxi.modules.CORE_SHORT_SUMMARY`), since the core is no
+    entry of `modules`. It reads every module by the full scan, so a name two distributions
+    claim, or a module whose distribution is not named for it, shows as broken. Each
+    module's object carries every field of its `Found` but the imported API module, under
+    the field's name (so `short_summary`, `start_line` and `shown_on` as declared, empty
+    when omitted);
     `optional` is the richer list of its extras; `starts` names, for each daemon with a
     socket, what starts it now as the plan resolves it (`login` or `connection`, null
     when a switch-form `start` can't be read), beside the declared form in `daemons`.
@@ -554,6 +569,7 @@ def describe() -> dict:
         "moxi": _version_of("moxi"),
         "python": sys.executable,
         "prefix": sys.prefix,
+        "short_summary": modules.CORE_SHORT_SUMMARY,
         "modules": listed,
     }
 
@@ -592,9 +608,21 @@ def _modules(argv: list[str]) -> int:
     parser.add_argument("--refresh", action="store_true",
                         help="with --available: fetch the published catalogue first (the "
                              "one command that uses the network)")
+    parser.add_argument("--choices", action="store_true",
+                        help="list what is on, what is yours and what is off, with the "
+                             "command that changes each")
+    parser.add_argument("module", nargs="?",
+                        help="with --choices: the lines of this module alone, with the "
+                             "packages it offers")
     args = parser.parse_args(argv)
     if args.refresh and not args.available:
         parser.error("--refresh goes with --available")
+    if args.choices and args.available:
+        parser.error("--choices and --available are two lists; give one")
+    if args.module is not None and not args.choices:
+        parser.error("a module's name goes with --choices")
+    if args.choices:
+        return _choices(args.module, as_json=args.json)
     if args.available:
         return _available(refresh=args.refresh, as_json=args.json)
     info = describe()
@@ -627,8 +655,23 @@ def _modules(argv: list[str]) -> int:
     return 0
 
 
+def _choices(module: str | None, *, as_json: bool) -> int:
+    """`moxi modules --choices [MODULE]`; exit 3 for a module that isn't here."""
+    from . import _choice_list, modules
+    from .exit import REFUSED
+
+    if module is not None and module not in {found.name for found in modules.scan()}:
+        _error(f"{module} is not installed here; {install_hint(module)}")
+        return REFUSED
+    return _choice_list.show(module, as_json=as_json)
+
+
 def _available(*, refresh: bool, as_json: bool) -> int:
-    """`moxi modules --available`: the catalogue, each row installed or not."""
+    """`moxi modules --available`: the catalogue, each row installed or not.
+
+    Each JSON row's `brings` is what installing its module would add beside it
+    (`moxi.catalogue.Catalogue.brings`), a module counting as installed in any state the
+    scan finds but absent; null when that is unknown."""
     from . import catalogue, modules
 
     try:
@@ -645,6 +688,7 @@ def _available(*, refresh: bool, as_json: bool) -> int:
         _error(f"the catalogue cannot be read: {exc}")
         return 1
     states = {found.name: found for found in modules.scan()}
+    installed = {name for name, found in states.items() if found.state != modules.ABSENT}
     rows = []
     for entry in listed.entries:
         found = states.get(entry.name)
@@ -652,7 +696,8 @@ def _available(*, refresh: bool, as_json: bool) -> int:
                      "summary": entry.summary,
                      "state": found.state if found is not None else modules.ABSENT,
                      "version": (found.version or "") if found is not None else "",
-                     "install": f"moxi install {entry.name}"})
+                     "install": f"moxi install {entry.name}",
+                     "brings": listed.brings(entry.name, installed)})
     if as_json:
         import json
 
@@ -810,10 +855,11 @@ def _shortcut(argv: list[str]) -> int:
 
 _CONFIG_USAGE = """\
 usage: moxi config <module> [show [--json]|path|check|init]
-       moxi config set <module> <key> <value> [--by WHO] [--json]
+       moxi config set <module> <key> <value> [--by WHO] [--json] [--request ID]
        moxi config set <module> <key> (--add VALUE | --remove VALUE) [--by WHO] [--json]
-       moxi config unset <module> <key> [--by WHO] [--json]
-       moxi config answer <module> <key> on|off [--by WHO] [--json]
+                                                                      [--request ID]
+       moxi config unset <module> <key> [--by WHO] [--json] [--request ID]
+       moxi config answer <module> <key> on|off [--by WHO] [--json] [--request ID]
 """
 
 
@@ -1037,28 +1083,30 @@ def _table_items(found) -> tuple[list[dict], bool]:
     key's shape, named `<table>.<row>`, with `table_title`, `table_line`, `table_file`
     and `applies` from the hook, and the row's `warning` and `refused` (null when it
     gives none), `clear_only` (false when it gives none) and `install` (null: a row is
-    no install question). A table whose hook can't run or whose file can't be read is
-    one item named by the table, holding `table_title`, `table_line`, `table_file`,
-    `table_error` and `table_fix` in place of its rows; the bool is true when some table
-    is."""
+    no install choice). A table whose hook can't run, can't name its file (`_table_file`)
+    or whose file can't be read is one item named by the table, holding `table_title`,
+    `table_line`, `table_file`, `table_error` and `table_fix` in place of its rows; the
+    bool is true when some table is."""
     from . import config
 
     env = os.environ
     try:
         hooks = config.table_hooks(found)
     except config.ConfigError as exc:
-        return [_table_error(table, None, exc, env) for table in found.config_tables], True
+        return [_table_error(table, None, exc) for table in found.config_tables], True
     out: list[dict] = []
     failed = False
     for table, hook in hooks.items():
+        named = None
         try:
+            named = _table_file(hook, table, env)
             rows = list(hook.keys(env))
         except config.ConfigError as exc:
-            out.append(_table_error(table, hook, exc, env))
+            out.append(_table_error(table, hook, exc, named))
             failed = True
             continue
         head = {"table_title": hook.title, "table_line": hook.line,
-                "table_file": str(hook.file(env)), "applies": hook.applies}
+                "table_file": named, "applies": hook.applies}
         for row in rows:
             item = {"name": f"{table}.{row['name']}"}
             item.update({field: _plain_json(row.get(field, default))
@@ -1072,13 +1120,26 @@ def _table_items(found) -> tuple[list[dict], bool]:
     return out, failed
 
 
-def _table_error(table: str, hook, exc, env) -> dict:
+def _table_file(hook, table: str, env) -> str:
+    """The file table `table`'s hook `hook` names. A held lock or a `ValueError` from its
+    `file` is raised as the `ConfigError` a change of a row would give
+    (`moxi.config.change_table`); a `ConfigError` passes through."""
+    from . import config, files
+
+    try:
+        return str(hook.file(env))
+    except (files.LockTimeout, ValueError) as exc:
+        raise config._edit_refused(exc, None, table) from None
+
+
+def _table_error(table: str, hook, exc, named: str | None = None) -> dict:
     """The one item that stands for table `table` when its hook can't run (`hook`
-    None) or its file can't be read."""
+    None), can't name its file or its file can't be read: its file is `named`, the file
+    the hook named, else the one the refusal `exc` names."""
     return {"name": table,
             "table_title": table if hook is None else hook.title,
             "table_line": None if hook is None else hook.line,
-            "table_file": exc.file if hook is None else str(hook.file(env)),
+            "table_file": exc.file if named is None else named,
             "table_error": exc.problem, "table_fix": exc.fix}
 
 
@@ -1097,15 +1158,16 @@ def _config_json(module: str, found, schema) -> int:
     `_switch_names`). When the file cannot be read the output is one `{"error", "fix"}`
     object instead, and the exit 1.
 
-    `install` is null unless the key is one of the module's install questions
-    (`QUESTIONS`); then it is `{question, answered, suggested}`: the question's text,
-    whether it counts as answered, and whether its question suggests yes
-    (`QUESTIONS_YES`). A key counts as answered by the test `moxi install` uses to not
-    ask it: `questions.json` records it or the config file sets it
-    (`moxi._settle.unanswered`). A switch table's
-    entry that is an install question carries its own `install` the same way. The read
+    `install` is null unless the key is one of the module's install choices
+    (`QUESTIONS`); then it is `{question, answered, suggested, settled}`: the question's
+    text, whether a person answered it, whether a new install turns it on
+    (`QUESTIONS_YES`), and whether it stands as the install settled it, with nobody's
+    answer. A person answered a key that `questions.json` records without a settled
+    value, one whose value differs from the settled one, and one with no record that the
+    config file sets (`moxi._settle.unanswered`). A switch table's
+    entry that is an install choice carries its own `install` the same way. The read
     records nothing, so a key set in the file stays unrecorded until an install or
-    `moxi config answer` records it.
+    `moxi config set`, `unset` or `answer` records it.
 
     A module that declares tables in `CONFIG_TABLES` lists their rows after its own keys
     (`_table_items`), and exits 1 when a table's file can't be read; when its own config
@@ -1165,15 +1227,18 @@ def _keys_json(module: str, found, schema, settings) -> list[dict]:
 
 
 def _install_marks(module: str, found) -> dict[str, dict]:
-    """`show --json`'s `install` mark of each of the module's install questions, by key:
-    `{question, answered, suggested}`. Reads only; records nothing."""
+    """`show --json`'s `install` mark of each of the module's install choices, by key:
+    `{question, answered, suggested, settled}`. Reads only; records nothing."""
     if found is None or not found.questions:
         return {}
-    from . import _settle
+    from . import _questions, _settle
 
     left = set(_settle.unanswered(module, found))
+    entries = _questions.entries(module)
     return {key: {"question": text, "answered": key not in left,
-                  "suggested": key in found.questions_yes}
+                  "suggested": key in found.questions_yes,
+                  "settled": (key in left
+                              and _questions.settled_value(entries.get(key)) is not None)}
             for key, text in found.questions.items()}
 
 
@@ -1266,8 +1331,21 @@ def _last_set(records: list[dict], keys) -> dict[str, dict]:
     return last
 
 
+def _record_answer(module: str, key: str) -> None:
+    """Record `key` as answered by a person when it is one of `module`'s install choices,
+    also where the change left its value as the install settled it."""
+    from . import _questions, modules
+
+    if module == names.HARNESS:
+        return
+    found = modules.load(module)
+    if found.state == modules.PRESENT and key in found.questions:
+        _questions.record(module, key)
+
+
 def _config_change(op: str, argv: list[str]) -> int:
-    """`moxi config set` and `moxi config unset`."""
+    """`moxi config set` and `moxi config unset`. A key that is one of the module's
+    install choices is recorded as answered, in one held span with the change."""
     if op == "set":
         description = ("Set one key of a module's config file, or one row of a table "
                        "the module keeps in a file of its own (<table>.<row>, which the "
@@ -1288,6 +1366,7 @@ def _config_change(op: str, argv: list[str]) -> int:
                            help="remove one item from a list")
     parser.add_argument("--by", default="cli", metavar="WHO",
                         help="who makes the change, for the history (default: cli)")
+    _request_argument(parser)
     parser.add_argument("--json", action="store_true",
                         help="print one JSON object, {changed, problem, fix, units}, and "
                              "nothing else on stdout; the exit code is the same")
@@ -1305,24 +1384,24 @@ def _config_change(op: str, argv: list[str]) -> int:
     else:
         value = None
     from . import config
+    from ._settle import held
     from .units import unwritten_timers
 
-    if config.table_of(args.module, args.key) is not None:
-        return _table_change(args, op, value)
-    refused = _timer_fence(args.module, args.key, op, value)
-    if refused is not None:
-        if args.json:
-            _change_json(changed=False, problem=refused, fix=None, units=[])
-        else:
-            _error(f"config {op} {args.module} {args.key}: {refused}")
-        from . import exit as codes
-
-        return codes.REFUSED
+    verb = "set" if op in ("add", "remove") else op
+    table = config.table_of(args.module, args.key) is not None
+    passed = _person_fence(args, verb, op, value, table=table)
+    if not passed.go:
+        return _fence_refused(args, verb, passed)
+    if table:
+        return _table_change(args, op, value, passed)
     _record_module_keys(args.module)
     try:
-        changed = config._change(args.module, args.key, op, value, by=args.by, text=True)
+        with held():
+            changed = config._change(args.module, args.key, op, value, by=args.by,
+                                     text=True, base=passed.base)
+            _record_answer(args.module, args.key)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         units: list[str] = []
         failed = op in ("set", "unset") and any(
@@ -1350,23 +1429,24 @@ def _config_change(op: str, argv: list[str]) -> int:
 
 
 def _config_answer(argv: list[str]) -> int:
-    """`moxi config answer`: set one of a module's install questions on or off, as `moxi
-    config set` would, and record it in `questions.json`, as an install does when it is
-    answered at the keyboard. Both happen in one held span, the key set first, so an
+    """`moxi config answer`: set one of a module's install choices on or off, as `moxi
+    config set` would, and record it in `questions.json` as answered. Both happen in one
+    held span, the key set first, so an
     answer cut short between the two leaves the key set in the file, which counts as
     answered."""
     parser = _parser("config answer",
-                     "Answer one of a module's install questions: set its key on or off, "
-                     "as `moxi config set` does, and record it as answered, so no "
-                     "install asks it again and the Settings page shows it as answered. "
-                     "A key that is not one of the module's install questions is "
+                     "Answer one of a module's install choices: set its key on or off, "
+                     "as `moxi config set` does, and record it as answered, so the "
+                     "Settings page shows it as answered. "
+                     "A key that is not one of the module's install choices is "
                      "refused.")
-    parser.add_argument("module", help="the module whose install question it is")
-    parser.add_argument("key", help="the question's setting, as `moxi config <module> "
+    parser.add_argument("module", help="the module whose install choice it is")
+    parser.add_argument("key", help="the choice's setting, as `moxi config <module> "
                                     "show --json` names it")
     parser.add_argument("answer", choices=("on", "off"), help="the answer")
     parser.add_argument("--by", default="cli", metavar="WHO",
                         help="who answers, for the history (default: cli)")
+    _request_argument(parser)
     parser.add_argument("--json", action="store_true",
                         help="print one JSON object, {changed, problem, fix, units}, and "
                              "nothing else on stdout; the exit code is the same")
@@ -1386,23 +1466,24 @@ def _config_answer(argv: list[str]) -> int:
         if found.state != modules.PRESENT:
             refused = found.reason
     if refused is None and (found is None or args.key not in found.questions):
-        refused = f"{args.key} is not one of {args.module}'s install questions"
-    if refused is None:
-        refused = _timer_fence(args.module, args.key, "set", value)
+        refused = f"{args.key} is not one of {args.module}'s install choices"
     if refused is not None:
         if args.json:
             _change_json(changed=False, problem=refused, fix=None, units=[])
         else:
             _error(f"config answer {args.module} {args.key}: {refused}")
         return codes.REFUSED
+    passed = _person_fence(args, "answer", "set", value, table=False)
+    if not passed.go:
+        return _fence_refused(args, "answer", passed)
     _record_module_keys(args.module)
     try:
         with held():
             changed = config._change(args.module, args.key, "set", value, by=args.by,
-                                     text=True)
+                                     text=True, base=passed.base)
             _questions.record(args.module, args.key)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         units: list[str] = []
         failed = any(not a.ok for a in config.apply_units(args.module, args.key,
@@ -1417,49 +1498,89 @@ def _config_answer(argv: list[str]) -> int:
     return 1 if any(not a.ok for a in applied) else 0
 
 
-def _timer_fence(module: str, key: str, op: str, value) -> str | None:
-    """The refusal of a `set` or `unset` that would turn one of the module's timers on
-    from inside an agent's session (`moxi.terminal.agent()`), else None. A change the
-    key refuses, or one that turns nothing on, is left to the change itself."""
-    from . import config
-
-    if module == names.HARNESS or op not in ("set", "unset"):
-        return None
-    from . import terminal, units
-
-    try:
-        if not units.timer_turned_on(module, key, op, value):
-            return None
-    except config.ConfigError:
-        return None
-    harness = terminal.agent()
-    if harness is None:
-        return None
-    return units.TIMER_ON_REFUSED.format(harness=harness)
+def _request_argument(parser) -> None:
+    parser.add_argument("--request", metavar="ID",
+                        help="make a change the operator approved, once: the request id "
+                             "that asking for it printed")
 
 
-def _change_refused(args, exc) -> int:
-    """Say the refusal `exc` of `moxi config set` or `unset`, and return its exit."""
+def _person_fence(args, verb: str, op: str, value, *, table: bool):
+    """Whether the change `args` names may be written now, as a `moxi._operator_change.Gate`:
+    one that would turn one of the module's timers or daemons on is refused from a run
+    that isn't the person's own (`moxi.units._turn_on`); one the module keeps for the
+    operator (its `CONFIG_FENCE`, or a table hook's `person_only`) is judged and, from
+    anyone else's run, asked or, with `--request`, written once over the file that was
+    judged (`moxi._operator_change.gate`). A change the key refuses, or one that does
+    neither, is left to the change itself."""
+    from . import _operator_change
+    from . import exit as codes
+    from .units import _turn_on
+
+    if not table and op in ("set", "unset"):
+        refused = _turn_on.refusal(args.module, args.key, op, value)
+        if refused is not None:
+            return _operator_change.Gate(go=False, code=codes.REFUSED, text=refused)
+    return _operator_change.gate(args.module, args.key, op, value,
+                                 argv=_shown_command(args, verb, op, value),
+                                 request=args.request)
+
+
+def _shown_command(args, verb: str, op: str, value) -> list[str]:
+    """The `moxi config` command `args` ran, as a refusal shows it to the operator and a
+    request holds it: no `--json` or `--request`, an item as `--add=VALUE` or
+    `--remove=VALUE`, and `--by=WHO` when it isn't the default."""
+    argv = ["moxi", "config", verb, args.module, args.key]
+    if verb == "answer":
+        argv.append(args.answer)
+    elif op in ("add", "remove"):
+        argv.append(f"--{op}={value}")
+    elif op == "set":
+        argv.append(value)
+    if args.by != "cli":
+        argv.append(f"--by={args.by}")
+    return argv
+
+
+def _fence_refused(args, verb: str, passed) -> int:
+    """Say the fence's refusal `passed` of `moxi config set`, `unset` or `answer`, and
+    return its exit."""
     if args.json:
+        _change_json(changed=False, problem=passed.text, fix=passed.fix, units=[])
+    else:
+        _error(f"config {verb} {args.module} {args.key}: {passed.text}")
+    return passed.code
+
+
+def _change_refused(args, exc, request: str | None = None) -> int:
+    """Say the refusal `exc` of `moxi config set` or `unset`, and return its exit. A write
+    that used the operator's yes of `request` gives it back first, and says so."""
+    from . import _operator_change
+
+    freed = _operator_change.release(request)
+    if args.json:
+        if freed:
+            print(freed, file=sys.stderr)
         _change_json(changed=False, problem=_json_problem(exc, args.module, args.key),
                      fix=exc.fix, units=[])
     else:
         _error(str(exc))
+        if freed:
+            _error(freed)
     return exc.exit_code
 
 
-def _table_change(args, op: str, value) -> int:
+def _table_change(args, op: str, value, passed) -> int:
     """`moxi config set` and `unset` of a row of a table the module declares
-    (`moxi.config.change_table`): the same lines, exits and `--json` object as a config
-    key's, then the module's warning lines, `warning: <line>` each, on stdout (on stderr
-    with `--json`). A row applies no units."""
+    (`moxi.config.change_table`), over the file the fence judged (`passed.base`): the same
+    lines, exits and `--json` object as a config key's, then the module's warning lines,
+    `warning: <line>` each, on stdout (on stderr with `--json`). A row applies no units."""
     from . import config
 
     try:
         changed, warnings = config.change_table(args.module, args.key, op, value,
-                                                by=args.by)
+                                                by=args.by, base=passed.base)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         for line in warnings:
             print(f"warning: {line}", file=sys.stderr)

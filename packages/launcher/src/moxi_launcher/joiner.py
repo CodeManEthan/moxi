@@ -18,13 +18,17 @@ runs at a time.
 What a pass reads, each only when its module is installed:
 
 * `cache`: cache's read of the session's clock (`recycle.cache_read`), local file reads.
-  `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
+  A Codex session is read with the pass's one read-only drift store (`recycle.drift_store`,
+  opened at the first Codex launch the pass reads), as keep-warm's ask reads it. `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
   cold, and `estimated` whether that rests on a lifetime no request named. `until`
   changes only when the session made a new request: a value within a second of the one
   last published for the launch and session is that one.
 * `activity`: the session's latest message, through sessions' `find` and `window`, the
   window read again only when the transcript's size or modification time changed since
-  the last pass. `at` is when it was written, `by` is `you` for a message the person at
+  the last pass. It is read for a harness with a prompt cache (`catalog.traits`), in
+  the root its cache reads (`transcripts_root`), and for each of `ACTIVITY_HARNESSES`,
+  which have none, in sessions' own roots; a launch of those three is read for its
+  `activity` alone. `at` is when it was written, `by` is `you` for a message the person at
   the prompt sent and `agent` for the model's own, and `text` its first line.
 * `waits` and `covered` (`read_waits`), with turns, only while the launch's
   own turn is closed. The session is found as an act finds it (`target.find`), but slots is never
@@ -62,14 +66,14 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from moxi import aio, config, modules
 
-from . import api, catalog, first, keepwarm, recycle, settings, store, target, waits
+from . import api, catalog, first, keepwarm, live, recycle, settings, store, target, waits
 from .waits import COMMS_TIMEOUT_S, Late
 
 #: Seconds after a pass ended before the next, when the set of running launches and
@@ -108,6 +112,14 @@ TRANSCRIPT_ROOTS: dict[str, str | None] = {
     "opencode": "host",
     "pi": None,
 }
+
+#: The harnesses with no prompt cache whose transcripts sessions reads, so whose latest
+#: message the activity read gives all the same, finding them in sessions' own roots.
+ACTIVITY_HARNESSES = (
+    "antigravity",
+    "grok",
+    "muse",
+)
 
 log = logging.getLogger("moxi.launcher.page")
 
@@ -188,16 +200,15 @@ def _optional(name: str, interface: int) -> Any | None:
 
 
 def take(limit: int) -> list[Launch]:
-    """The newest `limit` live launches, each with its row; `[]` with no launch log."""
-    found = api.running(limit=limit)
-    if not found:
-        return []
+    """The newest `limit` live launches, each with its row as `store.get` gives it, read
+    anew as `api.running` reads them (`live.looked`), each row read once; `[]` with no
+    launch log."""
     with store.reading() as conn:
         if conn is None:
             return []
-        rows = {each.request_id: store.get(conn, each.request_id) for each in found}
-    return [Launch(each, row) for each in found
-            if (row := rows[each.request_id]) is not None]
+        found = live.looked(conn, limit=limit)
+    return [Launch(running, replace(row, newest_session_id=None))
+            for running, (row, _) in zip(api._running_of(found), found)]
 
 
 class Pass(waits.Reads):
@@ -259,9 +270,13 @@ def read_cache(each: Pass, launch: Launch) -> dict[str, Any]:
     """`cache`, from cache's read of the session's clock."""
     if not catalog.traits(launch.row.harness).cache or each.cache is None:
         return {}
+    drift = None
+    if launch.row.harness == "codex":
+        drift = each.shared("drift", lambda: each.call(recycle.drift_store, each.cache,
+                                                       launch.row))
     now = time.time()
     clock = each.call(recycle.cache_read, each.cache, launch.row, launch.session_id,
-                      each.env, now=now)
+                      each.env, now=now, store=drift)
     each.clocks[launch.request_id] = (clock, now)
     kept = each.joiner.until_of(launch.request_id, launch.session_id)
     return {"cache": cache_fact(launch.row.harness, clock, now, kept)}
@@ -318,18 +333,43 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
     return None
 
 
+def reads_activity(harness: object) -> bool:
+    """Whether the activity read reads a `harness` launch: one with a prompt cache
+    (`catalog.traits`), or one of `ACTIVITY_HARNESSES`."""
+    return catalog.traits(harness).cache or harness in ACTIVITY_HARNESSES
+
+
+def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _transcript_stamp(path: str, harness: str) -> tuple:
+    """The transcript's file stamp, including OpenCode's uncheckpointed writes."""
+    wal = None
+    if harness == "opencode":
+        try:
+            wal = _file_stamp(os.stat(f"{path}-wal"))
+        except FileNotFoundError:
+            pass
+    return (path, _file_stamp(os.stat(path)), wal)
+
+
 def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
-    """`activity`, from the newest turn of the session's transcript."""
-    if not catalog.traits(launch.row.harness).cache or each.sessions is None:
+    """`activity`, from the newest turn of the session's transcript: under the root a
+    cached harness's cache reads (`transcripts_root`), else in sessions' own roots.
+    Nothing for a harness the read doesn't read (`reads_activity`), or without
+    sessions."""
+    harness = launch.row.harness
+    if not reads_activity(harness) or each.sessions is None:
         return {}
-    root = transcripts_root(each.sessions, launch.row, each.env,
-                            session_id=launch.session_id)
+    root = (transcripts_root(each.sessions, launch.row, each.env,
+                             session_id=launch.session_id)
+            if catalog.traits(harness).cache else None)
     found = each.call(each.sessions.find, launch.row.harness, launch.session_id, root=root)
     source = next((hit.source for hit in found.hits if not hit.compressed), None)
     if source is None:
         return {"activity": None}
-    seen = each.call(os.stat, source.path)
-    stamp = (source.path, seen.st_size, seen.st_mtime_ns)
+    stamp = each.call(_transcript_stamp, str(source.path), harness)
     key = (launch.request_id, launch.session_id)
     last = each.joiner.windows.get(key)
     if last is not None and last[0] == stamp:
@@ -338,6 +378,66 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     fact = activity_of(window.records)
     each.joiner.windows[key] = (stamp, fact)
     return {"activity": fact}
+
+
+class TranscriptFacts(NamedTuple):
+    """The time of the newest message and any title typed in the last turn."""
+
+    last_at: str | None = None
+    typed_name: str | None = None
+
+
+#: The most newest-turn facts kept, by launch and session id.
+LAST_AT_KEPT = 4096
+_last_ats: dict[tuple[str, str], tuple[tuple, TranscriptFacts]] = {}
+_last_ats_lock = threading.Lock()
+
+
+def transcript_facts(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
+                     env: Mapping[str, str]) -> TranscriptFacts:
+    """The last turn as `read_activity` finds it, with any custom title in those same
+    records. Reads at most `ACTIVITY_LIMIT` bytes of a file and one turn of SQLite,
+    and reuses the facts while the transcript stamp stands. Never raises."""
+    if sessions is None or not session_id or not reads_activity(row.harness):
+        return TranscriptFacts()
+    try:
+        root = (transcripts_root(sessions, row, env, session_id=session_id)
+                if catalog.traits(row.harness).cache else None)
+        found = sessions.find(row.harness, session_id, root=root)
+        source = next((hit.source for hit in found.hits if not hit.compressed), None)
+        if source is None:
+            return TranscriptFacts()
+        stamp = _transcript_stamp(str(source.path), row.harness)
+        key = (row.request_id, session_id)
+        with _last_ats_lock:
+            last = _last_ats.get(key)
+        if last is not None and last[0] == stamp:
+            return last[1]
+        window = sessions.window(source, turns=1, limit=ACTIVITY_LIMIT)
+        fact = activity_of(window.records)
+        name = None
+        for record in reversed(window.records):
+            if getattr(record, "marker", None) == "title" and record.fields.get("source") == "custom":
+                title = record.fields.get("title")
+                if isinstance(title, str) and title:
+                    name = title
+                    break
+        latest = TranscriptFacts(None if fact is None else fact["at"], name)
+        with _last_ats_lock:
+            _last_ats.pop(key, None)
+            _last_ats[key] = (stamp, latest)
+            while len(_last_ats) > LAST_AT_KEPT:
+                del _last_ats[next(iter(_last_ats))]
+        return latest
+    except Exception as exc:
+        _log_once(exc, f"reading the last activity of session {session_id} failed")
+        return TranscriptFacts()
+
+
+def last_at(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
+            env: Mapping[str, str]) -> str | None:
+    """The latest message time as `transcript_facts` reads it."""
+    return transcript_facts(sessions, row, session_id, env).last_at
 
 
 def read_waits(each: Pass, launch: Launch) -> dict[str, Any]:
@@ -468,15 +568,20 @@ def next_keep_alive(facts: Mapping[str, Any]) -> str | None:
 def work(each: Pass, launch: Launch) -> dict[str, Any]:
     """One launch's facts: every read of `READS`, in order, then `next_keep_alive_at` from
     what they read. Raises `Late` when a read asks for a call past the deadline. A launch
-    with no session id, or whose `catalog.traits` allow neither cache nor turns reads,
-    has no fact."""
+    with no session id has no fact; one whose `catalog.traits` allow neither cache nor
+    turns reads has none either, but for its `activity` when the activity read reads its
+    harness (`reads_activity`)."""
     facts: dict[str, Any] = {}
     traits = catalog.traits(launch.row.harness)
-    if launch.session_id is None or (
-            not traits.cache and catalog.turns_by(launch.row.harness, launch.row.target)
-            == "none"):
+    reads = READS
+    if launch.session_id is None:
         return facts
-    for read in READS:
+    if (not traits.cache
+            and catalog.turns_by(launch.row.harness, launch.row.target) == "none"):
+        if not reads_activity(launch.row.harness):
+            return facts
+        reads = (read_activity,)
+    for read in reads:
         try:
             facts.update(read(each, launch))
         except Late:
@@ -578,9 +683,10 @@ def _prepared() -> tuple[list[Launch], Any | None, Any | None, Any | None, Any |
             comms_api())
 
 
-__all__ = ["ACTIVITY_LIMIT", "ACTIVITY_TEXT_CHARS", "CACHE_KINDS", "COMMS_TIMEOUT_S",
-           "JOIN_BUDGET_S", "JOIN_EVERY", "JOIN_KEEP_S", "JOIN_MAX", "JOIN_THREADS", "READS",
-           "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late", "Launch", "Pass", "activity_of",
-           "cache_api", "cache_fact", "cache_tick_s", "comms_api", "next_keep_alive",
-           "proc_gone", "read_activity", "read_cache", "read_waits", "sessions_api", "take",
-           "transcripts_root", "work"]
+__all__ = ["ACTIVITY_HARNESSES", "ACTIVITY_LIMIT", "ACTIVITY_TEXT_CHARS", "CACHE_KINDS",
+           "COMMS_TIMEOUT_S", "JOIN_BUDGET_S", "JOIN_EVERY", "JOIN_KEEP_S", "JOIN_MAX",
+           "JOIN_THREADS", "LAST_AT_KEPT", "READS", "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late",
+           "Launch", "Pass", "activity_of", "cache_api", "cache_fact", "cache_tick_s",
+           "comms_api", "last_at", "next_keep_alive", "proc_gone", "read_activity", "read_cache",
+           "read_waits", "reads_activity", "sessions_api", "take", "transcripts_root",
+           "work"]

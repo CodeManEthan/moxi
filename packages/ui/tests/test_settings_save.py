@@ -15,8 +15,10 @@ import pytest
 from moxi import config as core_config
 from moxi import modules
 from moxi.paths import Layout
+from moxi_ui import api as ui_api
 from moxi_ui import settings
 from moxi_ui.loopback.routes import project
+from moxi_ui.testing.shell import Session, TestShell
 
 import fixture_kit
 from test_settings import SCHEMA, Run, _key, _request, _Shell
@@ -24,11 +26,12 @@ from test_settings import SCHEMA, Run, _key, _request, _Shell
 TERMINAL = {"on": "moxi ui gateway enable", "off": "moxi ui gateway disable"}
 
 
-def _save_one(key, value="", *, reset=False, was="null", keys=SCHEMA, run=None, **kwargs):
+def _save_one(key, value="", *, reset=False, was="null", keys=SCHEMA, env=None, run=None,
+              **kwargs):
     run = run or Run(stdout=json.dumps({"changed": True, "problem": None, "fix": None,
                                         "units": []}).encode())
     return settings.save_one("demo", key, value=value, reset=reset, was=was, keys=keys,
-                             cwd="/rt", env=None, run=run, **kwargs), run
+                             cwd="/rt", env=env, run=run, **kwargs), run
 
 
 def _was(name, keys=SCHEMA):
@@ -72,6 +75,21 @@ def test_a_reset_unsets_the_key_and_an_unset_of_a_key_the_file_does_not_hold_is_
                             run=Run(stdout=answer.encode()))
     assert run.writes[-1][0][5:] == ["unset", "--by", "ui", "--json", "--", "demo", "count"]
     assert result["outcome"] == "unchanged"
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_every_set_and_unset_child_used_by_save_gets_only_the_requests_person_mark(marked):
+    base = {"A": "1", ui_api.PERSON_ENV: "forged"}
+    writes = []
+    for reset, value in ((False, "5"), (True, "")):
+        result, run = _save_one("count", value, reset=reset, was=_was("count"), env=base,
+                                person=marked)
+        assert result["outcome"] == "saved"
+        writes.append(run.writes[0][1]["env"])
+    assert base[ui_api.PERSON_ENV] == "forged"
+    assert [env.get(ui_api.PERSON_ENV) for env in writes] == (["1", "1"] if marked else
+                                                               [None, None])
+    assert all(env["A"] == "1" for env in writes)
 
 
 def test_a_key_the_read_does_not_list_is_refused_and_nothing_runs():
@@ -237,17 +255,60 @@ def shell(tmp_path, monkeypatch):
         yield serving
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_save_passes_the_sessions_person_mark_to_each_change(tmp_path, monkeypatch, marked):
+    site = fixture_kit.install(tmp_path / "site")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.delenv(settings.LOCKED_ENV, raising=False)
+    Layout("ui").runtime_dir(create=True)
+    seen = []
+    monkeypatch.setattr(settings, "read_schema", lambda *a, **k: settings.SchemaRead(SCHEMA))
+
+    def save_one(module, key, **kwargs):
+        seen.append((key, kwargs["person"]))
+        return settings._result(key, "saved")
+
+    monkeypatch.setattr(settings, "save_one", save_one)
+    with _Shell(site, person=marked) as serving:
+        status, data = _save(serving, "fixture", [("limit", "2", False, "10"),
+                                                   ("workers", "3", False, "2")])
+    assert status == 200 and _outcomes(data) == [("limit", "saved"),
+                                                  ("workers", "saved")]
+    assert seen == [("limit", marked), ("workers", marked)]
+
+
 def _save(shell, module, changes):
     """POST a save of `changes`, each `(key, value, reset, was)`."""
-    body = {"module": module, "keys": [c[0] for c in changes],
-            "values": [c[1] for c in changes], "resets": [c[2] for c in changes],
-            "was": [c[3] for c in changes]}
-    return _request(shell.shell.listeners.port, "POST", "/m/ui/api/settings/save",
-                    shell.browser, body)
+    return shell.post("save", module=module, keys=[c[0] for c in changes],
+                      values=[c[1] for c in changes], resets=[c[2] for c in changes],
+                      was=[c[3] for c in changes])
 
 
-def _file(module="fixture"):
-    path = Layout(module).config_file()
+class _PersonShell:
+    """A test shell in a process of its own, as `moxi-ui-shell` is, and a session signed in
+    at the person's own terminal. The core takes the mark on a write only from a child of
+    ui's own program, which the shell `_Shell` runs inside pytest is not."""
+
+    def __init__(self, kit):
+        self.env = kit.env
+        self.session = Session.sign_in(kit.port, fixture_kit.person_ticket(kit), timeout=60)
+
+    def post(self, what, **body):
+        return self.session.post(f"/m/ui/api/settings/{what}", body)
+
+
+@pytest.fixture
+def person_shell(tmp_path):
+    kit = TestShell(tmp_path / "kit", site=[fixture_kit.install(tmp_path / "kit-site")])
+    kit.start()
+    try:
+        yield _PersonShell(kit)
+    finally:
+        kit.stop()
+
+
+def _file(module="fixture", env=None):
+    path = Layout(module).config_file(env)
     return tomllib.loads(path.read_text()) if path.exists() else {}
 
 
@@ -255,7 +316,8 @@ def _outcomes(data):
     return [(r["key"], r["outcome"]) for r in data["results"]]
 
 
-def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(shell):
+def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(person_shell):
+    shell = person_shell
     before = time.time()
     status, data = _save(shell, "fixture", [
         ("greeting", '"hi"', False, '"hello"'), ("limit", '"nope"', False, "10"),
@@ -270,13 +332,39 @@ def test_a_save_runs_in_order_and_a_refusal_does_not_stop_the_next_change(shell)
     assert [r["mark"] for r in data["results"]] == [
         "applies now", "applies now", "applies at next start", "applies now", "applies now"]
     assert before <= data["saved_at"] <= time.time()
-    assert _file() == {"greeting": "hi", "workers": 3, "rows": {"backup": True},
-                       "tags": ["a", "b c"]}
+    assert _file(env=shell.env) == {"greeting": "hi", "workers": 3, "rows": {"backup": True},
+                                    "tags": ["a", "b c"]}
     # A reset unsets the key; an unset of a key the file doesn't hold is unchanged.
     status, data = _save(shell, "fixture", [("greeting", "", True, '"hi"'),
                                             ("limit", "", True, "10")])
     assert _outcomes(data) == [("greeting", "saved"), ("limit", "unchanged")]
-    assert "greeting" not in _file()
+    assert "greeting" not in _file(env=shell.env)
+
+
+def test_a_save_without_the_persons_mark_is_refused_a_timers_switch_and_writes_none_of_it(
+        shell):
+    from test_settings import _history
+
+    way = ("`moxi services enable fixture/backup`" if modules.present("services")
+           else "Turning a timer on is for the operator, at their own terminal.")
+    on = ("rows.backup", "true", False, "false")
+    status, data = _save(shell, "fixture", [on])
+    assert status == 200 and _outcomes(data) == [("rows.backup", "refused")]
+    assert way in data["results"][0]["problem"]
+    assert not Layout("fixture").config_file().exists() and _history() is None
+    # Beside other changes: they are saved, and nothing of the refused one is.
+    status, data = _save(shell, "fixture", [("greeting", '"hi"', False, '"hello"'), on,
+                                            ("tags", '["a"]', False, "[]")])
+    assert _outcomes(data) == [("greeting", "saved"), ("rows.backup", "refused"),
+                               ("tags", "saved")]
+    assert _file() == {"greeting": "hi", "tags": ["a"]}
+    assert b"rows" not in _history()
+    # Turning it off stays open to every session.
+    path = Layout("fixture").config_file()
+    path.write_text("[rows]\nbackup = true\n")
+    status, data = _save(shell, "fixture", [("rows.backup", "false", False, "true")])
+    assert _outcomes(data) == [("rows.backup", "saved")]
+    assert _file() == {"rows": {"backup": False}}
 
 
 def test_a_pair_a_check_across_keys_refuses_saves_on_a_second_save(shell):

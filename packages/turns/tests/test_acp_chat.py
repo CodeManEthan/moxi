@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -54,7 +55,8 @@ def until(check, timeout=LIVE_S):
 
 
 def logged(log: Path) -> list[dict]:
-    return [json.loads(line) for line in log.read_text().splitlines()]
+    # Only a line break ends a frame: text may hold other characters `splitlines` breaks at.
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
 
 
 def latest(feed: dict) -> dict[str, dict]:
@@ -84,13 +86,71 @@ def test_contiguous_chunks_join_and_each_change_takes_the_next_cursor():
     feed = chat.read()
     assert feed["cursor"] == 4
     assert [(item["id"], item["text"], item["cursor"]) for item in feed["items"]] == [
-        (first, "Hel", 1), (first, "Hello", 2), (other, "next", 3),
-        (feed["items"][3]["id"], "!", 4)]
+        (first, "Hello", 2), (other, "next", 3), (feed["items"][2]["id"], "!", 4)]
     assert [item["cursor"] for item in chat.read(2)["items"]] == [3, 4]
-    assert chat.read(4) == {"items": [], "cursor": 4}
+    assert [item["text"] for item in chat.read(1)["items"]] == ["Hello", "next", "!"]
+    assert chat.read(4) == {"items": [], "cursor": 4, "more": False}
     assert chat.change(first, state="done") and not chat.change("nope", state="done")
-    assert chat.read(4)["items"][0]["state"] == "done"
+    assert [(item["id"], item["state"], item["cursor"]) for item in chat.read(4)["items"]] == [
+        (first, "done", 5)]
+    assert [item["id"] for item in chat.read()["items"]] == [
+        other, feed["items"][2]["id"], first]
 
+
+def test_a_long_answer_in_small_pieces_is_kept_and_read_once():
+    chat = Chat(lambda items, cursor: None)
+    piece = "abcdefgh"
+    for _ in range(2_500):
+        chat.append("message", piece, group="g1", role="agent")
+    feed = chat.read()
+    assert feed["cursor"] == 2_500
+    assert [(item["text"], item["cursor"]) for item in feed["items"]] == [
+        (piece * 2_500, 2_500)]
+    assert len(json.dumps(feed)) < 2 * len(piece) * 2_500
+    assert [item["cursor"] for item in chat.read(1_000)["items"]] == [2_500]
+
+
+def test_a_bounded_read_carries_what_fits_and_says_there_is_more():
+    chat = Chat(lambda items, cursor: None)
+    ids = [chat.add("message", role="agent", text=str(n) * 100) for n in range(6)]
+    size = len(json.dumps(chat.read()["items"][0], separators=(",", ":")))
+    first = chat.read(most_bytes=3 * (size + 5))
+    assert [item["id"] for item in first["items"]] == ids[:3]
+    assert first["more"] is True and first["cursor"] == 3
+    # One read since, an item already carried and one not yet carried change.
+    chat.change(ids[1], state="done")
+    chat.change(ids[4], state="done")
+    second = chat.read(first["cursor"], most_bytes=3 * (size + 20))
+    assert [(item["id"], item["cursor"]) for item in second["items"]] == [
+        (ids[3], 4), (ids[5], 6), (ids[1], 7)]
+    assert second["more"] is True and second["cursor"] == 7
+    third = chat.read(second["cursor"], most_bytes=3 * (size + 20))
+    assert [(item["id"], item["state"]) for item in third["items"]] == [(ids[4], "done")]
+    assert third["more"] is False and third["cursor"] == 8
+    assert chat.read(8, most_bytes=10) == {"items": [], "cursor": 8, "more": False}
+    # A cursor from another host, past this one's newest, finds nothing newer.
+    assert chat.read(9_000, most_bytes=10) == {"items": [], "cursor": 8, "more": False}
+    assert chat.read()["more"] is False and len(chat.read()["items"]) == 6
+
+
+def test_an_item_alone_over_the_bound_is_carried_cut_and_the_read_goes_on():
+    chat = Chat(lambda items, cursor: None)
+    long = chat.add("message", role="agent", text="é" * 5_000)
+    tool = chat.add("tool", title="Read", status="completed",
+                    content=[{"type": "text", "text": "x" * 5_000}])
+    after = chat.add("message", role="agent", text="short")
+    first = chat.read(most_bytes=2_000)
+    [item] = first["items"]
+    assert item["id"] == long and item["cut"] is True and item["role"] == "agent"
+    assert item["text"] == "é" * len(item["text"]) and 0 < len(item["text"]) < 5_000
+    assert len(json.dumps(item, separators=(",", ":"))) < 2_000
+    assert first["more"] is True and first["cursor"] == item["cursor"]
+    second = chat.read(first["cursor"], most_bytes=2_000)
+    item, last = second["items"]
+    assert item["id"] == tool and item["cut"] is True and "content" not in item
+    assert item["title"] == "Read" and item["status"] == "completed"
+    assert last["id"] == after and "cut" not in last and second["more"] is False
+    assert "cut" not in chat.read()["items"][0]
 
 def test_a_self_started_turns_first_item_already_carries_its_turn(turns_env, tmp_path):
     with hosted(tmp_path, self_starting()) as (host, endpoint):
@@ -101,9 +161,8 @@ def test_a_self_started_turns_first_item_already_carries_its_turn(turns_env, tmp
         turn = endpoint.ledger.open
         assert turn is not None
         changes = host.chat()["items"]
-        assert [item["text"] for item in changes] == ["thinking ", "thinking aloud"]
-        assert {item["id"] for item in changes} == {changes[0]["id"]}
-        assert [item["turn_id"] for item in changes] == [turn.turn_id, turn.turn_id]
+        assert [item["text"] for item in changes] == ["thinking aloud"]
+        assert [item["turn_id"] for item in changes] == [turn.turn_id]
         assert host.release(turn.turn_id)
 
 
@@ -138,7 +197,7 @@ def test_the_first_chat_read_replays_a_loaded_session_once(turns_env, tmp_path):
         assert [(item["role"], item["text"]) for item in feed["items"]] == [
             ("user", "asked"), ("agent", "replayed")]
         assert host.chat(feed["cursor"]) == {"items": [], "cursor": feed["cursor"],
-                                             "turn_self_started": False}
+                                             "more": False, "turn_self_started": False}
         assert host.chat()["items"] == feed["items"]
         loads = [frame for frame in logged(log) if frame.get("method") == "session/load"]
         assert len(loads) == 2
@@ -159,7 +218,8 @@ def test_a_resumed_session_is_never_replayed(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_REPLAY": "1", "FAKE_ACP_LOG": str(log)}
     with hosted(tmp_path, env=env, resume="saved-3") as (host, _):
-        assert host.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
+        assert host.chat() == {"items": [], "cursor": 0, "more": False,
+                               "turn_self_started": False}
         assert "session/load" not in [frame.get("method") for frame in logged(log)]
 
 
@@ -363,19 +423,19 @@ def test_standard_config_options_are_read_and_set(turns_env, tmp_path):
 
 def test_clear_replaces_the_config_options_with_the_new_sessions_values(turns_env,
                                                                         tmp_path):
-    env = {**os.environ, "FAKE_ACP_OPTIONS": "config"}
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "both"}
     with hosted(tmp_path, env=env) as (host, _):
-        assert host.option_set("model", "deep") is True
-        assert host.options()[0]["currentValue"] == "deep"
+        assert host.option_set("mode", "code") is True
+        assert host.options()[1]["currentValue"] == "code"
         host.command(CommandRequest("clear-options", "clear"))
-        assert host.options()[0]["currentValue"] == "fast"
+        assert host.options()[1]["currentValue"] == "ask"
 
 
 @pytest.mark.parametrize(("clear_kind", "expected"), [
     ("none", []),
-    ("config", [("model", "fast")]),
+    ("config", [("model", "deep")]),
     ("legacy", [("mode", "ask")]),
-    ("both", [("model", "fast"), ("mode", "ask")]),
+    ("both", [("model", "deep"), ("mode", "ask")]),
 ])
 def test_clear_remembers_only_what_the_replacement_session_offers(
         turns_env, tmp_path, clear_kind, expected):
@@ -388,6 +448,139 @@ def test_clear_remembers_only_what_the_replacement_session_offers(
         assert host.option_set("mode", "code") is True
         host.command(CommandRequest("clear-options", "clear"))
         assert [(row["id"], row["currentValue"]) for row in host.options()] == expected
+
+
+# -- the launch's model --------------------------------------------------------------------
+
+def model_sets(log: Path) -> list[object]:
+    return [frame["params"]["value"] for frame in logged(log)
+            if frame.get("method") == "session/set_config_option"
+            and frame["params"]["configId"] == "model"]
+
+
+def test_the_launchs_model_is_set_and_read_back_before_any_prompt(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        assert host.options()[0]["currentValue"] == "deep"
+        assert endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", LIVE_S)
+        methods = [frame.get("method") for frame in logged(log) if frame.get("method")]
+        assert methods.index("session/set_config_option") < methods.index("session/prompt")
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1", "model": "nosuch"},
+     "Test ACP doesn't offer the model 'nosuch' here; it offers fast, deep; "
+     "type --model, or --leave-out model"),
+    ({"model": "deep"}, "Test ACP offers no choice of model here; type --model"),
+    ({"FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "keep", "model": "deep"},
+     "Test ACP did not take the model 'deep'; it has 'fast'"),
+    ({"FAKE_ACP_OPTIONS": "config", "model": "deep"},
+     "Test ACP did not read the model 'deep' back after setting it"),
+])
+def test_a_model_that_is_not_read_back_fails_the_launch_before_any_prompt(
+        turns_env, tmp_path, env, said):
+    log = tmp_path / "agent.jsonl"
+    given = {key: value for key, value in env.items() if key != "model"}
+    with pytest.raises(ValueError, match=re.escape(said)):
+        launch_test_host(cwd=tmp_path, env={**os.environ, **given, "FAKE_ACP_LOG": str(log)},
+                         model=env["model"])
+    assert "session/prompt" not in [frame.get("method") for frame in logged(log)]
+    # An unlisted name is refused before the call.
+    assert model_sets(log) == ([] if env["model"] == "nosuch" or "FAKE_ACP_OPTIONS" not in env
+                               else ["deep"])
+
+
+def test_an_update_after_the_answer_that_names_the_model_before_is_late(turns_env,
+                                                                        tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1"}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        def told(value):
+            host._update({"sessionUpdate": "config_option_update",  # noqa: SLF001
+                          "configOptions": [{"id": "model", "category": "model",
+                                             "currentValue": value}]})
+            return host.options()[0]["currentValue"]
+
+        assert told("fast") == "deep"
+        assert told("fast") == "deep"
+        assert told("third") == "third"
+        assert told("fast") == "fast"
+
+
+def told_model(host, value):
+    """The model the host shows after an update from the harness that names `value`."""
+    host._update({"sessionUpdate": "config_option_update",  # noqa: SLF001 -- seam test
+                  "configOptions": [{"id": "model", "category": "model",
+                                     "currentValue": value}]})
+    return next(row["currentValue"] for row in host.options() if row["id"] == "model")
+
+
+def finish_held(host):
+    """Answer the prompt the fake agent holds, and wait for its turn to end in the host."""
+    host._call("test/finish", {})  # noqa: SLF001 -- seam test
+    until(lambda: host._turn_id is None)  # noqa: SLF001 -- seam test
+
+
+def test_an_answer_to_another_set_naming_the_model_before_is_taken_and_kept(turns_env,
+                                                                             tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_EFFORT": "fast"}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        assert host.option_set("effort", "high") is True
+        assert [(row["id"], row["currentValue"]) for row in host.options()] == [
+            ("model", "fast"), ("effort", "high")]
+        assert told_model(host, "fast") == "fast"
+
+
+def test_the_model_before_is_held_back_until_the_first_turn_after_the_set_ends(
+        turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        finish_held(host)
+        assert told_model(host, "fast") == "fast"
+
+
+def test_a_turn_open_at_the_set_does_not_end_the_guard(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env) as (host, endpoint):
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert host.option_set("model", "deep") is True
+        finish_held(host)
+        assert told_model(host, "fast") == "deep"
+        after = endpoint.deliver("hello", by="test")
+        assert endpoint.wait(after.id, "ended", LIVE_S).outcome == "answer"
+        assert told_model(host, "fast") == "fast"
+
+
+def test_a_pick_in_the_chat_outlives_a_clear_and_a_lost_model_says_so(turns_env,
+                                                                      tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        assert host.option_set("model", "fast") is True
+        host.command(CommandRequest("clear-pick", "clear"))
+        assert model_sets(log) == ["deep", "fast", "fast"]
+    log.unlink()
+    env = {**env, "FAKE_ACP_CLEAR_OPTIONS": "none"}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        host.command(CommandRequest("clear-lost", "clear"))
+        assert host.session_id is not None and not endpoint.is_gone
+        said = [item.get("text") for item in host.chat()["items"]
+                if item.get("event") == "option"]
+        assert said == ["Test ACP offers no choice of model here"]
 
 
 def test_legacy_modes_read_as_one_mode_option_and_set_by_set_mode(turns_env, tmp_path):
@@ -432,7 +625,8 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
     with hosted(tmp_path, self_starting(), env=env) as (host, endpoint):
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         assert {"cancel", "chat", "options", "turn-end"} <= set(session.capabilities)
-        assert session.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
+        assert session.chat() == {"items": [], "cursor": 0, "more": False,
+                                  "turn_self_started": False}
         with pytest.raises(ValueError):
             session.chat(-1)
         assert [row["id"] for row in session.options()] == ["model"]
@@ -452,6 +646,39 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
         assert session.chat(feed["cursor"])["items"] == []
         assert session.turn_end(turn.turn_id) is True
         assert endpoint.ledger.open is None
+        session.close()
+
+
+def test_a_chat_over_one_socket_line_reads_on_in_pages(turns_env, tmp_path):
+    with hosted(tmp_path) as (host, endpoint):
+        for _ in range(7_500):
+            host._update({"sessionUpdate": "agent_message_chunk",  # noqa: SLF001
+                          "content": {"type": "text", "text": "abcdefgh"}})
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        [answer] = session.chat()["items"]
+        assert answer["text"] == "abcdefgh" * 7_500
+        ids = [host._chat.add("message", role="agent", text=f"{n}" * 500_000)  # noqa: SLF001
+               for n in range(12)]
+        seen: list[tuple[str, int]] = []
+        since, pages = answer["cursor"], 0
+        while True:
+            feed = session.chat(since)
+            pages += 1
+            seen += [(item["id"], item["cursor"]) for item in feed["items"]]
+            if pages == 1:
+                # Between two reads: one item read already and one not yet read change.
+                host._chat.change(ids[0], state="done")  # noqa: SLF001
+                host._chat.change(ids[-1], state="done")  # noqa: SLF001
+            if not feed["more"]:
+                break
+            assert feed["cursor"] == seen[-1][1]
+            since = feed["cursor"]
+        assert pages >= 2
+        assert [cursor for _, cursor in seen] == sorted({cursor for _, cursor in seen})
+        assert {item_id for item_id, _ in seen} == set(ids)
+        assert [item_id for item_id, _ in seen].count(ids[-1]) == 1
+        assert [item_id for item_id, _ in seen][-2:] in ([ids[0], ids[-1]], [ids[-1], ids[0]])
+        assert feed["cursor"] == host._chat.read()["cursor"]  # noqa: SLF001
         session.close()
 
 
@@ -485,20 +712,72 @@ def test_the_reader_keeps_interactions_and_an_open_chat_over_its_watch(
         assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
         until(lambda: not page_reader.interactions())
 
-        def answered():
-            [chat] = page_reader.chats()
-            return any(str(item.get("text") or "").startswith("interaction:")
-                       for item in chat["items"])
-
-        until(answered)
-        [chat] = page_reader.chats()
+        chat = until(lambda: answered(page_reader, host, delivery.id, row["interaction"]))
         assert chat["session"] == host.session_id
-        assert chat["cursor"] == host.chat()["cursor"]
-        ids = {item["id"] for item in chat["items"]}
-        assert f"delivery:{delivery.id}" in ids and f"interaction:{row['interaction']}" in ids
         later = page_reader.open_chat(host.session_id, chat["cursor"])
         assert later == {"session": host.session_id, "items": [], "cursor": chat["cursor"],
                          "turn_self_started": False}
+
+
+def test_an_open_chat_keeps_what_changed_before_the_readers_watch_began(
+        turns_env, tmp_path, page_reader, monkeypatch):
+    asked = threading.Event()
+    watching = pagereader._Held._watching  # noqa: SLF001
+
+    def late(held):
+        asked.wait(LIVE_S)
+        watching(held)
+
+    monkeypatch.setattr(pagereader._Held, "_watching", late)  # noqa: SLF001
+    with hosted(tmp_path) as (host, endpoint):
+        until(lambda: page_reader.value()["sessions"])
+        page_reader.open_chat(host.session_id)
+        delivery = endpoint.deliver("ask-permission", by="page")
+        until(lambda: any(item["kind"] == "interaction" for item in host.chat()["items"]))
+        asked.set()
+        [row] = until(page_reader.interactions)
+        assert endpoint.answer_interaction(row["interaction"], {"option": "once"})
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        until(lambda: answered(page_reader, host, delivery.id, row["interaction"]))
+
+
+def test_the_reader_opens_a_chat_over_one_socket_line_whole(turns_env, tmp_path,
+                                                             page_reader):
+    with hosted(tmp_path) as (host, endpoint):
+        until(lambda: page_reader.value()["sessions"])
+        ids = [host._chat.add("message", role="agent", text=f"{n}" * 500_000)  # noqa: SLF001
+               for n in range(12)]
+        opened = page_reader.open_chat(host.session_id)
+        assert [item["id"] for item in opened["items"]] == ids
+        assert opened["cursor"] == 12
+
+
+def test_a_late_read_never_sets_an_open_chats_item_back(turns_env, tmp_path, page_reader):
+    with hosted(tmp_path) as (host, _):
+        until(lambda: page_reader.value()["sessions"])
+        page_reader.open_chat(host.session_id)
+        [held] = page_reader._held.values()  # noqa: SLF001
+        older = {"id": "tool:a", "kind": "tool", "status": "in_progress", "cursor": 3}
+        newer = {**older, "status": "completed", "cursor": 5}
+        for first, second in ((older, newer), (newer, older)):
+            held.chat.clear()
+            page_reader._on_chat(held, (first,), first["cursor"])  # noqa: SLF001
+            page_reader._on_chat(held, (second,), second["cursor"])  # noqa: SLF001
+            [chat] = page_reader.chats()
+            assert (chat["items"], chat["cursor"]) == ([newer], 5)
+
+
+def answered(reader, host, delivery_id, interaction):
+    """The reader's one open chat, once it holds the delivery, the interaction and the
+    agent's answer to it, at the host's cursor; else None."""
+    [chat] = reader.chats()
+    ids = {item["id"] for item in chat["items"]}
+    texts = [str(item.get("text") or "") for item in chat["items"]]
+    if (f"delivery:{delivery_id}" in ids and f"interaction:{interaction}" in ids
+            and any(text.startswith("interaction:") for text in texts)
+            and chat["cursor"] == host.chat()["cursor"]):
+        return chat
+    return None
 
 
 # -- the page handlers ---------------------------------------------------------------------
@@ -654,7 +933,7 @@ def test_an_interaction_row_encodes_input_and_schema_and_keeps_paths():
     row = pagehandlers._interaction_row(RECORD)  # noqa: SLF001
     assert row == {
         "interaction": "i-1", "session_id": "s-1", "agent_id": None, "kind": "permission",
-        "title": "Run a command",
+        "title": pagehandlers.CALL_WORDS["execute"],
         "detail": {"title": "Run", "kind": "execute", "locations": [{"path": "/tmp/a"}],
                    "rawInput": '{"b": 1, "command": "ls"}'},
         "options": [{"option": "once", "name": "Allow once", "kind": "allow_once"}],
@@ -676,7 +955,7 @@ def test_a_chat_item_encodes_input_content_and_plan_and_keeps_paths():
     assert item["id"] == "tool:s-1:c" and item["cursor"] == 4 and item["at"] == 2.0
     assert item["title"] == "Edit" and item["status"] is None and item["text"] is None
     assert item["input"] == '{"path": "x"}'
-    assert item["content"] == '[{"type": "diff"}]'
+    assert (item["content"], item["whole_content"]) == ("[]", '[{"type": "diff"}]')
     assert item["plan"] == '[{"content": "step"}]'
     assert item["locations"] == [{"path": "/tmp/b"}]
     assert item["interaction"]["detail"]["rawInput"] == '{"b": 1, "command": "ls"}'
@@ -684,6 +963,45 @@ def test_a_chat_item_encodes_input_content_and_plan_and_keeps_paths():
     bare = pagehandlers._chat_item({})  # noqa: SLF001
     assert bare["kind"] == "message" and bare["interaction"] is None
     assert bare["input"] is bare["content"] is bare["plan"] is None
+
+
+@pytest.mark.parametrize(("title", "detail", "row_title", "row_named"), [
+    ("ls", {"title": "ls", "kind": "execute"}, "Run a command", "ls"),
+    ("permission", {"kind": "read"}, "Read", "permission"),
+    ("ls", {"title": None, "kind": "made-up"}, "Use a tool", "ls"),
+])
+def test_a_permissions_own_title_is_only_in_its_detail(title, detail, row_title, row_named):
+    row = pagehandlers._interaction_row(  # noqa: SLF001
+        {"kind": "permission", "title": title, "detail": detail})
+    assert (row["title"], row["detail"]["title"]) == (row_title, row_named)
+
+
+def test_a_questions_title_holds_its_details_title_too():
+    row = pagehandlers._interaction_row(  # noqa: SLF001
+        {"kind": "question", "title": "Which one?", "detail": {"title": "Asked by tickets"}})
+    assert (row["title"], row["detail"]["title"]) == (
+        "Asked by tickets: Which one?", "Asked by tickets")
+
+
+TEXT = {"type": "content", "content": {"type": "text", "text": "said"}}
+DIFF = {"type": "diff", "path": "a", "oldText": "b", "newText": "c"}
+
+
+@pytest.mark.parametrize(("item", "content", "whole"), [
+    ({"status": "completed", "content": [TEXT]}, [TEXT], None),
+    ({"status": "completed", "content": [TEXT, DIFF]}, [TEXT], [TEXT, DIFF]),
+    ({"status": "in_progress", "content": [{"type": "terminal", "terminalId": "t"}]}, [],
+     [{"type": "terminal", "terminalId": "t"}]),
+    ({"status": "pending", "content": [TEXT]}, [], [TEXT]),
+    ({"content": [TEXT]}, [], [TEXT]),
+    ({"status": "completed", "content_ran": False, "content": [TEXT]}, [], [TEXT]),
+    ({"status": "unknown", "content_ran": True, "content": [TEXT]}, [TEXT], None),
+    ({"status": "completed", "content": "said"}, [], "said"),
+])
+def test_only_output_text_is_in_a_tool_rows_content(item, content, whole):
+    row = pagehandlers._chat_item({"kind": "tool", **item})  # noqa: SLF001
+    assert json.loads(row["content"]) == content
+    assert (row["whole_content"] and json.loads(row["whole_content"])) == whole
 
 
 def test_a_chat_row_says_whether_its_open_turn_is_self_started():

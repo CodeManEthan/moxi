@@ -56,3 +56,32 @@ def test_which_ids_are_file_local():
     assert not keys.is_file_local("msg:msg_01")
     assert not keys.is_file_local("uuid:0190")
     assert not keys.is_file_local("prt_01")
+    assert not keys.is_file_local("planner:3:4")
+
+
+def test_a_session_local_id_is_qualified_by_its_session():
+    one = keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                           path="/a/transcript.jsonl", session="conv-a")
+    two = keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                           path="/b/transcript.jsonl", session="conv-b")
+    again = keys.request_key("antigravity", "planner:3:4", lane="account:antigravity",
+                             path="/c/transcript.jsonl", session="conv-a")
+    assert one != two and one == again
+    assert keys.namespaced("antigravity", "planner:3:4", lane="antigravity", path="/a",
+                           session="conv-a") == "antigravity:planner:3:4\0conv-a"
+
+
+def test_a_session_local_id_with_no_session_falls_back_to_lane_and_path():
+    one = keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                           path="/a/transcript.jsonl")
+    two = keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                           path="/b/transcript.jsonl")
+    other_lane = keys.request_key("antigravity", "planner:3:4", lane="account:antigravity",
+                                  path="/a/transcript.jsonl")
+    assert one != two and one != other_lane
+    assert one == keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                                   path="/a/transcript.jsonl", session=None)
+    assert one == keys.request_key("antigravity", "planner:3:4", lane="antigravity",
+                                   path="/a/transcript.jsonl", session="")
+    assert keys.namespaced("antigravity", "planner:3:4", lane="L", path="P") == (
+        "antigravity:planner:3:4\0L\0P")

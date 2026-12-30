@@ -15,6 +15,7 @@ import type { TemplateResult } from "lit";
 import { commandLine, refusalLine } from "./panel.ts";
 import type { Preview, PreviewChild } from "./panel.ts";
 import { CHILDREN, childWords, previewIdentity } from "./preview-model.ts";
+import { ACP, SESSIONS_PAGE } from "./prompt-model.ts";
 import type { Times } from "/m/ui/client.js";
 
 import { when } from "./views.ts";
@@ -84,9 +85,11 @@ function childrenView(children: readonly PreviewChild[], draw: PreviewDraw): unk
     })}</ul>${draw.childFoot ?? nothing}</div>`;
 }
 
-/** Where a preview says the launch runs. */
-function whereWords(target: string | null): string {
+/** Where a preview says the launch runs: in a slot, in the background, on the Sessions page
+ * for an `acp` launch, else in a terminal. */
+export function whereWords(target: string | null): string {
   if (target === null) return "";
+  if (target === ACP) return `, on the ${SESSIONS_PAGE}`;
   return `, in ${target === "slot" ? "a slot" : target === "headless" ? "the background (headless)" : "a terminal"}`;
 }
 

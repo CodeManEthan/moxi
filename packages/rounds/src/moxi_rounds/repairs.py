@@ -446,10 +446,9 @@ def _added(state: states.State, event: dict, block: report_block.ReportBlock, *,
                     f"{report} no longer lists {called}, which its verdict recorded: "
                     "a reread only adds, and never takes an item away",
                     "leave the record as it is; only the operator removes an item"))
-            elif said[id_] != one:
+            elif changed := _fields_changed(one, said[id_]):
                 how = ", ".join(f"{field} {one.get(field)!r} to {said[id_].get(field)!r}"
-                                for field in sorted(set(one) | set(said[id_]))
-                                if one.get(field) != said[id_].get(field))
+                                for field in changed)
                 unmet.append(Unmet(
                     f"{report} now reads {called} otherwise than its verdict recorded "
                     f"it ({how}): a reread only adds, and never changes or lowers an "
@@ -468,6 +467,15 @@ def _added(state: states.State, event: dict, block: report_block.ReportBlock, *,
                 continue
             added.setdefault(key, []).append(id_)
     return added, unmet
+
+
+def _fields_changed(was: dict, now: dict) -> list[str]:
+    """The fields an item on record reads otherwise in the block. Where a finding goes
+    is one the record may lack, a verdict recorded before findings said it: the block
+    then adds it."""
+    return [field for field in sorted(set(was) | set(now))
+            if was.get(field) != now.get(field)
+            and not (field == "goes" and "goes" not in was)]
 
 
 def _key(event: dict, one: dict) -> str:

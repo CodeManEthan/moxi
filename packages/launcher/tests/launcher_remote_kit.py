@@ -34,16 +34,40 @@ if out:
 print("the fake harness ran", flush=True)
 """
 
+#: npm's cmd-shim as npm writes it today, for the script `{script}` under its folder.
+NPM_SHIM = (
+    '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
+    'SETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n'
+    '  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n'
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n'
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+    '"%dp0%\\{script}" %*\r\n')
+#: The script an npm shim's node runs in a stand-in harness: it starts the Python script
+#: `{argv}` with its own arguments and ends as that ends.
+NPM_SCRIPT = """const {{ spawnSync }} = require("node:child_process");
+const [command, script] = {argv};
+const ran = spawnSync(command, [script, ...process.argv.slice(2)], {{ stdio: "inherit" }});
+process.exit(ran.status ?? 1);
+"""
 
-def write_harness(bin_dir: Path, name: str) -> Path:
+
+def write_harness(bin_dir: Path, name: str, *, npm: bool = False) -> Path:
     """A stand-in harness `name` in `bin_dir`: a script with its `#!` line, or on Windows a
-    `.cmd` that runs it."""
+    `.cmd` that runs it. With `npm` that `.cmd` is npm's shim, which needs node on `PATH`:
+    the launcher hands a first turn to no other batch file."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     script = bin_dir / f"{name}-fake.py"
     script.write_text(HARNESS, encoding="utf-8")
     if sys.platform == "win32":
         path = bin_dir / f"{name}.cmd"
-        path.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        text = f'@"{sys.executable}" "{script}" %*\r\n'
+        if npm:
+            started = script.with_suffix(".js")
+            started.write_text(
+                NPM_SCRIPT.format(argv=json.dumps([sys.executable, str(script)])),
+                encoding="utf-8")
+            text = NPM_SHIM.format(script=started.name)
+        path.write_text(text, encoding="utf-8", newline="")
         return path
     path = bin_dir / name
     path.write_text(f"#!{sys.executable}\n" + HARNESS, encoding="utf-8")
@@ -95,4 +119,4 @@ def far_db(there: Path) -> Path:
     return there / "moxi" / "state" / "launcher" / "launcher.db"
 
 
-__all__ = ["HARNESS", "Machines", "far_db", "write_harness"]
+__all__ = ["HARNESS", "NPM_SHIM", "Machines", "far_db", "write_harness"]

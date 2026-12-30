@@ -17,8 +17,8 @@ What is fixed here, and must not drift:
     `store/schema.py` makes them.
   * `max_content_length` 16,000 (`record.MAX_CONTENT_LENGTH`), the one cap on one
     message.
-  * `retain_days` 90 (config.toml's `[local] retain_days`, whose default this is),
-    `0` disables.
+  * `[local] retain_days` defaults to `0` and keeps every message. A positive number
+    of days lets the daemon trim older messages that nobody is waiting for.
   * No reply column: correlation rides the machine line's
     `re:` token, exactly as on the mock.
   * Ids from a PERSISTED counter, `meta('next_id')`, never `MAX(id)+1`.
@@ -77,8 +77,8 @@ from .store.schema import GRANT_POST_KINDS, ID_BASE, META_NEXT_ID
 
 log = logging.getLogger("comms.record")
 
-#: Days of message bodies kept; `0` disables the trim. One owner: the schema's default
-#: for `[local] retain_days` (settings.toml), read through `config`.
+#: Days of messages kept. `0` keeps every message. Read the schema's default for
+#: `[local] retain_days` through `config`.
 RETAIN_DAYS = LOCAL_RETAIN_DAYS
 
 BUSY_TIMEOUT_MS = 5_000
@@ -265,7 +265,7 @@ class LocalRecord:
 
     # ------------------------------------------------------------------ posting
     def post_as_user(self, user_id: str, channel_id: str, content: str, *,
-                     token: str | None = None) -> Message:
+                     token: str | None = None, person: bool = False) -> Message:
         """The operator's lane, guarded by a credential like every other lane.
 
         The hash rests in `meta('operator_token_hash')`, written by provision. The
@@ -274,6 +274,10 @@ class LocalRecord:
         a post with no token or with the wrong one is refused; with no hash stored there
         is nothing to compare against and the lane is open, which is the state of a
         record that has not been provisioned for the operator yet.
+
+        `person` is the person mark, kept with the message: its sender said the person
+        test held where it sent. The record keeps what it is told; the daemon decides
+        when it may be told (the operator's lane alone).
         """
         self._writable()
         if len(content) > self.max_content_length:
@@ -295,7 +299,7 @@ class LocalRecord:
             msg = self._insert(conn, channel_id=str(channel_id), author_id=str(user_id),
                                author_kind=AUTHOR_OPERATOR,
                                author_display=row[0] if row else "operator",
-                               content=content)
+                               content=content, person=person is True)
         self._announce()
         return msg
 
@@ -344,6 +348,18 @@ class LocalRecord:
             raise
         return None if row is None else row[0]
 
+    def person_of(self, message_id) -> bool:
+        """Whether `message_id` carries the person mark. A message from before the mark
+        was kept, or from a store without the column, carries none."""
+        try:
+            row = self._conn().execute(
+                "SELECT person FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such column" in str(exc):
+                return False
+            raise
+        return row is not None and row[0] == 1
+
     def report_kind_of(self, message_id) -> str | None:
         """The granted post kind stored with `message_id`, or None when it has none."""
         try:
@@ -380,7 +396,8 @@ class LocalRecord:
         self.nudge()
 
     def _insert(self, conn: sqlite3.Connection, *, channel_id: str, author_id: str,
-                author_kind: str, author_display: str, content: str) -> Message:
+                author_kind: str, author_display: str, content: str,
+                person: bool = False) -> Message:
         msg = Message(id=str(self._next_id(conn)), channel_id=channel_id,
                       author_id=author_id, author_kind=author_kind,
                       author_display=author_display, content=content,
@@ -390,11 +407,11 @@ class LocalRecord:
         ml = parse_machine_line(content)
         conn.execute(
             "INSERT INTO messages(id, room_id, author_id, author_kind, author_display, "
-            "content, timestamp, interrupt, expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "content, timestamp, interrupt, expires_at, person) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (int(msg.id), msg.channel_id, msg.author_id, msg.author_kind,
              msg.author_display, msg.content, msg.timestamp,
              int(ml is not None and ml.interrupt),
-             None if ml is None else ml.expires_at))
+             None if ml is None else ml.expires_at, int(person)))
         return msg
 
     def withdraw(self, message_id: str, at: str) -> bool:

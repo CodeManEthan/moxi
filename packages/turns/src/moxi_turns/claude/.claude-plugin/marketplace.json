@@ -1,6 +1,6 @@
 {
   "name": "moxi-turns",
-  "description": "turns' Claude Code plugins: the runner and the gate, shipped inside the moxi-turns package",
+  "description": "turns' Claude Code plugins: the runner, the gate and /previous, shipped inside the moxi-turns package",
   "owner": {
     "name": "moxi"
   },
@@ -14,6 +14,11 @@
       "name": "moxi-turns-gate",
       "source": "./moxi-turns-gate",
       "description": "turns' gate: checks a start or a session command where it takes effect"
+    },
+    {
+      "name": "moxi-turns-previous",
+      "source": "./moxi-turns-previous",
+      "description": "turns' /previous: the session this one replaced, read-only in Claude Code's panel, on a Claude Code that has panes"
     }
   ]
 }

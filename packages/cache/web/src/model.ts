@@ -36,11 +36,13 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 // --- the clocks answer --------------------------------------------------------------------
 
 /** The watcher's reading: when it last ticked, when it last listed Claude Code's live
- * sessions (null until it has), and the `stale_after` it writes into its records. */
+ * sessions (null until it has), the `stale_after` it writes into its records, and the
+ * names of the accounts whose live list it could not read (`unread`, absent when none). */
 export interface WatchReading {
   tick_at: number;
   listed_at: number | null;
   stale_after: number;
+  unread?: string[];
 }
 
 /** `/api/clocks` (without `now`) and the topic `clocks`, as the page reads them. */
@@ -53,10 +55,11 @@ export interface PageClocks extends Clocks {
 /** The reading in an answer, or null when there is none or it is not one. */
 export function parseReading(data: unknown): WatchReading | null {
   if (typeof data !== "object" || data === null) return null;
-  const { tick_at, listed_at, stale_after } = data as Record<string, unknown>;
+  const { tick_at, listed_at, stale_after, unread } = data as Record<string, unknown>;
   if (!finite(tick_at) || !finite(stale_after)) return null;
   if (listed_at !== null && !finite(listed_at)) return null;
-  return { tick_at, listed_at, stale_after };
+  const names = Array.isArray(unread) ? unread.filter((name): name is string => typeof name === "string") : [];
+  return names.length ? { tick_at, listed_at, stale_after, unread: names } : { tick_at, listed_at, stale_after };
 }
 
 /** The page's value of the route and the topic, or null when it isn't one. */
@@ -228,6 +231,8 @@ export const STOPPED_LINE = "These times were right then. A session that has wor
   + "reads here. Start it with moxi cache watch.";
 export const NO_READING_LINE = "The watcher reads live Claude Code sessions. Start it with moxi cache watch, "
   + "or moxi install cache, which keeps it running.";
+export const UNREAD_LINE = "It could not list these accounts' live sessions, so their rows stand still; "
+  + "moxi cache doctor says why.";
 
 /** The row above the groups when the watcher is not reading: `Watcher · <what>`, its
  * sentence, and the command its `Copy` writes when it has one. */
@@ -237,12 +242,14 @@ export interface WatcherRow {
   copy: string | null;
 }
 
-/** The Watcher row for an outcome; null when the reading is fresh. */
-export function watcherRow(found: Watching, today: string | null, times: Times): WatcherRow | null {
+/** The Watcher row for an outcome; null when the reading is fresh and names no account
+ * whose live list it could not read (`unread`). */
+export function watcherRow(found: Watching, today: string | null, times: Times,
+                           unread: readonly string[] = []): WatcherRow | null {
   const when = (at: number): string => whenWord(at, today, times);
   switch (found.outcome) {
     case "fresh":
-      return null;
+      return unread.length ? { what: `Not listing ${unread.join(", ")}`, line: UNREAD_LINE, copy: null } : null;
     case "not-reading":
       return { what: found.at === null ? "Not reading" : `Not reading since ${when(found.at)}`,
                line: NOT_READING_LINE, copy: null };
@@ -675,11 +682,12 @@ export function pageModel(input: PageInput): PageModel {
     line: `${sorted.untimed.length} with no cache reading`, count: sorted.untimed.length,
     act: untimedShown ? "Hide" : "Show", rows: untimedShown ? draw(sorted.untimed) : [],
   };
-  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, times) };
+  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, times, reading?.unread) };
   const timedCount = sorted.warm.length + sorted.cold.length;
   switch (found.outcome) {
     case "fresh":
-      if (timedCount === 0 && sorted.untimed.every((row) => row.kind === "fresh" || row.kind === "no-cache")) {
+      if (timedCount === 0 && !reading?.unread?.length
+          && sorted.untimed.every((row) => row.kind === "fresh" || row.kind === "no-cache")) {
         return { ...page, sentences: [EMPTY_LINE, CACHE_LINE] };
       }
       return { ...page, foot: { reading: `Last reading ${whenWord(found.at as number, today, times)}` } };
@@ -863,4 +871,46 @@ export function sessionPath(session: string): string {
  * record's code after the fact, as the record carries it. */
 export function factText(row: RowModel): string {
   return row.code !== null && row.code !== "" ? `${row.fact} · ${row.code}` : row.fact;
+}
+
+// --- the table --------------------------------------------------------------------------
+
+/** The state a row's plain mark draws, and whether its words are the heavier words of a row
+ * that needs the person. */
+export interface RowMark {
+  state: "yours" | "running" | "off" | "idle";
+  need: boolean;
+}
+
+/** A row's mark by where it is listed: a warm row is running, and one waiting with nothing
+ * to keep it warm gets the amber diamond and heavier words; a cold row is off; a row with no
+ * clock time is idle. */
+export function rowMark(kind: "warm" | "cold" | "untimed", row: RowModel): RowMark {
+  if (kind === "untimed") return { state: "idle", need: false };
+  if (kind === "cold") return { state: "off", need: false };
+  return row.factHeavy ? { state: "yours", need: true } : { state: "running", need: false };
+}
+
+/** One count of the page's summary line: the number, drawn in the text colour, and its words. */
+export interface Count {
+  n: number;
+  words: string;
+}
+
+/** Whether the page draws its `Sessions` section: while it has a group, the line of the
+ * sessions with no clock time, or the empty state's sentences. A Watcher with none of them
+ * stands alone. */
+export function sessionsShown(page: PageModel): boolean {
+  return page.groups.length > 0 || page.untimed !== null || page.sentences.length > 0;
+}
+
+/** The summary line's counts, from the clocks answer: warm, cold, and those with no cache
+ * reading, each only when some are. */
+export function countsOf(page: PageModel): Count[] {
+  const of = (kind: "warm" | "cold"): number => page.groups.find((group) => group.kind === kind)?.count ?? 0;
+  const parts: Count[] = [];
+  if (of("warm") > 0) parts.push({ n: of("warm"), words: "warm" });
+  if (of("cold") > 0) parts.push({ n: of("cold"), words: "cold" });
+  if (page.untimed !== null) parts.push({ n: page.untimed.count, words: "with no cache reading" });
+  return parts;
 }

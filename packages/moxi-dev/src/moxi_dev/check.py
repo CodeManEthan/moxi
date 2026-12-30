@@ -3,18 +3,18 @@
 Run from the repository's root as
 `uv run --locked moxi-dev check [--full] [--with-dependents] [--base REV]
 [--finding L<n>] [--package NAME... | --leave-out NAME...]
-[--test-file FILE... | --leave-out-test-file FILE...]`, or as
+[--test-file FILE... | --leave-out-test-file FILE...] [--part K/2 --receipt PATH]`, or as
 `uv run --locked moxi-dev check --static` for step 2 alone, as
 `uv run --locked moxi-dev check --only STEP [PATH...]` for one step alone, or as
 `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]
 [--ignore PATH]` to print what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check under a memory
 cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
-the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
-check` with the same arguments. A bad worker count or figure stops it there. Where no
-scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux, CI, no systemd user manager
-with the memory controller) the steps run in place, and the summary's memory field says
-why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
+the scope and watches it, and the steps below run in the scope, as
+`python -P -m moxi_dev check` with the same arguments. A bad worker count or figure
+stops it there. Where no scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux,
+CI, no systemd user manager with the memory controller) the steps run in place, and
+the summary's memory field says why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
 caller started sweeps what test runs left (`moxi_dev.temp.sweep`): quietly when the
 check printed its own summary, else with its line before the outer's summary or its
 signal. Which cap the outer starts follows `moxi_dev.scope.choose`: the skip rules hold
@@ -36,12 +36,6 @@ package name stops it there, before any step runs. Then, in order:
    flag cited by a comment exists or has a live `.refs-allow` entry; public config keys,
    flags, parameters and CLI verbs keep their unit and switch-word rules; code uses the
    house words and naming forms; every exception mark names its rule and reason.
-   Then the renames step (`moxi_dev.rename`, about 45 s on this repository): the
-   tree is settled under its rename table, `packages/moxi-dev/renames.tsv`, read in this
-   process as `moxi-dev rename --dry-run` reads it, with no `--main`, since the check
-   reads the tree it is given. Any row still to apply, any leftover and any row the
-   script refuses fails it, and the first of them are printed with their state. A tree
-   with no table counts as `none`.
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
@@ -52,7 +46,10 @@ package name stops it there, before any step runs. Then, in order:
    step also compares each member's `pyproject.toml` at the fork point (step 3) with the
    work tree: a change that alters a member's version or raises its floor on another
    member fails, unless it is that member's release, which dates the version in its
-   CHANGELOG. Each problem's line names the member, the field and the fix.
+   CHANGELOG; and it merges each member's CHANGELOG into the tip the change lands on
+   (`--target`, else the base's) as the landing will, so that a line the change adds
+   which would stand under a version the tip has released fails. Each problem's line
+   names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -65,6 +62,10 @@ package name stops it there, before any step runs. Then, in order:
    Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
    source formats a moment through the core or ui formatter, or carries an `MX7`
    reason or a matching pending row.
+   Then the starts step (`moxi_dev.starts`): every shipped Python file starts a helper
+   Python with `-P` or `-I`, so it runs the same from every folder, and makes no process
+   pool, or carries an `MX8` reason. Each hit is printed as `path:line: starts: ...`, with
+   the fix.
    Then the read step (`moxi_dev.reads`): no package names another member it doesn't
    declare. Every member's `.py` files are read for a dynamic import, a module-level
    `pytest_plugins`, a `moxi.modules` load, a child's script, another member's folder
@@ -79,22 +80,51 @@ package name stops it there, before any step runs. Then, in order:
    tree's staged, unstaged and untracked files. The check runs the packages the change
    touches (`touch`, `pick`): a path under `packages/<p>/` touches `p`, the check's own
    folder `packages/moxi-dev/` included, and one under `packages/` outside every member
-   touches nothing. A root path touches the packages whose tests read it. `README.md`
+   touches nothing. A member's announcement, `src/<name>/module.py`, touches the
+   member and the packages whose tests draw every installed module's declarations
+   (`DECLARATION_READERS`: services' page lists each module's timers and daemons). A
+   root path touches the packages whose tests read it. `README.md`
    touches `memory`, publishing's two workflow files `publishing`, and `ci.yml`,
-   `check.yml` and `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`),
-   `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
+   `check.yml`, `queue.yml` and `files.yml` `moxi-dev` (`READ_BY`); the other workflows
+   (`.github/`), `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
    `pyproject.toml` touches `moxi` and `moxi-dev`, the license, the git files and the
    static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
    and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
    `build-stamp.txt` picks nothing. Any other root path, the web toolchain's other files
-   and a root file added later among them, picks every package. No dependent is added.
+   and a root file added later among them, picks every package.
+
+   The default scoped check also picks test files of dependents whose suites are outside
+   the pick above. It looks for imports, distribution names and matching `touches`
+   marks (`moxi_dev.readers`). From a test helper it follows the imported names
+   and the code that runs on import. The finder skips `conftest.py`. It then picks
+   other packages' browser test files that draw a member's declared words the change
+   changes, whatever the packages depend on (`moxi_dev.page_readers`): a change to a
+   member's `module.py`, or to a file it takes a value from, is read against the fork
+   commit as the declarations it changes (`DAEMONS` `title`), text with a space in it
+   alone counting as words; a package draws one when a shipped source of its reads the
+   core's declarations and names the declaration and its key, and there its browser
+   test files that hold a text the change took out or put in (or, for words it can't
+   read, that name the member) are picked. A changed page, component or form is read
+   as the `moxi-<member>-` tags and events a changed page source (`web/src`) defines,
+   or, for one that defines none, the page files that import it, and as the routes
+   under `/m/<member>` the changed lines of its page server name (its whole route when
+   they name none): every other package's browser test file that names one is picked. Such a
+   package's files run with their browser tests, as its suite would. After the suites,
+   a browser test file that reads the change and that the tip of the base (`main`,
+   `--base`, or `--target`) holds while this tree lacks it, or holds an older form of
+   it, is named, `moxi-dev check: main holds <package>/<file>, which reads ...; merge
+   main, then check again`, and fails the check (`behind:` on the summary line); a tip
+   that can't be read here is said and fails nothing. The merge queue's wider check
+   covers the core's
+   dependents, the tests of the core and moxi-dev, the rest of other packages' browser
+   tests, and reads the source does not show.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
-   `packages/moxi-dev/` picks every package, but its rename table, which the renames
-   step above reads whatever the pick, picks only `moxi-dev`; a path under `packages/`
-   outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
-   every package. A page's generated `build-stamp.txt` picks its package. Then every
+   `packages/moxi-dev/` picks every package. A path under `packages/` outside every
+   member, and every root path but those `READ_BY` and `PICKS_NOTHING` name, the lock,
+   root `pyproject.toml` and `tools/web/client.d.ts` among them, picks every package.
+   A page's generated `build-stamp.txt` picks its package, and a member's `module.py`
+   the member and `DECLARATION_READERS`. Then every
    package that depends on a picked one, by its declared dependencies or optional
    dependencies, is picked too, and so on until nothing is added: a plain path filter
    would skip a dependent's tests and its contract check. Last, each package whose
@@ -142,7 +172,8 @@ package name stops it there, before any step runs. Then, in order:
    on a pass at an earlier commit gets no lint and runs only its test files that list
    installed modules, as its suite would run them (named on pytest's command line), or
    nothing when it has none. On a worktree with changes nothing is skipped, and the
-   check says so. The lock, the static steps, the stamps, the sync and the finder run
+   check says so. Nothing stands on a pass git gave no answer about, and a line says so
+   with git's words. The lock, the static steps, the stamps, the sync and the finder run
    whatever stands. A list that can't be read stops the check (exit 2).
 4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
    working tree), whatever the pick: built files that lag their sources fail here, with
@@ -236,14 +267,20 @@ package name stops it there, before any step runs. Then, in order:
    check sweeps what earlier runs left in memory or in the short roots
    (`moxi_dev.temp.sweep`) at its start, after each suite's pytest returns and at its
    end, and prints a line for each sweep that removed something.
+
+   After the touched suites, each dependent package's added files run in one session
+   with the same workers and bound. The check prints each file and why it ran. The
+   sessions run even when the touched suites stand on earlier passes.
 8. Read each suite's durations (the kit writes them), keep the commit's record and find
-   the newest record on `main` to compare with (`moxi_dev.durations`).
+   the newest record on `main` to compare with (`moxi_dev.durations`). Sessions of added
+   files earn no package pass and contribute no commit durations.
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
-   none`), the lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text,
-   shown-time, stamp, web, sync and lint results, each package's tests and seconds (and
-   `without its browser tests` where
-   Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
+   none`), the lock, tag, reference, name, Ruff, release, pronoun, machine-text,
+   shown-time, read, stamp, web, sync, starts and lint results, each package's tests and
+   seconds (and `without its browser tests` where
+   Chromium couldn't start), the added sessions' results and seconds under `readers:`
+   when any ran, `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
    against main, where the tests kept their temp (`temp disk`, with the reason when the
@@ -261,9 +298,8 @@ package name stops it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun, machine-text, shown-time
-and read steps all
-run even when one before them failed, as do each package's lint and each package's
+The tags, references, names, Ruff, release, pronoun, machine-text, shown-time, starts and
+read steps all run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
 check stops before the packages' steps`, and when a package's lint failed it stops before
@@ -285,16 +321,15 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text, shown-time
-and read steps,
-with the same printed lines, the same summary line (every other step `not run`,
+tag, comment-reference, naming, Ruff, release, pronoun, machine-text, shown-time and read
+steps, with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
 step needs the network. It starts no test, so it reads no `MOXI_TEST_TEMP`, chooses no
 temp root and sweeps nothing.
 
 `--only STEP [PATH...]` runs one step alone. The whole-tree steps (`refs`, `names`,
-`ruff`, `renames`, `pronouns`, `machine`) each read the whole tree and print their
+`ruff`, `pronouns`, `machine`) each read the whole tree and print their
 findings, those under the PATHs when any are given, and exit 1 on a printed finding.
 `--only lint` runs step 6 alone: it syncs the check's environment as step 5 does, then runs the import
 rules of the packages the PATHs are in (read from the root, as the other steps read
@@ -303,12 +338,19 @@ with one line naming the packages, the sync, the lint and the exit code: 1 when 
 or a package's lint failed, 2 when the workspace can't be read or a PATH is in no
 package. It runs no lock check, static step, stamp or test.
 
-`--pick` reads the workspace and the changed paths as step 3 does, with the same
-`--with-dependents` the check takes, so it names exactly the packages that check runs. It
-prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders
-under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
-only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
-on stdout when the workspace or the base can't be read.
+`--pick` reads the workspace and the changed paths as step 3 does. It prints one JSON
+line and runs no check steps. `packages` gives the picked packages' folders under
+`packages/` in workspace order, the list the workflows use for their jobs.
+`readers` gives the added files, each with its `package`, package-relative `file`, and
+`reads` listing the touched `package` and the kind of read (`via`): `import`,
+`distribution`, `touches`, or `words <NAME> <key>` for a declaration it draws. Each added
+file is also said on stderr, on a line of its own:
+`moxi-dev check: pick: <package>/<file> reads <package> via <via>, ...`; `page <name>`
+is a changed page's name it names. A reader test the tip of the base holds and this
+tree lacks is said on stderr as the check says it, and changes no exit code. With
+`--with-dependents`, `readers` is empty and `packages` holds the wider pick. It exits 0,
+or 2 with the reason on stderr and nothing on stdout when the workspace or the base
+can't be read.
 
 `--ignore PATH`, which may be given more than once, goes with `--pick` alone (with any
 other mode it is a usage error). Each changed path equal to a PATH, as git names it from
@@ -323,6 +365,51 @@ keeps the named package from the wider pick and runs only its package steps; a n
 pick does not hold stops the check with exit 2. `--leave-out` takes the wider pick.
 `--test-file` and `--leave-out-test-file` refuse each other, and each refuses a check
 without exactly one `--package` (a usage error, exit 2).
+
+The receipt. `--part K/2 --receipt PATH` runs one of the two parts of a check: the same
+plan as the check without it (the pick, the dependent files, the whole-tree steps, the
+stamps and the lint), with every suite and every session of dependent files given the
+kit's `MOXI_TEST_PART=K/2` (`moxi_dev.testing`, Selection), so each keeps every second
+test of what the rest of its selection leaves, in pytest's own collected order, from the
+Kth on. The two parts of one tree, base and selection hold each test of the check once.
+Nothing stands on a line pass (`MOXI_ROUNDS_PASSED` is not read), and the check keeps no
+durations record and reads no delta: a part's times are not the commit's. `--part`
+takes `1/2` or `2/2` and needs `--receipt`, `--receipt` needs `--part`, and neither goes
+with `--static`, `--only` or `--pick`; every other form is a usage error (exit 2)
+before anything runs. The summary line names the part after the packages.
+
+The receipt at PATH is JSON (`Receipt`), replaced whole at each write (a part file
+beside it, then a rename), so a kill in the middle of a write leaves the last one: it
+has `format` 1, `tip` (HEAD's commit), `base` (the commit `--base`, else `main`,
+names), `part`, `packages` (the pick's folders), `steps` (the lock's, each whole-tree
+step's, the stamps', the web's, the sync's and the lint's results, by the summary's
+words), `complete` and `sessions`. The first thing a part does, before it reads the
+base, the workspace or git, is remove what an earlier run left at PATH, so a check that
+stops before its first write leaves no receipt; one that can't be removed stops the
+check with exit 2 before anything runs. It is first written once the packages are picked,
+with `sessions` null; then, before the first session runs, with every session of the
+plan, the touched suites and then the dependent files' sessions; then again as each
+session ends, and once more as the check ends, however it ends. Each session has its
+`package`, its `role` (`suite`, or `readers` for dependent files), its `files` (the
+sorted file arguments, as paths with `/`), its `selector` (whether changed paths lift
+tiers, the findings, the tiers left out, the marker expression, null for the package's
+own `-m`, the part, the tiers and the timed hold) and `browser` (`run`, `left out` when
+Chromium can't start, or null when the session runs no browser tests); and, once it
+ends, from what the kit says in its durations file (`durations.load_part`): `collected`
+(the tests before the cut), `digest` (the SHA-256 of the UTF-8 JSON array of their ids
+in order), `selected`, `ran`, `omitted` (the tests of a tier left out), `agree` (every
+xdist worker collected the same), `empty` (the half proves empty, below), `exit` and
+`cut` (ended at its bound, `exit` null). `complete` is true only when every session of
+the plan ran to its end (pytest's exit 0, 1 or 5) with its collection, every worker
+agreeing, and ran every test it selected; a run cut or interrupted in the middle, a
+check that stopped before its sessions, or a session whose run said nothing of its
+collection reads false. `complete` says the coverage, not the result: a failed test
+reads in `exit`.
+
+A session whose pytest ends with exit 5 (no test) passes as `none` under `--part` when
+its collection proves an empty half: one test or more collected before the cut, none
+selected, and the stride of K/2 giving this part none. Without that proof exit 5 is
+what it is in every other check.
 """
 
 from __future__ import annotations
@@ -340,18 +427,19 @@ import sys
 import threading
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
-from moxi import config, proc
+from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
-               ruff_check, scope, stamp, temp, times)
+from . import (durations, gitcalls, lint, machine_text, naming, page_readers, passes, pronouns,
+               readers, reads, refs, ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                        LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                        LEAVE_OUT_ENV, PARENT_PID_ENV, PART_ENV, SELECTION_ENV,
+                        STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
                         durations_journals)
 from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
@@ -397,8 +485,6 @@ BROWSER_WORKERS = 6
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
-#: How many of the renames step's unsettled rows and leftovers a failure prints.
-RENAMES_SHOWN = 10
 
 class Run(Protocol):
     """A step's command, run from `cwd` with `env`; returns the exit code. With
@@ -555,10 +641,14 @@ def load_workspace(root: Path) -> list[Package]:
 
 # The check's own distribution. Every package lists it in its dev group, so picking
 # ignores edges to it. A change to it touches it alone; with the dependents, it picks
-# every package, but for its rename table, which only the renames step reads, and that
-# runs whatever the pick.
+# every package.
 CHECK_DIST = "moxi-dev"
-CHECK_TABLE = "packages/moxi-dev/renames.tsv"
+
+# The packages whose tests draw what every installed module declares in its `module.py`
+# (its `TIMERS`, `DAEMONS` and the like), each a folder in `packages/`: a change to any
+# member's `module.py` picks them, under each rule. services' page lists every module's
+# timers and daemons, its browser tests included.
+DECLARATION_READERS = ("services",)
 
 # Root paths that hold no package's code, tests or declarations: a change to one picks
 # no package (the whole-tree steps still read it), unless `READ_BY` names it. Any other
@@ -568,12 +658,14 @@ PICKS_NOTHING = frozenset({".github", "docs", "CONTRIBUTING.md", "README.md"})
 # Root paths a package's tests read, each with that package's folder in `packages/`: a
 # change to one picks the package. memory's contract test reads the package table in the
 # root README; publishing's tests hold its workflow files equal to its templates; the
-# check's own tests hold the full check's workflow, a branch tip's and the merge queue's.
+# check's own tests hold the full check's workflow, a branch tip's, the merge queue's and
+# the one that runs named test files.
 READ_BY = {"README.md": "memory",
            ".github/workflows/publishing.yml": "publishing",
            ".github/workflows/release.yml": "publishing",
            ".github/workflows/check.yml": "moxi-dev",
            ".github/workflows/ci.yml": "moxi-dev",
+           ".github/workflows/files.yml": "moxi-dev",
            ".github/workflows/queue.yml": "moxi-dev"}
 
 # Root files the touched pick reads more narrowly than every package, each with the
@@ -629,8 +721,12 @@ def test_file_args(package: Package, names: Sequence[str],
     if unknown:
         raise CheckError(f"{option} names no test file of {package.dir}: "
                          f"{', '.join(unknown)}")
-    paths = [os.path.join("tests", name) for name in given]
+    paths = _test_paths(given)
     return paths if names else [f"--ignore={path}" for path in paths]
+
+
+def _test_paths(names: Sequence[str]) -> list[str]:
+    return [str(Path("tests", name)) for name in names]
 
 
 
@@ -647,7 +743,8 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 
     A path under a member's folder touches that member, except a page's generated
     `build-stamp.txt`, which touches nothing in the touched pick and its member with the
-    dependents. One in `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under
+    dependents. A member's `module.py` touches the member and `DECLARATION_READERS`, under
+    each rule. One in `CHECK_DIST` picks every package. A path under
     `packages/` outside every member touches nothing, and with the dependents picks every
     package. A root path touches the package `READ_BY` names, nothing when its first part
     is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
@@ -660,7 +757,10 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
             member = frozenset({parts[1]})
             if path == stamp.stamp_path(parts[1]):
                 return Touch(frozenset(), member)
-            if by_dir[parts[1]].dist == CHECK_DIST and path != CHECK_TABLE:
+            if len(parts) == 5 and parts[2] == "src" and parts[4] == "module.py":
+                announced = member | frozenset(DECLARATION_READERS).intersection(by_dir)
+                return Touch(announced, announced)
+            if by_dir[parts[1]].dist == CHECK_DIST:
                 return Touch(member, None)
             return Touch(member, member)
         return Touch(frozenset(), None)
@@ -691,25 +791,50 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
         picked_dirs |= reach
     picked = {package.dist for package in packages if package.dir in picked_dirs}
     if with_dependents:
-        grew = True
-        while grew:
-            grew = False
-            for package in packages:
-                if (package.dist not in picked
-                        and (package.requires - {CHECK_DIST}) & picked):
-                    picked.add(package.dist)
-                    grew = True
-        picked |= {package.dist for package in packages
-                   if (package.dev_requires - {CHECK_DIST}) & picked}
+        picked = dependent_dists(packages, picked)
     return [package for package in packages if package.dist in picked]
 
 
-def _git(root: Path, *args: str) -> str:
-    # git writes paths in UTF-8 on every system; Windows's locale encoding is another.
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
-    if proc.returncode != 0:
-        raise CheckError(f"git {' '.join(args)}: {proc.stderr.strip()}")
-    return proc.stdout
+def dependent_dists(packages: Sequence[Package], picked: set[str]) -> set[str]:
+    """Follow runtime dependencies to their closure, then include dev readers once."""
+    picked = set(picked)
+    grew = True
+    while grew:
+        grew = False
+        for package in packages:
+            if package.dist not in picked and (package.requires - {CHECK_DIST}) & picked:
+                picked.add(package.dist)
+                grew = True
+    return picked | {package.dist for package in packages
+                     if (package.dev_requires - {CHECK_DIST}) & picked}
+
+
+class GitError(CheckError):
+    """A git call that wasn't `ok`; `answer` says whether git said no, found no repository
+    or gave no answer."""
+
+    def __init__(self, message: str, answer: git.Answer) -> None:
+        super().__init__(message)
+        self.answer = answer
+
+
+def git_refusal(*args: str) -> gitcalls.Refusal:
+    """Makes the `GitError` of a `git <args>` that wasn't `ok`."""
+    def refusal(answer: git.Answer) -> GitError:
+        return GitError(f"git {' '.join(args)}: {gitcalls.words(answer)}", answer)
+
+    return refusal
+
+
+def _git(root: Path, *args: str, tell_no_repo: bool = False) -> str:
+    return gitcalls.read(root, *args, refusal=git_refusal(*args),
+                         tell_no_repo=tell_no_repo).text
+
+
+def checkout_top(root: Path) -> Path:
+    """The top of the git checkout `root` is in. GitError when git names none, its
+    answer's state `NO_REPO` when `root` is in no repository."""
+    return Path(_git(root, "rev-parse", "--show-toplevel", tell_no_repo=True).strip())
 
 
 def _names(output: str) -> list[str]:
@@ -720,9 +845,21 @@ def fork_point(root: Path, base: str = "main") -> str:
     """The commit where HEAD left `base`."""
     try:
         return _git(root, "merge-base", base, "HEAD").strip()
-    except CheckError as exc:
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
+
+
+def target_commit(root: Path, base: str = "main") -> str | None:
+    """The commit at the tip of `base`, or None when it names no commit here."""
+    try:
+        return _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
+        return None
 
 
 def changed_paths(root: Path, base: str = "main") -> list[str]:
@@ -860,11 +997,11 @@ STATIC_STEPS = (
     "refs",
     "names",
     "ruff",
-    "renames",
     "release",
     "pronouns",
     "machine",
     "times",
+    "starts",
     "reads",
 )
 
@@ -921,6 +1058,9 @@ def suite_tiers(changed: Sequence[str] | None) -> str:
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
 WITH_BROWSER = "not slow and not build and not live"
 
+# Reader files can lift their marked install tests but never run browser tests.
+_READER_MARKS = f"not browser and {WITH_BROWSER}"
+
 #: Run in the check's environment: exits 0 when Playwright's Chromium starts, else
 #: prints why on its last line of stderr.
 CHROMIUM_PROBE = """\
@@ -946,7 +1086,7 @@ def chromium_probe(python: Path, env: Mapping[str, str]) -> str | None:
     """Start and close Playwright's Chromium with `python`: None when it starts, else
     one line saying why it can't."""
     try:
-        done = subprocess.run([str(python), "-c", CHROMIUM_PROBE], env=dict(env),
+        done = subprocess.run([str(python), "-P", "-c", CHROMIUM_PROBE], env=dict(env),
                               capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return "it did not start within 120 s"
@@ -967,11 +1107,11 @@ class Result:
     refs: str = "not run"
     names: str = "not run"
     ruff: str = "not run"
-    renames: str = "not run"
     release: str = "not run"
     pronouns: str = "not run"
     machine: str = "not run"
     shown_times: str = "not run"
+    starts: str = "not run"
     reads: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
@@ -980,6 +1120,11 @@ class Result:
     #: (package, passed, seconds); passed is None under --finding when no test there
     #: carries the finding.
     suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
+    #: Results of sessions that ran only dependent test files.
+    reader_suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
+    #: The reader test files the tip of the base holds and this tree lacks or holds in
+    #: an older form (`page_readers.behind`), each `<package>/<file>`: they fail the check.
+    behind: list[str] = field(default_factory=list)
     #: The packages whose browser tests were left out, Chromium not starting.
     no_browser: list[str] = field(default_factory=list)
     #: The packages whose test run the check ended at its bound.
@@ -1006,6 +1151,8 @@ class Result:
     #: The memory scope's field (`moxi_dev.scope`): what the scope held, how it ended,
     #: or why there was none.
     memory: str = "not run"
+    #: `K/2` under `--part`, None otherwise.
+    part: str | None = None
     seconds: float = 0.0
     code: int = 0
 
@@ -1059,16 +1206,131 @@ class Result:
             timed = f"held {self.timed}" if self.timed else "none"
         skipped = ("" if self.skipped is None else
                    f"skipped {', '.join(self.skipped) or 'none'} | ")
-        return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
+        reader_results = ", ".join(
+            f"{name} {word[ok]} {secs:.1f}s"
+            + (" ended at its bound" if name in self.cut else "")
+            for name, ok, secs in self.reader_suites)
+        reader_text = f"readers: {reader_results} | " if reader_results else ""
+        if self.behind:
+            reader_text += f"behind: {', '.join(self.behind)} | "
+        part = f"part {self.part} | " if self.part else ""
+        return (f"moxi-dev check: commit {self.commit} | packages: {names} | {part}{skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
-                f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
+                f"names {self.names} | ruff {self.ruff} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
                 f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
-                f"web {self.web} | sync {self.sync} | "
-                f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
+                f"web {self.web} | sync {self.sync} | starts {self.starts} | "
+                f"lint {self.lint_text()} | {suites} | {reader_text}"
+                f"timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
+
+
+#: The receipt's format (`Receipt`).
+RECEIPT_FORMAT = 1
+#: pytest's exit codes of a session that ran to its end: passed, failed, no test.
+ENDED = (0, 1, NO_TESTS)
+#: The parts `--part` takes: `K/2`, K 1 or 2.
+PARTS = 2
+_PART = re.compile(r"([0-9]+)/([0-9]+)")
+
+
+def part_of(raw: str) -> tuple[int, int]:
+    """The one-based part `--part` names, `K/2` with K 1 or 2; CheckError for any other
+    form, with the reason."""
+    found = _PART.fullmatch(raw.strip())
+    k, n = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+    if n != PARTS or not 1 <= k <= n:
+        raise CheckError(f"--part takes K/{PARTS} with K from 1 to {PARTS}; it is {raw!r}")
+    return k, n
+
+
+#: The common steps a receipt gives the status of, by the summary's own words.
+RECEIPT_STEPS = ("lock", "tags", "refs", "names", "ruff", "release", "pronouns", "machine",
+                 "shown_times", "starts", "reads", "stamps", "web", "sync")
+
+
+@dataclass
+class Receipt:
+    """What one part of a check (`--part K/2`) ran, kept as JSON at `path` (module doc,
+    The receipt). Each `write` replaces the file whole, so a kill in the middle of one
+    leaves the last one standing."""
+
+    path: Path
+    tip: str
+    base: str
+    part: tuple[int, int]
+    packages: list[str]
+    #: Each session's entry, listed from the full plan before the first runs; None until
+    #: the plan is made.
+    sessions: list[dict] | None = None
+
+    def body(self, result: Result) -> dict:
+        steps = {name: getattr(result, name) for name in RECEIPT_STEPS}
+        steps["lint"] = result.lint_text()
+        return {"format": RECEIPT_FORMAT, "tip": self.tip, "base": self.base,
+                "part": "/".join(map(str, self.part)), "packages": list(self.packages),
+                "steps": steps, "complete": self.is_complete(),
+                "sessions": self.sessions}
+
+    def is_complete(self) -> bool:
+        """Whether every session of the plan ran to its end (pytest's exit 0, 1 or 5) and
+        said what it collected, every xdist worker agreeing, and ran every test it
+        selected."""
+        if self.sessions is None:
+            return False
+        return all(one["exit"] in ENDED and one["digest"] is not None and one["agree"]
+                   and one["ran"] is not None and one["ran"] == one["selected"]
+                   for one in self.sessions)
+
+    def write(self, result: Result) -> None:
+        """Replace the receipt with what `result` holds now; CheckError when it can't be
+        written."""
+        text = json.dumps(self.body(result), indent=1, sort_keys=True) + "\n"
+        part = self.path.with_name(f"{self.path.name}.{os.getpid()}.part")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text(text, encoding="utf-8")
+            os.replace(part, self.path)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                part.unlink()
+            raise CheckError(f"could not write the receipt {self.path} ({exc})") from exc
+
+
+def _clear_receipt(path: Path) -> None:
+    """Remove what an earlier run left at the receipt's `path`, so that a check that ends
+    before its first write leaves no receipt that reads complete; CheckError when it
+    can't be removed."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise CheckError(f"could not remove the earlier receipt {path} ({exc})") from exc
+
+
+def session_entry(package: Package, role: str, files: Sequence[str],
+                  selector: Mapping[str, object], browser: str | None) -> dict:
+    """A receipt's entry for one session before it runs: what it is and how it selects;
+    its collection and exit read None until it ends."""
+    return {"package": package.dir, "role": role,
+            "files": sorted(PurePath(one).as_posix() for one in files),
+            "selector": dict(selector), "browser": browser,
+            "collected": None, "digest": None, "selected": None, "ran": None,
+            "omitted": {}, "agree": True, "empty": False, "exit": None, "cut": False}
+
+
+def empty_half(found: Mapping[str, object] | None, part: tuple[int, int] | None) -> bool:
+    """Whether a run's collection (`durations.load_part`) proves that `part` of it holds
+    no test: a collection of one test or more, the run's part, and none selected where
+    the stride of K/N gives none."""
+    if found is None or part is None or not found.get("agree"):
+        return False
+    collected, selected = found.get("collected"), found.get("selected")
+    k, n = part
+    return (isinstance(collected, int) and collected > 0 and selected == 0
+            and found.get("part") == f"{k}/{n}" and found.get("digest") is not None
+            and len(range(k - 1, collected, n)) == 0)
 
 
 def _commit(root: Path) -> str:
@@ -1145,33 +1407,46 @@ def _signals_end_the_check() -> Iterator[None]:
 
 
 def check(root: Path, *, full: bool = False, base: str | None = None,
+          target: str | None = None,
           finding: Sequence[str] = (), static: bool = False,
           named: Sequence[str] = (), left_out: Sequence[str] = (),
           test_files: Sequence[str] = (), left_out_files: Sequence[str] = (),
           with_dependents: bool = False, packages: Sequence[str] = (),
+          part: tuple[int, int] | None = None, receipt: Path | None = None,
           env: Mapping[str, str] | None = None, run: Run | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
     """Run the check's steps on the workspace at `root`; the result holds the exit code.
-    Without `full` it runs the packages the change touches, with `with_dependents` those
-    and every package that depends on one (`pick`). With `static`, run only the
+    The default scoped check runs the touched suites and the dependent files that read
+    them. With `with_dependents` it runs the touched suites and their dependents' suites
+    (`pick`). With `static`, run only the
     whole-tree static steps (`_Steps.static`), which start no test, so it chooses no temp
-    and sweeps nothing. `named` checks exactly those packages (`--package`), `left_out`
+    and sweeps nothing. `target` names the tip the change lands on, where that isn't
+    `base`'s. `named` checks exactly those packages (`--package`), `left_out`
     every package it would otherwise take but those (`--leave-out`); give at most one of
     them. `test_files` runs only those test files of the one package `named` names
     (`--test-file`), `left_out_files` all of its files but those (`--leave-out-test-file`);
     give at most one of them. With `packages`, keep only those folders of the pick, a
     name it doesn't pick being a `CheckError`, and run only the package steps; this is
-    the merge queue's `--with-dependents --package` mode."""
+    the merge queue's `--with-dependents --package` mode. With `part` (`--part K/2`),
+    every suite and session of dependent files keeps that part of its tests, nothing
+    stands on a line pass or keeps a durations record, and the `receipt` file says what
+    ran (module doc, The receipt)."""
+    if (part is None) != (receipt is None):
+        raise ValueError("a part and its receipt go together")
     env = os.environ if env is None else env
     run = run or _run
     plan = plan or lint.plan
     probe = probe or chromium_probe
     sweep = sweep or _sweep
     started = time.monotonic()
-    result = Result(is_temp_chosen=not static)
+    result = Result(is_temp_chosen=not static,
+                    part=None if part is None else "/".join(map(str, part)))
+    kept: Receipt | None = None
     with _signals_end_the_check():
         try:
+            if receipt is not None:
+                _clear_receipt(receipt)
             if not static:
                 env, result.temp_why, result.is_temproot_given = temp_env(env)
                 _swept(sweep)
@@ -1209,18 +1484,30 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             if packages:
                 chosen = only_named(chosen, packages)
             result.packages = [package.dir for package in chosen]
+            if part is not None and receipt is not None:
+                planned = Receipt(receipt, tip=_git(root, "rev-parse", "HEAD").strip(),
+                                  base=_git(root, "rev-parse", "--verify",
+                                            f"{base or 'main'}^{{commit}}").strip(),
+                                  part=part, packages=list(result.packages))
+                planned.write(result)
+                kept = planned
             standing: Mapping[str, passes.Standing] = {}
             listed: Mapping[str, tuple[str, ...]] = {}
             if (changed is not None and not findings and not packages and given is None
-                    and PASSED_ENV in env):
+                    and PASSED_ENV in env and part is None):
                 standing, listed = _standing(root, env[PASSED_ENV], base or "main",
                                              chosen, members, result)
             steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
+                           target=target,
                            file_args=file_args,
+                           add_readers=(changed is not None
+                                        and not (with_dependents or named or left_out
+                                                 or packages or findings or file_args)),
                            with_dependents=with_dependents, is_named=given is not None,
                            probe=probe, suite_bound_s=bound_s,
-                           sweep=lambda: _swept(sweep), standing=standing, listing=listed)
+                           sweep=lambda: _swept(sweep), standing=standing, listing=listed,
+                           part=part, receipt=kept)
             if steps.all(chosen, whole_tree=not packages):
                 result.code = 0
             else:
@@ -1233,6 +1520,12 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
         finally:
             if not static:
                 _swept(sweep)
+            if kept is not None:
+                try:
+                    kept.write(result)
+                except CheckError as exc:
+                    print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+                    result.code = 2
         result.seconds = time.monotonic() - started
         return result
 
@@ -1254,7 +1547,8 @@ def _standing(root: Path, text: str, base: str, chosen: Sequence[Package],
         print("moxi-dev check: the worktree has changes, so nothing is skipped", flush=True)
         return {}, {}
     tip = _git(root, "rev-parse", "HEAD").strip()
-    stands, listed = passes.judge(root, tip, fork_point(root, base), given, chosen, members)
+    stands, listed = passes.judge(root, tip, fork_point(root, base), given, chosen, members,
+                                  say=lambda text: _say(f"moxi-dev check: {text}"))
     for name, found in stands.items():
         files = len(listed.get(name, ()))
         if found.how == "tip":
@@ -1303,7 +1597,9 @@ class _Steps:
     changed: Sequence[str] | None = None      # None: --full
     findings: Sequence[str] = ()
     base: str = "main"
+    target: str | None = None                 # --target; None: the tip of `base`
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
+    add_readers: bool = False
     with_dependents: bool = False
     #: Whether `--package` named the packages: the web step then reads no changed paths.
     is_named: bool = False
@@ -1319,6 +1615,10 @@ class _Steps:
     #: Whether the check failed only for packages whose test run it ended at their bound
     #: (`cut`): set by `all` once the suites have run, False otherwise.
     is_bound_only: bool = False
+    #: `--part K/2`: the part of each session's tests this check runs, None for all.
+    part: tuple[int, int] | None = None
+    #: The receipt `--receipt` keeps, written as the sessions are planned and end.
+    receipt: Receipt | None = None
 
     def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
@@ -1367,12 +1667,35 @@ class _Steps:
             return False
         running = [package for package in chosen
                    if package.dir not in self.standing or package.dir in self.listing]
-        passed = self.suites(running, venv, suite_env)
-        failed = {name for name, suite_ok, _ in result.suites if suite_ok is False}
+        added: dict[str, list[readers.File]] = {}
+        if self.add_readers and self.changed:
+            for one in page_readers.every(root, self.packages, chosen, self.changed,
+                                          base=self.base):
+                added.setdefault(one.package, []).append(one)
+        passed = self.suites(running, venv, suite_env, added=added)
+        ok = (self.main_readers(chosen) if self.add_readers and self.changed else True) and ok
+        failed = {name for name, suite_ok, _ in (*result.suites, *result.reader_suites)
+                  if suite_ok is False}
         # Under --full a failed static step or lint lets the suites run with ok False.
         self.is_bound_only = (ok and not passed and bool(result.cut)
                               and failed <= set(result.cut))
         return passed and ok
+
+    def main_readers(self, chosen: Sequence[Package]) -> bool:
+        """Say each browser test file the tip of the base holds that reads what the
+        change changed and that this tree lacks or holds in an older form
+        (`page_readers.behind`); False when there is one. A tip that can't be read here
+        is said, and fails nothing."""
+        tip = self.target or self.base
+        found, why = page_readers.behind(self.root, self.packages, chosen, self.changed or (),
+                                         base=self.base, target=self.target)
+        if why is not None:
+            print(f"moxi-dev check: the reader tests {tip} holds were not compared: {why}",
+                  flush=True)
+        for one in found:
+            print(one.said(tip), flush=True)
+        self.result.behind = [f"{one.package}/{one.file}" for one in found]
+        return not found
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
@@ -1383,10 +1706,9 @@ class _Steps:
         return synced
 
     def static(self) -> bool:
-        """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
-        machine-text, shown-time and read steps over the whole tree, each run after a
-        failure;
-        True when all passed."""
+        """The tag, comment-reference, naming, Ruff, release, pronoun, machine-text,
+        shown-time and read steps over the whole tree, each run after a failure; True
+        when all passed."""
         ok = True
         for name in STATIC_STEPS:
             ok = self.static_step(name) and ok
@@ -1401,8 +1723,8 @@ class _Steps:
             "reads": self.reads,
             "refs": self.references,
             "release": self.release,
-            "renames": self.renames,
             "ruff": self.ruff,
+            "starts": self.starts,
             "tags": self.tags,
             "times": self.times,
         }
@@ -1422,11 +1744,14 @@ class _Steps:
             env[CHANGED_ENV] = str(listed)
         if self.findings:
             env[FINDING_ENV] = ",".join(self.findings)
+        if self.part is not None:
+            env[PART_ENV] = "/".join(map(str, self.part))
         return env
 
     def suites(self, chosen: Sequence[Package], venv: Path,
-               suite_env: Mapping[str, str]) -> bool:
-        """Each picked package's tests, every timed test held back, then the durations;
+               suite_env: Mapping[str, str], *,
+               added: Mapping[str, Sequence[readers.File]]) -> bool:
+        """The picked suites, then the dependent files, with every timed test held back;
         True when every suite passed (and, under --finding, some package had a test that
         carries it, or held one)."""
         run, result = self.run, self.result
@@ -1442,8 +1767,19 @@ class _Steps:
         # Each package's (passed, tests); passed None: it ran nothing.
         runs: dict[str, tuple[bool | None, dict | None]] = {}
         result.timed = 0
-        browsers = self.browsers(chosen, venv, suite_env)
-        for package in chosen:
+        drawing = [package for package in self.packages
+                   if any(_is_browser_file(package, one.file)
+                          for one in added.get(package.dir, ()))]
+        browsers = self.browsers([*chosen, *drawing], venv, suite_env)
+        order = [*chosen, *(p for p in self.packages if p.dir in added)]
+        if self.receipt is not None:
+            # Listed whole before the first session runs: a run cut in the middle leaves
+            # a receipt that reads incomplete.
+            self.receipt.sessions = [self.planned(package, added.get(package.dir, ()),
+                                                  browsers) for package in order]
+            self.receipt.write(result)
+        for at, package in enumerate(order):
+            reader_files = added.get(package.dir, ())
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             journal = durations_journal(where)
@@ -1454,8 +1790,14 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            runs_browser = False
+            if reader_files:
+                args, extra, runs_browser = self.reader_plan(package, reader_files,
+                                                             browsers)
             command = suite_command(
-                package, venv, self.suite_workers(package), suite_env,
+                package, venv,
+                self.workers if reader_files and not runs_browser else self.suite_workers(package),
+                suite_env,
                 browser_args=args,
                 browser_env=extra,
                 durations_file=where,
@@ -1465,6 +1807,12 @@ class _Steps:
             files = self.listing.get(package.dir) if package.dir in self.standing else None
             if files:
                 result.listing_only.append(package.dir)
+            if reader_files:
+                for one in reader_files:
+                    why = ", ".join(f"{reason.package} via {reason.via}" for reason in one.reads)
+                    print(f"moxi-dev check: reader {package.dir}/{one.file} reads {why}",
+                          flush=True)
+                files = _test_paths([one.file.removeprefix("tests/") for one in reader_files])
             code: int | None
             try:
                 code = run([*command.argv, *self.file_args, *(files or ())], command.cwd,
@@ -1483,20 +1831,26 @@ class _Steps:
                                               chosen_temp.get("why")))
             tests = durations.load_run(where)
             held = durations.load_held(where)
+            found = durations.load_part(where) if self.part is not None else None
             passed: bool | None = code == 0
             if self.findings and tests is None and code in (0, NO_TESTS):
                 print(f"moxi-dev check: {package.dir}: its tests don't load "
                       f"moxi_dev.testing, so --finding can't choose them", flush=True)
                 passed = False
-            elif code == NO_TESTS and (self.findings or held or files):
+            elif code == NO_TESTS and (self.findings or held or files
+                                       or empty_half(found, self.part)):
                 passed = None
-            result.suites.append((package.dir, passed, time.monotonic() - began))
+            suite_results = result.reader_suites if reader_files else result.suites
+            suite_results.append((package.dir, passed, time.monotonic() - began))
             ok = ok and passed is not False
             ran = ran or passed is True
             if not files:
                 # A run of some files is no record of the package's suite.
                 runs[package.dir] = (passed, tests)
             result.timed += len(held)
+            if self.receipt is not None and self.receipt.sessions is not None:
+                self.ended(self.receipt.sessions[at], code, found)
+                self.receipt.write(result)
         if self.findings and not ran and ok:
             names = ", ".join(self.findings)
             if result.timed:
@@ -1522,6 +1876,51 @@ class _Steps:
         self.timings({name: one for name, (_, one) in timed.items()},
                      {name: one for name, (passed, one) in timed.items() if passed})
         return ok
+
+    def reader_plan(self, package: Package, reader_files: Sequence[readers.File],
+                    browsers: Mapping[str, tuple[Sequence[str], Mapping[str, str]]]
+                    ) -> tuple[Sequence[str], Mapping[str, str], bool]:
+        """A reader session's pytest arguments, kit variables and whether its browser
+        tests run: as its suite would when a picked file draws a changed page or
+        declaration and Chromium starts, without them otherwise. The one place both
+        `suites` and `planned` read, so a receipt says what the session runs."""
+        drawing = any(_is_browser_file(package, one.file) for one in reader_files)
+        if drawing and package.dir not in self.result.no_browser:
+            args, extra = browsers.get(package.dir, ((), {}))
+            return args, extra, True
+        return ("-m", _READER_MARKS), {LEAVE_OUT_ENV: "browser"}, False
+
+    def planned(self, package: Package, reader_files: Sequence[readers.File],
+                browsers: Mapping[str, tuple[Sequence[str], Mapping[str, str]]]) -> dict:
+        """A receipt's entry for a session the plan holds (`session_entry`): its package,
+        role, files and the selection it runs under, and whether its browser tests run."""
+        if reader_files:
+            role, files = "readers", [one.file for one in reader_files]
+            args, extra, runs_browser = self.reader_plan(package, reader_files, browsers)
+            marks = args[1] if len(args) == 2 else None
+            browser = "run" if runs_browser else None
+        else:
+            args, extra = browsers.get(package.dir, ((), {}))
+            role, files = "suite", list(self.file_args)
+            marks = args[1] if len(args) == 2 else None    # None: the package's own -m
+            browser = (None if not package.browser
+                       else "left out" if package.dir in self.result.no_browser else "run")
+        left_out = sorted(one for one in extra.get(LEAVE_OUT_ENV, "").split(",") if one)
+        selector = {"changed": self.changed is not None, "findings": list(self.findings),
+                    "leave_out": left_out, "marks": marks,
+                    "part": "/".join(map(str, self.part or (1, 1))),
+                    "tiers": suite_tiers(self.changed) or "plain", "timed": "hold"}
+        return session_entry(package, role, files, selector, browser)
+
+    def ended(self, entry: dict, code: int | None, found: Mapping[str, object] | None
+              ) -> None:
+        """Complete a receipt's `entry` for a session that ended with `code` (None: cut at
+        its bound), from what its run said of its collection (`durations.load_part`)."""
+        entry.update(exit=code, cut=code is None)
+        if found is not None:
+            entry.update({name: found.get(name) for name in
+                          ("collected", "digest", "selected", "ran", "omitted", "agree")})
+            entry["empty"] = empty_half(found, self.part)
 
     def suite_workers(self, package: Package) -> list[str]:
         """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
@@ -1600,11 +1999,17 @@ class _Steps:
         if not every:
             return
         result.durations = durations.summarize(every)
-        records_dir = durations.records_dir(self.root)
+        try:
+            records_dir = durations.records_dir(self.root)
+        except durations.DurationsError as exc:
+            print(f"moxi-dev check: durations: keeping no record, and no delta ({exc})",
+                  file=sys.stderr, flush=True)
+            return
         if records_dir is None:
             return
         clean = not result.commit.endswith("+dirty")
-        whole = not self.findings and not self.file_args
+        # A part's times are half a suite's: no record and no delta (module doc).
+        whole = not self.findings and not self.file_args and self.part is None
         if passed and clean and whole:
             head = _git(self.root, "rev-parse", "HEAD").strip()
             try:
@@ -1618,7 +2023,7 @@ class _Steps:
             try:
                 result.delta = durations.against_main(self.root, records_dir, passed,
                                                       self.base)
-            except OSError as exc:
+            except (OSError, durations.DurationsError) as exc:
                 print(f"moxi-dev check: durations: no delta ({exc})", file=sys.stderr,
                       flush=True)
 
@@ -1630,20 +2035,49 @@ class _Steps:
 
         try:
             hits = tags.scan(self.root)
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the tag check could not list the files ({exc})") from exc
         for hit in hits:
             print(f"moxi-dev check: {hit}", flush=True)
         self.result.tags = "fail" if hits else "pass"
         return not hits
 
+    def _landing(self, fork: str) -> tuple[str | None, str]:
+        """The commit at the tip the change lands on and where HEAD left it: `target`'s,
+        or the base's, said when `target` or its history can't be read here or its copy
+        here is older than the base."""
+        if self.target is not None:
+            tip = target_commit(self.root, self.target)
+            left, why = None, "names no commit here"
+            if tip is not None:
+                try:
+                    left = _git(self.root, "merge-base", tip, "HEAD").strip()
+                except GitError as exc:
+                    if not exc.answer.answered:
+                        raise
+                    why = ("shares no history with HEAD here" if exc.answer.code == 1 else
+                           f"can't be compared with HEAD here ({exc.answer.said})")
+            if left is not None:
+                if left == fork or _git(self.root, "merge-base", left, fork).strip() != left:
+                    return tip, left
+                why = "is older here than --base"
+            print(f"moxi-dev check: --target {self.target} {why}, so CHANGELOG lines are "
+                  f"compared with --base {self.base} instead; a release cut on the target "
+                  f"since then is not seen", flush=True)
+        return target_commit(self.root, self.base), fork
+
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
-        member's version and floors with the fork point's."""
+        member's version and floors with the fork point's, and finds each CHANGELOG line
+        that would land under a version the tip it lands on has released."""
         from . import release  # here, not at the top: see the tag step
 
-        fork = None if self.changed is None else fork_point(self.root, self.base)
-        problems, exceptions = release.audit(self.root, fork=fork)
+        fork = target = target_fork = None
+        if self.changed is not None:
+            fork = fork_point(self.root, self.base)
+            target, target_fork = self._landing(fork)
+        problems, exceptions = release.audit(self.root, fork=fork, target=target,
+                                             target_fork=target_fork)
         for exception in exceptions:
             print(f"moxi-dev check: {exception.member}: operating-system classifier "
                   f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)
@@ -1685,6 +2119,16 @@ class _Steps:
         for hit in hits:
             print(f"moxi-dev check: {hit}", flush=True)
         self.result.shown_times = "fail" if hits else "pass"
+        return not hits
+
+    def starts(self) -> bool:
+        try:
+            hits = starts.scan(self.root)
+        except OSError as exc:
+            raise CheckError(f"the starts step could not read the tree ({exc})") from exc
+        for hit in hits:
+            print(f"moxi-dev check: {hit}", flush=True)
+        self.result.starts = "fail" if hits else "pass"
         return not hits
 
     def reads(self) -> bool:
@@ -1729,24 +2173,6 @@ class _Steps:
         self.result.ruff = "fail" if hits else "pass"
         return not hits
 
-    def renames(self) -> bool:
-        """The tree is settled under its rename table: no row to apply, no leftover, no
-        row refused. A failure prints the first of them with their state."""
-        if not (self.root / rename.TABLE).is_file():
-            self.result.renames = "none"
-            return True
-        try:
-            hits = _renames_scan(self.root)
-        except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
-            raise CheckError(f"the renames step could not read the tree ({exc})") from exc
-        for hit in hits[:RENAMES_SHOWN]:
-            print(f"moxi-dev check: renames: {hit}", flush=True)
-        if len(hits) > RENAMES_SHOWN:
-            print(f"moxi-dev check: renames: and {len(hits) - RENAMES_SHOWN} more; "
-                  f"`uv run moxi-dev rename --dry-run` lists every one", flush=True)
-        self.result.renames = "fail" if hits else "pass"
-        return not hits
-
     def lint(self, package: Package, venv: Path, suite_env: Mapping[str, str]) -> bool:
         """The package's lint commands, run in the check's environment; True when each
         passed. A package with none is left out of the result."""
@@ -1771,6 +2197,14 @@ class _Steps:
         return ok
 
 
+def _is_browser_file(package: Package, file: str) -> bool:
+    """Whether the test file `file`, a path under `package`, holds a browser test."""
+    try:
+        return bool(_BROWSER_MARK.search((package.path / file).read_bytes()))
+    except OSError:
+        return False
+
+
 def browser_plans(chosen: Sequence[Package], venv: Path, suite_env: Mapping[str, str],
                   probe: Probe, verb: str
                   ) -> tuple[dict[str, tuple[Sequence[str], Mapping[str, str]]], list[str]]:
@@ -1791,12 +2225,6 @@ def browser_plans(chosen: Sequence[Package], venv: Path, suite_env: Mapping[str,
               file=sys.stderr, flush=True)
     return ({package.dir: ((), {LEAVE_OUT_ENV: "browser"}) for package in browser},
             [package.dir for package in browser])
-
-
-def _renames_scan(root: Path) -> list[rename.Unsettled]:
-    """What keeps the tree at `root` from being settled under its rename table; empty when
-    it has no table."""
-    return rename.scan(root) if (root / rename.TABLE).is_file() else []
 
 
 def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
@@ -1847,7 +2275,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
-                    "tag, comment-reference, naming and Ruff checks, the renames step, "
+                    "tag, comment-reference, naming and Ruff checks, "
                     "the release, pronoun, machine-text, shown-time and read steps, "
                     "then the import rules and the tests "
                     "of every package the change touches (or of the packages "
@@ -1862,6 +2290,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", metavar="REV",
                         help="count the changes since HEAD left REV, and compare the "
                              "durations with REV's records (default: main)")
+    parser.add_argument("--target", metavar="REV",
+                        help="the branch the change lands on, whose released CHANGELOG "
+                             "versions take no new line; for a --base that names the "
+                             "commit HEAD left it at (default: --base's own tip, which "
+                             "is also used when REV can't be read here)")
     parser.add_argument("--with-dependents", action="store_true",
                         help="check every package that depends on a touched one as well "
                              "(through a dependency group, only the package that "
@@ -1887,18 +2320,26 @@ def _parser() -> argparse.ArgumentParser:
                         help="with exactly one --package, run every test file of its "
                              "suite but this one, by its name in the package's tests "
                              "folder; give it once for each file")
+    parser.add_argument("--part", metavar="K/2",
+                        help="run part K of 2 of every suite and session of dependent "
+                             "files, by the test kit's MOXI_TEST_PART, with no line-pass "
+                             "reuse and no durations record; needs --receipt")
+    parser.add_argument("--receipt", metavar="PATH",
+                        help="with --part, write what the part ran to PATH as JSON: the "
+                             "sessions of the plan, each one's collection before the cut "
+                             "and what it ran")
     parser.add_argument("--static", action="store_true",
-                        help="run only the tag, comment-reference, naming, Ruff, renames, "
-                             "release, pronoun, machine-text, shown-time and read steps, over the whole "
-                             "repository")
+                        help="run only the tag, comment-reference, naming, Ruff, "
+                             "release, pronoun, machine-text, shown-time, starts and read "
+                             "steps, over the whole repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
     parser.add_argument("--ignore", metavar="PATH", action="append", default=[],
                         help="with --pick, leave this changed path out of the pick, as "
                              "git names it from the root; may be given more than once")
-    parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
-                                           "machine", "times", "lint"),
+    parser.add_argument("--only", choices=("refs", "names", "ruff", "pronouns",
+                                           "machine", "times", "starts", "lint"),
                         help="run only this whole-tree code check, or with lint only the "
                              "packages' import rules (import-linter and deptry), after "
                              "syncing the check's environment")
@@ -1922,9 +2363,23 @@ def print_pick(root: Path, base: str, *, with_dependents: bool = False,
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         return 2
     left_out = set(ignore)
-    chosen = pick(members, [path for path in changed if path not in left_out],
-                  with_dependents=with_dependents)
-    shown: dict[str, list[str]] = {"packages": [package.dir for package in chosen]}
+    paths = [path for path in changed if path not in left_out]
+    chosen = pick(members, paths, with_dependents=with_dependents)
+    added = () if with_dependents else page_readers.every(root, members, chosen, paths,
+                                                          base=base)
+    for file in added:
+        why = ", ".join(f"{reason.package} via {reason.via}" for reason in file.reads)
+        print(f"moxi-dev check: pick: {file.package}/{file.file} reads {why}",
+              file=sys.stderr, flush=True)
+    if not with_dependents:
+        found, why = page_readers.behind(root, members, chosen, paths, base=base)
+        if why is not None:
+            print(f"moxi-dev check: the reader tests {base} holds were not compared: {why}",
+                  file=sys.stderr, flush=True)
+        for one in found:
+            print(one.said(base), file=sys.stderr, flush=True)
+    shown = {"packages": [package.dir for package in chosen],
+             "readers": [asdict(file) for file in added]}
     if ignore:
         shown["ignored"] = [path for path in changed if path in left_out]
     print(json.dumps(shown), flush=True)
@@ -1942,11 +2397,12 @@ def _shown(path: str, selected: Sequence[str]) -> bool:
 def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     """Run one whole-tree code check and print its selected findings."""
     scanner = {"refs": refs.scan, "names": naming.scan, "ruff": ruff_check.scan,
-               "renames": _renames_scan, "pronouns": pronouns.scan,
-               "machine": machine_text.scan, "times": times.scan}[step]
+               "pronouns": pronouns.scan,
+               "machine": machine_text.scan, "times": times.scan,
+               "starts": starts.scan}[step]
     try:
         hits = scanner(root)
-    except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
         return 2
     except machine_text.SecretsMissing as exc:
@@ -2045,10 +2501,25 @@ def main(argv: list[str]) -> int:
     if args.with_dependents and (args.only or args.full or args.static):
         _parser().error("--with-dependents cannot be combined with --only, --full or "
                         "--static")
+    if args.target and (args.only or args.full or args.static or args.pick):
+        _parser().error("--target cannot be combined with --only, --full, --static or "
+                        "--pick")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
     if args.ignore and not args.pick:
         _parser().error("--ignore goes only with --pick")
+    if args.part is not None and args.receipt is None:
+        _parser().error("--part needs --receipt: a part's run is read by its receipt")
+    if args.receipt is not None and args.part is None:
+        _parser().error("--receipt goes only with --part")
+    if args.part is not None and (args.static or args.only or args.pick):
+        _parser().error("--part cannot be combined with --static, --only or --pick: "
+                        "they run no tests")
+    if args.part is not None:
+        try:
+            part_of(args.part)
+        except CheckError as exc:
+            _parser().error(str(exc))
     if args.static or args.only:
         try:
             capped = _static_outer(argv)
@@ -2058,9 +2529,10 @@ def main(argv: list[str]) -> int:
         if capped is not None:
             return capped
     try:
-        root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except CheckError as exc:
-        print(f"moxi-dev check: not in a git checkout ({exc})", file=sys.stderr)
+        root = checkout_top(Path.cwd())
+    except GitError as exc:
+        why = f"not in a git checkout ({exc})" if exc.answer.state == git.NO_REPO else exc
+        print(f"moxi-dev check: {why}", file=sys.stderr)
         result = Result(code=2)
         print(result.line(), flush=True)
         return result.code
@@ -2103,12 +2575,20 @@ def _static_outer(argv: Sequence[str]) -> int | None:
         return None
     cap = proc.Cap(policy.static_max_mib, group=scope.run_group(held), kind="run",
                    name="static")
-    child = proc.spawn([sys.executable, "-m", "moxi_dev", "check", *argv],
+    child = proc.spawn([sys.executable, "-P", "-m", "moxi_dev", "check", *argv],
                        lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=cap)
     if isinstance(child, int):
         raise RuntimeError("a non-detached capped start returned no child")
     code = child.wait()
     return 128 - code if code < 0 else code
+
+
+def _part_args(args: argparse.Namespace) -> dict:
+    """The check's `part` and `receipt` from `--part` and `--receipt`, the receipt's path
+    made absolute from the folder the check was started in."""
+    if args.part is None:
+        return {}
+    return {"part": part_of(args.part), "receipt": Path(args.receipt).absolute()}
 
 
 def _say(text: str) -> None:
@@ -2145,10 +2625,11 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     if why is not None:
         picked = args.package if args.with_dependents else []
         named = [] if args.with_dependents else args.package
-        result = check(root, full=args.full, base=args.base, finding=args.finding,
-                       with_dependents=args.with_dependents, named=named,
-                       left_out=args.leave_out, test_files=args.test_file,
-                       left_out_files=args.leave_out_test_file, packages=picked, env=env)
+        result = check(root, full=args.full, base=args.base, target=args.target,
+                       finding=args.finding, with_dependents=args.with_dependents,
+                       named=named, left_out=args.leave_out, test_files=args.test_file,
+                       left_out_files=args.leave_out_test_file, packages=picked, env=env,
+                       **_part_args(args))
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
         return result.code
@@ -2156,7 +2637,7 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     if warning:
         _say(f"moxi-dev check: {warning}")
     outer = scope.Outer(kind="check",
-                        command=[sys.executable, "-m", "moxi_dev", "check", *argv],
+                        command=[sys.executable, "-P", "-m", "moxi_dev", "check", *argv],
                         found=found, host=host, system=system,
                         description=f"moxi-dev check in {root}", plan=plan, say=_say)
     try:
@@ -2199,10 +2680,11 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     sampler = scope.Sampler(cgroup_dir).start()
     picked = args.package if args.with_dependents else []
     named = [] if args.with_dependents else args.package
-    result = check(root, full=args.full, base=args.base, finding=args.finding,
-                   with_dependents=args.with_dependents, named=named,
-                   left_out=args.leave_out, test_files=args.test_file,
-                   left_out_files=args.leave_out_test_file, packages=picked)
+    result = check(root, full=args.full, base=args.base, target=args.target,
+                   finding=args.finding, with_dependents=args.with_dependents,
+                   named=named, left_out=args.leave_out, test_files=args.test_file,
+                   left_out_files=args.leave_out_test_file, packages=picked,
+                   **_part_args(args))
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
         count = scope.end_leftovers(cgroup_dir, keep=os.getpid())

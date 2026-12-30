@@ -16,8 +16,13 @@ Without comms (`print` adds `-p` after `claude`):
 With comms and an identity, comms' wrapper runs claude, with the claude argv after `--`:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      --session-id <U> [--native-name L] -- [<opening prompt>]
+      [--steered-by WHO] [--lead=NAME] [--comms-tools] --session-id <U>
+      [--native-name L] -- [<opening prompt>]
       --append-system-prompt-file <F> ...
+
+`--steered-by` and `--lead` are who may steer the session and its lead, and
+`--comms-tools` gives it comms' message tools even where its shell can send, where comms'
+wrapper takes them (`common.wrapper_words`).
 
 The claude argv then carries neither `-n` (the native name goes to `--native-name`) nor
 turns' launch additions, which the wrapper asks for itself. A headless launch (`print`)
@@ -25,7 +30,8 @@ gives the wrapper its headless flags and carries its opening prompt on `--brief`
 the claude argv, which then holds no `-p` either:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      --session-id <U> [--native-name L] --headless [--exit W ...]
+      [--steered-by WHO] [--lead=NAME] [--comms-tools] --session-id <U>
+      [--native-name L] --headless [--exit W ...]
       --brief <opening prompt> -- --append-system-prompt-file <F> ...
 
 **The display name** (`-n`, or the wrapper's `--native-name`) is the `native_name` row
@@ -87,9 +93,10 @@ follows it.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 
-from .. import catalog, run_limit, skills, tool_limit
+from .. import brief_text, catalog, run_limit, skills, tool_limit
 from .. import identity as identity_mod
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
@@ -175,6 +182,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.stable_prefix:
         text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
+    if on_argv:
+        text = brief_text.prepare(
+            text, HARNESS, cwd,
+            passed_words=tuple(str(token) for token in values.get(catalog.EXTRA) or ()),
+            settings=ctx.user_settings,
+        )
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
@@ -189,7 +202,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         keep_warm=values.get("keep_warm") == "on")
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
                              common.seat_text(block, ctx.instructions,
-                                              "" if ctx.stable_prefix else launch))
+                                              "" if ctx.stable_prefix else launch,
+                                              writing=ctx.writing_rules))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}
@@ -207,6 +221,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
+    fit = dataclasses.replace(fit, applied=common.with_launch_scratch(HARNESS, mode_,
+                                                                   fit.applied, ctx))
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_,
@@ -218,19 +234,23 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if mode_ == "interactive" and common.skip_key_owed(HARNESS, values):
         managed_settings[common.SKIP_BYPASS_WARNING] = True
     settings_file = None
+    sandboxed = bool(getattr(ctx.seat, "sandboxed", False))
     keep = skills.kept_names(values)
     skills_hash = None
     if keep:
         listing = ctx.skills or ()
         text = skills.text_of(skills.claude_settings(ctx.user_settings, managed_settings,
                                                      listing, keep))
-        settings_file = SettingsFile(skills.settings_path(ctx.skills_dir, text), text)
+        # A sandboxed seat's file gets its sandbox block at launch, so it is its own.
+        settings_file = SettingsFile(common.settings_path(ctx.runs_dir, ctx.request_id)
+                                     if sandboxed else
+                                     skills.settings_path(ctx.skills_dir, text), text)
         skills_hash = skills.digest(text)
         extra = common.without_settings(extra)
         left = skills.plugin_left(listing, keep)
         if left is not None:
             warnings.append(left)
-    elif managed_settings or ctx.user_settings is not None:
+    elif managed_settings or ctx.user_settings is not None or sandboxed:
         settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
                                              ctx.user_settings, managed_settings)
         extra = common.without_settings(extra)
@@ -254,7 +274,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        argv += common.director_words(values, ctx)
+        argv += common.wrapper_words(values, ctx, wrapper=HARNESS)
         argv += ["--session-id", ctx.session_id]
         if shown_as:
             argv += ["--native-name", shown_as]

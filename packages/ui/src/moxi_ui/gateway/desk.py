@@ -20,6 +20,7 @@ from typing import Any
 
 from moxi_ui.loopback.api import Field, Out, Refused, Route
 
+from ..session import admitted
 from . import audit, pairing
 from .devices import Device, Devices
 
@@ -113,15 +114,20 @@ async def pair(call: Any) -> dict[str, Any]:
     """Mint a pairing code at the gateway's address and answer its URL, and `until`, when
     the code ends (epoch seconds). Refused while the gateway has no address, or takes no
     hold because this shell's environment moves its runtime directory."""
-    gateway = getattr(_shell(), "gateway", None)
+    shell = _shell()
+    gateway = getattr(shell, "gateway", None)
     if gateway is None:
         raise Refused("this shell runs no gateway")
     if gateway.moved:
         raise Refused(gateway.moved)
     minted = time.time()
     try:
+        id_hash = admitted.get()
+        sessions = getattr(shell, "sessions", None)
+        person = bool(id_hash is not None and sessions is not None
+                      and sessions.store.person_of(id_hash))
         url = await asyncio.to_thread(pairing.mint, gateway.runtime_dir, gateway.address,
-                                      clock=lambda: minted)
+                                      person=person, clock=lambda: minted)
     except pairing.NoAddress as exc:
         raise Refused(str(exc)) from None
     return {"url": url, "until": minted + pairing.PAIR_TTL}

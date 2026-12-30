@@ -346,7 +346,9 @@ def test_the_host_fields_are_the_request_rows_own():
     from moxi_connector.provider import HOST_FIELDS
 
     full = Call("0123456789ab", "POST", "mcp", 0.0, forwarded_for="203.0.113.9",
-                dropped=True, fields={"facilitate": "on", "reminded": True})
+                dropped=True, fields={"facilitate": "on", "reminded": True,
+                                      "refused_grant": "0a1b2c3d",
+                                      "refused_why": "expired"})
     assert set(full.row()) == HOST_FIELDS
 
 
@@ -455,9 +457,11 @@ def test_the_provider_interface_is_standard_library_only():
 
 
 def test_loading_the_whole_host_imports_nothing_of_comms():
+    # The page modules (`uipage*`) reach ui on purpose; only a page server imports them.
     code = ("import sys, importlib, pkgutil, moxi_connector\n"
             "for m in pkgutil.iter_modules(moxi_connector.__path__):\n"
-            "    importlib.import_module('moxi_connector.' + m.name)\n"
+            "    if not m.name.startswith('uipage'):\n"
+            "        importlib.import_module('moxi_connector.' + m.name)\n"
             "print(sorted(n for n in sys.modules if n.startswith(('moxi_comms', 'moxi_ui'))))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          timeout=60, check=True)

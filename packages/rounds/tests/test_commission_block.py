@@ -3,6 +3,7 @@ lead is told beside it, and what `next` says changed for a build since its block
 
 from __future__ import annotations
 
+import design_kit
 import pytest
 from test_system_check import fake  # noqa: F401 -- a fixture
 
@@ -54,21 +55,21 @@ def row(id_, stages=None) -> str:
 
 
 STAGE = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
-                   "after = []", "", "  [[stage.slice]]", '  id = "1a"',
+                   'done_when = "tests"', "after = []", "", "  [[stage.slice]]", '  id = "1a"',
                    '  what = "the log and its fold"', "  minutes = 40", "",
                    '[[stage]]', 'id = "B2"', 'repo = "proj-a"', 'branch = "other"',
-                   'after = ["B1"]', 'why = "it lands on its own"'])
+                   'done_when = "tests"', 'after = ["B1"]', 'why = "it lands on its own"'])
 
 
 def fold(round_dir, *rows):
     text = ("# A design\n\n```toml rounds\n" + "\n\n".join([STAGE, *rows])
             + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
 
 
 def commission(capsys) -> str:
-    assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 0
+    assert main(["commission", "--finished-line", "quiet", ROUND, "B1", "--builder", "coder", "--kind", "work"]) == 0
     return capsys.readouterr().out
 
 
@@ -99,11 +100,12 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     said = commission(capsys).splitlines()
 
     base = repo.rev("main")[:7]
-    assert said[:2] == [f"round {ROUND}   stage B1   flow full",
-                        f"repo proj-a   branch work   base {base}   target main"]
-    assert said[4] == ("         (logs and probes only: rounds removes it when the build "
+    assert said[:3] == [f"round {ROUND}   stage B1   flow full",
+                        f"repo proj-a   branch work   base {base}   target main",
+                        "level: normal, kind work, rank 0"]
+    assert said[5] == ("         (logs and probes only: rounds removes it when the build "
                        "ends; never remove it yourself)")
-    assert said[5:] [:7] == [
+    assert said[6:14] == [
         "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
         "next, moxi rounds finish",
         "a question for the operator: tell your lead",
@@ -114,18 +116,24 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
         "finish: merge into main, by builder, after its verification is recorded "
         "publishable by the checker.",
         "        You do not record a verdict or mark a finding.",
+        "done when: tests",
         "reads: nothing named",
         "rulings this build follows: none"]
     assert "slices: 1a the log and its fold (40 min)" in said
     assert any(line.startswith("skipped by the operator: verify-design (C") for line in said)
 
 
+#: The done-when line of a stage that names systems.
+ON_THE_SYSTEMS = "the fix runs on each system it names"
+
+
 def with_systems(round_dir, systems='["windows"]'):
     """Freeze a design whose B1 names `systems`, and skip its verification."""
     text = ("# A design\n\n```toml rounds\n"
             + STAGE.replace('after = []', f'after = []\nsystems = {systems}', 1)
+            .replace('done_when = "tests"', f'done_when = "{ON_THE_SYSTEMS}"', 1)
             + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     rule("skip:verify-design")
 
@@ -154,7 +162,7 @@ def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
                             "remote run; before finish your lead pushes your checked tip "
                             "to full/<B12>-work, <B12> its merge-base's first 12 hex "
                             "digits; moxi rounds check prints the commands")
-    assert said[at + 2] == "reads: nothing named"
+    assert said[at + 2:at + 4] == [f"done when: {ON_THE_SYSTEMS}", "reads: nothing named"]
 
 
 def test_the_target_systems_line_has_no_push_where_the_repo_names_no_full_ref(
@@ -487,8 +495,9 @@ def fix_round(repo, tmp_path, capsys):
 
 
 def commission_fix(capsys) -> str:
-    assert main(["commission", "proj-a/a-fix", "--repo", "proj-a", "--branch", "work",
-                 "--builder", "coder", "--slice", "1a=the log", "--minutes", "30"]) == 0
+    assert main(["commission", "--finished-line", "quiet", "proj-a/a-fix", "--repo", "proj-a", "--branch", "work",
+                 "--builder", "coder", "--kind", "work", "--slice", "1a=the log",
+                 "--minutes", "30"]) == 0
     return capsys.readouterr().out
 
 
@@ -522,6 +531,32 @@ def test_with_no_design_the_block_and_next_give_the_rounds_rulings_for_the_stage
     assert [one.ruling.id for one in tracing.given(
         state.fold(log.read(log.round_log(fix_round))), register(fix_round),
         "B1")] == [second]
+
+
+def test_words_typed_by_the_recorder_are_marked_in_the_block_and_in_what_changed(
+        fix_round, capsys):
+    words = "Oui, « là » — d’accord"
+    first = ruling.rule("proj-a/a-fix", text=SAID, said=words,
+                        record="https://example.test/said", by="planner").id
+
+    said = commission_fix(capsys)
+
+    assert (f"rulings this build follows:\n  {first}  {SAID} (https://example.test/said)\n"
+            f"      said (typed): {words}\n") in said
+
+    second = ruling.rule("proj-a/a-fix", text="Logs are JSON lines.", said=words,
+                         record="https://example.test/later", by="planner").id
+    copied = rule(target="proj-a/a-fix", text="Logs are kept a year.")
+
+    found = next_step.read("proj-a/a-fix")
+    [group] = [one for one in found["groups"] if one["stage"] == "B1"]
+    assert [(one["id"], one["said_from"]) for one in group["changed"]] == [
+        (second, "typed"), (copied, "message")]
+    said = next_step.as_text(found)
+    assert (f"changed since your block: {second}: Logs are JSON lines.\n"
+            f"      said (typed): {words}\n") in said
+    assert (f"changed since your block: {copied}: Logs are kept a year.\n"
+            "      said: the operator's words\n") in said
 
 
 def test_a_ruling_in_the_block_is_given_with_the_question_and_the_option_it_chose(
@@ -571,3 +606,16 @@ def test_a_stage_with_no_open_build_has_nothing_changed(round_dir):
 
     assert commission_block.changed(folded(round_dir), register(round_dir), "B1") == ()
     assert tracing.given(folded(round_dir), register(round_dir), "B1")[0].replaces == first
+
+
+def test_the_level_line_is_there_only_for_a_kind_and_a_never_level_says_its_release():
+    lines = commission_block._level_lines
+    assert lines(None, name="p/r", stage="B2") == []
+    assert lines({"kind": "work", "level": "normal", "rank": 3,
+                  "as_set": {"runs": "batched"}}, name="p/r", stage="B2") == [
+        "level: normal, kind work, rank 3"]
+    assert lines({"kind": "backlog", "level": "parked", "rank": 0,
+                  "as_set": {"runs": "never"}}, name="p/r", stage="B2") == [
+        "level: parked, kind backlog, rank 0",
+        "parked: nothing launches and the lander takes nothing of it until a lead "
+        "releases it: moxi rounds mark p/r B2 --kind KIND --reason TEXT"]

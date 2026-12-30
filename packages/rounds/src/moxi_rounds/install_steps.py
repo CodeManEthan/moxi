@@ -11,30 +11,41 @@ names the repo and branch, or the diff is empty. A record that can't be read, or
 diff that fails, is still owed, because it can't be shown that the install does not
 run the change. `check` raises only `UnfencedTest`.
 
+A project whose `manual_install` is set is deployed outside managed sources: each
+landing owes a manual step (`manual`), whatever the record says, and only a mark with
+a pointer closes it.
+
 `installed` reads the record of the environment it runs in. For each open install
-switch of every open round whose prefix and host are this environment's, and whose
-project checkout a source's repo or root names, it asks `source.carries` with that
-source's repo. When the record's state is done and the landing is carried, it marks
-the switch done under the round's write lock. It writes nothing unless that state is
-done. `carry` is that read for one switch.
+switch of every round, open, dropped or closed, whose prefix and host are this
+environment's, and whose project checkout a source's repo or root names, it asks
+`source.carries` with that source's repo. When the record's state is done and the
+landing is carried, it marks the switch done under the round's write lock. It marks
+nothing unless that state is done. `carry` is that read for one switch.
+
+Before that, for each queue landing no finish can follow (`unchecked`: the lander's
+`queue.landed` of a build that was dropped, or whose round ended, before its finish),
+it runs the check a finish runs and records `install.checked`, with the step it owes in
+the same write (`check_landing`). A round that holds one is not ready before that.
 """
 
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from moxi import proc
 from moxi import source
 
-from . import ending, folders, gitreads, places, switches, write
+from . import builds, ending, folders, gitreads, landed, places, switches, telling, write
+from . import settings as own
 from .errors import NoLog, Refused, RoundsError, UnfencedTest
 
 #: `how`, when the record was not read, so the step still says what to do.
 HOW_UNREAD = "update this environment once its source record can be read"
+#: The event the install sweep records for a queue landing no finish can follow.
+CHECKED = "install.checked"
 #: How much of a fault's reason the step keeps. A git dump past this adds nothing.
 _WHY_LIMIT = 240
 
@@ -54,6 +65,25 @@ class Outcome:
     host: str = ""
     repo: str = ""
     landing: str = ""
+    manual: bool = False
+
+
+def manual(repo: str, stage: str, landing: str | None) -> Outcome:
+    """The step a landing of `repo`'s `stage` at `landing` owes in a project deployed
+    outside managed sources (`manual_install`): one that names the stage and the
+    landing and that a mark with a pointer closes. None is owed for no landing."""
+    if not landing:
+        return Outcome(record=False, why="the finish recorded no landing to check")
+    return Outcome(record=True, why="", manual=True, repo=repo, landing=landing,
+                   what=(f"deploy {stage}'s landing {landing[:12]} of {repo} where "
+                         f"{repo} runs"),
+                   how=f"deploy {landing} of {repo}")
+
+
+def is_manual(settings, repo: str) -> bool:
+    """Whether the project `repo` is deployed outside managed sources: its
+    `manual_install` is set."""
+    return own.build_setting(settings, repo, "manual_install") is True
 
 
 def _one_line(text: str) -> str:
@@ -116,24 +146,10 @@ def _diff(root: Path, before: str, landing: str, paths: list[str]) -> list[str]:
         return []
     if not gitreads.is_id(before) or not gitreads.is_id(landing):
         raise ValueError("the landing is not a full commit id")
-    argv = ["git", "-C", str(root), "diff", "--name-only", before, landing, "--", *paths]
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except UnfencedTest:
-        raise
-    except FileNotFoundError:
-        raise ValueError("git diff could not run: no git is on PATH") from None
-    except OSError as exc:
-        raise ValueError(f"git diff could not run: {exc}") from None
-    except subprocess.TimeoutExpired:
-        raise ValueError(
-            f"git diff gave no answer in {gitreads.GIT_TIMEOUT_S:g} seconds") from None
-    if done.returncode != 0:
-        said = " ".join((done.stderr or "").split())
-        detail = f": {said}" if said else ""
-        raise ValueError(f"git diff exited {done.returncode}{detail}")
-    return [line for line in (done.stdout or "").splitlines() if line.strip()]
+    answer = gitreads.Git(root).answer("diff", "--name-only", before, landing, "--", *paths)
+    if not answer.ok:
+        raise ValueError(f"git diff {gitreads.failure(answer)}")
+    return [line for line in answer.shown.splitlines() if line.strip()]
 
 
 def _check(repo: str, target: str, landing: str | None, target_before: str | None,
@@ -180,6 +196,18 @@ def check(repo: str, target: str, landing: str | None, target_before: str | None
     except Exception as exc:  # noqa: BLE001 -- the finish stands, and the step names the fault
         return _fault(held, host, repo, "" if landing is None else landing,
                       _one_line(str(exc)), HOW_UNREAD)
+
+
+def entry(state, outcome: Outcome, *, stage: str, name: str) -> write.Entry | None:
+    """The install step `outcome` owes for `stage`, as an entry of the round `name`
+    whose log reads `state`; None when none is owed or one is on record for that stage
+    and landing already, open or closed."""
+    if not outcome.record:
+        return None
+    return switches.install_entry(
+        state, stage=stage, landing=outcome.landing, repo=outcome.repo,
+        prefix=outcome.prefix, host=outcome.host, what=outcome.what, how=outcome.how,
+        manual=outcome.manual, name=name)
 
 
 def finish_line(events, outcome: Outcome, *, done: str) -> str | None:
@@ -359,9 +387,114 @@ def carry(switch, *, prefix: str | None = None) -> Carry:
                       f"which does not carry {landing}"))
 
 
-def _open_rounds(settings) -> tuple[list[tuple[str, object]], list[str]]:
-    """Each open round, as `(name, state)`, and a line for each project or round
-    whose log could not be read."""
+# -- queue landings no finish follows ----------------------------------------------------
+
+@dataclass(frozen=True)
+class Unchecked:
+    """A queue landing no finish can follow: the lander's `queue.landed` of the build
+    of `stage` (its commission's line `n`) in `repo` onto `target` at `landing`, with
+    no `finish.done` of that build, and the build dropped or its round ended since,
+    and no `install.checked` of it on record."""
+
+    stage: str
+    n: int
+    repo: str
+    target: str
+    landing: str
+
+
+def unchecked(state) -> tuple[Unchecked, ...]:
+    """Each queue landing of the round whose install check is still owed, in the
+    log's order. A landing a finish recorded is the finish's to check, and one of a
+    build still open waits for its finish."""
+    latest: dict[str, int] = {}
+    landed_at: dict[tuple[str, str], int] = {}
+    finished: set[int] = set()
+    checked: set[tuple[str, str]] = set()
+    for event in state.history:
+        kind, stage = event.get("type"), event.get("stage")
+        if not isinstance(stage, str):
+            continue
+        if kind == "build.commissioned" and isinstance(event.get("n"), int):
+            latest[stage] = event["n"]
+        elif kind == "queue.landed" and stage in latest and gitreads.is_id(
+                event.get("landing")):
+            landed_at.setdefault((stage, event["landing"]), latest[stage])
+        elif kind == "finish.done" and stage in latest:
+            finished.add(latest[stage])
+        elif kind == CHECKED and isinstance(event.get("landing"), str):
+            checked.add((stage, event["landing"]))
+    if not landed_at:
+        return ()
+    ended = ending.how(state) is not None
+    by_line = {one.n: one for one in builds.builds(state)}
+    found = []
+    for (stage, landing), n in landed_at.items():
+        one = by_line.get(n)
+        if one is None or n in finished or (stage, landing) in checked:
+            continue
+        if one.ended is None and not ended:
+            continue
+        found.append(Unchecked(stage=stage, n=n, repo=one.repo, target=one.target,
+                               landing=landing))
+    return tuple(found)
+
+
+def _before(root: Path, landing: str) -> str | None:
+    """The target before `landing`, its first parent, as the lander's member finish
+    reads it: the member's own merge in the candidate is the landing. None where git
+    can't say."""
+    answer = gitreads.Git(root).answer("rev-parse", "--verify", "--quiet",
+                                       f"{landing}^1^{{commit}}")
+    found = answer.shown.strip() if answer.ok else ""
+    return found if gitreads.is_id(found) else None
+
+
+def check_landing(name: str, one: Unchecked, *, by: str, settings,
+                  prefix: str | None = None) -> tuple[str | None, str]:
+    """Run the install check a finish runs for the queue landing `one` of the round
+    `name`, and record it: `install.checked`, with the install step it owes appended
+    before it in the same write under the round's lock. Returns the step's id, None
+    when none is owed or one is on record already, and why none is. Raises
+    `UnfencedTest`, and `RoundsError` when the round can't be written."""
+    project, slug = folders.split(name)
+    home = folders.home(project, settings)
+    root = _checkout(one.repo)
+    if is_manual(settings, one.repo):
+        outcome = manual(one.repo, one.stage, one.landing)
+    elif root is None:
+        outcome = Outcome(record=False, why=f"the projects list names no checkout of "
+                                            f"{one.repo}")
+    else:
+        outcome = check(one.repo, one.target, one.landing, _before(root, one.landing),
+                        root, prefix=prefix)
+    made: list[str | None] = [None]
+
+    def event(view, _result):
+        if not any(left.n == one.n and left.landing == one.landing
+                   for left in unchecked(view.state)):
+            return None
+        entries = []
+        step = entry(view.state, outcome, stage=one.stage, name=name)
+        if step is not None:
+            entries.append(step)
+            made[0] = str(step.fields["id"])
+        fields = {"stage": one.stage, "landing": one.landing}
+        if made[0] is not None:
+            fields["switch"] = made[0]
+        elif outcome.why or outcome.record:
+            fields["why"] = (outcome.why if not outcome.record
+                             else "an install step for this landing is already recorded")
+        entries.append(write.Entry(CHECKED, fields))
+        return entries
+
+    write.record(write.Where(home.project, home.rounds_dir, slug), by=by, event=event)
+    return made[0], outcome.why
+
+
+def _rounds(settings) -> tuple[list[tuple[str, object]], list[str]]:
+    """Each round, open, dropped or closed, as `(name, state)`, and a line for each
+    project or round whose log could not be read."""
     homes, failed = folders.homes(settings)
     skipped = [f"{one.project}: {one.reason}" for one in failed]
     found: list[tuple[str, object]] = []
@@ -378,35 +511,171 @@ def _open_rounds(settings) -> tuple[list[tuple[str, object]], list[str]]:
             except RoundsError as exc:
                 skipped.append(f"{name}: {exc.reason}")
                 continue
-            if ending.how(looked.state) is not None:
-                continue
             found.append((name, looked.state))
     return found, skipped
 
 
-def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
-    """Mark done each open install switch this environment carries, and return what
-    was closed.
+def _ended_owing(settings) -> tuple[list[tuple[str, object]], list[str]]:
+    """Each ended round the index says holds an open install step or a queue landing
+    still to check, as `(name, state)`, read from its log, and a line for each one
+    that could not be read. The open rounds are the caller's."""
+    from . import index
 
-    Reads the record at `prefix` (this process's when left out). Writes nothing
-    unless its state is done: a missing, unreadable or unfinished record closes
-    nothing and `pending` says why. A switch is carried when `carry` says so. The
+    homes, failed = folders.homes(settings)
+    skipped = [f"{one.project}: {one.reason}" for one in failed]
+    found: list[tuple[str, object]] = []
+    for home in homes:
+        try:
+            summaries = index.rounds(home.project, home.rounds_dir)
+        except UnfencedTest:
+            raise
+        except RoundsError as exc:
+            skipped.append(f"{home.project}: {exc.reason}")
+            continue
+        for summary in summaries:
+            if summary.ended is None or summary.unreadable is not None:
+                continue
+            owing = summary.of(index.UNCHECKED) or any(
+                item.body.get("kind") == switches.INSTALL
+                for item in summary.of(index.SWITCH))
+            if not owing:
+                continue
+            try:
+                looked = write.look(write.Where(home.project, home.rounds_dir,
+                                                summary.slug))
+            except UnfencedTest:
+                raise
+            except NoLog:
+                continue
+            except RoundsError as exc:
+                skipped.append(f"{summary.name}: {exc.reason}")
+                continue
+            found.append((summary.name, looked.state))
+    return found, skipped
+
+
+def _installed_text(marked: list[Closed]) -> str:
+    """The Installed line for `marked`, steps of one install. When every step closed
+    at one source commit, the line names it once for the install; when they closed at
+    several, the steps are grouped by commit, each group followed by its own."""
+    by_commit: dict[str, list[Closed]] = {}
+    for one in marked:
+        by_commit.setdefault(one.commit, []).append(one)
+    prefix = marked[0].prefix
+    if len(by_commit) == 1:
+        return (f"Installed: {_listed(marked)}; the install at {prefix} is at "
+                f"{marked[0].commit[:12]}.")
+    groups = "; ".join(f"{_listed(steps)} at {commit[:12]}"
+                       for commit, steps in by_commit.items())
+    return f"Installed: {groups}; the install at {prefix} carries each at that commit."
+
+
+def _listed(marked: list[Closed]) -> str:
+    return ", ".join(
+        f"{one.name}{' ' + one.stage if one.stage else ''} ({one.switch_id})"
+        for one in marked)
+
+
+def _tell_installed(marked: list[Closed], to: list[str], *, comms: Any) -> None:
+    if not marked or not to:
+        return
+    parts = tuple(f"{one.name}:{one.stage or 'none'}:{one.switch_id}" for one in marked)
+    landed._send(
+        "the Installed line", (landed.KEY, "installed", marked[0].prefix,
+                               marked[0].host, *parts), to, _installed_text(marked),
+        fields={"installed": list(parts), "prefix": marked[0].prefix}, comms=comms,
+        say=lambda _line: None)
+
+
+def _checked(rounds: list[tuple[str, object]], skipped: list[str], *, by: str,
+             settings, prefix: str | None) -> list[tuple[str, object]]:
+    """`rounds` with each queue landing still to check checked and recorded
+    (`check_landing`), a round's state read again after its write. One that can't be
+    written is named in `skipped` and the walk goes on."""
+    found = []
+    for name, state in rounds:
+        owed = unchecked(state)
+        for one in owed:
+            try:
+                check_landing(name, one, by=by, settings=settings, prefix=prefix)
+            except UnfencedTest:
+                raise
+            except RoundsError as exc:
+                skipped.append(f"{name} {one.stage}: {exc.reason}")
+            except Exception as exc:  # noqa: BLE001 -- one round cannot hide the others
+                skipped.append(f"{name} {one.stage}: "
+                               f"{_one_line(str(exc)) or type(exc).__name__}")
+        if owed:
+            project, slug = folders.split(name)
+            home = folders.home(project, settings)
+            try:
+                state = write.look(write.Where(home.project, home.rounds_dir,
+                                               slug)).state
+            except UnfencedTest:
+                raise
+            except RoundsError as exc:
+                skipped.append(f"{name}: {exc.reason}")
+                continue
+        found.append((name, state))
+    return found
+
+
+def _asked(close: Close, *, by: str, settings, comms: Any) -> Close:
+    """`close`, once each round the sweep left ready without its sentence has asked
+    for it (`finished.ask_owed`)."""
+    from . import finished
+
+    finished.ask_owed(by=by, settings=settings, comms=comms)
+    return close
+
+
+def installed(*, by: str, prefix: str | None = None, settings=None,
+              comms: Any = telling.LOAD, opened=None) -> Close:
+    """Mark done each open install switch this environment carries, in open, dropped
+    and closed rounds, and return what was closed.
+
+    First each queue landing no finish can follow is checked as a finish checks it,
+    and recorded (`check_landing`), whatever the record says. Then it reads the record
+    at `prefix` (this process's when left out), and marks nothing unless its state is
+    done: a missing, unreadable or unfinished record closes nothing and `pending` says
+    why. A switch is carried when `carry` says so. The
     mark is `switches.mark` under that round's write lock, so a switch closed
     already is written once. Raises `UnfencedTest`. One round that can't be
-    written is named in `skipped` and the walk goes on."""
+    written is named in `skipped` and the walk goes on. `opened` is the open rounds
+    already read, each `(name, state)`; with it given, those are the open rounds
+    walked, with the ended ones the index says owe an install step or a check. Before
+    the walk each project's first use of finished lines is recorded where it is not yet
+    (`finished.first_use`); after it each round left ready with no line asks for one
+    (`finished.ask_owed`)."""
+    from . import finished
+
+    settings = own.load() if settings is None else settings
     held = _held(prefix)
+    homes, _failed = folders.homes(settings)
+    for home in homes:
+        finished.first_use(home, by=by)
+    if opened is None:
+        rounds, skipped = _rounds(settings)
+    else:
+        ended, skipped = _ended_owing(settings)
+        seen = {name for name, _state in opened}
+        rounds = [*opened, *(one for one in ended if one[0] not in seen)]
+    rounds = _checked(rounds, skipped, by=by, settings=settings, prefix=prefix)
     try:
         record = source.read(held)
     except UnfencedTest:
         raise
     except source.SourceError as exc:
-        return Close(marked=(), pending=_one_line(str(exc)))
-    if record is None:
-        return Close(marked=(), pending="this environment has no source record")
-    if record.get("state") != source.DONE:
-        return Close(marked=(), pending=f"the source record is {record.get('state')}")
-    rounds, skipped = _open_rounds(settings)
+        pending = _one_line(str(exc))
+    else:
+        pending = ("this environment has no source record" if record is None else
+                   None if record.get("state") == source.DONE
+                   else f"the source record is {record.get('state')}")
+    if pending is not None:
+        return _asked(Close(marked=(), pending=pending, skipped=tuple(skipped)), by=by,
+                      settings=settings, comms=comms)
     marked: list[Closed] = []
+    recipients: list[str] = []
     for name, state in rounds:
         try:
             for one in switches.open_of(state):
@@ -417,7 +686,7 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
                     continue
                 try:
                     written = switches.mark(name, one.id, by=by, settings=settings,
-                                            carry=found)
+                                            carry=found, send_on=False)
                 except UnfencedTest:
                     raise
                 except Refused as exc:
@@ -434,14 +703,18 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
                 marked.append(Closed(
                     name=name, switch_id=one.id, stage=one.stage, commit=commit,
                     prefix=one.prefix or held, host=str(written.event.get("host") or "")))
+                recipients.extend(landed.names(settings, one.repo or name.partition("/")[0]))
         except UnfencedTest:
             raise
         except RoundsError as exc:
             skipped.append(f"{name}: {exc.reason}")
         except Exception as exc:  # noqa: BLE001 -- one round cannot hide the others
             skipped.append(f"{name}: {_one_line(str(exc)) or type(exc).__name__}")
-    return Close(marked=tuple(marked), skipped=tuple(skipped))
+    _tell_installed(marked, list(dict.fromkeys(recipients)), comms=comms)
+    return _asked(Close(marked=tuple(marked), skipped=tuple(skipped)), by=by,
+                  settings=settings, comms=comms)
 
 
-__all__ = ["HOW_UNREAD", "Carry", "Close", "Closed", "Outcome", "carry", "check",
-           "finish_line", "installed"]
+__all__ = ["CHECKED", "HOW_UNREAD", "Carry", "Close", "Closed", "Outcome", "Unchecked",
+           "carry", "check", "check_landing", "entry", "finish_line", "installed",
+           "is_manual", "manual", "unchecked"]

@@ -2,8 +2,7 @@
 that start usage's real page server. The full shell holds every module of this
 environment; the small one leaves out every module but ui and usage, so it has no turns,
 launcher, cache, projects or Sessions page. Leaving a module out hides it from the shell
-only, so what differs is what the page decides from the shell's list, and what the small
-install's records hold: with no turns Claude reports no readings.
+only. Neither shell has any Claude readings in its store or gets one from its stand-in.
 
 - Full: `Projects`, `Running now` on Sessions, Cache and To resume beside a session cache
   has a record of, and `Open in Sessions` on a session's tab.
@@ -34,7 +33,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 #: The modules the small install keeps.
 SMALL = {"ui", "usage"}
 
-#: Codex's windows alone, as an install without turns reads them.
+#: Codex's windows alone.
 CODEX_ONLY = """
 import time
 from moxi_usage import readings
@@ -112,7 +111,7 @@ def test_the_full_install_draws_each_piece_its_modules_give(full, ui_contexts):
     expect(header_of(panel).filter(has_text=re.compile(r"^Cache$"))).to_have_count(1)
     expect(header_of(panel).filter(has_text=re.compile(r"^To resume$"))).to_have_count(1)
     row = sessions_tab(panel).locator(f'tr[data-row="claude/{FIRST}"]')
-    expect(row.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm for \d+ m more$"))
+    expect(row.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm \d+ m more$"))
     row.get_by_role("link").click()
     acts = panel.locator("[data-part=session-tab]")
     expect(acts.get_by_role("link", name="Open in Sessions")).to_have_attribute(
@@ -139,10 +138,7 @@ def test_the_small_install_draws_none_of_the_pieces_it_lacks(small, ui_contexts)
     expect(one.get_by_role("button", name="Compare with…")).to_be_visible()
     expect(one.get_by_role("link", name="Open in Sessions")).to_have_count(0)
     expect(one.locator("[data-part=cache]")).to_have_count(0)
-    # Nothing says why, and nothing is asked of a module left out. The shell hides turns,
-    # but its page server still finds it, so Claude's windows say they were not read, as
-    # they would on an install with turns where no Claude session reported; without
-    # turns their reason is one the page says nowhere (frame-model's unit tests).
+    # The page asks nothing of the modules the shell leaves out.
     expect(panel.locator("[data-part=lines]")).not_to_contain_text(
         re.compile(r"launcher|cache|project|folder|sessions page|installed", re.IGNORECASE))
     assert asked == []

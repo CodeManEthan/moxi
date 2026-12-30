@@ -82,7 +82,7 @@ from moxi.owned import delete
 
 from . import folders, paths, places, private_files
 from . import settings as own
-from .errors import RoundsError, UnfencedTest
+from .errors import RoundsError
 from .gitreads import Git, GitError
 
 #: The two folders of a build.
@@ -577,79 +577,19 @@ def _submodules(place: Path) -> tuple[str, ...]:
 
 def _walk(place: Path) -> Kept | None:
     """B7: walk the folder at `place`, following no link: `Kept` for the first entry
-    on another device, a folder the mount table lists, a reparse point on Windows, or
-    an entry that can't be read."""
+    on another device, a folder the mount table lists (each one inside it named in its
+    `work`), a reparse point on Windows, or an entry that can't be read. The mount table
+    and the walk are the core's (`owned.mount_points`, `owned.tree_problem`)."""
     try:
         device = os.lstat(place).st_dev
     except OSError as exc:
         return Kept(place, "B7", f"it can't be read: {exc.strerror}")
-    mounted = mount_points(place)
+    mounted = owned.mount_points(place)
     if mounted:
         return Kept(place, "B7", "another filesystem is mounted inside it",
                     tuple(mounted))
-    dirs_left = [place]
-    while dirs_left:
-        walked_dir = dirs_left.pop()
-        try:
-            with os.scandir(walked_dir) as entries:
-                listed = list(entries)
-        except OSError as exc:
-            return Kept(place, "B7", f"{walked_dir} can't be read: {exc.strerror}")
-        for entry in listed:
-            try:
-                found = owned.entry_stat(entry)
-            except OSError as exc:
-                return Kept(place, "B7", f"{entry.path} can't be read: {exc.strerror}")
-            if found.st_dev != device:
-                return Kept(place, "B7", f"{entry.path} is on another device")
-            if stat.S_ISDIR(found.st_mode) and owned.is_reparse_point(found):
-                return Kept(place, "B7", f"{entry.path} is a junction or mount point")
-            if stat.S_ISDIR(found.st_mode):
-                dirs_left.append(Path(entry.path))
-    return None
-
-
-def mount_points(place: Path) -> list[str]:
-    """The mount points the system lists strictly inside `place`. On Linux the mount
-    table of this process; elsewhere what psutil reads, when it is installed."""
-    inside = str(place).rstrip(os.sep) + os.sep
-    return sorted(one for one in _mount_table() if one.startswith(inside))
-
-
-def _mount_table() -> list[str]:
-    table = Path("/proc/self/mountinfo")
-    if table.is_file():
-        found = []
-        for line in table.read_text(encoding="utf-8", errors="replace").splitlines():
-            fields = line.split(" ")
-            if len(fields) > 4:
-                found.append(_unescape(fields[4]))
-        return found
-    try:
-        import psutil
-    except ImportError:
-        return []
-    try:
-        return [one.mountpoint for one in psutil.disk_partitions(all=True)]
-    except UnfencedTest:
-        raise
-    except Exception:  # noqa: BLE001 -- a table that can't be read lists nothing; the device check stands
-        return []
-
-
-def _unescape(field: str) -> str:
-    """A mount point as the mount table writes it, with `\\040` and the like read back."""
-    out, at = [], 0
-    while at < len(field):
-        if field[at] == "\\" and field[at + 1:at + 4].isdigit():
-            out.append(chr(int(field[at + 1:at + 4], 8)))
-            at += 4
-        else:
-            out.append(field[at])
-            at += 1
-    return "".join(out)
-
-
+    problem = owned.tree_problem(place, device)
+    return None if problem is None else Kept(place, "B7", problem)
 
 
 # -- the removal -------------------------------------------------------------------------
@@ -698,5 +638,5 @@ def trash_dir(env=None) -> Path:
 
 __all__ = ["WORKTREE", "SCRATCH", "STEP", "TRASH_DIR", "B1_CONFIG", "B1_STATUS",
            "OWN_REFS", "STAYING_REFS", "Kept", "Proven", "Removed", "judge", "judge_step",
-           "remove", "removes", "checkout_removal", "changes", "mount_points", "take",
-           "trash_dir", "delete"]
+           "remove", "removes", "checkout_removal", "changes", "take", "trash_dir",
+           "delete"]

@@ -931,4 +931,5 @@ def test_a_holder_of_another_measure_counts_as_unrecorded(monkeypatch, measure):
     else:
         assert held.measure == "rss"
         assert (held.expect_mib, held.use_mib) == (None, None)
-        assert check_line.growth_mib(held, 8192) == 8192
+        # a declared figure is no measurement: it is read in any measure
+        assert check_line.growth_mib(held, 8192) == 7168

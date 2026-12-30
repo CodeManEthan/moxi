@@ -24,7 +24,8 @@ from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
 from test_lane_check import free_when
 
-from moxi_rounds import batching, check_line, checking, ci, queue_ci
+from moxi_rounds import batching, check_line, check_temp, checking, ci, queue_ci
+from moxi_rounds.errors import RoundsError
 
 PY = sys.executable
 VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}
@@ -275,6 +276,48 @@ def test_the_local_run_fills_base(fenced, tmp_path):
 
     assert done is not None and done.exit_code == 0
     assert done.argv == (PY, str(script), "base-abc123")
+
+
+def test_the_local_run_has_a_temp_dir_of_its_own_gone_once_it_passes(
+        fenced, tmp_path, own_check_temp):
+    code = """import os, pathlib, sys
+root = pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+(root / "left").write_text("x")
+print(root)
+"""
+    done = local_ci(tmp_path, code).local(tmp_path, VALUES)
+
+    assert done.exit_code == 0
+    root = Path((tmp_path / "local.log").read_text(encoding="utf-8").strip())
+    assert root.parent == Path(os.path.realpath(own_check_temp))
+    assert root.name.startswith(check_temp.DIR_PREFIX)
+    assert list(own_check_temp.glob(f"{check_temp.DIR_PREFIX}*")) == []
+
+
+def test_a_local_run_that_fails_keeps_its_temp_dir(fenced, tmp_path, own_check_temp):
+    code = """import os, pathlib
+pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"], "left").write_text("x")
+raise SystemExit(4)
+"""
+    done = local_ci(tmp_path, code).local(tmp_path, VALUES)
+
+    assert (done.exit_code, done.ended) == (4, "exit")
+    [kept] = own_check_temp.glob(f"{check_temp.DIR_PREFIX}*.kept")
+    record = json.loads(kept.read_text(encoding="utf-8"))
+    assert record["output"] == str(tmp_path / "local.log")
+    assert (kept.with_suffix("") / "left").exists()
+
+
+def test_a_local_run_with_no_place_for_a_temp_dir_could_not_start(
+        fenced, tmp_path, monkeypatch):
+    def refuse(env):
+        raise RoundsError("no place", "set TMPDIR")
+
+    monkeypatch.setattr(check_temp, "place", refuse)
+    done = local_ci(tmp_path, "raise SystemExit('ran')").local(tmp_path, VALUES)
+
+    assert (done.exit_code, done.ended) == (127, "could not start")
+    assert "no place; set TMPDIR" in Path(done.output).read_text(encoding="utf-8")
 
 
 def test_the_local_run_passes_its_memory_cap_and_records_the_figure(

@@ -23,6 +23,7 @@ import json
 import os
 import random
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -163,6 +164,13 @@ def test_the_push_piece_judges_50_commits_within_budget(flagged, remote, timed_r
     within(timed_reading, "push piece, 50 commits", result["s"], PUSH_BUDGET_S)
 
 
+def _writable_and_retry(function, path, _exc):
+    """An `rmtree` handler that clears a read-only bit and tries once more: git
+    makes its object files read-only, which Windows won't remove."""
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    function(path)
+
+
 @pytest.fixture(scope="module")
 def generated_tree(tmp_path_factory, template):
     """A repo whose one commit holds a generated 4.2 MB tree: about 1,300 files in nested
@@ -178,7 +186,7 @@ def generated_tree(tmp_path_factory, template):
         path = where / f"pkg_{n % 9}" / f"mod_{n % 37}" / f"file_{n}.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         data = text_of(rng, size)
-        path.write_text(data, encoding="utf-8")
+        path.write_text(data, encoding="utf-8", newline="\n")
         total += len(data.encode("utf-8"))
         n += 1
     env = {"GIT_CONFIG_GLOBAL": str(template.parent / "gitconfig"),
@@ -186,7 +194,7 @@ def generated_tree(tmp_path_factory, template):
     git(where, "add", "-A", env=env)
     git(where, "commit", "-q", "--no-verify", "-m", "Generated tree", env=env)
     yield where
-    shutil.rmtree(tree_dir)
+    shutil.rmtree(tree_dir, onexc=_writable_and_retry)
 
 
 @pytest.mark.timed

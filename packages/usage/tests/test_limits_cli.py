@@ -2,6 +2,7 @@
 and a fake turns pull."""
 
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ def turns(monkeypatch):
         state.calls.append(timeout_s)
         return None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", lambda: (pull, None))
     return state
 
@@ -65,6 +66,39 @@ def test_limits_prints_a_line_per_harness_with_the_oldest_age(capsys):
                                "to ask, or it did not answer in time"
 
 
+def _cells(line):
+    return line.split("   ")
+
+
+def test_a_fill_time_names_the_minutes_its_line_was_drawn_over(capsys):
+    fill()
+    assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
+    five = _cells(capsys.readouterr().out.splitlines()[0])[1]
+    assert re.fullmatch(r"5h 50% used, resets [^,]+, full by .+ on a straight line over "
+                        r"the last 60 minutes", five)
+
+
+@pytest.mark.parametrize(("minutes", "basis"), [(90, "the last 90 minutes"),
+                                                (1, "the last minute")])
+def test_the_basis_is_the_projection_setting(capsys, minutes, basis):
+    write_config(f"[limits]\nprojection_minutes = {minutes}\n")
+    now = time.time()
+    put(*(Reading("codex", "codex", 300, "primary", p, now + 3 * HOUR, now - s,
+                  "rollout", "t1") for p, s in ((40.0, 50), (45.0, 30), (50.0, 10))))
+    assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
+    five = _cells(capsys.readouterr().out.splitlines()[0])[1]
+    assert five.endswith(f" on a straight line over {basis}")
+    assert ", full by " in five
+
+
+def test_a_window_with_no_fill_time_names_no_basis(capsys):
+    fill()
+    assert cli.main(["limits", "--harness", "claude", "--no-pull"]) == 0
+    line = capsys.readouterr().out.splitlines()[0]
+    assert "5h 61% used, resets " in line
+    assert "full by" not in line and "straight line" not in line
+
+
 def test_a_window_no_longer_reported_does_not_age_the_line(capsys):
     time_settings("Asia/Kolkata", "12-hour")
     now = time.time()
@@ -87,11 +121,29 @@ def test_no_pull_and_one_harness(capsys, turns):
     assert turns.calls == []
 
 
-def test_turns_absent_says_so_on_claudes_line(capsys, turns):
+def test_claudes_lines_name_missing_turns_when_both_sources_are_off(capsys, turns):
     turns.available = False
     assert cli.main(["limits", "--harness", "claude"]) == 0
     out = capsys.readouterr().out
     assert out.count("unavailable (turns is not installed)") == 2
+
+
+def test_direct_answer_names_an_explicit_absence_and_shows_the_other_window(capsys):
+    now = time.time()
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            Reading("claude", "plan", 300, "five_hour", None, None,
+                    now - 30, readings.CLAUDE_USAGE),
+            Reading("claude", "plan", 10080, "seven_day", 46.3, now + HOUR,
+                    now - 30, readings.CLAUDE_USAGE),
+        ])
+    finally:
+        conn.close()
+    assert cli.main(["limits", "--harness", "claude", "--no-pull"]) == 0
+    printed = capsys.readouterr().out
+    assert "5h Claude reports no such window for this account now" in printed
+    assert "7d 46% used, resets " in printed
 
 
 def test_limits_json_is_one_object(capsys):
@@ -101,7 +153,7 @@ def test_limits_json_is_one_object(capsys):
     assert [(r["harness"], r["label"], r["state"]) for r in data["rows"]] == [
         ("claude", "5h", "fresh"), ("claude", "7d", "fresh"),
         ("codex", "5h", "fresh"), ("codex", "7d", "reset"),
-        ("grok", "7d", "unavailable"),
+        ("muse", "7d", "unavailable"), ("grok", "7d", "unavailable"),
         ("antigravity", "5h", "unavailable"), ("antigravity", "7d", "unavailable")]
     assert data["rows"][2]["fit"] == 3 and data["rows"][2]["full_at"] is not None
     assert data["pull"] is None

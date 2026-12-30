@@ -16,7 +16,7 @@ from moxi import exit as codes
 
 import launcher_fake_turns as fake_turns
 from moxi_launcher import (api, cli, queue, queue_store, rotation, round_pull, round_step,
-                           store, tick)
+                           scratch, store, tick)
 from test_tick import Launcher, Teller, Usage, write_rotation
 
 
@@ -261,6 +261,18 @@ def test_queue_add_takes_the_steps_place_work_lead_and_tier(rounds, worktree, br
                                                     "claude": "opus", "codex": "sol"}
 
 
+def test_a_steps_run_is_led_by_the_steps_lead(rounds, worktree, brief, tmp_path):
+    from moxi_launcher import lead
+
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, round="p/r", stage="B2", step="build", harness="claude")
+    request = tick.launch_request(job, rotation.entry("c1", {"harness": "claude"}), "r1",
+                                  first=True)
+    assert request.notify == "the-lead"
+    resolved = SimpleNamespace(identity="builder", scope=None, values={})
+    assert lead.find(request, resolved, env={}, comms=None) == "the-lead"
+
+
 def test_a_rounds_own_step_holds_its_place_alone_and_typed_values_win(rounds, brief,
                                                                        tmp_path):
     write_rotation(("c1", "claude", 1))
@@ -296,6 +308,21 @@ def test_any_is_checked_against_the_harnesses_in_rotation_at_add(rounds, brief, 
     assert caught.value.code == "no-tier-model" and "grok" in caught.value.problem
     write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
     assert add(brief, tmp_path, round="p/r", stage="B2", step="build").harnesses is None
+
+
+@pytest.mark.parametrize("harness", ["grok,claude", None])
+def test_a_harness_the_job_skips_needs_no_tier_model(rounds, brief, tmp_path, harness):
+    """Grok takes no add_dir, so the job skips it and the tier's missing model for it
+    bears on no run; a harness left without a model is still refused."""
+    write_rotation(("g1", "grok", 1), ("c1", "claude", 1))
+    flags = {"round": "p/r", "stage": "B2", "step": "build", "harness": harness,
+             "add_dir": (str(tmp_path),)}
+    job = add(brief, tmp_path, **flags)
+    assert job.settings["round_tier"]["models"]["claude"] == "opus"
+    rounds.models = {"codex": "sol"}
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, **flags)
+    assert caught.value.code == "no-tier-model" and "claude" in caught.value.problem
 
 
 def test_an_again_copy_reads_its_step_from_rounds_again(rounds, brief, tmp_path):
@@ -345,6 +372,101 @@ def test_the_pick_passes_over_an_entry_the_tier_has_no_model_for(rounds, brief, 
     assert kept.settings["round_tier"]["models"] == {"codex": "sol"}
 
 
+def two_steps(rounds, brief, tmp_path, harness: str) -> None:
+    """Two jobs of one round step, `j1` and `j2`, each in a folder of its own."""
+    for job_id in ("j1", "j2"):
+        step_dir = tmp_path / job_id
+        step_dir.mkdir()
+        rounds.step_dir = str(step_dir)
+        add(brief, tmp_path, job_id=job_id, round="p/r", stage="B2", step="build",
+            harness=harness)
+    rounds.asked.clear()
+
+
+def test_rounds_is_asked_only_for_a_job_a_lane_could_take(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+    assert rounds.asked == [("p/r", "build", "B2")], "once, for the job that started"
+    rounds.asked.clear()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"] and rounds.asked == []
+
+
+def test_a_lane_with_a_place_and_no_usage_room_asks_rounds_nothing(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    monkeypatch.setattr(tick._Tick, "_room", lambda _self, _item, _job: tick.room.Answer(
+        has_room=False, wrap=False, reason="limit", why="the week is used up"))
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == [] and rounds.asked == []
+    assert [one["reasons"] for one in done.data["waiting"]] == [
+        ["no-room c1: the week is used up"]] * 2
+
+
+def test_a_launch_that_changes_the_tier_counts_for_the_next_job_of_the_same_tick(
+        rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 2), ("x1", "codex", 2))
+    two_steps(rounds, brief, tmp_path, "claude,codex")
+
+    class Changing(Launcher):
+        def __call__(self, request, *, env=None):
+            rounds.models = {"codex": "sol"}
+            return super().__call__(request, env=env)
+
+    launcher = Changing()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude", "codex"], done.lines
+    assert [one.typed["model"] for one in launcher.requests] == ["opus", "sol"]
+
+
+def test_a_job_whose_new_tier_refuses_the_only_free_lane_waits(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+              harness="claude")
+    rounds.models = {"codex": "sol"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    assert done.data["waiting"] == [{"job": job.job_id, "reasons": ["no-tier-model c1"]}]
+
+
+def test_a_kept_model_the_launch_cant_resolve_doesnt_hold_the_job_for_good(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    real = tick.presets.resolve
+
+    def resolve(request, **kw):
+        if request.typed.get("model") == "opus":
+            raise ValueError("opus is gone")
+        return real(request, **kw)
+
+    monkeypatch.setattr(tick.presets, "resolve", resolve)
+    rounds.models = {"claude": "sonnet"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert [one.typed["model"] for one in launcher.requests] == ["sonnet"], done.lines
+
+
+def test_a_tier_that_comes_to_name_a_model_lets_the_job_start(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    rounds.models = {}
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    rounds.models = {"claude": "opus"}
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+
+
 def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
         rounds, brief, tmp_path, monkeypatch):
     round_dir = tmp_path / "round"
@@ -380,7 +502,8 @@ def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
     handoff_dir = tick.handoff_path(kept, kept.runs[0]).parent
     argv = launcher.composition.argv
     added = [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"]
-    assert added == [str(handoff_dir), str(step_dir)]
+    own = scratch.place_of("x", scratch.JobOwner(kept.seq, kept.job_id, kept.created_at))
+    assert added == [str(handoff_dir), str(step_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir),
                                                            str(step_dir)]
 
@@ -567,3 +690,157 @@ def test_without_rounds_or_its_list_the_pull_adds_and_removes_nothing(rounds, br
     done = pull_tick(Broken(rounds.step_dir))
     assert [j.state for j in pulled_jobs()] == ["waiting"]
     assert any("can't be read" in line for line in done.lines)
+
+
+TIP_A = "a" * 40
+TIP_B = "b" * 40
+
+
+def land_row(tip: str | None = TIP_A, command=("moxi", "rounds", "finish", "p/r", "B2"),
+             ) -> dict:
+    """A `finish` marked with no brief: the landing command and the build's tip."""
+    return {"round": "p/r", "stage": "B2", "step": "finish", "role": None, "brief": None,
+            "brief_sha256": None, "harness": None,
+            "command": list(command) if command is not None else [], "tip": tip}
+
+
+def set_job(job: queue_store.Job, **changes) -> None:
+    conn = store.connect()
+    try:
+        assert queue_store.update(conn, job.seq, **changes) is not None
+    finally:
+        conn.close()
+
+
+def fix_brief(tmp_path, name: str, round_name: str = "p/r") -> Path:
+    """A fix brief with rounds' fixed line."""
+    path = tmp_path / f"{name}.md"
+    path.write_text(f"Brief for round {round_name}, stage B2, role fix; lead the-lead; "
+                    f"round folder {tmp_path / 'round'}.\n\nFix {name}.\n")
+    return path
+
+
+def test_a_command_row_is_a_command_job_with_its_step_key_tip_worktree_and_lead(
+        rounds, worktree, off):
+    rounds.rows = [land_row()]
+    for _ in range(2):
+        pull_tick(rounds)
+    [job] = pulled_jobs()
+    key = ("p/r", "B2", "finish", None, TIP_A)
+    assert round_pull.step_key(rounds.rows[0]) == key
+    assert tuple(job.settings[queue.PULLED]) == key
+    assert job.is_command and job.command == ["moxi", "rounds", "finish", "p/r", "B2"]
+    assert (job.cwd, job.notify, job.brief) == (str(worktree), "the-lead", "")
+    mark = job.settings[round_step.ROUND_STEP]
+    assert (mark["round"], mark["stage"], mark["step"]) == ("p/r", "B2", "finish")
+    [added] = [e for e in step_events("added") if e.job_seq == job.seq]
+    assert added.step_key == key
+
+
+def test_a_brief_rows_key_keeps_its_four_parts(brief):
+    assert len(round_pull.step_key(row_for(brief))) == 4
+
+
+def test_a_new_tip_replaces_the_waiting_landing(rounds, off):
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    rounds.rows = [land_row(TIP_B)]
+    pull_tick(rounds)
+    assert [(j.state, j.settings[queue.PULLED][4]) for j in pulled_jobs()] == [
+        ("removed", TIP_A), ("waiting", TIP_B)]
+
+
+@pytest.mark.parametrize("row", [land_row(None), land_row(command=None)],
+                         ids=["no-tip", "no-command"])
+def test_a_command_row_with_no_tip_or_command_adds_and_removes_nothing(rounds, off, row):
+    pull_tick(rounds)
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    rounds.rows = [row]
+    pull_tick(rounds)
+    assert [(j.state, j.settings[queue.PULLED][4]) for j in pulled_jobs()] == [
+        ("waiting", TIP_A)]
+
+
+def test_no_second_job_of_a_step_while_one_runs_even_at_a_new_tip(rounds, off):
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, state="running", runs=[{"n": 1, "request_id": "rq-1"}])
+    rounds.rows = [land_row(TIP_B)]
+    # The pull alone: a tick would settle the run, which has no launch.
+    conn = store.connect()
+    try:
+        round_pull.pull(conn, rounds)
+    finally:
+        conn.close()
+    assert [j.state for j in pulled_jobs()] == ["running"]
+
+
+def test_a_command_job_with_a_round_step_stays_refused_for_a_person(tmp_path, capsys):
+    assert cli.main(["queue", "add", "--command", "--round", "p/r", "--stage", "B2",
+                     "--step", "finish", "--cwd", str(tmp_path), "--", "true"]) != codes.OK
+    assert "--round" in capsys.readouterr().err
+
+
+def test_a_re_queued_job_whose_row_left_the_list_stays(rounds, brief, off):
+    """A build that committed reads done: its row is gone while its re-queued job still
+    has work."""
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, runs=[{"n": 1, "request_id": "rq-1"}])
+    rounds.rows = []
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+
+
+def test_a_re_queued_job_goes_once_another_row_of_its_step_is_listed(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, runs=[{"n": 1, "request_id": "rq-1"}])
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    done = pull_tick(rounds)
+    gone, new = pulled_jobs()
+    assert (gone.state, gone.reason, new.state) == (
+        "removed", round_pull.PULL_REMOVED, "waiting"), done.lines
+    # The removal is a round job's end, after its run: the next tick hands it to rounds.
+    assert gone.settings[queue_store.DRIVE_OWED]["state"] == "removed"
+    assert gone.settings[queue_store.DRIVE_OWED]["run"] == 2
+
+
+def test_a_held_job_with_runs_and_a_persons_job_are_left_alone(rounds, brief, tmp_path,
+                                                              off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, state="held", runs=[{"n": 1, "request_id": "rq-1"}])
+    own = tmp_path / "own.md"
+    own.write_text("Mine.\n")
+    queue.add(queue.Asked(brief_file=str(own), caller_cwd=str(tmp_path), job_id="mine",
+                          round="p/r", stage="B2", step="build", harness="claude"))
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    conn = store.connect()
+    try:
+        states = {j.job_id: j.state for j in queue_store.jobs(conn)}
+    finally:
+        conn.close()
+    assert states["mine"] == "waiting" and states[job.job_id] == "held"
+
+
+def test_a_replaced_fix_job_goes_before_the_new_one_is_added(rounds, tmp_path, off):
+    write_rotation(("c1", "claude", 1))
+    first = fix_brief(tmp_path, "one")
+    rounds.rows = [row_for(first, step="fix")]
+    pull_tick(rounds)
+    rounds.rows = [row_for(fix_brief(tmp_path, "two"), step="fix")]
+    done = pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "waiting"], done.lines
+    assert step_events("pull-refused") == []

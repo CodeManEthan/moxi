@@ -23,6 +23,11 @@ A question has one more shape of origin, which no act of the operator's takes: t
 build it came up in, `build:<stage>@<commit>`, the stage and the tip of its build when
 the question was asked (`build_origin`). Only `ask --build` writes it, so `shape`
 does not know it and no flag accepts it.
+
+A lead's acceptance of a minor decision whose follow-up is filed names that task, an
+item of a project's put-off list, `<project>:D<n>` (`item_of`). That is no word of the
+operator's, so `shape` does not know it either: only `mark --accept` takes it, and only
+for an item the list holds.
 """
 
 from __future__ import annotations
@@ -53,9 +58,19 @@ _FILE = re.compile(r"file:([^#]+)#(.+)")
 _PAGE = re.compile(r"page:[a-z][a-z0-9-]*/([A-Za-z0-9_-]{8,64})@"
                    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})Z")
 
+#: An item of a project's put-off list, `<project>:D<n>` (`item_of`).
+_ITEM = re.compile(r"([^\s/:@#]+):(D[1-9][0-9]*)")
+
 #: The shape of a question's origin in a build, as `build_origin` writes it.
 BUILD = "build"
 _BUILD = re.compile(r"build:([^@\s]+)@([0-9a-f]{40})")
+
+
+def item_of(pointer: object) -> tuple[str, str] | None:
+    """The project and the id of the put-off item `<project>:D<n>` names, or None for
+    a pointer of no such shape."""
+    found = _ITEM.fullmatch(pointer) if isinstance(pointer, str) else None
+    return None if found is None else (found.group(1), found.group(2))
 
 
 def build_origin(stage: str, tip: str) -> str:
@@ -164,4 +179,5 @@ def _is_under(path: str) -> bool:
 
 
 __all__ = ["COMMS", "SESSION", "URL", "FILE", "PAGE", "SHAPES", "BUILD", "shape",
-           "page_at", "page_act", "number", "same", "added", "unmet", "build_origin", "is_build_origin"]
+           "page_at", "page_act", "number", "same", "added", "unmet", "build_origin", "is_build_origin",
+           "item_of"]

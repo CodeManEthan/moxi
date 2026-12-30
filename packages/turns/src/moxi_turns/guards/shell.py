@@ -5,7 +5,9 @@ substitutions of `sh`, PowerShell and cmd text, without running anything.
 `ShellCommand` of `words`, `redirects` and the operator that ended it (`ended_by`), and its
 `marks`, everything a strict guard may refuse, in text order. `command_word_index` finds
 the word that names what a command runs, past assignments, reserved words and the
-wrappers below. `shell_scripts` gives the text a command hands a shell to run. A guard
+wrappers below. `shell_scripts` gives the text a command hands a shell to run, and
+`opens_plain_shell` whether text opens a shell that would read what is typed;
+`call_dialects` names the dialects a guard reads a call's text in. A guard
 reads a command with these and keeps its own policy: one that fails open lets through
 what the reader doesn't read, and one that fails closed refuses it by a mark.
 
@@ -1979,6 +1981,333 @@ def _piped(source: ShellCommand, dialect: str) -> str | None:
     return None
 
 
-__all__ = ["DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES", "ShellCommand", "ShellMark",
-           "ShellRedirect", "ShellScript", "ShellText", "ShellWord", "command_word_index",
-           "read_shell", "shell_scripts"]
+# --- a plain shell ------------------------------------------------------------------------
+
+#: How many levels of script argument `opens_plain_shell` reads, as the kill guard does.
+PLAIN_SHELL_DEPTH = 3
+#: The system name Python gives Windows (`sys.platform`).
+_WINDOWS = "win32"
+#: The shells `opens_plain_shell` knows, on every system: the text doesn't say which one
+#: runs it.
+_PLAIN_SH = frozenset({"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "sh", "tcsh",
+                       "zsh"})
+_PLAIN_PS = frozenset({"powershell", "pwsh"})
+#: The words that name the user's shell, in lower case.
+_PLAIN_VARIABLES = frozenset({"$shell", "${shell}"})
+#: The flags that print and end, for a shell and for a tool that opens one.
+_PLAIN_ENDS = frozenset({"--help", "--version", "-?", "/?"})
+#: The flags of a POSIX-style shell whose value is the next word.
+_PLAIN_SH_VALUED = frozenset({"--init-file", "--rcfile"})
+#: A POSIX-style shell's long flags that hand it something to run.
+_PLAIN_SH_RUNS = frozenset({"--command"})
+#: PowerShell's parameters as `opens_plain_shell` reads them: each full name with the
+#: shortest prefix PowerShell takes for it here and its aliases. The names that hand it
+#: something to run, print and end, keep it open, and take a value.
+_PLAIN_PS_RUNS = (("command", 1, ()), ("commandwithargs", 8, ("cwa",)),
+            ("encodedcommand", 2, ("e", "ec")), ("file", 1, ()))
+_PLAIN_PS_INPUT = (("command", 1, ()), ("file", 1, ()))
+_PLAIN_PS_ENDS = (("help", 1, ("?",)),)
+_PLAIN_PS_STAYS = (("noexit", 3, ()),)
+_PLAIN_PS_VALUED = (("configurationfile", 7, ()), ("configurationname", 7, ("config",)),
+              ("custompipename", 2, ()), ("executionpolicy", 2, ("ep",)),
+              ("inputformat", 2, ("if",)), ("outputformat", 1, ("of",)),
+              ("psconsolefile", 2, ()), ("settingsfile", 2, ()),
+              ("windowstyle", 1, ()), ("workingdirectory", 2, ("wd",)))
+#: Windows PowerShell's `-Version` takes a value; pwsh's prints the version and ends.
+_PLAIN_PS_VERSION = (("version", 1, ()),)
+#: `sudo`'s and `doas`'s options that open the user's shell when no command follows.
+_PLAIN_OPENS = frozenset({"-i", "-s", "--login", "--shell"})
+#: `wsl`'s options that pick where it opens, each with its value.
+_WSL_WHERE = frozenset({"-d", "--distribution", "-u", "--user", "--cd"})
+
+
+def call_dialects(call: object, system: str) -> tuple[str, ...]:
+    """The dialects a guard reads a call's shell text in, on `system` (`sys.platform`'s
+    form): PowerShell for a `powershell` tool, and for Codex on Windows; PowerShell and
+    cmd for OpenCode on Windows; else `sh`."""
+    harness = str(getattr(call, "harness", ""))
+    tool = str(getattr(call, "tool", ""))
+    if tool.lower() == "powershell":
+        return ("powershell",)
+    if system != _WINDOWS:
+        return ("sh",)
+    if harness == "codex":
+        return ("powershell",)
+    if harness == "opencode":
+        return ("powershell", "cmd")
+    return ("sh",)
+
+
+def opens_plain_shell(text: object, *, dialect: str = "sh",
+                      depth: int = PLAIN_SHELL_DEPTH) -> bool:
+    """Whether `text`, read in `dialect`, opens a plain shell: a command that runs a
+    listed shell, or a tool that opens the user's shell, and gives it nothing to run and
+    no input of its own, so that it would read what is typed; or one told to stay open.
+
+    The shells are `sh`, `bash`, `zsh`, `dash`, `ksh`, `mksh`, `ash`, `fish`, `csh`,
+    `tcsh`, `pwsh`, `powershell` and `cmd`, by a command word's last part across `/` and
+    `\\`, `.exe` dropped, in any case, and the words `$SHELL` and `${SHELL}` (not single
+    quoted in `sh`). The tools are `su` with no `-c` or `--command`; `sudo` and `doas`
+    with `-i`, `-s`, `--login` or `--shell` and no command; and `wsl` alone or with only
+    `-d`, `-u`, `--cd`, `~` and their long forms. A script operand, `-c`, PowerShell's
+    `-Command`, `-EncodedCommand` and `-File`, cmd's `/c`, and the flags that print and
+    end take a shell out; cmd's `/k` and PowerShell's `-NoExit` keep it open, as does
+    `-Command -` or `-File -`. Any other flag leaves it plain. Input of its own (a pipe
+    into it, a file, a here-string or a heredoc) takes it out. Commands are read
+    anywhere in the text, in substitutions, and in the script argument of a shell that
+    has no input of its own, `depth` levels deep."""
+    if dialect not in DIALECTS:
+        raise ValueError(f"unknown dialect {dialect!r}; the dialects are {DIALECTS}")
+    shell = read_shell(text, dialect=dialect)
+    commands = shell.commands
+    fed = [_fed(commands, index) for index in range(len(commands))]
+    for index, command in enumerate(commands):
+        if not fed[index] and _plain_command(command, dialect):
+            return True
+        for redirect in command.redirects:
+            subs = (*redirect.subs, *(redirect.target.subs if redirect.target else ()))
+            if any(opens_plain_shell(sub, dialect=dialect, depth=depth) for sub in subs):
+                return True
+        if any(opens_plain_shell(sub, dialect=dialect, depth=depth)
+               for word in command.words for sub in word.subs):
+            return True
+    if depth <= 0:
+        return False
+    return any(opens_plain_shell(script.text, dialect=script.dialect, depth=depth - 1)
+               for script in shell_scripts(shell, dialect=dialect)
+               if script.source == "argument" and not fed[script.command_index])
+
+
+def _fed(commands, index: int) -> bool:
+    """Whether the command at `index` has input of its own: a pipe into it, or an input
+    redirect, a here-string or a heredoc on it."""
+    if index and commands[index - 1].ended_by == "|":
+        return True
+    return any(r.operator.startswith("<") and r.operator != "<(" and r.fd in (None, "0")
+               for r in commands[index].redirects)
+
+
+def _plain_command(command: ShellCommand, dialect: str) -> bool:
+    words = command.words
+    if dialect == "sh":
+        k = _plain_front([w.text for w in words], 0)
+    else:
+        k = command_word_index(command, dialect=dialect)
+    # A process substitution reads as a script operand.
+    operand = any(r.operator in ("<(", ">(") for r in command.redirects)
+    return k is not None and _plain_from(words, k, dialect, operand=operand)
+
+
+def _plain_front(words: list[str], k: int) -> int | None:
+    """The index of the word from `k` that names what a `sh` command runs, past the
+    reserved words that start a command, `NAME=value` words and the reader's wrappers
+    but `sudo` and `doas`, which `_plain_from` reads; None when nothing is left."""
+    n = len(words)
+    while k < n:
+        text = words[k]
+        if text in _STARTERS:
+            k += 1
+            if text == "time" and k < n and words[k] == "-p":
+                k += 1
+            continue
+        if text in _RUNS_NOTHING or (text.startswith("((") and text.endswith("))")):
+            return None
+        if _is_assignment(text):
+            k += 1
+            continue
+        break
+    while k < n:
+        name = _base(words[k])
+        if name not in _WRAPPERS or name in ("doas", "sudo"):
+            return k
+        got = _past_options(words, k + 1, name)
+        if got is None:
+            return None
+        k = got
+    return None
+
+
+def _plain_from(words, k: int, dialect: str, *, operand: bool = False) -> bool:
+    """Whether the command whose command word is `words[k]` opens a plain shell."""
+    word = words[k]
+    if word.is_sub:
+        return False
+    rest = [w.text for w in words[k + 1:]]
+    lowered = word.text.lower()
+    if lowered in _PLAIN_VARIABLES:
+        if dialect == "sh" and word.quote == "single":
+            return False
+        return not operand and _plain_sh(rest)
+    name = _base(lowered)
+    if name.endswith(".exe"):
+        name = name[:-4]
+    if name in _PLAIN_SH:
+        return not operand and _plain_sh(rest)
+    if name in _PLAIN_PS:
+        return _plain_ps(rest, pwsh=name == "pwsh")
+    if name == "cmd":
+        return _plain_cmd(rest)
+    if name == "su":
+        return _plain_su(rest)
+    if name in ("doas", "sudo"):
+        return _plain_sudo(words, k, dialect)
+    if name == "wsl":
+        return _plain_wsl(rest)
+    return False
+
+
+def _plain_sh(rest: list[str]) -> bool:
+    """Whether a POSIX-style shell with arguments `rest` reads what is typed."""
+    k, n = 0, len(rest)
+    while k < n:
+        word = rest[k]
+        if word in _PLAIN_ENDS or word in _PLAIN_SH_RUNS \
+                or word.split("=", 1)[0] in _PLAIN_SH_RUNS:
+            return False
+        if word == "-":
+            return True
+        if word == "--":
+            return k + 1 >= n
+        if word in _PLAIN_SH_VALUED:
+            k += 2
+            continue
+        if word.startswith("--"):
+            k += 1
+            continue
+        letters = word[1:]
+        if word[:1] in ("-", "+") and letters:
+            if "c" in letters:
+                return False
+            if "s" in letters:
+                return True
+            k += 1 + letters.count("o") + letters.count("O")
+            continue
+        return False
+    return True
+
+
+def _ps_named(word: str, table) -> bool:
+    """Whether the PowerShell parameter `word` (lower case, its `-` taken off) is one of
+    `table`'s: its full name, a prefix of it at least as long as its row says, or an
+    alias."""
+    return any(word in aliases or (len(word) >= shortest and full.startswith(word))
+               for full, shortest, aliases in table)
+
+
+def _plain_ps(rest: list[str], *, pwsh: bool) -> bool:
+    """Whether PowerShell with arguments `rest` reads what is typed or stays open."""
+    k, n = 0, len(rest)
+    while k < n:
+        word = rest[k].lower()
+        if word in _PLAIN_ENDS:
+            return False
+        if not word.startswith("-"):
+            return False
+        name = word[1:]
+        if _ps_named(name, _PLAIN_PS_STAYS):
+            return True
+        if pwsh and name in ("v", "version"):
+            return False
+        if _ps_named(name, _PLAIN_PS_ENDS):
+            return False
+        if _ps_named(name, _PLAIN_PS_RUNS):
+            # `-Command -` and `-File -` read the input, as a bare shell does.
+            return _ps_named(name, _PLAIN_PS_INPUT) and k + 1 < n and rest[k + 1] == "-"
+        if _ps_named(name, _PLAIN_PS_VALUED) or (not pwsh and _ps_named(name, _PLAIN_PS_VERSION)):
+            k += 2
+            continue
+        k += 1
+    return True
+
+
+def _plain_cmd(rest: list[str]) -> bool:
+    """Whether cmd with arguments `rest` reads what is typed or stays open: the first of
+    `/c` and `/k`, with text written against it or doubled, decides."""
+    for word in rest:
+        lowered = word.lower()
+        switch = lowered[1:] if lowered.startswith("//") else lowered
+        if lowered in _PLAIN_ENDS:
+            return False
+        if switch.startswith("/c"):
+            return False
+        if switch.startswith("/k"):
+            return True
+        if not lowered.startswith("/"):
+            return False
+    return True
+
+
+def _plain_su(rest: list[str]) -> bool:
+    """Whether `su` with arguments `rest` opens the user's shell: it has no `-c` or
+    `--command`."""
+    for word in rest:
+        if word in _PLAIN_ENDS or word.split("=", 1)[0] == "--command":
+            return False
+        if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+            return False
+    return True
+
+
+def _plain_sudo(words, k: int, dialect: str) -> bool:
+    """Whether `sudo` or `doas` at `words[k]` opens the user's shell (an option that opens
+    it and no command), or runs a command that opens a plain shell."""
+    name = _base(words[k].text.lower())
+    plain, valued, _ = _WRAPPERS["doas" if name.startswith("doas") else "sudo"]
+    texts = [w.text for w in words]
+    n = len(texts)
+    j = k + 1
+    opens = False
+    while j < n:
+        word = texts[j]
+        if word in _PLAIN_ENDS:
+            return False
+        if word == "--":
+            j += 1
+            break
+        if word.startswith("--"):
+            option = word.split("=", 1)[0]
+            opens = opens or option in _PLAIN_OPENS
+            j += 2 if option in valued and "=" not in word else 1
+            continue
+        if word.startswith("-") and len(word) > 1:
+            step = 1
+            for position in range(1, len(word)):
+                option = "-" + word[position]
+                if option in _PLAIN_OPENS:
+                    opens = True
+                elif option in valued and option not in plain:
+                    step = 1 if position + 1 < len(word) else 2
+                    break
+            j += step
+            continue
+        break
+    while j < n and _is_assignment(texts[j]):
+        j += 1
+    if j >= n:
+        return opens
+    if dialect == "sh":
+        front = _plain_front(texts, j)
+        return front is not None and _plain_from(words, front, dialect)
+    return _plain_from(words, j, dialect)
+
+
+def _plain_wsl(rest: list[str]) -> bool:
+    """Whether `wsl` with arguments `rest` opens a shell: only what picks where it opens
+    is given."""
+    k, n = 0, len(rest)
+    while k < n:
+        word = rest[k]
+        if word == "~":
+            k += 1
+            continue
+        if word in _WSL_WHERE:
+            k += 2
+            continue
+        return False
+    return True
+
+
+__all__ = ["DIALECTS", "MARK_KINDS", "PLAIN_SHELL_DEPTH", "SCRIPT_SOURCES", "ShellCommand",
+           "ShellMark", "ShellRedirect", "ShellScript", "ShellText", "ShellWord",
+           "call_dialects", "command_word_index", "opens_plain_shell", "read_shell",
+           "shell_scripts"]

@@ -48,6 +48,22 @@ def test_the_route_answers_the_report_with_running():
     assert body["complete"] and body["missing"] == [] and body["last_pass"] is not None
 
 
+def test_the_route_names_the_harnesses_whose_loads_it_counts_not_every_lane():
+    seed(at=time.time() - 60)
+    conn = store.open_index()
+    try:
+        with moxi.store.transaction(conn):
+            store.upsert_file(
+                conn, lane="pi", path="/p/pi.jsonl", touched=set(), harness="pi", rank=6,
+                kind="main", session_id="pi-session", read_at=time.time(), size=1,
+                marks_read=1, prompts_read=1, loads_read=sessions.SKILL_LOAD_VERSION)
+    finally:
+        conn.close()
+    assert "pi" in {lane["harness"] for lane in get("/api/status")["lanes"]}
+    body = get("/api/skill-loads")
+    assert body["complete"] and body["harnesses"] == ["claude", "codex", "opencode"]
+
+
 def test_the_route_with_no_index_names_it():
     body = get("/api/skill-loads")
     assert body["rows"] == [] and not body["complete"] and body["last_pass"] is None

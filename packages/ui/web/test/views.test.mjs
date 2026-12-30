@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ago, doctorRows, failurePanel, homeBlocks, homeFacts, homeRows, mainPiece, moduleLines, moduleOrder, serverView, serverViews } from "../src/views.ts";
+import { ago, failurePanel, homeBlocks, homeFacts, homeRows, homeSections, mainPiece, pinKinds, refusedSeats, serverView, serverViews } from "../src/views.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 
@@ -79,24 +79,40 @@ const mod = (name, extra = {}) => ({
   export_error: null, components: [], refused: [], ...extra,
 });
 
-test("the modules view: the shell first, present modules, then the rest", () => {
-  const order = moduleOrder([mod("zeta"), mod("broken", { state: "broken", reason: "no module" }), mod("alpha"), mod("ui")]);
-  assert.deepEqual(order.map((item) => item.name), ["ui", "alpha", "zeta", "broken"]);
-});
-
 const block = (name, extra = {}) => ({ name, title: name, doc: "", place: "block", home: true, contract: 1,
                                       home_as: null, order: null, ...extra });
 
-test("the modules view's blocks: those that ask for home and have no seat on Home, the shell's first", () => {
+test("a module's blocks: those that ask for home and have no seat on Home, by name", () => {
   const blocks = homeBlocks([
-    mod("fixture", { components: [block("page", { home: false, place: "page" }), block("today"),
+    mod("fixture", { components: [block("page", { home: false, place: "page" }), block("today"), block("later"),
                                   block("one", { place: "inline" }), block("line", { home_as: "row", order: 100 }),
                                   block("box", { home_as: "main", order: 10 }),
                                   block("facts", { home_as: "facts", about: "session" })] }),
-    mod("ui", { components: [block("page", { home: false, place: "page" }), block("servers")] }),
     mod("gone", { state: "broken", components: [block("x")] }),
   ]);
-  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["ui.servers", "fixture.today"]);
+  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["fixture.later", "fixture.today"]);
+});
+
+test("a block that announces a kind of pin is no block of the Modules page", () => {
+  const blocks = homeBlocks([mod("fixture", { components: [block("today"), block("rounds", { pin_kind: "round" })] })]);
+  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["fixture.today"]);
+});
+
+test("the kinds of pin: present modules' blocks by module, then name, the first of a kind standing", () => {
+  const pin = (name, kind, extra = {}) => block(name, { home: false, pin_kind: kind, ...extra });
+  const kinds = pinKinds([
+    mod("zeta", { components: [pin("b-rows", "round", { icon: "start" }), pin("a-rows", "note")] }),
+    mod("alpha", { components: [pin("work", "work-session", { title: "Work sessions", icon: "Not An Icon" }),
+                                block("plain"), pin("inline", "lane", { place: "inline" }), pin("empty", "")] }),
+    mod("gone", { state: "broken", components: [pin("x", "ghost")] }),
+    mod("beta", { components: [pin("again", "round", { icon: "done" })] }),
+  ]);
+  assert.deepEqual(kinds, [
+    { kind: "work-session", module: "alpha", name: "work", title: "Work sessions", icon: "" },
+    { kind: "round", module: "beta", name: "again", title: "again", icon: "done" },
+    { kind: "note", module: "zeta", name: "a-rows", title: "a-rows", icon: "" },
+  ]);
+  assert.deepEqual(pinKinds([]), []);
 });
 
 test("Home's rows: present modules' row components by order, then module and name", () => {
@@ -119,8 +135,37 @@ test("a row keeps the kind of thing it takes facts about, and a main piece never
     block("plain", { home_as: "row", order: 3 }), block("odd", { home_as: "row", order: 4, about: "project" }),
   ] })]);
   assert.deepEqual(rows.map((item) => [item.name, item.about]),
-                   [["sessions", "session"], ["lanes", "harness"], ["plain", null], ["odd", null]]);
-  assert.equal(mainPiece([mod("one", { components: [block("box", { home_as: "main", about: "session" })] })]).about, null);
+                   [["sessions", ["session"]], ["lanes", ["harness"]], ["plain", []], ["odd", []]]);
+  assert.deepEqual(mainPiece([mod("one", { components: [block("box", { home_as: "main", about: "session" })] })]).about, []);
+});
+
+test("about as a list keeps its kinds of key in order, once each, and nothing else", () => {
+  const rows = homeRows([mod("one", { components: [
+    block("both", { home_as: "row", order: 1, about: ["session", "harness"] }),
+    block("odd", { home_as: "row", order: 2, about: ["harness", "project", "harness"] }),
+  ] })]);
+  assert.deepEqual(rows.map((item) => item.about), [["session", "harness"], ["harness"]]);
+});
+
+test("the desk's sections: present modules' section components by order, each with its section", () => {
+  const sections = homeSections([
+    mod("launcher", { components: [block("boxes", { home_as: "tools", order: 10, about: ["harness", "session"] }),
+                                   block("log", { home_as: "log", order: 999 }), block("line", { home_as: "row", order: 1 })] }),
+    mod("agents", { components: [block("pins", { home_as: "agents", order: 10 })] }),
+    mod("gone", { state: "broken", components: [block("x", { home_as: "projects", order: 1 })] }),
+  ]);
+  assert.deepEqual(sections.map((item) => `${item.module}.${item.name}:${item.as}:${item.about.join("+")}`),
+                   ["agents.pins:agents:", "launcher.boxes:tools:harness+session", "launcher.log:log:"]);
+  assert.deepEqual(homeRows([mod("launcher", { components: [block("boxes", { home_as: "tools" })] })]), []);
+});
+
+test("refused seats: the refused rows and sections of present modules, by their title or their module", () => {
+  const refused = (name, home_as, title = null) => ({ name, reason: "no", title, home_as });
+  assert.deepEqual(refusedSeats([
+    mod("comms", { refused: [refused("mail", "row", "Comms"), refused("boxes", "tools"), refused("facts", "facts", "F"),
+                             refused("plain", null, "Plain"), { name: "old", reason: "no" }] }),
+    mod("gone", { state: "broken", refused: [refused("x", "row", "X")] }),
+  ]), [{ key: "comms.mail", module: "comms", title: "Comms" }, { key: "comms.boxes", module: "comms", title: "comms" }]);
 });
 
 test("Home's facts components: present modules' by order, then module and name, each with what it is about", () => {
@@ -148,27 +193,6 @@ test("the main piece: the lowest order among present modules, ties by module nam
   assert.deepEqual([piece.module, piece.name, piece.order], ["alpha", "box", 10]);
 });
 
-
-test("a module's lines name a failed export and each refused component with its reason", () => {
-  const lines = moduleLines(mod("fixture", {
-    export_error: "export exited 1", components: [{ name: "today", title: "Today" }],
-    refused: [{ name: "chip", reason: "it is written for contract 2, and this shell places contract 1; upgrade moxi-ui" }],
-  }));
-  assert.deepEqual(lines.map((line) => [line.tone, line.text]), [
-    ["fail", "Its page can't be served: export exited 1"],
-    [null, "Components: Today"],
-    ["warn", "chip is not shown: it is written for contract 2, and this shell places contract 1; upgrade moxi-ui"],
-  ]);
-});
-
-test("doctor rows: the worst first, an unknown state as warn", () => {
-  const rows = doctorRows([
-    { module: "ui", name: "shell", state: "ok", detail: "running", fix: null },
-    { module: "ui", name: "page:fixture", state: "fail", detail: "the last three starts failed", fix: null },
-    { module: "ui", name: "x", state: "odd", detail: "", fix: null },
-  ]);
-  assert.deepEqual(rows.map((item) => [item.name, item.tone]), [["page:fixture", "fail"], ["x", "warn"], ["shell", "ok"]]);
-});
 
 test("the error panel for a start that failed names the exit and the log", () => {
   const panel = failurePanel("fixture", 502, { error: "start", module: "fixture", exit: 3, log: "/state/ui/log/shell.log" });

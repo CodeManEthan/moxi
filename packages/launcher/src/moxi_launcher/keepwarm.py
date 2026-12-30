@@ -25,7 +25,15 @@ order, and stops at the first that answers:
 1. The launch: launched, on (`on`), no open run (a stale one, whose job is gone, is ended
    at the insert), and the session claimed and live.
 2. Cache's read of the session: its age must lie in `[lifetime - 900, lifetime - 360)`.
-   A lifetime of 360 s or less leaves no window, and keep-warm never nudges.
+   A lifetime of 360 s or less leaves no window, and keep-warm never nudges. A Codex
+   session is read with a read-only drift store (`recycle.drift_store`), once per ask for
+   this read and the final one, so a model on a measured row has a lifetime.
+
+   **On Codex, the subagent case can stop for good.** Once a Codex session has started a
+   subagent through a kind of item turns can't list (as `gpt-5.6-sol` and `gpt-5.6-terra`
+   do), turns reports its agent list incomplete for the rest of that thread: keep-warm
+   no longer nudges it for its own subagent, and recycle on expiry no longer clears or
+   compacts it (`busy-agents`, `unreadable`). Open holds and directed agents still nudge.
 3. turns' facts: a turn is open, nothing (`busy`).
 4. The signals. The subagent case: the session's own subagents at work
    (`waits.live_subagents`: `subagent` or `teammate` entries not final, pending, running
@@ -54,6 +62,7 @@ order, and stops at the first that answers:
 keeps the session id and the number of the turn it opened; a later ask starts a new run
 when the session's id differs from the last nudge's (a clear starts a new id, with turn
 numbers from 0 again), or the id is the same and the turn number is past the nudge's.
+While a handoff prompt's mark stands, the nudges it met and any nudges since it count.
 
 **The subagent case comes first; one nudge per ask.** Its texts (`keep_warm.subagent_texts`)
 go in order of the case's own count, the live subagents named after each. With directed
@@ -75,6 +84,12 @@ other end with no outcome: the launch log, cache's API or turns that could not b
 (`unreadable`, `cache-unloadable`, `turns-failed`), turns' facts or the lists it rests on
 not read whole with no case found (`unreadable`), cache's `unknown`, or a refusal from
 finding the session. **A repeated `blocked` updates one run** (`store.end_blocked`).
+
+An unknown cache read or cache API that will not load records an unread spell in the
+launch log and tells nobody. The next read that still can't read that session tells the
+launch's directors and the operator once, with cache's code and reason. A successful
+cache read closes the spell, so a later unread spell starts again. No run is written,
+and no nudge is made without a clock.
 
 **By hand.** `moxi launcher keep-warm --session ID` makes the same ask of one session, now.
 With `--dry-run` it takes the ask's reads and stops before its first write: it ends as a
@@ -127,6 +142,8 @@ ROW = "keep_warm"
 OPEN_S, SHUT_S = 900.0, 360.0
 #: The agent state after which an agent a nudge named is dropped for the rest of the run.
 UNKNOWN = "unknown"
+#: What an unread spell's key ends with for the operator's copy.
+OPERATOR_KEY = ("operator",)
 #: The cases, each the settings of its texts and cap.
 SUBAGENTS, DIRECTOR = "subagents", "director"
 CASES = (SUBAGENTS, DIRECTOR)
@@ -163,9 +180,9 @@ def ask(session_id: str, *, conn: sqlite3.Connection | None = None, turns: Any |
         caller_env: Mapping[str, str] | None = None, dry_run: bool = False) -> Verdict:
     """One keep-warm ask of the session `session_id`, to its end. Never raises for what it
     reads; a fault after its run was written ends the run `exc`. `comms` stands in for
-    comms' API (None for comms not installed); it is loaded only when the ask makes the
-    directed join. With `dry_run` the ask writes nothing and ends, where it would nudge,
-    as `would-nudge`."""
+    comms' API (None for comms not installed); it is loaded when an unread cache is told
+    or the ask makes the directed join. With `dry_run` the ask writes nothing and ends,
+    where it would nudge, as `would-nudge`."""
     from . import recycle
 
     env = dict(os.environ if caller_env is None else caller_env)
@@ -209,7 +226,27 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "not-live", f"session {session_id} is not live")
         session = found.session
         sid = found.session_id or session_id
-        shut = window(cache_read(cache, row, sid, env, strict=True))
+        current_settings = settings if settings is not None else _settings()
+        drift = recycle.drift_store(cache, row)
+        try:
+            clock = cache_read(cache, row, sid, env, strict=True, store=drift)
+        except recycle.CacheUnloadable as unloadable_exc:
+            reason = str(unloadable_exc)
+            unread(conn, row, sid, "cache-unloadable", "cache-unloadable", reason,
+                   comms=comms, settings=current_settings, dry_run=dry_run)
+            return Verdict(None, "cache-unloadable", reason)
+        kind = str(getattr(clock, "kind", None) or "unknown")
+        if kind == "unknown":
+            code = str(getattr(clock, "code", None) or kind)
+            reason = str(getattr(clock, "reason", None) or
+                         "the session's cache is unknown, with no age and lifetime "
+                         "to time a nudge by")
+            unread(conn, row, sid, kind, code, reason, comms=comms,
+                   settings=current_settings, dry_run=dry_run)
+            return Verdict(None, kind, reason)
+        unread(conn, row, sid, None, None, None, comms=comms,
+               settings=current_settings, dry_run=dry_run)
+        shut = window(clock)
         if shut is not None:
             return shut
         try:
@@ -221,7 +258,6 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "busy", "a turn is open")
         sid = getattr(facts, "session_id", None) or sid
         number = getattr(facts, "turn_number", None)
-        current_settings = settings if settings is not None else _settings()
         caps = {case: int(current_settings[CAPS[case]]) for case in CASES}
         nudges = run_of_nudges(conn, row.request_id, sid, number)
         room = subagent_room(conn, row, sid, nudges, current_settings)
@@ -253,9 +289,157 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return recycle.end(conn, run, _capped(signal, counts, caps))
         text = nudge_text(pick, counts[pick.case], current_settings)
         return _nudge(conn, run, session, number, pick, text,
-                      final_read=lambda: cache_read(cache, row, sid, env, strict=True))
+                      final_read=lambda: cache_read(cache, row, sid, env, strict=True,
+                                                    store=drift))
     finally:
         found.close()
+
+
+def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
+           word: str | None, code: str | None, reason: str | None, *, comms: Any,
+           settings: Mapping[str, Any], dry_run: bool = False) -> None:
+    """Keep one unread-cache spell for ``session_id``.
+
+    The first unread pass records the spell and tells nobody. A later unread pass of that
+    spell tells the launch's directors and the operator once. ``word`` is None for a
+    successful cache read, which closes an open spell. The spell is read again under the
+    write lock before it is opened or closed, so an ask and a watch pass at once keep one
+    spell and tell it under one key. A dry run writes and tells nothing (`unread_tells`
+    reads what would be told).
+    """
+    from . import notices
+
+    if dry_run:
+        return
+    spell = _unread_spell(conn, row, session_id)
+    event_id = None if spell is None else spell.id
+    opened = False
+    if (word is None) != (spell is None):
+        with store.writing(conn):
+            spell = _unread_spell(conn, row, session_id)
+            event_id = None if spell is None else spell.id
+            if word is None and spell is not None:
+                store.add_event(conn, "keep-warm-read", request_id=row.request_id,
+                                session_id=session_id)
+            elif word is not None and spell is None:
+                event_id = store.add_event(
+                    conn, "keep-warm-unread",
+                    {"word": word, "code": code or word, "reason": reason or word},
+                    request_id=row.request_id, session_id=session_id)
+                opened = True
+    if word is None or opened:
+        return
+    api = _notice_comms(comms)
+    if api is None:
+        return
+    key = _unread_key(row, session_id, event_id)
+    retry = getattr(api, "retry_told", None)
+    if callable(retry):
+        try:
+            retry(notices.MODULE, prefix=key)
+        except Exception:  # noqa: BLE001 -- try the keyed tells below
+            pass
+    recipients = unread_recipients(row, api, settings)
+    body = _unread_text(row, session_id, word, code, reason)
+    if recipients:
+        try:
+            api.tell(notices.MODULE, notices.SENDER, key, recipients, body, split=True,
+                     retry_reserved=True)
+        except Exception:  # noqa: BLE001 -- the next fault retries the teller's key
+            pass
+    ring_line = f"Moxi launcher: keep-warm can't read session {session_id}; details in comms"
+    try:
+        api.tell_operator(notices.MODULE, notices.SENDER, key + OPERATOR_KEY, body,
+                          ring_line[:120], ring=True)
+    except Exception:  # noqa: BLE001 -- the next fault retries the operator's key
+        pass
+
+
+@dataclass(frozen=True)
+class UnreadTell:
+    """One tell `unread` would make for an open spell: its key, with the spell event's id,
+    the names it goes to (none for the operator's), its text, and whether comms is there
+    to take it."""
+
+    key: tuple[str, ...]
+    to: tuple[str, ...]
+    text: str
+    sendable: bool
+
+
+def unread_tells(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
+                 word: str, code: str | None, reason: str | None, *, comms: Any,
+                 settings: Mapping[str, Any]) -> tuple[UnreadTell, ...]:
+    """The tells `unread` would make now for a fault. Empty on the first unread of a
+    spell, which tells nobody. Once a spell is open: the directors', when there are any,
+    then the operator's. One comms' teller already holds for the open spell is left out.
+    Writes and sends nothing."""
+    api = _notice_comms(comms)
+    spell = _unread_spell(conn, row, session_id)
+    if spell is None:
+        return ()
+    key = _unread_key(row, session_id, spell.id)
+    body = _unread_text(row, session_id, word, code, reason)
+    recipients = tuple(unread_recipients(row, api, settings))
+    tells = [UnreadTell(key + OPERATOR_KEY, (), body, api is not None)]
+    if recipients:
+        tells.insert(0, UnreadTell(key, recipients, body, api is not None))
+    if api is None:
+        return tuple(tells)
+    return tuple(each for each in tells if not _told_before(api, each.key))
+
+
+def _unread_spell(conn: sqlite3.Connection, row: store.LaunchRow,
+                  session_id: str) -> store.Event | None:
+    """The `keep-warm-unread` event of the session's open spell, None with none open."""
+    unread_event = store.last_event(conn, row.request_id, "keep-warm-unread")
+    read_event = store.last_event(conn, row.request_id, "keep-warm-read")
+    if unread_event is None or unread_event.session_id != session_id:
+        return None
+    if read_event is not None and ((read_event.at, read_event.id)
+                                   >= (unread_event.at, unread_event.id)):
+        return None
+    return unread_event
+
+
+def _unread_key(row: store.LaunchRow, session_id: str,
+                event_id: int | None) -> tuple[str, ...]:
+    key = ("keep-warm-unread", row.request_id, session_id)
+    return key if event_id is None else (*key, str(event_id))
+
+
+def unread_recipients(row: store.LaunchRow, api: Any | None,
+                      settings: Mapping[str, Any]) -> list[str]:
+    """The launch's directors and the policy's, never the launch itself, then
+    `relaunch.fallback`."""
+    from . import notices
+
+    found = notices.recipients(
+        api, notices.directors(row), notices.policy_directors(row, api))
+    if row.identity:
+        found = notices.without_identity(api, found, row.identity, row.scope)
+    fallback = str(settings.get("relaunch.fallback") or "").strip()
+    if fallback and fallback not in found:
+        found.append(fallback)
+    return found
+
+
+def _unread_text(row: store.LaunchRow, session_id: str, word: str, code: str | None,
+                 reason: str | None) -> str:
+    slot = f" in slot {row.slot}" if row.slot else ""
+    return (f"Moxi launcher: keep-warm can't read session {session_id}{slot}, launch "
+            f"{row.request_id} ({code or word}: {reason or word}). It can't time a nudge "
+            "until a cache read succeeds.")
+
+
+def _told_before(api: Any, key: tuple[str, ...]) -> bool:
+    """Whether comms' teller holds `key`; a record that can't be read holds nothing."""
+    from . import notices
+
+    try:
+        return bool(api.told_records(notices.MODULE, key=key))
+    except Exception:  # noqa: BLE001 -- an unread record: the tell is said
+        return False
 
 
 def run_counts(nudges: Iterable[store.Run]) -> dict[str, int]:
@@ -519,9 +703,29 @@ def _run_record(conn: sqlite3.Connection,
 def run_of_nudges(conn: sqlite3.Connection, request_id: str, session_id: str | None,
                   turn_number: int | None) -> list[store.Run]:
     """The current run of nudges on a launch, newest first: empty when the session's id
-    is not the last nudge's, or its turn number is past the turn that nudge opened."""
-    nudged = [r for r in store.runs(conn, request_id=request_id)
-              if r.kind == KIND and r.outcome == "nudged"]
+    is not the last nudge's, or its turn number is past the turn that nudge opened.
+    A standing handoff mark preserves the run the prompt met and any nudges since."""
+    from . import handoff_prompt
+
+    if session_id and (mark := handoff_prompt.standing_mark(conn, session_id)) is not None:
+        later, earlier = [], []
+        passed = False
+        for run in store.runs(conn, session_id=session_id):
+            if run.run_id == mark.run_id:
+                passed = True
+            elif run.kind == KIND and run.outcome == "nudged":
+                if not passed:
+                    later.append(run)
+                elif run.request_id == mark.request_id:
+                    earlier.append(run)
+        return later + _consecutive_nudges(earlier, session_id, mark.turn_number)
+    return _consecutive_nudges(
+        [r for r in store.runs(conn, request_id=request_id)
+         if r.kind == KIND and r.outcome == "nudged"], session_id, turn_number)
+
+
+def _consecutive_nudges(nudged: Sequence[store.Run], session_id: str | None,
+                        turn_number: int | None) -> list[store.Run]:
     if not nudged:
         return []
     last = nudged[0]
@@ -712,7 +916,8 @@ def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     6. a signal (`signal_of`): a live subagent; an open hold of the chain, wherever
        keep-warm is on; or a directed agent at work in `directed`;
     7. a case that holds is under its cap, counted per case (`chosen`, `run_counts`);
-    8. no draft in the prompt box (`draft` False; a box that could not be read is one);
+    8. no draft in the prompt box (`draft` False; a box that could not be read is one, and
+       so is a Codex launch's window, `recycle.codex_window`);
     9. no keep-warm run ended other than `nudged` since the session's last request.
     """
     return reading(conn, row, session_id, clock, facts, listed, settings, records,
@@ -726,6 +931,8 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
             directed: waits.Directed | None = None) -> Reading:
     """`would_nudge`'s steps, with its arguments: the first step not passed and the case
     step 6 found. Writes nothing."""
+    from . import recycle
+
     value_on = launch_on(row)
     sid = getattr(facts, "session_id", None) or session_id
     if not value_on:
@@ -753,7 +960,7 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
     pick = chosen(signal, run_counts(nudges), caps)
     if pick is None:
         return Reading(7, signal.case)
-    if getattr(facts, "draft", None) is not False:
+    if getattr(facts, "draft", None) is not False or recycle.codex_window(row) is not None:
         return Reading(8, pick.case)
     if _ended_since(conn, row.request_id, now - age):
         return Reading(9, pick.case)
@@ -800,8 +1007,10 @@ def asked_before_shut(ttl: Any, age: Any, tick_s: float | None) -> bool:
 def _ended_since(conn: sqlite3.Connection, request_id: str, since: float) -> bool:
     """Whether the launch's newest keep-warm run ended other than `nudged` after `since`
     (epoch seconds)."""
+    from . import handoff_prompt
+
     for run in store.runs(conn, request_id=request_id):
-        if run.kind != KIND:
+        if run.kind != KIND or run.mode == handoff_prompt.MODE:
             continue
         if run.open or run.outcome == "nudged":
             return False
@@ -953,15 +1162,27 @@ def _comms() -> Any | None:
     return found.api if found.ok else waits.UNLOADED
 
 
+def _notice_comms(comms: Any) -> Any | None:
+    """comms' interface 7 for an unread-cache tell; None when it is unavailable."""
+    if comms is not LOOK:
+        return comms
+    from moxi import modules
+
+    if not modules.available("comms"):
+        return None
+    found = modules.load("comms", interface=7)
+    return found.api if found.ok else None
+
+
 def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
 __all__ = ["ASK_EVERY_S", "ASK_JOIN_BUDGET_S", "BLOCKED_REFUSALS", "CAPS", "CASES",
            "DIRECTING_TEXTS", "DIRECTOR", "FAILED_REFUSALS", "FIRST_LINE", "KIND", "MODE",
-           "NAME_CAP", "NUDGE_WAIT_S", "OPEN_S", "QUIET_REFUSALS", "SHUT_S", "SUBAGENTS", "TEXTS", "Held", "Reading", "Signal", "ask",
+           "NAME_CAP", "NUDGE_WAIT_S", "OPEN_S", "QUIET_REFUSALS", "SHUT_S", "SUBAGENTS", "TEXTS", "Held", "Reading", "Signal", "UnreadTell", "ask",
            "on", "asked_before_shut", "check_name", "delivered",
            "hold", "holds", "keep_warm", "no_window", "nudge_text", "open_hold", "reading", "release",
            "release_hold", "run_counts", "run_of_nudges", "signal_now", "signal_of", "spent",
-           "timed", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
+           "timed", "unread", "unread_recipients", "unread_tells", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
            "joins", "can_act"]

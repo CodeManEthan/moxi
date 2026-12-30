@@ -192,14 +192,16 @@ def record_db(env=None) -> Path:
     return state_dir(env) / "record.db"
 
 
-def daemon_socket(env=None) -> Path:
+def daemon_socket(env=None, *, make: bool = True) -> Path:
     """The daemon's socket, `moxi.ipc.address("comms", "daemon")`: on POSIX
     RUNTIME/comms/daemon.sock, or the core's short hashed path when that is too long; on
     Windows the core's pipe. With `env` given, the address under that environment's
-    roots."""
+    roots. `make=False` leaves the short directory alone."""
     from moxi import ipc
 
-    return Path(ipc.address(MODULE, "daemon", env))
+    if make:
+        return Path(ipc.address(MODULE, "daemon", env))
+    return Path(ipc.address(MODULE, "daemon", env, make=False))
 
 
 def claim_socket(key: str, env=None) -> Path:
@@ -248,6 +250,13 @@ def opencode_sessions_dir(env=None) -> Path:
     carry across launches.
     """
     return state_dir(env) / "opencode"
+
+
+def message_files_dir(env=None) -> Path:
+    """CACHE/comms/message-files: the message files of sessions with no scratch folder
+    of the launcher's (`message_dir`). CACHE, since such a file is written to be sent at
+    once and is gone after it."""
+    return cache_dir(env) / "message-files"
 
 
 def log_dir(env=None) -> Path:

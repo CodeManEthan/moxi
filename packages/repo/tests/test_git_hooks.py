@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +26,29 @@ def existing_hook(repo: Path, event: str, log: Path) -> None:
     hook.write_text(f"#!/bin/sh\necho '{{\"id\": \"existing\", \"stdin\": \"'\"$(cat)\"'\"}}' "
                     f">> '{log}'\n", encoding="utf-8")
     hook.chmod(0o755)
+
+
+def test_the_hooks_lock_waits_again_when_a_timed_acquire_returns_early(
+        demo, monkeypatch):
+    """The lock retries on a test-owned clock when a timed acquire ends early."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyQueue:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    repo = gitconf.resolve(demo.repo())
+    key = os.path.abspath(repo.own_dir / api.HOOKS_LOCK)
+    monkeypatch.setattr(api, "LOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(api._QUEUES, key, EarlyQueue())
+    with pytest.raises(api.Busy), api._hooks_lock(repo):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -268,6 +293,8 @@ def test_a_shim_renamed_legacy_has_its_guard_checked(demo):
     [row] = [r for r in problems(f"hooks {repo}") if gone in r.detail]
     assert row.state == "fail" and row.fix == (
         f"moxi repo git-hooks refresh {quote_arg(repo)}")
+    assert row.problem == "A Git hook points to a Python executable that is missing"
+    assert row.fix_command is None
     api.refresh(repo)
     assert problems(f"hooks {repo}") == []
 
@@ -288,6 +315,8 @@ def test_shim_mode_outside_the_git_dir_writes_a_launcher_and_a_chain_line(demo):
     assert needed["pre-commit"].state == "warn"
     assert needed["pre-commit"].detail.startswith("pre-commit: chain line needed in ")
     assert needed["pre-commit"].fix.endswith(lines["pre-commit"])
+    assert all(r.problem == "The existing Git hook does not call Moxi's hook steps"
+               and r.fix_command is None for r in needed.values())
     (tracked / "pre-commit").write_text(f"#!/bin/sh\n{lines['pre-commit']}\n")
     (tracked / "pre-commit").chmod(0o755)
     assert api.status(repo)[0]["events"]["pre-commit"]["chain_line"] == "present"
@@ -317,6 +346,8 @@ def test_shim_mode_outside_the_git_dir_writes_a_launcher_and_a_chain_line(demo):
     assert all("launcher" in r.detail
                and r.fix == f"moxi repo git-hooks refresh {quote_arg(repo)}"
                for r in rows)
+    assert all(r.problem == "A Git hook is missing the program that starts its steps"
+               and r.fix_command is None for r in rows)
     api.refresh(repo)
     assert problems() == []
 
@@ -478,7 +509,9 @@ def test_under_husky_9_the_chain_line_goes_in_the_users_hook_not_the_generated_o
     [needed] = problems(f"hooks {repo}")
     assert needed.detail == (f"pre-commit: chain line needed in {husky / 'pre-commit'}, so "
                              "the pieces don't run")
-    assert needed.fix.startswith(f"add this line to {husky / 'pre-commit'}, before ")
+    assert needed.fix_words.startswith(f"Add this line to {husky / 'pre-commit'}, before ")
+    assert needed.problem == "The existing Git hook does not call Moxi's hook steps"
+    assert needed.fix_command is None
     manager_hook(husky / "pre-commit", demo.log, "husky-user", before=line)
     info = api.status(repo)[0]["events"]["pre-commit"]
     assert info["chain_line"] == "present" and info["hook"] == str(husky / "pre-commit")
@@ -580,6 +613,8 @@ def test_a_shim_another_tool_replaced_shows_in_the_listing(demo):
     assert (row.state, row.name, row.fix) == (
         "fail", f"hooks {repo}", f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert "repo's shim is missing or another tool replaced it" in row.detail
+    assert row.problem == "The Moxi script that runs a Git hook is missing from the hook folder"
+    assert row.fix_command is None
     # refresh puts the shim back, and the other tool's git hook runs after the pieces.
     api.refresh(repo)
     assert api.status(repo)[0]["problems"] == []

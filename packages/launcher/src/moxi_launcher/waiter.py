@@ -23,29 +23,37 @@ run queue sets on each launch it makes) is ended by its waiter once the harness 
 that long from the start time on its row: the waiter reads the clock at each poll, ends
 the harness's whole tree with the tree ender (`moxi.proc.end_tree`, from the row's pid and
 start time, so a pid used again is never ended), reads the exit and writes the `ended`
-event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
-bound is waited on for as long as it runs.
+event with `cause = "wall-clock"`, the bound and who ended it, `waiter`, and, for a
+build job's run past its stop, `in_hand_in` as its watch reads the hand-in just before.
+A launch with no bound is waited on for as long as it runs.
+
+A build job's run past its stop is ended the same way once its watch says it made no
+hand-in progress for `queue.stop_grace_minutes` (`stop_due`): its tree ended with the
+same tree ender, then the hand-off written for it when it wrote none (`write_stub`), then
+the `ended` event with `cause = "stop-idle"` (`STOP_IDLE`), `stop_end` and `by`. A wall
+clock due at the same poll wins.
 
 A queued run's waiter also watches its run while it runs (`wrapup.watch`): at the
 queue's switch-off it asks the run to wrap up once, or lets it finish, as
 `queue.on_switch_off` says; a slot run's waiter exits its session once its first turn has
 ended, through turns or, for a plain harness, from its own record through sessions,
-unless its job set `--keep-open`.
+unless its job set `--keep-open`; and a build job's run past its stop is ended once it
+makes no hand-in progress.
 
 A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
 `tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's
 parent, so it watches the row's pid and start time, and when it sees the harness gone
 while the slot's server still answers it writes the run's `ended` event with no
 status; with the server gone too it writes nothing, and the run reads lost. It ends a run
-at its bound as this waiter does.
+at its bound, and a build job's run idle past its stop, as this waiter does.
 
 The waiter starts the harness in a job scope of its own, bound to the waiter, when its
 kind's figures are on (`jobcap`): a queued run's at `memory.job_*`, any other launch's at
 `memory.session_*`. The scope keeps the harness's pid, so the row is unchanged; its values
 gain the cap. A cap that is on and can't be made, or that refuses the launch, ends the
 row `failed`, `spawn-failed`, saying why, and nothing starts. The `ended` event of a run
-in a scope names how many processes the kernel killed there at its MemoryMax
-(`oom_kills`), and `cause = "memory"` when the harness was one of them; on Windows,
+in a scope names the scope's `oom_kills` count. The kernel's record of the harness's
+own death at its limit gives `cause = "memory"`; on Windows,
 `cause = "memory"` when the job's memory limit ended the job.
 
 A queued command job uses the headless path unchanged: its argv is the child command, so
@@ -82,6 +90,9 @@ WAITER = "waiter"
 BOUND = "wall_clock_s"
 #: An `ended` event's `cause` for a run its wall-clock bound ended.
 WALL_CLOCK = "wall-clock"
+#: An `ended` event's `cause` for a build job's run its waiter ended past its stop, once
+#: it made no hand-in progress for `queue.stop_grace_minutes`.
+STOP_IDLE = "stop-idle"
 
 
 def argv(request_id: str, *, db: str | os.PathLike, log: str | os.PathLike,
@@ -140,6 +151,7 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     start_exc = None
     pid = None
     moved = False
+    started_at = store.now()
 
     def spawn() -> None:
         nonlocal pid, start_exc
@@ -150,12 +162,18 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
         except OSError as exc:
             start_exc = exc
 
-    def mark_started() -> bool:
+    def mark_started(cgroup: str | None = None) -> bool:
         ident = proc.identity(pid)
-        return store._move_state(
+        started = store._move_state(
             conn, request_id, "started", reason=None, leaving=("spawning",),
             at=store.now(), pid=pid,
             pid_started=ident.started if ident is not None else None)
+        if started and made is not None:
+            cap = {**jobcap.described(made), "pid": pid, "started_at": started_at}
+            if cgroup:
+                cap["cgroup"] = cgroup
+            store.add_values(conn, request_id, **{jobcap.CAP: cap})
+        return started
 
     if made is None:
         with store._writing(conn):
@@ -173,8 +191,13 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
             return None
         spawn()
         if pid is not None:
+            cgroup = None
+            if made.backend == "scope":
+                cgroup = jobcap.cgroup_of(pid)
+                if not cgroup or cgroup.rsplit("/", 1)[-1] != made.unit:
+                    cgroup = jobcap.planned_cgroup(made, os.environ)
             with store._writing(conn):
-                moved = mark_started()
+                moved = mark_started(cgroup)
     if start_exc is not None:
         targets.fail(conn, request_id, targets.SPAWN_FAILED,
                      f"{command[0]} could not be started: {start_exc}")
@@ -186,9 +209,6 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
         elif pid is not None:
             targets._end_process(pid)
         return None
-    if made is not None and (cgroup := jobcap.cgroup_of(pid)):
-        store.add_values(conn, request_id,
-                         **{jobcap.CAP: {**jobcap.described(made), "cgroup": cgroup}})
     return pid
 
 
@@ -241,29 +261,84 @@ def bound_detail(row, by: str) -> dict[str, object]:
     return {"cause": WALL_CLOCK, "bound_s": bound_of(row), "by": by}
 
 
+def stop_due(watch) -> dict[str, object] | None:
+    """The part of an `ended` event a stop-idle end adds, when `watch` (`wrapup.Watch`)
+    says its run is due to end so: `cause` `STOP_IDLE` and `stop_end`. None for a watch
+    that says nothing of it, and when asking it fails."""
+    ask = getattr(watch, "stop_due", None)
+    if not callable(ask):
+        return None
+    try:
+        found = ask()
+    except Exception:  # noqa: BLE001 -- a watch never ends its waiter
+        return None
+    return dict(found) if isinstance(found, Mapping) else None
+
+
+def in_hand_in(watch) -> dict[str, object]:
+    """`{"in_hand_in": ...}` for a wall-clock end, as `watch` reads its run's hand-in once
+    more just before it; nothing for a run it doesn't read so, and when asking fails."""
+    ask = getattr(watch, "in_hand_in", None)
+    if not callable(ask):
+        return {}
+    try:
+        found = ask()
+    except Exception:  # noqa: BLE001 -- a watch never ends its waiter
+        return {}
+    return {"in_hand_in": found} if isinstance(found, bool) else {}
+
+
+def write_stub(conn, row, cut: dict[str, object], *, say=None) -> None:
+    """Write the hand-off a stop-idle end leaves for a run that wrote none
+    (`handoffs.write_stop_stub`), and note in `cut`'s `stop_end` whether it was written.
+    One that can't be written is said through `say` (else printed to the run log) and
+    noted; nothing raises."""
+    from . import handoffs
+
+    found = cut.get("stop_end")
+    stop_end = dict(found) if isinstance(found, Mapping) else {}
+    try:
+        written, why = handoffs.write_stop_stub(conn, row, stop_end)
+    except Exception as exc:  # noqa: BLE001 -- the run settles whatever the stub does
+        written, why = False, f"{type(exc).__name__}: {exc}"
+    stop_end["stub"] = written
+    if why is not None:
+        stop_end["stub_unwritten"] = why
+        line = f"launch {row.request_id}: stop end: no hand-off written for it: {why}"
+        try:
+            (say or (lambda text: print(text, flush=True)))(line)
+        except (OSError, ValueError):
+            pass
+    cut["stop_end"] = stop_end
+
+
 def follow(conn, request_id: str, pid: int, *,
            status: Callable[[int], int | None] = proc.status,
            clock: Callable[[], float] = time.time,
            watch: Callable[[object], None] | None = None,
-           kills=None) -> dict[str, object]:
+           kills=None, log: proc.KillLog | None = None) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
     event; end its tree first when it runs past the row's wall-clock bound. `watch`, when
     given, is called with the row at each poll while the harness runs. `kills`, when
     given (`jobcap.Kills`), reads how many processes the kernel has killed in the run's
     job scope at its MemoryMax, and the wait between polls wakes at each change of it: a
-    count above 0 goes in the event as `oom_kills`, and a harness ended by SIGKILL while
-    it rose ended by its cap (`cause = "memory"`). On Windows a harness whose job its
-    memory limit ended (`jobcap.job_limit_ended`) ended by its cap too. Returns the
-    event's detail."""
+    count above 0 goes in the event as `oom_kills`. The journal (`log` can stand in for
+    it) identifies the process or unit that memory ended. Windows' job status identifies
+    an end by its memory limit. Returns the event's detail."""
     row = store.get(conn, request_id)
-    bounded = row is not None and row.pid == pid and bound_of(row) is not None
+    own = row is not None and row.pid == pid
+    bounded = own and bound_of(row) is not None
     cut: dict[str, object] = {}
     while True:
         if watch is not None and not cut:
             watch(store.get(conn, request_id))
         if bounded and not cut and past_bound(row, now=clock()):
+            held = in_hand_in(watch)
             end_at_bound(row, reap=False)
-            cut = bound_detail(row, WAITER)
+            cut = {**bound_detail(row, WAITER), **held}
+        if own and not cut and (stop := stop_due(watch)) is not None:
+            end_at_bound(row, reap=False)
+            cut = {**stop, "by": WAITER}
         try:
             code = status(pid)
         except LookupError:
@@ -281,12 +356,21 @@ def follow(conn, request_id: str, pid: int, *,
             kills.wait(WAIT_POLL_S)
         else:
             time.sleep(WAIT_POLL_S)
+    ended_at = store.now()
+    if cut.get("cause") == STOP_IDLE:
+        write_stub(conn, row, cut)
     from . import jobcap
 
     killed = kills.read() if kills is not None else 0
     if killed:
         detail["oom_kills"] = killed
-        if detail.get("signal") == 9 and not cut:
+    if own and not cut:
+        signal = detail.get("signal")
+        until = store.parse_time(ended_at).timestamp()
+        found = jobcap.memory_records(row, until, wait=signal == 9, log=log)
+        detail.update(jobcap.memory_end(row, found, until, signal=signal,
+                                       infer=detail.get("unread") is True))
+        if detail.get("memory_end") == "own" or jobcap.job_limit_ended(row, detail.get("status")):
             detail["cause"] = jobcap.MEMORY
     elif not cut and jobcap.job_limit_ended(row, detail.get("status")):
         detail["cause"] = jobcap.MEMORY
@@ -298,7 +382,7 @@ def follow(conn, request_id: str, pid: int, *,
                 at_end()
             except Exception:  # noqa: BLE001 -- a watch never ends its waiter
                 pass
-    detail["at"] = store.now()
+    detail["at"] = ended_at
     store.add_event(conn, ENDED, detail, request_id=request_id)
     return detail
 
@@ -363,6 +447,7 @@ def ended_event(conn, request_id: str):
     return None
 
 
-__all__ = ["BOUND", "ENDED", "START_S", "WAITER", "WALL_CLOCK", "argv", "begin",
-           "bound_detail", "bound_of", "end_at_bound", "ended_detail", "ended_event",
-           "follow", "past_bound", "run", "start", "waiter_of"]
+__all__ = ["BOUND", "ENDED", "START_S", "STOP_IDLE", "WAITER", "WALL_CLOCK", "argv",
+           "begin", "bound_detail", "bound_of", "end_at_bound", "ended_detail",
+           "ended_event", "follow", "in_hand_in", "past_bound", "run", "start", "stop_due",
+           "waiter_of", "write_stub"]

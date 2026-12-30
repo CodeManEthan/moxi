@@ -28,6 +28,8 @@ function feedOf(answers, parse = parseWindow) {
 test("a window answer of shape 1 is read; another shape, or a row without its kind, is not", () => {
   assert.deepEqual(parseWindow(WINDOW), WINDOW);
   assert.equal(parseWindow({ ...WINDOW, shape: 2 }), null);
+  assert.deepEqual(parseWindow({ ...WINDOW, lacks: ["a line"] }).lacks, ["a line"]);
+  assert.equal(parseWindow({ ...WINDOW, lacks: "a line" }), null);
   assert.equal(parseWindow({ ...WINDOW, records: [{ raw_kind: "x", at: {}, unknown: [] }] }), null);
   assert.equal(parseWindow({ ...WINDOW, records: [{ ...ROW, unknown: undefined }] }), null);
   assert.equal(parseWindow({ ...WINDOW, header: null }), null);

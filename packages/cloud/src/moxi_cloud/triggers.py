@@ -24,7 +24,8 @@ lone `\\r` made `\\n`. The hash is the SHA-256 of that text in UTF-8, in hex.
   read as one, and one that doesn't parse is refused;
 - `Not a build: <what the task does>` says it changes no repository.
 
-**Data repos** are the loadout repos and each project's `memory_repo` (`Facts.data_repos`).
+**Data repos** are the loadout repos and each project's `memory_repo` and `sessions_repo`
+(`Facts.data_repos`).
 A task that attaches any other repository is a build unless its brief says `Not a build:`.
 
 **The round half** (`Facts.round_on`) admits a build only when its brief has exactly one
@@ -54,7 +55,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from . import github
+from moxi import github
 
 #: The guard's id, which every refusal names.
 GUARD_ID = "cloud.triggers"

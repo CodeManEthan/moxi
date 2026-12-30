@@ -5,9 +5,11 @@ Verifies rotation entries in rotation order (harness, in-rotation state, running
 max, wall-clock bound, usage's last room answer or unread, refusals and wrap_marks note),
 running jobs with model/ends-by/session link, waiting jobs in queue list's exact pick
 order with first badge and position, last ended jobs, opening a job to its settings,
-brief, runs, hand-offs and events, usage's limits card beside it on the modules view
-where usage is installed, and the four acts (Hold, Release, Remove, Tick now) with no
-add, rotation edit or queue first controls.
+brief, runs, hand-offs and events, usage's limits card under usage's Components where
+usage is installed, and the four acts (Hold, Release, Remove, Tick now) with no add,
+rotation edit or queue first controls; and Home's Queue row, which counts the running,
+waiting and held jobs while the block stays on the Modules page; on the desk the row draws no
+line and the count line says the jobs.
 """
 
 from __future__ import annotations
@@ -19,12 +21,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import presets, queue_store, store, tick
 
-pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
+WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 
 pytestmark = [
     pytest.mark.browser,
@@ -35,6 +38,15 @@ pytestmark = [
 
 DESK = {"width": 1280, "height": 800}
 NARROW = {"width": 390, "height": 844}
+MODULES = "#moxi-panel moxi-ui-modules"
+
+
+def _module_block(page, module: str, block: str):
+    """`module.block` under the module's Components on the Modules page."""
+    return page.locator(
+        f"{MODULES} .item[data-module='{module}'] .blocks "
+        f"section[data-block='{module}.{block}']")
+
 
 SEED_USAGE_LIMITS = """
 import time
@@ -239,20 +251,21 @@ def _stored_times(shell, job_id: str) -> tuple[str, str]:
     return job.created_at, job.ended_at
 
 
-def test_full_install_queue_on_modules_view_at_desk_and_390px(
+def test_full_install_queue_and_usage_components_at_desk_and_390px(
         ui_shells, ui_contexts, ui_times, ui_width_check, tmp_path):
     pytest.importorskip("moxi_usage.api", reason="usage is not installed")
     shell = ui_shells()
     _seed_full(shell, tmp_path)
 
-    # 1. Home's modules view at desk width: launcher.queue and usage.limits sit on the same page.
+    # 1. Each module's block is under its own Components on the Modules page.
     ctx = ui_times.context(shell, viewport=DESK)
     page = ctx.pages[0]
-    page.goto("/m/ui/modules")
-    queue_card = page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')
-    limits_card = page.locator('section[data-block="usage.limits"] moxi-usage-limits')
-    expect(queue_card).to_be_visible()
+    page.goto("/m/ui/modules/usage/components")
+    limits_card = _module_block(page, "usage", "limits").locator("moxi-usage-limits")
     expect(limits_card).to_be_visible()
+    page.goto("/m/ui/modules/launcher/components")
+    queue_card = _module_block(page, "launcher", "queue").locator("moxi-launcher-queue")
+    expect(queue_card).to_be_visible()
 
     # Rotation entries stay in exact rotation order (not alphabetical).
     entries = queue_card.locator('[data-section="entries"] li[data-entry]')
@@ -358,15 +371,52 @@ def test_full_install_queue_on_modules_view_at_desk_and_390px(
     assert queue_card.locator("form, input, textarea, select").count() == 0
     _assert_no_overflow(page)
 
-    # 3. 390 px narrow viewport: no horizontal overflow on the modules view.
+    # 3. 390 px narrow viewport: no horizontal overflow on the Modules page.
     page.set_viewport_size(NARROW)
     _assert_no_overflow(page)
     ui_width_check(page)
 
-    page.goto("/m/ui/modules")
-    expect(page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')).to_be_visible()
+    page.goto("/m/ui/modules/launcher/components")
+    expect(_module_block(page, "launcher", "queue").locator("moxi-launcher-queue")).to_be_visible()
     _assert_no_overflow(page)
     ui_width_check(page)
+
+
+#: Keeps in the page what Home's Queue row reports, in order.
+_KEEP_QUEUE_REPORTS = """(() => {
+  window.__queueReports = [];
+  window.addEventListener("moxi-home-row", (event) => {
+    if (event.composedPath()[0].localName === "moxi-launcher-queue-row") {
+      window.__queueReports.push(event.detail);
+    }
+  }, true);
+})()"""
+
+
+def test_home_has_a_queue_row_that_counts_running_waiting_and_held_jobs(
+        ui_shells, ui_contexts, ui_times, tmp_path):
+    pytest.importorskip("moxi_usage.api", reason="usage is not installed")
+    shell = ui_shells()
+    _seed_full(shell, tmp_path)
+    page = ui_times.context(shell, viewport=DESK).pages[0]
+    page.add_init_script(_KEEP_QUEUE_REPORTS)
+    page.goto("/m/ui/")
+    home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+    # Two jobs run, a waiting one and a continuing one and the one moved first wait, one
+    # is held; the ended one is not counted. On the desk the row is placed and draws no
+    # line: the count line says the jobs, as the tool boxes count them.
+    expect(home.locator(".entry[data-row='launcher.queue-row'] .row:visible")).to_have_count(0)
+    expect(home.locator("moxi-ui-home-count")).to_contain_text("2 jobs running, 3 waiting, 1 held")
+    wait_for(lambda: (page.evaluate("window.__queueReports") or [None])[-1] is not None, WAIT_S,
+             what="the Queue row's report")
+    report = page.evaluate("window.__queueReports")[-1]
+    assert report["parts"][0]["text"] == "2 running · 3 waiting · 1 held", report
+    # It needs nothing and opens nothing.
+    assert report["needs"] == 0 and not report.get("opens"), report
+    # The queue keeps its block under the launcher's Components on the Modules page.
+    page.goto("/m/ui/modules/launcher/components")
+    expect(_module_block(page, "launcher", "queue").locator("moxi-launcher-queue")).to_be_visible()
+    expect(page.locator('section[data-block="launcher.queue-row"]')).to_have_count(0)
 
 
 NO_USAGE_SITE = """
@@ -385,7 +435,7 @@ _modules.load = _load
 """
 
 
-def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
+def test_without_usage_launcher_components_show_queue_cleanly_at_desk_and_390px(
         ui_shells, ui_contexts, ui_times, ui_width_check, tmp_path):
     site_dir = tmp_path / "no-usage-site"
     site_dir.mkdir(parents=True, exist_ok=True)
@@ -393,13 +443,13 @@ def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
     shell = ui_shells(leave_out=["usage"], site=[str(site_dir)])
     _seed_no_usage(shell, tmp_path)
 
-    # Modules view without usage: queue block renders, no usage.limits card, no invented numbers.
+    # Without usage, launcher's Components has the queue and the Modules page has no usage row.
     ctx = ui_times.context(shell, viewport=DESK)
     page = ctx.pages[0]
-    page.goto("/m/ui/modules")
-    queue_card = page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')
+    page.goto("/m/ui/modules/launcher/components")
+    queue_card = _module_block(page, "launcher", "queue").locator("moxi-launcher-queue")
     expect(queue_card).to_be_visible()
-    expect(page.locator('section[data-block="usage.limits"]')).to_have_count(0)
+    expect(page.locator(f"{MODULES} .item[data-module='usage']")).to_have_count(0)
     expect(queue_card.locator('li[data-entry="claude"] [data-field="room"]')).to_have_text("unread")
     expect(queue_card.locator('li[data-entry="claude"] [data-field="warning"]')).to_contain_text(
         "usage is not installed")
@@ -428,8 +478,8 @@ def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
     _assert_no_overflow(page)
     ui_width_check(page)
 
-    page.goto("/m/ui/modules")
-    expect(page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')).to_be_visible()
-    expect(page.locator('section[data-block="usage.limits"]')).to_have_count(0)
+    page.goto("/m/ui/modules/launcher/components")
+    expect(_module_block(page, "launcher", "queue").locator("moxi-launcher-queue")).to_be_visible()
+    expect(page.locator(f"{MODULES} .item[data-module='usage']")).to_have_count(0)
     _assert_no_overflow(page)
     ui_width_check(page)

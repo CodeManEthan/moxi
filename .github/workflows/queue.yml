@@ -26,15 +26,20 @@
 # pick's SCOPED_FIRST, in its order, then the rest in the workspace's order. No scoped
 # job waits for another. GitHub does not promise to start a matrix's jobs in its order,
 # so the list orders the queue and does not fix which job a runner takes first.
-# The web and browser jobs are ci.yml's, line for line, and the other, rounds-windows,
-# rounds-macos, every-os, browser-other and secrets-windows jobs are too but for their
-# needs line and their if line, so the lander compares a candidate's failure with the
-# job of the same name in its target's run; each per-package one runs what the pick
-# gives it and is skipped when that is nothing. The web job runs on all three systems;
-# it also checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
-# here they wait for the jobs that decide a landing: they need pick, scoped-tree, scoped
-# and browser, start once those have ended, and are skipped when one of them failed or
-# was cancelled. A needed matrix the pick skipped does not hold them back (the
+# The web, browser and browser-every-part jobs are ci.yml's, line for line, and the
+# other, rounds-windows, rounds-macos, every-os, browser-other and secrets-windows jobs
+# are too but for their needs line and their if line, so the lander compares a
+# candidate's failure with the job of the same name in its target's run; each
+# per-package one runs what the pick gives it and is skipped when that is nothing. A
+# package the pick's table splits runs its browser tests in parts, each a job of its
+# own, and browser (every part) fails the run when a browser job the pick gave is
+# missing, listed twice or skipped. The web job runs on all three systems; it also
+# checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
+# here they wait for the jobs that decide a landing: they need pick, scoped-tree,
+# scoped, browser and browser-every-part, start once those have ended, and are skipped
+# when one of them failed or was cancelled. browser-every-part starts only after the
+# last browser job, so without that need the six would take the free runners first and
+# it would wait behind them. A need the pick skipped does not hold them back (the
 # !cancelled() in their if stops a skipped need from skipping them). web is not waited
 # for: it is one matrix over all three systems, so a red Windows or macOS web leg would
 # skip every leg. In ci.yml every system starts side by side.
@@ -83,9 +88,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       - name: the run's pick, for every system
         id: pick
@@ -100,9 +106,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       - run: uv sync --locked
       - run: uv lock --check
@@ -123,18 +130,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       - run: uv sync --locked
+      # memory's really sandboxed test runs under bubblewrap, which the runner image does
+      # not list. The step installs it, lets it make a user namespace, which Ubuntu's
+      # AppArmor refuses an unprivileged process by default, and sets MOXI_TEST_BUBBLEWRAP,
+      # with which a bubblewrap that is missing or can't start fails the test, not skips it.
+      - name: bubblewrap for memory's sandboxed test
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
+      # rounds' tests take 15 to 29 minutes by how fast the runner is, so the check's
+      # default bound (900 s) would end a green run. The job's hour holds 2700 s of them
+      # after the setup, which takes under a minute, and the whole check's first steps;
+      # every other package keeps the default.
       - name: check the package whole
+        env:
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '2700' || '' }}
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full --package ${{ matrix.package }}
       - name: check the package against main's head
         if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '2700' || '' }}
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ matrix.package }}
       # comms' end-to-end run with fake harnesses, as ci.yml's linux job runs it: a real
       # daemon, two shims, send, inject, reply and the doctor, on Linux.
@@ -169,9 +195,10 @@ jobs:
         run: npm run check
       - name: each page's own Node tests
         run: npm test --workspaces --if-present
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # The pre-commit check's own code, standard library only: its stamp must equal the
       # one the build wrote, on this system too.
@@ -185,21 +212,25 @@ jobs:
     # Chromium and Firefox on Linux. moxi-dev check runs them only where Chromium is
     # installed, which the linux job's runner is not. Each runs from its package's
     # directory in the full workspace, every package with every extra, which is what
-    # moxi-dev check syncs.
+    # moxi-dev check syncs. The pick gives one row per package, engine and part: a
+    # package the pick's table splits runs in parts side by side, each part every nth of
+    # its browser tests (MOXI_TEST_PART), so each stays inside the limit.
     needs: pick
     if: ${{ !github.event.deleted && needs.pick.outputs.browser != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pick.outputs.browser) }}
-        engine: [chromium, firefox]
+        include: ${{ fromJSON(needs.pick.outputs.browser) }}
+    # Named by the row's name alone: GitHub otherwise adds every matrix value.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.
@@ -217,17 +248,24 @@ jobs:
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" ensure-source
       # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
       # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
-      # failure ends the step at once.
+      # failure ends the step at once. A try that runs 5 minutes is ended with every
+      # process it started, sudo's apt-get and dpkg included, and counts as a fetch
+      # failure: two such tries and the pause between them take 5 + 0.5 + 5 = 10.5 of
+      # the 12 minutes, and a try that starts at the window's end ends by 12 + 5 = 17,
+      # inside the step's 18.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 18
         run: |
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry -- uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
       # The step takes no apt step when DejaVu Sans and fc-match are already there, and
-      # otherwise runs apt under the browser install's 12-minute window.
+      # otherwise runs apt under the browser install's 12-minute window, its 5-minute
+      # tries and its step limit of 18 minutes.
       - name: the fallback fonts
+        timeout-minutes: 18
         run: |
           if command -v fc-match >/dev/null && command -v fc-list >/dev/null && fc-list : family | grep -q "DejaVu Sans"; then
             echo "DejaVu Sans and fc-match are installed: no apt step"
@@ -242,19 +280,51 @@ jobs:
             "") echo "fc-match found no font for Adwaita Sans"; exit 1 ;;
             *Adwaita*) echo "this runner has Adwaita, so the layouts would not meet a fallback face"; exit 1 ;;
           esac
+      # A part that holds no test ends with pytest's exit code 5, which fails the job.
+      # The slowest tests are listed at the end of the log.
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
+        env:
+          MOXI_TEST_PART: ${{ matrix.part }}
+        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --durations=20 --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ui-traces-${{ matrix.package }}-${{ matrix.engine }}
+          name: ${{ matrix.traces }}
           path: packages/${{ matrix.package }}/ui-traces
           if-no-files-found: ignore
 
+  browser-every-part:
+    # Counts the run's browser jobs against the rows the pick gave, by
+    # tools/ci/every_part.py: it fails when a job is missing, listed twice or skipped, so
+    # a reader that matches the browser jobs by the pattern browser (*) reads that run as
+    # red. A browser job that failed is red by itself and this one passes. It runs
+    # whenever the pick gave browser rows and the run isn't cancelled, after a failed
+    # browser job too, and reads the run's latest jobs with the job's own token.
+    needs: [pick, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && needs.pick.outputs.browser != '[]' }}
+    name: browser (every part)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.12.19"
+          require-checksums: "true"
+          python-version: "3.12"
+      - name: every browser job the pick gave, each once and none skipped
+        env:
+          ROWS: ${{ needs.pick.outputs.browser }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.12 python tools/ci/every_part.py
+
   other:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.other != '[]' }}
     strategy:
       fail-fast: false
@@ -262,14 +332,18 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
-    timeout-minutes: 60
+    # Longer than rounds-macos's hour: the launcher's group, whole on macOS, takes about
+    # 52 minutes there, and its suite may take 7 more. On Windows it runs split
+    # (tools/ci/pick.py's SPLITS). rounds on macOS has room in the hour.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.
@@ -305,10 +379,10 @@ jobs:
   rounds-windows:
     # rounds' Windows check, out of other's Windows leg so each finishes inside its
     # limit. rounds alone runs past one job's limit, so its test files are split over
-    # legs: `first` and `second` each run the files named in their steps, sized from
-    # per-file times so each stays inside the hour, and `rest` runs every other file,
-    # one added later included.
-    needs: [pick, scoped-tree, scoped, browser]
+    # legs: `first`, `second` and `third` each run the files named in their steps, sized
+    # from per-file times, and `rest` runs every other file, one added later included.
+    # The legs are ci.yml's twin's, since the pick gives both workflows the same rows.
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:
       fail-fast: false
@@ -321,9 +395,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.
@@ -344,11 +419,16 @@ jobs:
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
         run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_page_answers.py --test-file test_check.py --test-file test_queue_telling.py --test-file test_waits.py
+      - name: check rounds' third leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'third'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_check_in_cloud_send.py --test-file test_check_cloud_choice.py --test-file test_precheck_owed.py --test-file test_check_cloud_moves_on.py --test-file test_queue_local_check.py --test-file test_queue_carry_builds.py --test-file test_check_places_moves_on.py --test-file test_queue_survivors.py --test-file test_check_in_cloud.py --test-file test_quiet_places.py --test-file test_critical_hold.py --test-file test_check_counts.py --test-file test_level_mark.py --test-file test_lane_check.py --test-file test_check_choice.py --test-file test_check_cloud_flags.py --test-file test_done_when.py --test-file test_queue_settled_files.py --test-file test_serve.py --test-file test_rule.py --test-file test_kept_rows.py --test-file test_queue_retest.py --test-file test_small_fixes.py --test-file test_cut_notices.py --test-file test_check_parked.py --test-file test_list.py --test-file test_render_step.py --test-file test_check_wait_ended.py --test-file test_exists.py --test-file test_next.py
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
+        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py --leave-out-test-file test_check_in_cloud_send.py --leave-out-test-file test_check_cloud_choice.py --leave-out-test-file test_precheck_owed.py --leave-out-test-file test_check_cloud_moves_on.py --leave-out-test-file test_queue_local_check.py --leave-out-test-file test_queue_carry_builds.py --leave-out-test-file test_check_places_moves_on.py --leave-out-test-file test_queue_survivors.py --leave-out-test-file test_check_in_cloud.py --leave-out-test-file test_quiet_places.py --leave-out-test-file test_critical_hold.py --leave-out-test-file test_check_counts.py --leave-out-test-file test_level_mark.py --leave-out-test-file test_lane_check.py --leave-out-test-file test_check_choice.py --leave-out-test-file test_check_cloud_flags.py --leave-out-test-file test_done_when.py --leave-out-test-file test_queue_settled_files.py --leave-out-test-file test_serve.py --leave-out-test-file test_rule.py --leave-out-test-file test_kept_rows.py --leave-out-test-file test_queue_retest.py --leave-out-test-file test_small_fixes.py --leave-out-test-file test_cut_notices.py --leave-out-test-file test_check_parked.py --leave-out-test-file test_list.py --leave-out-test-file test_render_step.py --leave-out-test-file test_check_wait_ended.py --leave-out-test-file test_exists.py --leave-out-test-file test_next.py
       - name: a cut rounds run's evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -361,8 +441,8 @@ jobs:
           if-no-files-found: ignore
 
   rounds-macos:
-    # rounds' macOS check, in legs matching the Windows job's shape.
-    needs: [pick, scoped-tree, scoped, browser]
+    # rounds' macOS check, in the Windows job's legs but `third`: its `rest` fits.
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_macos != '[]' }}
     strategy:
       fail-fast: false
@@ -370,14 +450,16 @@ jobs:
         include: ${{ fromJSON(needs.pick.outputs.rounds_macos) }}
     name: rounds-macos (${{ matrix.leg }})
     runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
-    timeout-minutes: 60
+    # The `rest` leg's tests took 50 minutes on 2026-12-25 and were cut at 54 in another run.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.
@@ -402,7 +484,7 @@ jobs:
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
-          MOXI_TEST_SUITE_BOUND_S: "3240"
+          MOXI_TEST_SUITE_BOUND_S: "4140"
         run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
       - name: a cut rounds run's evidence
         if: failure()
@@ -416,7 +498,7 @@ jobs:
           if-no-files-found: ignore
 
   every-os:
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.every_os != '[]' }}
     strategy:
       fail-fast: false
@@ -429,9 +511,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.
@@ -460,7 +543,7 @@ jobs:
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
     # the full workspace like the Linux ones.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.browser_other != '[]' }}
     strategy:
       fail-fast: false
@@ -473,9 +556,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # cache's browser tests run its naming rules under Node, which these runners may
       # lack at the version the rules need.
@@ -483,8 +567,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
+      # Playwright's install runs once here; a hung one ends the step at 10 minutes,
+      # not the job at its limit.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 10
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
@@ -503,7 +590,7 @@ jobs:
     # leave them alone, so line-ending conversion is turned on before the checkout.
     # Only secrets is synced, so another package failing on Windows does not fail
     # this job.
-    needs: [pick, scoped-tree, scoped, browser]
+    needs: [pick, scoped-tree, scoped, browser, browser-every-part]
     # It runs once or not at all, so it has no matrix: GitHub adds a matrix's values to
     # a job's name that reads none of them, and the name the release gate and the pick
     # read is secrets-windows alone.
@@ -517,9 +604,10 @@ jobs:
         run: echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
       - run: git config --global core.autocrlf true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.12.19"
+          require-checksums: "true"
           python-version: "3.12"
       # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
       # tests depend on whether the runner has Node: some fail without it, others skip.

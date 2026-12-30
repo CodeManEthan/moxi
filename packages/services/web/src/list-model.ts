@@ -1,7 +1,7 @@
 // The Services page's list, worked out with no DOM so the Node tests can read it: each
-// row's fact and its weight, line two of a row that rises, what rises and in what order,
-// the first group's counts, the groups, line one's dim words and a timer's timing in
-// words. Every string here goes into the page as text.
+// row's fact, weight, mark, columns and problem line; what rises and in what order; the
+// header summary, four tiles, find and kind filters, groups, notices and a timer's timing
+// in words. Every string here goes into the page as text.
 //
 // It reads services' own judgment, each row's verdict and its `cause`, by the table in
 // `FACTS`: a pair of cause and verdict state the table does not name reads by its verdict
@@ -10,14 +10,30 @@
 
 import { epochOf, whenWord } from "./facts.ts";
 import type { When } from "./facts.ts";
+import { serviceName } from "./feed.ts";
 import type { Failure, Row, Rows, Timing } from "./feed.ts";
 
 /** How a fact is drawn: heavy, in the text colour, or dim. */
 export type Weight = "heavy" | "text" | "dim";
 
+/** The plain mark states a row or tile can draw (`<moxi-ui-mark plain state="...">`). */
+export type MarkState = "running" | "scheduled" | "idle" | "held" | "off" | "done" | "yours" | "failed";
+
 /** Why a row rises above the groups, in the order the risen rows go; null when it stays
  * in its group. */
 export type Rise = "fail" | "last-run" | "unknown" | null;
+
+/** The table's columns, in order (the row element adds the chevron column itself). */
+export const COLUMNS = [
+  { key: "service", label: "Service" },
+  { key: "what", label: "What it does" },
+  { key: "kind", label: "Kind" },
+  { key: "state", label: "State" },
+  { key: "act", label: "" },
+] as const;
+
+/** The heading row's label for the rows that rise above the groups. */
+export const NEEDS_ATTENTION = "Needs attention";
 
 /** A row's fact at line one's right, its weight, whether it rises, and line two. */
 export interface RowFact {
@@ -67,6 +83,30 @@ function running(row: Row, when: When): string {
   return clause("running", "since ", timeWords(row.since, when));
 }
 
+/** A timer's next run in words, when it is known and not past; else null. */
+export function nextRunWords(row: Row, when: When): string | null {
+  const at = epochOf(row.next_run);
+  return at === null || at <= when.now ? null : whenWord(at, when.now, when.times);
+}
+
+function withNextRun(text: string, row: Row, when: When): string {
+  const next = nextRunWords(row, when);
+  return next === null ? text : `${text}${JOIN}next ${next}`;
+}
+
+/** Line two of a down daemon: the code its last process exited with, when known. */
+function downLine(row: Row): string {
+  if (row.exit !== null) return `It exited with code ${row.exit} and is not running.`;
+  return row.state === "failed" ? "It failed and is not running." : "It is not running.";
+}
+
+/** An armed timer's fact: when it last ran, or that it hasn't, then its next run when
+ * known. */
+function armed(row: Row, when: When): string {
+  const ran = row.last_run === null ? "no run yet" : clause("last ran", "", timeWords(row.last_run.at, when));
+  return withNextRun(ran, row, when);
+}
+
 /** The fact a timer's last run failed reads: `last run failed at <time>`. */
 function lastRunFailed(row: Row, when: When): string {
   return clause("last run failed", "at ", timeWords(row.last_run?.at, when));
@@ -103,8 +143,8 @@ const fact = (text: string, weight: Weight, rise: Rise = null, line: string | nu
 /** The cause table: each pair of `cause` and verdict state the verdict gives, keyed
  * `<cause> <state>`. */
 export const FACTS: Readonly<Record<string, Facts>> = {
-  "not-running fail": (row) => fact("down", "heavy", "fail",
-    row.state === "failed" ? "It failed and is not running." : "It is not running."),
+  "not-running fail": (row, when) => fact(clause("down", "since ", timeWords(row.ended, when)), "heavy", "fail",
+    downLine(row)),
   "missing fail": () => fact("unit missing", "heavy", "fail", "Its unit is missing, so nothing runs it."),
   "missing warn": () => fact("off · unit missing", "text"),
   "not-armed fail": () => fact("not scheduled", "heavy", "fail", "It is on, but its schedule is not armed."),
@@ -115,8 +155,7 @@ export const FACTS: Readonly<Record<string, Facts>> = {
   "running ok": (row, when) => fact(running(row, when), "dim"),
   "health warn": (row, when) => fact(running(row, when), "dim"),
   "listening ok": () => fact("ready, starts on its first connection", "dim"),
-  "armed ok": (row, when) => fact(row.last_run === null ? "no run yet"
-    : clause("last ran", "", timeWords(row.last_run.at, when)), "dim"),
+  "armed ok": (row, when) => fact(armed(row, when), "dim"),
   "stopped warn": (row, when) => fact(clause("stopped by hand", "at ", timeWords(row.stopped, when)), "text"),
   "off off": () => fact("off", "dim"),
   "switched-off off": () => fact("off", "dim"),
@@ -156,20 +195,22 @@ export function rowFact(row: Row, when: When): RowFact {
 
 const RISE_ORDER: Record<Exclude<Rise, null>, number> = { fail: 0, "last-run": 1, unknown: 2 };
 
-const byName = (a: Row, b: Row): number => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+const byName = (a: Row, b: Row): number => serviceName(a).localeCompare(serviceName(b)) || a.id.localeCompare(b.id);
 
-/** The rows that rise, in order: every fail by name; then `last-run`, the oldest last run
- * first, ties and a missing time by name; then `unknown`, by name. */
+/** The rows that rise, in order: every fail, the one that went down first first, those
+ * with no time after them, ties by name; then `last-run`, the oldest last run first, ties
+ * and a missing time by name; then `unknown`, by name. */
 export function risen(rows: readonly Row[], when: When): Row[] {
   const found = rows.map((row) => ({ row, rise: rowFact(row, when).rise }))
     .filter((item): item is { row: Row; rise: Exclude<Rise, null> } => item.rise !== null);
-  const at = (row: Row): number | null => epochOf(row.last_run?.at ?? null);
+  const at = (row: Row, rise: Exclude<Rise, null>): number | null =>
+    epochOf((rise === "fail" ? row.ended : row.last_run?.at) ?? null);
   return found.sort((a, b) => {
     const rank = RISE_ORDER[a.rise] - RISE_ORDER[b.rise];
     if (rank !== 0) return rank;
-    if (a.rise === "last-run") {
-      const x = at(a.row);
-      const y = at(b.row);
+    if (a.rise !== "unknown") {
+      const x = at(a.row, a.rise);
+      const y = at(b.row, b.rise);
       if (x !== null && y !== null && x !== y) return x - y;
       if ((x === null) !== (y === null)) return x === null ? 1 : -1;
     }
@@ -296,7 +337,7 @@ const UNITS: Record<string, [string, string]> = { m: ["minute", "minutes"], h: [
  * null for none. A schedule runs in the machine's zone, so its times say `machine time`
  * when `when` says times are shown in another. A value it can't word reads as declared
  * (`every 90s`). */
-export function timingWords(timing: Timing | null, when: When): string | null {
+export function timingWords(timing: Timing | null, when: Pick<When, "times" | "inMachineZone">): string | null {
   if (timing === null) return null;
   if (timing.every !== null) {
     const match = /^(\d+)([mh])$/.exec(timing.every);
@@ -355,15 +396,76 @@ export const NOTHING_DOWN = "Nothing is down.";
 /** The first group's act, at the desk. */
 export const ADD_A_SERVICE = "Add a service";
 
-/** One row as `<moxi-ui-row>` draws it: line one's name, its dim words and its fact with
- * the fact's weight; line two's sentence on a risen row. */
+/** One row as the table draws it: name, mark, whether it waits on or needs the operator,
+ * What it does, Kind, State (`fact` with its weight), line one's joined dim words
+ * (`where`), and the problem line (`line`) on a risen row. */
 export interface RowView {
   row: Row;
   name: string;
+  mark: MarkState;
+  need: boolean;
+  what: string | null;
+  kind: string;
   where: string | null;
   fact: string;
   weight: Weight;
   line: string | null;
+}
+
+/** The plain mark and need flag for `row`: failed for a failing row or failed last run;
+ * amber diamond and weight 600 when waiting for approval; running, scheduled, idle, held
+ * or off for the rest. */
+export function rowMark(row: Row, when: When): { mark: MarkState; need: boolean } {
+  const found = rowFact(row, when);
+  if (found.rise === "fail" || row.verdict.state === "fail") return { mark: "failed", need: true };
+  if (row.approval?.state === "waiting") return { mark: "yours", need: true };
+  if (found.rise === "last-run") return { mark: "failed", need: false };
+  const cause = row.verdict.cause;
+  const state = row.verdict.state;
+  if (cause === "paused") return { mark: "held", need: false };
+  if (cause === "unknown") return { mark: "idle", need: false };
+  const pair = `${cause} ${state}`;
+  if (pair === "running ok" || pair === "health warn" || pair === "running-off warn" || pair === "no-login warn") {
+    return { mark: "running", need: false };
+  }
+  if (pair === "listening ok" || pair === "idle ok") return { mark: "idle", need: false };
+  if (pair === "armed ok" || pair === "not-wrapped warn") return { mark: "scheduled", need: false };
+  if (pair === "stopped warn" || pair === "off off" || pair === "switched-off off" || pair === "login-off warn"
+      || pair === "armed-off warn" || pair === "missing warn" || pair === "removing warn"
+      || pair === "elsewhere off" || pair === "not-here off" || pair === "no-supervisor off") {
+    return { mark: "off", need: false };
+  }
+  if (state === "ok") return { mark: row.kind === "timer" ? "scheduled" : "running", need: false };
+  if (state === "off") return { mark: "off", need: false };
+  return { mark: "idle", need: false };
+}
+
+/** The `What it does` column for `row`: Moxi's module, a risen row's project key (with
+ * projects installed), or the user's description or command without its directory; plus
+ * `spends usage` when its runs launch sessions. Null when there is none. */
+export function whatOf(row: Row, options: { projects: boolean; risen: boolean }): string | null {
+  const parts: string[] = [];
+  let first: string | null;
+  if (row.form === "module") {
+    first = row.module;
+  } else if (options.risen && options.projects && row.project !== null) {
+    first = row.project;
+  } else {
+    first = row.doc || commandWords(row.argv);
+  }
+  if (first) parts.push(first);
+  if (row.launches_session) parts.push(SPENDS);
+  return parts.length ? parts.join(JOIN) : null;
+}
+
+/** The `Kind` column for `row`: `daemon`, `timer` (with its timing when declared), or
+ * `triggered`. */
+export function kindOf(row: Row, when: When): string {
+  if (row.kind === "timer") {
+    const timing = timingWords(row.timing, when);
+    return timing === null ? "timer" : `timer${JOIN}${timing}`;
+  }
+  return row.kind;
 }
 
 /** The list: the first group (its label, the risen rows or the sentence and counts, the
@@ -388,11 +490,18 @@ export interface ListShape {
   groups: { group: Group; rows: RowView[] }[];
 }
 
-/** One row's view: a risen row's dim words are its project key (with projects). */
+/** One row's view: its mark, columns, fact and (on a risen row) its problem line. */
 export function rowView(row: Row, options: { projects: boolean; risen: boolean }, when: When): RowView {
   const found = rowFact(row, when);
-  return { row, name: row.name, where: whereOf(row, options, when), fact: found.fact, weight: found.weight,
-           line: options.risen ? found.line : null };
+  const { mark, need } = rowMark(row, when);
+  const unknownEnablement = found.rise === "unknown" && row.kind === "timer" && row.flag === true
+    && row.state === "active" && row.enabled === null && row.last_run?.failed !== true;
+  return {
+    row, name: serviceName(row), mark, need, what: whatOf(row, options), kind: kindOf(row, when),
+    where: whereOf(row, options, when),
+    fact: unknownEnablement ? withNextRun(found.fact, row, when) : found.fact, weight: found.weight,
+    line: options.risen ? found.line : null,
+  };
 }
 
 /** The list the page draws for `rows`, read at `at`. With `quiet`, no row rises: the page
@@ -526,4 +635,175 @@ export function pageState(read: { value: Rows | null; failure: Failure | null; g
     return { state: "unread", line: NO_SUPERVISOR, more: unknown.reason, rows: true, acts: true, dim: true };
   }
   return { state: "up", line: null, more: null, rows: true, acts: true, dim: false };
+}
+
+// -- tiles, header, toolbar filters and notices -------------------------------------------
+
+export type TileKey = "running" | "scheduled" | "off" | "down";
+
+export interface TileView {
+  key: TileKey;
+  mark: MarkState;
+  label: string;
+  n: number;
+  sub: string;
+}
+
+export interface TilesSummary {
+  tiles: TileView[];
+  /** Rows that fit none of the four tiles (such as `unknown` / can't tell). */
+  untold: number;
+}
+
+const TILE_SPECS: readonly { key: TileKey; mark: MarkState; label: string; sub: string }[] = [
+  { key: "running", mark: "running", label: "Running", sub: "daemons up" },
+  { key: "scheduled", mark: "scheduled", label: "On schedule", sub: "timers armed, last run ok" },
+  { key: "off", mark: "off", label: "Off", sub: "by a switch or by hand" },
+  { key: "down", mark: "failed", label: "Down", sub: "failed or not answering" },
+];
+
+/** Which of the four tiles `row` counts in, or null when it fits none (can't be told).
+ * Every row counts in either one tile or `untold` in `tilesOf`. */
+export function tileOf(row: Row, when: When): TileKey | null {
+  const found = rowFact(row, when);
+  if (found.rise === "fail" || found.rise === "last-run") return "down";
+  if (found.rise === "unknown") return null;
+  const bucket = bucketOf(row, when);
+  if (bucket === "running" || bucket === "ready") return "running";
+  if (bucket === "on schedule") return "scheduled";
+  if (bucket === "stopped by hand" || bucket === "off" || bucket === "being removed" || bucket === "not run here") {
+    return "off";
+  }
+  if (row.verdict.cause === "idle" && row.verdict.state === "ok") return "running";
+  if (row.verdict.cause === "paused" && row.verdict.state === "warn") return "off";
+  if (row.verdict.state === "ok") return row.kind === "timer" ? "scheduled" : "running";
+  if (row.verdict.state === "off") return "off";
+  return null;
+}
+
+/** The four tiles and the count of rows that fit none of them. */
+export function tilesOf(rows: readonly Row[], when: When): TilesSummary {
+  const tally: Record<TileKey, number> = { running: 0, scheduled: 0, off: 0, down: 0 };
+  let untold = 0;
+  for (const row of rows) {
+    const key = tileOf(row, when);
+    if (key === null) untold += 1;
+    else tally[key] += 1;
+  }
+  return {
+    tiles: TILE_SPECS.map((spec) => ({ ...spec, n: tally[spec.key] })),
+    untold,
+  };
+}
+
+/** The header's summary line from the rows, read time and supervisor state. */
+export interface HeaderSummary {
+  mark: "done" | "failed" | null;
+  /** Lead phrase: `Nothing is down.`, `1 is down.`, `3 are down.`, or null when unread or
+   * only untold rows stand. */
+  lead: string | null;
+  /** Number of rows counted as down (0 when `quiet`). */
+  down: number;
+  /** Total rows counted. */
+  total: number;
+  /** Rows that fit no tile (`can't tell`). */
+  untold: number;
+  /** `You have added no services yet.` when nothing is down and no row is the operator's. */
+  more: string | null;
+  /** `read <time>` from `at`, or null when `at` is absent. */
+  read: string | null;
+}
+
+/** Computes the header summary from `rows`, `at` and `when`. With `quiet` (every row
+ * `unknown` for one reason), no down/done verdict is drawn in the header. */
+export function headerOf(rows: readonly Row[], at: string | null, when: When,
+                         { quiet = false }: { quiet?: boolean } = {}): HeaderSummary {
+  const { tiles, untold } = tilesOf(rows, when);
+  const down = quiet ? 0 : tiles.find((tile) => tile.key === "down")!.n;
+  const read = timeWords(at, when);
+  const his = rows.some((row) => row.form !== "module");
+  const readWord = read === null ? null : `read ${read}`;
+  if (quiet) {
+    return { mark: null, lead: null, down: 0, total: rows.length, untold, more: null, read: readWord };
+  }
+  if (down > 0) {
+    return {
+      mark: "failed", lead: down === 1 ? "1 is down." : `${down} are down.`, down,
+      total: rows.length, untold, more: null, read: readWord,
+    };
+  }
+  if (untold > 0) {
+    return {
+      mark: null, lead: null, down: 0, total: rows.length, untold,
+      more: his ? null : NOTHING_ADDED, read: readWord,
+    };
+  }
+  return {
+    mark: "done", lead: NOTHING_DOWN, down: 0, total: rows.length, untold: 0,
+    more: his ? null : NOTHING_ADDED, read: readWord,
+  };
+}
+
+export type KindFilter = "all" | "daemon" | "timer";
+
+export interface KindCounts {
+  all: number;
+  daemon: number;
+  timer: number;
+}
+
+/** Counts of rows for the toolbar's All / Daemons / Timers control. */
+export function kindCounts(rows: readonly Row[]): KindCounts {
+  let daemon = 0;
+  let timer = 0;
+  for (const row of rows) {
+    if (row.kind === "daemon") daemon += 1;
+    else if (row.kind === "timer") timer += 1;
+  }
+  return { all: rows.length, daemon, timer };
+}
+
+/** Whether `row` matches the toolbar's kind filter. */
+export function matchesKind(row: Row, kind: KindFilter): boolean {
+  return kind === "all" || row.kind === kind;
+}
+
+/** Whether `row` matches the toolbar's find query: title, name, id, project, module, description
+ * or command, case-insensitive. */
+export function matchesFind(row: Row, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (q === "") return true;
+  const fields: (string | null | undefined)[] = [
+    row.name,
+    row.title,
+    row.id,
+    row.project,
+    row.form === "module" ? row.module : null,
+    row.doc,
+    commandWords(row.argv),
+    row.argv === null ? null : row.argv.filter((w): w is string => w !== null).join(" "),
+  ];
+  return fields.some((value) => value !== null && value !== undefined && value.toLowerCase().includes(q));
+}
+
+/** Narrows `rows` by the toolbar's kind control and find query. */
+export function narrowRows(rows: readonly Row[], kind: KindFilter, query: string): Row[] {
+  return rows.filter((row) => matchesKind(row, kind) && matchesFind(row, query));
+}
+
+/** A failure notice drawn for a page state that can't read its server, store or
+ * supervisor. */
+export interface NoticeView {
+  kind: "failure";
+  state: "down" | "error" | "unread" | "gone";
+  summary: string;
+  cause: string | null;
+}
+
+/** The failure notice for `state`, or null when the page is loading or up. */
+export function noticeOf(state: PageState): NoticeView | null {
+  if (state.state === "down" || state.state === "error" || state.state === "unread" || state.state === "gone") {
+    return { kind: "failure", state: state.state, summary: state.line ?? "", cause: state.more };
+  }
+  return null;
 }

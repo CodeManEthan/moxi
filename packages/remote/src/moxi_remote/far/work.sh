@@ -80,10 +80,12 @@ remote_marker_value() {
     return 1
 }
 
+# Its names are its own: remote_prepare calls it, through the sweep, while it holds the
+# run's own job in remote_job.
 remote_is_marker() {
-    remote_tool=$(remote_marker_value "$1" tool 2>/dev/null) || return 1
-    remote_job=$(remote_marker_value "$1" job 2>/dev/null) || return 1
-    [ "$remote_tool" = 'moxi remote run' ] && [ -n "$remote_job" ]
+    remote_marker_tool=$(remote_marker_value "$1" tool 2>/dev/null) || return 1
+    remote_marker_job=$(remote_marker_value "$1" job 2>/dev/null) || return 1
+    [ "$remote_marker_tool" = 'moxi remote run' ] && [ -n "$remote_marker_job" ]
 }
 
 remote_leap() {
@@ -232,7 +234,7 @@ remote_checksum() {
 }
 
 # A line counts only whole: ended by its newline, three fields, and a time of digits not
-# after now. A line cut short (one sweep renaming another's half-written file) is dropped.
+# after now. A line cut short (a half-written file renamed into place) is dropped.
 remote_seen_find() {
     remote_seen_file=$1
     remote_seen_name=$2
@@ -254,21 +256,78 @@ remote_report() {
     fi
 }
 
+# The name a sweep writes its first-seen note through, its own: the shell's pid, which
+# tells a later sweep whether the writer still runs, and a random part.
+remote_seen_new_name() {
+    printf 'moxi-sweep.seen.%s.%s.new\n' "$$" "$(remote_random)"
+}
+
+# A note another sweep left: one named by remote_seen_new_name is cleared once its writer
+# has ended, one under an earlier version's shared name at once, a link without touching
+# its target. A directory of either name is left.
+remote_seen_leftover() {
+    remote_left=$1
+    [ -d "$remote_left" ] && [ ! -L "$remote_left" ] && return 0
+    case "${remote_left##*/}" in
+        moxi-sweep.seen.new) ;;
+        *)
+            remote_left_pid=${remote_left##*/moxi-sweep.seen.}
+            remote_left_pid=${remote_left_pid%%.*}
+            case "$remote_left_pid" in *[!0-9]*|'') return 0 ;; esac
+            ! kill -0 "$remote_left_pid" 2>/dev/null || return 0 ;;
+    esac
+    rm -f -- "$remote_left" 2>/dev/null || true
+}
+
+# The sweep's first-seen note, its lines in $2, written through a name of its own and
+# renamed into place as $1. A note that can't be written or renamed is said on stderr and
+# leaves no file: it only keeps a folder longer.
+remote_seen_write() {
+    remote_seen_into=$1
+    remote_seen_lines=$2
+    remote_new=${remote_seen_into%/*}/$(remote_seen_new_name)
+    if [ -e "$remote_new" ] || [ -L "$remote_new" ]; then
+        printf 'moxi remote run: first-seen state was not written\n' >&2
+        return 0
+    fi
+    if ! (set -C && printf '%s' "$remote_seen_lines" > "$remote_new") 2>/dev/null; then
+        if [ -f "$remote_new" ] && [ ! -L "$remote_new" ]; then
+            rm -f -- "$remote_new" 2>/dev/null || true
+        fi
+        printf 'moxi remote run: first-seen state was not written\n' >&2
+        return 0
+    fi
+    if { [ -e "$remote_seen_into" ] || [ -L "$remote_seen_into" ]; } &&
+            { [ ! -f "$remote_seen_into" ] || [ -L "$remote_seen_into" ]; }; then
+        rm -f -- "$remote_new" 2>/dev/null || true
+        return 0
+    fi
+    mv -f -- "$remote_new" "$remote_seen_into" 2>/dev/null && return 0
+    rm -f -- "$remote_new" 2>/dev/null || true
+    printf 'moxi remote run: first-seen state was not written\n' >&2
+}
+
 remote_sweep() {
-    remote_work=$(remote_guard "$1" 0) || return 125
+    remote_sweep_dir=$(remote_guard "$1" 0) || return 125
     remote_age_hours=$2
     remote_dry=$3
-    remote_reporting=${4:-1}
+    remote_uv_wanted=${4:-0}
+    remote_reporting=${5:-1}
     remote_now=$(date -u +%s) || return 125
     remote_limit=$((remote_age_hours * 3600))
-    remote_seen=$remote_work/moxi-sweep.seen
-    remote_new=$remote_work/moxi-sweep.seen.new
+    remote_seen=$remote_sweep_dir/moxi-sweep.seen
     remote_seen_output=
     remote_tab=$(printf '\t')
-    for remote_child in "$remote_work"/* "$remote_work"/.[!.]* "$remote_work"/..?*; do
+    for remote_child in "$remote_sweep_dir"/* "$remote_sweep_dir"/.[!.]* \
+            "$remote_sweep_dir"/..?*; do
         [ -e "$remote_child" ] || [ -L "$remote_child" ] || continue
         remote_name=${remote_child##*/}
-        case "$remote_name" in moxi-sweep.seen|moxi-sweep.seen.new) continue ;; esac
+        case "$remote_name" in
+            moxi-sweep.seen) continue ;;
+            moxi-sweep.seen.new|moxi-sweep.seen.*.new)
+                [ "$remote_dry" = 1 ] || remote_seen_leftover "$remote_child"
+                continue ;;
+        esac
         if [ -L "$remote_child" ]; then
             remote_report link - "$remote_name"
             continue
@@ -328,21 +387,125 @@ remote_sweep() {
 "
         fi
     done
-    if [ "$remote_dry" != 1 ]; then
-        if [ -d "$remote_new" ] && [ ! -L "$remote_new" ]; then
-            printf 'moxi remote run: %s is a directory; first-seen state was not written\n' \
-                "$remote_new" >&2
-            return 0
-        fi
-        rm -f -- "$remote_new" 2>/dev/null || return 0
-        printf '%s' "$remote_seen_output" > "$remote_new" || return 0
-        if { [ -e "$remote_seen" ] || [ -L "$remote_seen" ]; } &&
-                { [ ! -f "$remote_seen" ] || [ -L "$remote_seen" ]; }; then
-            rm -f -- "$remote_new" 2>/dev/null || true
-            return 0
-        fi
-        mv -f -- "$remote_new" "$remote_seen" || return 0
+    [ "$remote_dry" = 1 ] || remote_seen_write "$remote_seen" "$remote_seen_output"
+    [ "$remote_uv_wanted" != 1 ] || remote_uv_clear "$remote_sweep_dir" "$remote_dry"
+}
+
+# One line on stdout for what the sweep did with uv's cache: `uv`, what it did, a detail,
+# separated by tabs.
+remote_uv_report() {
+    printf 'uv\t%s\t%s\n' "$1" "$2"
+}
+
+remote_uv_find() {
+    if remote_uv_path=$(command -v uv 2>/dev/null) && [ -n "$remote_uv_path" ]; then
+        printf '%s\n' "$remote_uv_path"
+    elif [ -f "$HOME/.local/bin/uv" ] && [ -x "$HOME/.local/bin/uv" ]; then
+        printf '%s\n' "$HOME/.local/bin/uv"
+    else
+        return 1
     fi
+}
+
+# The marked folders in $1 a run may still use, one name a line: one whose marker names
+# no process, names one that still runs, or one a process holds.
+remote_runs_live() {
+    for remote_child in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -d "$remote_child" ] && [ ! -L "$remote_child" ] || continue
+        remote_is_marker "$remote_child/moxi-work.marker" || continue
+        remote_run_pid=$(remote_marker_value "$remote_child/moxi-work.marker" pid \
+            2>/dev/null || true)
+        if [ -z "$remote_run_pid" ] || remote_is_live "$remote_child"; then
+            printf '%s\n' "${remote_child##*/}"
+        fi
+    done
+}
+
+# uv run with a short wait for its cache lock, so a cache another uv uses fails at once.
+remote_uv_call() {
+    UV_LOCK_TIMEOUT=5 "$remote_uv" "$@" 2>&1
+}
+
+remote_uv_in_use() {
+    case "$1" in *'Timeout ('*|*'in-use'*) return 0 ;; esac
+    return 1
+}
+
+# What runs leave in uv's cache: each editable build under sdists-v*/editable of the
+# folder `uv cache dir` names, then what `uv cache prune` finds unused. Nothing else in
+# the cache is touched by hand, no link is followed, and nothing is done while a run's
+# folder in $1 is live or another uv holds the cache. Builds that appear after the list
+# is read are left.
+remote_uv_clear() {
+    remote_uv_work=$1
+    remote_uv_dry=$2
+    remote_uv=$(remote_uv_find) || { remote_uv_report no-uv -; return 0; }
+    remote_uv_cache=$(UV_LOCK_TIMEOUT=5 "$remote_uv" cache dir 2>/dev/null) || {
+        remote_uv_report other -; return 0; }
+    case "$remote_uv_cache" in /*) ;; *) remote_uv_report other -; return 0 ;; esac
+    if [ -L "$remote_uv_cache" ]; then
+        remote_uv_report link "$remote_uv_cache"; return 0
+    fi
+    remote_uv_real=$(remote_real_dir "$remote_uv_cache") || {
+        remote_uv_report other "$remote_uv_cache"; return 0; }
+    remote_uv_entries=
+    remote_uv_count=0
+    remote_uv_made=0
+    for remote_uv_sdists in "$remote_uv_real"/sdists-v*; do
+        [ -d "$remote_uv_sdists" ] && [ ! -L "$remote_uv_sdists" ] || continue
+        case "${remote_uv_sdists##*/}" in sdists-v*[!0-9]*) continue ;; esac
+        remote_uv_editable=$remote_uv_sdists/editable
+        [ -d "$remote_uv_editable" ] && [ ! -L "$remote_uv_editable" ] || continue
+        remote_uv_made=1
+        for remote_uv_entry in "$remote_uv_editable"/*; do
+            [ -d "$remote_uv_entry" ] && [ ! -L "$remote_uv_entry" ] || continue
+            case "${remote_uv_entry##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
+            # The list holds names checked to have no space and no pattern character.
+            remote_uv_entries="$remote_uv_entries ${remote_uv_sdists##*/}/editable/${remote_uv_entry##*/}"
+            remote_uv_count=$((remote_uv_count + 1))
+        done
+    done
+    [ "$remote_uv_made" = 1 ] || { remote_uv_report other "$remote_uv_cache"; return 0; }
+    remote_uv_live=$(remote_runs_live "$remote_uv_work" | tr '\n' ' ')
+    if [ -n "$remote_uv_live" ]; then
+        remote_uv_report live "${remote_uv_live% }"; return 0
+    fi
+    if [ "$remote_uv_dry" = 1 ]; then
+        remote_uv_report would-clear "$remote_uv_count"; return 0
+    fi
+    # A clean of no package takes the cache's lock and changes nothing: it fails while
+    # another uv uses the cache.
+    if ! remote_uv_said=$(remote_uv_call cache clean moxi-remote-lock-probe); then
+        if remote_uv_in_use "$remote_uv_said"; then
+            remote_uv_report in-use 0
+        else
+            remote_uv_report failed "$(printf '%s\n' "$remote_uv_said" | tail -n 1)"
+        fi
+        return 0
+    fi
+    remote_uv_before=$(remote_free_bytes "$remote_uv_real" || true)
+    remote_uv_removed=0
+    for remote_uv_name in $remote_uv_entries; do
+        remote_uv_entry=$remote_uv_real/$remote_uv_name
+        [ -d "$remote_uv_entry" ] && [ ! -L "$remote_uv_entry" ] || continue
+        rm -rf -- "$remote_uv_entry" 2>/dev/null || true
+        [ -e "$remote_uv_entry" ] || remote_uv_removed=$((remote_uv_removed + 1))
+    done
+    if ! remote_uv_said=$(remote_uv_call cache prune); then
+        if remote_uv_in_use "$remote_uv_said"; then
+            remote_uv_report in-use "$remote_uv_removed"
+        else
+            remote_uv_report failed "$(printf '%s\n' "$remote_uv_said" | tail -n 1)"
+        fi
+        return 0
+    fi
+    remote_uv_after=$(remote_free_bytes "$remote_uv_real" || true)
+    remote_uv_freed=-
+    if [ -n "$remote_uv_before" ] && [ -n "$remote_uv_after" ]; then
+        remote_uv_freed=$((remote_uv_after - remote_uv_before))
+        [ "$remote_uv_freed" -ge 0 ] || remote_uv_freed=0
+    fi
+    remote_uv_report cleared "$remote_uv_removed $remote_uv_freed"
 }
 
 remote_random() {
@@ -389,16 +552,48 @@ remote_extract() {
     return 1
 }
 
+# The bytes free to this account on the disk that holds $1, from df's POSIX form; it
+# fails when df gives no such number. The field before the first `N%` field is the free
+# one, so a file system or mount name with spaces in it doesn't move it.
+remote_free_bytes() {
+    remote_free_kib=$(df -Pk -- "$1" 2>/dev/null | awk '
+        NR == 2 { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print $(i - 1); exit } }')
+    case "$remote_free_kib" in *[!0-9]*|'') return 1 ;; esac
+    printf '%s\n' $((remote_free_kib * 1024))
+}
+
+# The run stops when the work directory's disk has less free than the archive and its
+# unpacked tree, both there at once, and $2 more. A disk whose free space can't be read
+# passes, and a $2 of 0 reads nothing.
+remote_room() {
+    remote_room_dir=$1
+    remote_room_floor=$2
+    [ "$remote_room_floor" -gt 0 ] || return 0
+    remote_free=$(remote_free_bytes "$remote_room_dir") || return 0
+    remote_needed=$((remote_tar_bytes * 2 + remote_room_floor))
+    [ "$remote_free" -ge "$remote_needed" ] ||
+        remote_fail "too little free space: free=$remote_free needed=$remote_needed"
+}
+
 remote_prepare() {
     remote_work_raw=$1
     remote_job=$2
-    remote_from=$3
-    remote_age=$4
-    remote_tar_bytes=$5
-    remote_silence=$6
+    remote_run_name=$3
+    remote_from=$4
+    remote_age=$5
+    remote_tar_bytes=$6
+    remote_silence=$7
+    remote_min_free=$8
+    case "$remote_run_name" in
+        r????????) case "${remote_run_name#r}" in
+            *[!0123456789abcdef]*) remote_fail "invalid run directory name"; return ;;
+        esac ;;
+        *) remote_fail "invalid run directory name"; return ;;
+    esac
     remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
-    remote_sweep "$remote_work" "$remote_age" 0 0 || return
-    remote_run_dir=$remote_work/$remote_job-$(remote_random)
+    remote_sweep "$remote_work" "$remote_age" 0 0 0 || return
+    remote_room "$remote_work" "$remote_min_free" || return 125
+    remote_run_dir=$remote_work/$remote_run_name
     (umask 077 && mkdir -- "$remote_run_dir") || {
         remote_fail "work directory exists: $remote_run_dir"; return; }
     remote_marker=$remote_run_dir/moxi-work.marker
@@ -540,27 +735,14 @@ remote_run() {
     remote_gate=$remote_run_dir/tmp/.remote-heartbeats
     remote_reason_file=$remote_run_dir/tmp/.remote-reason
     remote_done_file=$remote_run_dir/tmp/.remote-done
+    remote_pid_file=$remote_run_dir/tmp/.remote-pid
+    remote_ended_file=$remote_run_dir/tmp/.remote-ended
     : > "$remote_gate"
     remote_interrupted=0
     trap 'remote_interrupted=1' 1 2 15
-    if [ "$remote_mode" = line ]; then
-        (cd "$remote_here" && env "$@" sh -c "$remote_line" </dev/null
-         remote_code=$?; printf '%s\n' "$remote_code" > "$remote_done_file"
-         exit "$remote_code") &
-    else
-        (cd "$remote_here" && env "$@" </dev/null
-         remote_code=$?; printf '%s\n' "$remote_code" > "$remote_done_file"
-         exit "$remote_code") &
-    fi
-    remote_command_pid=$!
-    remote_start=$(remote_started "$remote_command_pid")
-    {
-        printf 'pid=%s\n' "$remote_command_pid"
-        printf 'started=%s\n' "$remote_start"
-    } >> "$remote_run_dir/moxi-work.marker"
     # The lifeline. Nothing here waits on a signal: the reader and the timer only write
-    # the reason file, and this shell polls it, so a shell whose read a trapped signal
-    # doesn't break (bash 3.2) still ends the run.
+    # the reason file, and the watcher below polls it, so a shell whose read a trapped
+    # signal doesn't break (bash 3.2) still ends the run.
     exec 3<&0
     (
         while IFS= read -r remote_heartbeat <&3; do
@@ -575,34 +757,65 @@ remote_run() {
         [ -s "$remote_reason_file" ] || printf 'timeout\n' > "$remote_reason_file"
     ) &
     remote_timer=$!
-    remote_seen_size=0
-    remote_seen_at=$(date -u +%s)
-    remote_reason=
-    while [ ! -s "$remote_done_file" ] && kill -0 "$remote_command_pid" 2>/dev/null; do
-        remote_reason=$(remote_first_line "$remote_reason_file")
-        [ -z "$remote_reason" ] || break
-        remote_size=$(remote_size_of "$remote_gate")
-        remote_now=$(date -u +%s)
-        if [ "$remote_size" != "$remote_seen_size" ]; then
-            remote_seen_size=$remote_size
-            remote_seen_at=$remote_now
-        elif [ $((remote_now - remote_seen_at)) -ge "$remote_silence" ]; then
-            printf 'lost\n' > "$remote_reason_file"
-            remote_reason=lost
-            break
+    # The watcher. Once the command has written its pid, it polls the reason file and the
+    # heartbeats until this shell writes the done file, and on a reason it writes the
+    # ended file and ends the command's processes.
+    (
+        while [ ! -s "$remote_pid_file" ] && [ ! -s "$remote_done_file" ]; do
+            remote_tick
+        done
+        remote_command_pid=$(remote_first_line "$remote_pid_file")
+        remote_seen_size=0
+        remote_seen_at=$(date -u +%s)
+        remote_reason=
+        while [ ! -s "$remote_done_file" ]; do
+            remote_reason=$(remote_first_line "$remote_reason_file")
+            [ -z "$remote_reason" ] || break
+            remote_size=$(remote_size_of "$remote_gate")
+            remote_now=$(date -u +%s)
+            if [ "$remote_size" != "$remote_seen_size" ]; then
+                remote_seen_size=$remote_size
+                remote_seen_at=$remote_now
+            elif [ $((remote_now - remote_seen_at)) -ge "$remote_silence" ]; then
+                printf 'lost\n' > "$remote_reason_file"
+                remote_reason=lost
+                break
+            fi
+            remote_tick
+        done
+        [ -n "$remote_reason" ] || exit 0
+        printf '%s\n' "$remote_reason" > "$remote_ended_file"
+        remote_end_processes "$remote_run_dir" "$remote_command_pid"
+    ) </dev/null &
+    remote_watcher=$!
+    # The command runs in the foreground, so it starts with SIGINT and SIGQUIT as this
+    # shell has them. An asynchronous list would start it with both ignored, and dash and
+    # bash 3.2 keep them ignored there whatever a trap inside it says. The subshell writes
+    # its own pid, which a child shell reads as its parent's, first.
+    (
+        sh -c 'printf "%s\n" "$PPID"' > "$remote_pid_file" || exit 125
+        remote_command_pid=$(remote_first_line "$remote_pid_file")
+        printf 'pid=%s\nstarted=%s\n' "$remote_command_pid" \
+            "$(remote_started "$remote_command_pid")" >> "$remote_run_dir/moxi-work.marker"
+        cd "$remote_here" || exit 125
+        if [ "$remote_mode" = line ]; then
+            env "$@" sh -c "$remote_line" </dev/null
+        else
+            env "$@" </dev/null
         fi
-        remote_tick
-    done
-    [ -z "$remote_reason" ] || remote_end_processes "$remote_run_dir" "$remote_command_pid"
-    wait "$remote_command_pid"
+    ) </dev/null
     remote_code=$?
+    printf '%s\n' "$remote_code" > "$remote_done_file"
+    wait "$remote_watcher" 2>/dev/null
+    remote_reason=$(remote_first_line "$remote_ended_file")
+    remote_command_pid=$(remote_first_line "$remote_pid_file")
     trap - 1 2 15
-    remote_monitors="$remote_reader $remote_timer \
-$(remote_descendants "$remote_reader" "$remote_timer")"
+    remote_monitors="$remote_reader $remote_timer $remote_watcher \
+$(remote_descendants "$remote_reader" "$remote_timer" "$remote_watcher")"
     for remote_monitor in $remote_monitors; do
         kill -TERM "$remote_monitor" 2>/dev/null || true
     done
-    wait "$remote_reader" "$remote_timer" 2>/dev/null || true
+    wait "$remote_reader" "$remote_timer" "$remote_watcher" 2>/dev/null || true
     remote_end_processes "$remote_run_dir" "$remote_command_pid"
     remote_take "$remote_run_dir" || true
     case "$remote_reason" in timeout) return 124 ;; lost) return 255 ;; esac

@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import pytest
+
 import moxi_turns as turns
-from moxi_turns.guards import TOUCH_KINDS, ToolCall, TouchedFile, touched_files
+from moxi_turns.guards import (
+    TOUCH_KINDS, ToolCall, TouchedFile, connected_tool, read_only_command, touched_files,
+)
+from moxi_turns.tool_list import READ_COMMANDS, SEARCH_COMMANDS
 
 
 def _call(harness: str, tool: str, tool_input: object) -> ToolCall:
@@ -13,10 +18,48 @@ def _call(harness: str, tool: str, tool_input: object) -> ToolCall:
 
 
 def test_the_names_reach_the_package():
-    for name in ("TouchedFile", "touched_files"):
+    for name in ("TouchedFile", "connected_tool", "read_only_command", "touched_files"):
         assert getattr(turns, name) is globals()[name]
         assert name in turns.__all__
     assert TOUCH_KINDS == ("write", "add", "update", "delete", "moved-from", "moved-to")
+
+
+def test_the_tool_list_commands_only_read_the_paths_they_name():
+    assert all(read_only_command(name) for name in (*READ_COMMANDS, *SEARCH_COMMANDS))
+
+
+@pytest.mark.parametrize(("name", "args", "expected"), [
+    ("Get-Content", ["draft.md"], True),
+    (r"C:\bin\BAT.EXE", ["draft.md"], True),
+    ("sed", ["-n", "1p", "draft.md"], True),
+    ("sed", ["--in-place=.bak", "s/x/y/", "draft.md"], False),
+    ("find", ["drafts", "-print"], True),
+    ("find", ["drafts", "-execdir", "touch", "{}"], False),
+    ("git", ["diff", "draft.md"], True),
+    ("git", ["restore", "draft.md"], False),
+    ("mv", ["source.md", "draft.md"], False),
+])
+def test_commands_that_only_read_paths(name, args, expected):
+    assert read_only_command(name, args) is expected
+
+
+@pytest.mark.parametrize(("harness", "tool", "tool_input", "expected"), [
+    ("claude", "mcp__server_one__send_message", {}, ("server_one", "send_message")),
+    ("codex", "mcp__server_one__send__message", {}, ("server_one", "send__message")),
+    ("claude", "mcp__server_only", {}, None),
+    ("claude", "Read", {}, None),
+    ("opencode", "server_one_browser_navigate", {}, ("server_one", "browser_navigate")),
+    ("opencode", "browser_tabs", {}, None),
+    ("grok", "server_one__send_message", {}, ("server_one", "send_message")),
+    ("grok", "use_tool", {"tool_name": "server_one__send_message"},
+     ("server_one", "send_message")),
+    ("grok", "use_tool", {"tool_name": None}, None),
+    ("antigravity", "call_mcp_tool", {"ServerName": "server_one", "ToolName": "send_message"},
+     ("server_one", "send_message")),
+    ("antigravity", "call_mcp_tool", {"ToolName": "send_message"}, None),
+])
+def test_connected_tool(harness, tool, tool_input, expected):
+    assert connected_tool(_call(harness, tool, tool_input)) == expected
 
 
 def test_claude_write_and_edit_give_one_write_entry():
@@ -38,6 +81,24 @@ def test_claude_multiedit_and_notebookedit_give_one_write_entry():
     for edits in ([], [{"old_string": "a"}], ["b"], {"new_string": "b"}):
         assert touched_files(_call("claude", "MultiEdit",
                                    {"file_path": "/w/x.py", "edits": edits})) == ()
+
+
+def test_copilot_and_muse_writes_read_their_own_fields():
+    assert touched_files(_call("copilot", "Write", {"path": "a.txt", "file_text": "hi"})) \
+        == (TouchedFile("a.txt", "write", "hi"),)
+    edit = {"path": "/w/x.py", "old_str": "a", "new_str": "b"}
+    assert touched_files(_call("copilot", "Edit", edit)) == (
+        TouchedFile("/w/x.py", "write", "b"),)
+    assert touched_files(_call("muse", "write_file", {"path": "a.txt", "content": "hi"})) \
+        == (TouchedFile("a.txt", "write", "hi"),)
+    assert touched_files(_call("muse", "edit_file",
+                               {"path": "a.txt", "find": "a", "replace": "b"})) == (
+        TouchedFile("a.txt", "write", "b"),)
+    # Claude Code's field names, and a write with no new text, give nothing.
+    assert touched_files(_call("copilot", "Write", {"file_path": "a", "content": "c"})) == ()
+    assert touched_files(_call("copilot", "Write", {"path": "a"})) == ()
+    assert touched_files(_call("muse", "edit_file", {"path": "a", "find": "a"})) == ()
+    assert touched_files(_call("claude", "Write", {"path": "a", "file_text": "c"})) == ()
 
 
 def test_opencode_write_and_edit_read_their_own_fields():

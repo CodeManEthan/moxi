@@ -7,14 +7,20 @@
 // new preset also offers Start from, which copies another preset of the same kind, or
 // starts from the user's defaults with no rows set. Then every catalog row of the
 // preset's harness, in the catalog's groups, including the rows the Options panel leaves
-// out (the place, the first turn, the harness's own group). A group or a row the catalog
-// gains later arrives here with the others; nothing here is a fixed list of row names.
+// out (the place, the first turn, the harness's own group), except `start_text_off`.
+// The page draws the start-cost part in that row's place, so the groups and their
+// summaries leave it out. A subgroup or a group that then holds nothing is left out.
+// The find field still matches that row's label, name and doc, as that one row. A group
+// or a row the catalog gains later arrives here with the others; nothing here is a fixed
+// list of row names.
 // The launch's mode does not decide: a preset can set any row the install shows.
 //
 // A row says where its value came from. Shipped says nothing. The preset's own rows offer
 // Clear, and so does a row the user has set in the sheet. Clear, or emptying a text the
 // preset holds, takes the row out of the table; the sheet then shows what the layers under
 // the preset give. A value the user sets is written even when it equals those layers.
+// Emptying `start_text_off` where `[defaults]` gives it a list writes it empty instead,
+// since there an empty list says that nothing is off; emptying any other list clears it.
 // An inline brief or instructions stays off the page: the row reads "inline text, kept",
 // with Replace and Clear, and a save that does neither leaves the text as it is.
 //
@@ -31,6 +37,25 @@
 // them. `sheetNames` is that answer while it is still the sheet's: the project's lead and
 // associated agents, the pattern's next name, and on through the name after the next,
 // each marked running, taken or next, then `…` for the rest of the sequence.
+//
+// The start-cost part reads `startOff` and tells `takeStartOff`. What it told comes back
+// in that order. Until it tells, the list is the one set here, null where the row is
+// cleared or the preset has none, and `[]` where the preset holds the row empty. Null
+// does what Clear does. The saved names in any order leave the row as it was, so a save
+// writes nothing new; any other list, a name with no row among it, is the person's.
+//
+// `sheetCount` is the launch to count for the sheet as it stands: the preset it opened
+// on, or the one under Start from, and each row set here. A cleared row is the value the
+// form with no preset gives, or left out where that form gives none. A row emptied by
+// hand is left out. `start_text_off` and the name are not in it; the part sends the list.
+// `home` is not a launch row. Set here, a path (`/`, `\`, or starting with `~` or `.`)
+// is `cwd` and any other text is `project`. Cleared or emptied, it is left out of the
+// count: the route refuses `home` in `leave_out`, so the count keeps the saved home until
+// the save. `off_posture` is set only when a permission row is set here. Nothing of
+// `form_version`, `resolution` or `filled` is sent. While the harness set here is not the
+// form's yet, the launch is the one without that change. An attachment added or taken out
+// here is not in it: the launch names the saved preset, and the route reads that preset's
+// children. The find field, which groups are open and a refusal do not change it.
 //
 // Every string here goes into the page as text.
 
@@ -50,10 +75,14 @@ import type {
   ChildAttachment, ChildFields, ChildKeys, ChildSummary, Choice, Form, FormRow, Preset, PresetValue,
 } from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
+import type { OffList } from "./start-cost-model.ts";
 import type { AgentNameEntry } from "./prompt-model.ts";
 
 /** The control on a palette's active preset row, and what `e` does there. */
 export const EDIT = "Edit";
+
+/** The row a preset may hold as an empty list over the list `[defaults]` gives. */
+export const START_TEXT_OFF = "start_text_off";
 
 /** The sheet's save control, for a preset that already exists. */
 export const SAVE_PRESET = "Save preset";
@@ -176,6 +205,10 @@ export interface Sheet {
   creating: boolean;
   /** `seat.NAME` or `project.NAME` to copy, or "" for the user's defaults. */
   startFrom: string;
+  /** The start-cost part has told its list. Until then the list is the row's. */
+  partTold: boolean;
+  /** The list the part told, in its order. Null is Clear. */
+  toldOff: OffList;
   /** Remove has been pressed once and is waiting for the press that does it. */
   asking: boolean;
   /** Attachments added or edited here, each as its complete table of override rows. */
@@ -242,6 +275,7 @@ export function openSheet(preset: Preset): Sheet {
     kind, named: preset.name, name: preset.name, fields: [], form: null, base: null, held: preset,
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: false, startFrom: "",
+    partTold: false, toldOff: null,
     asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
@@ -253,6 +287,7 @@ export function openNew(kind: Kind): Sheet {
     held: { kind, name: "", harness: null, values: [] },
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: true, startFrom: "",
+    partTold: false, toldOff: null,
     asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
@@ -270,6 +305,7 @@ export function setStart(sheet: Sheet, preset: Preset | null): Sheet {
     held: same ?? { kind: sheet.kind, name: "", harness: null, values: [] },
     fields: [], form: null, base: null, edited: {}, cleared: [], replacing: [],
     refusal: null, differ: [], problems: [], saving: false, attach: {}, detach: [], childOpen: [],
+    partTold: false, toldOff: null,
   };
 }
 
@@ -477,8 +513,8 @@ export function leadLines(sheet: Sheet): SheetLine[] {
   return lines;
 }
 
-function looseFields(sheet: Sheet): PanelField[] {
-  return sheet.fields.filter((field) => inSheet(field) && said(field.group) === ""
+function looseFields(fields: readonly PanelField[]): PanelField[] {
+  return fields.filter((field) => inSheet(field) && said(field.group) === ""
     && !(LEAD_ROWS as readonly string[]).includes(field.name));
 }
 
@@ -505,16 +541,19 @@ function subOf(name: string, lines: SheetLine[]): SheetSub {
 }
 
 /** The Preset group, then the harness's group, then the Options panel's groups, then any
- * group those lists lack. A subgroup a listed group lacks follows the listed ones. */
-export function sheetBlocks(sheet: Sheet): SheetBlock[] {
-  const loose = looseFields(sheet).map((field) => lineFor(sheet, field));
+ * group those lists lack. A subgroup a listed group lacks follows the listed ones.
+ * `drawStart` keeps `start_text_off` for the find field. Otherwise that row is left out,
+ * and a subgroup or a group that then holds nothing is left out with it. */
+function blocksOf(sheet: Sheet, drawStart: boolean): SheetBlock[] {
+  const fields = drawStart ? sheet.fields : sheet.fields.filter((field) => field.name !== START_TEXT_OFF);
+  const loose = looseFields(fields).map((field) => lineFor(sheet, field));
   const lead = leadLines(sheet);
   const presetLines = [...lead, ...loose];
   const blocks: SheetBlock[] = [{
     key: "preset", title: PRESET_GROUP, subs: [subOf("", presetLines)], words: wordsOf(presetLines),
   }];
   const grouped = new Map<string, PanelField[]>();
-  for (const field of sheet.fields) {
+  for (const field of fields) {
     if (!inSheet(field) || (LEAD_ROWS as readonly string[]).includes(field.name)) continue;
     const key = said(field.group);
     if (key === "") continue;
@@ -541,6 +580,7 @@ export function sheetBlocks(sheet: Sheet): SheetBlock[] {
       if (rows.length === 0) continue;
       subs.push(subOf(name, rows.map((field) => lineFor(sheet, field))));
     }
+    if (subs.length === 0) continue;
     const lines = subs.flatMap((sub) => sub.lines);
     const title = key === MODEL_GROUP ? HARNESS_GROUP : known?.title ?? titled(key);
     blocks.push({ key, title, subs, words: wordsOf(lines) });
@@ -548,17 +588,24 @@ export function sheetBlocks(sheet: Sheet): SheetBlock[] {
   return blocks;
 }
 
+/** The Preset group, then the harness's group, then the Options panel's groups, then any
+ * group those lists lack. `start_text_off` is left out: the page draws the part there. */
+export function sheetBlocks(sheet: Sheet): SheetBlock[] {
+  return blocksOf(sheet, false);
+}
+
 function titled(key: string): string {
   const words = key.replace(/-/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** The rows the find field matches, in the sheet's order. An empty query matches nothing. */
+/** The rows the find field matches, in the sheet's order. An empty query matches nothing.
+ * `start_text_off` matches on its label, its name or its doc, as one row. */
 export function sheetMatches(sheet: Sheet, query: string): SheetLine[] {
   const asked = query.trim().toLowerCase();
   if (asked === "") return [];
   const out: SheetLine[] = [];
-  for (const block of sheetBlocks(sheet)) {
+  for (const block of blocksOf(sheet, true)) {
     for (const sub of block.subs) {
       for (const line of sub.lines) {
         const texts = [line.label, line.name, said(line.field.doc)];
@@ -630,7 +677,8 @@ export function editField(sheet: Sheet, field: PanelField, change: FormChange): 
       }
     }
   }
-  return { ...sheet, edited, cleared, replacing, ...dropRefusal(sheet) };
+  const out: Sheet = { ...sheet, edited, cleared, replacing, ...dropRefusal(sheet) };
+  return field.name === START_TEXT_OFF ? { ...out, partTold: false, toldOff: null } : out;
 }
 
 /** Takes `name` out of the preset. A row the preset does not hold just loses the user's edit. */
@@ -641,7 +689,8 @@ export function clearRow(sheet: Sheet, name: string): Sheet {
   const cleared = heldHas(sheet, name) && !sheet.cleared.includes(name)
     ? [...sheet.cleared, name]
     : sheet.cleared.filter((item) => item !== name);
-  return { ...sheet, edited, replacing, cleared, ...dropRefusal(sheet) };
+  const next: Sheet = { ...sheet, edited, replacing, cleared, ...dropRefusal(sheet) };
+  return name === START_TEXT_OFF ? { ...next, partTold: false, toldOff: null } : next;
 }
 
 /** Reveals the control for a withheld text. The text stays until the user sets or clears it. */
@@ -700,7 +749,7 @@ export function askRemove(sheet: Sheet): Sheet {
  * while creating. `was` is that preset's table. */
 export function presetRemove(sheet: Sheet): Record<string, unknown> | null {
   if (sheet.creating || sheet.named === "") return null;
-  return { kind: sheet.kind, name: sheet.named, ...wasOf(sheet.held) };
+  return { kind: sheet.kind, name: sheet.named, ...wasOf(sheet.held, sheet.fields) };
 }
 
 /** Whether Save can be pressed: the form has arrived, a save is not already in flight, and
@@ -725,14 +774,33 @@ function sendValue(field: PanelField | undefined, value: FormValue): string | st
   return null;
 }
 
-function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_rows: string[] } {
+/**
+ * The table the sheet opened on, as a save or a removal sends it: each row in `was_rows`,
+ * and in `was` as `/api/presets` spelled it. A row spelled with no value and no items is
+ * an empty list where its field is a list, sent `[]`, and a withheld text where it is
+ * another field, sent `""`; one whose field `fields` does not hold goes in `was_rows` alone.
+ */
+function wasOf(preset: Preset, fields: readonly PanelField[]): { was: Record<string, string | string[]>; was_rows: string[] } {
   const was: Record<string, string | string[]> = {};
   const was_rows: string[] = [];
   for (const row of preset.values) {
     was_rows.push(row.name);
-    was[row.name] = row.items !== null ? [...row.items] : row.value ?? "";
+    if (row.items !== null) {
+      was[row.name] = [...row.items];
+    } else if (row.value !== null) {
+      was[row.name] = row.value;
+    } else {
+      const field = fields.find((item) => item.name === row.name);
+      if (field !== undefined) was[row.name] = isListField(field) ? [] : "";
+    }
   }
   return { was, was_rows };
+}
+
+/** Whether the form with no preset gives `name` a list from `[defaults]` that is not empty. */
+function defaultsList(sheet: Sheet, name: string): boolean {
+  const row = formRow(sheet.base, name);
+  return row !== undefined && row.source === "defaults" && row.items !== null && row.items.length > 0;
 }
 
 /**
@@ -743,7 +811,9 @@ function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_ro
  * an inline text among them, are copied. `start_from` names that preset when there is
  * one. A withheld text the user neither replaced nor cleared is absent. A row the user
  * cleared, or emptied, is named in `cleared` and not sent empty; an empty list the preset
- * holds that the user left alone is neither sent nor cleared, so the file keeps it.
+ * holds that the user left alone is neither sent nor cleared, so the file keeps it. The
+ * one list sent empty is `start_text_off` the user emptied over a list `[defaults]` gives
+ * (`START_TEXT_OFF`): `[]` there says that nothing is off.
  */
 export function presetSave(sheet: Sheet, child: ChildFields | null = null): Record<string, unknown> | null {
   if (!canSave(sheet)) return null;
@@ -769,6 +839,10 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
       // left alone stays as it is: the save keeps every row it is not given, and
       // `skills = []` is a value of its own.
       if (!touched && field !== undefined && isListField(field) && heldEmpty(sheet, name)) return;
+      if (touched && name === START_TEXT_OFF && Array.isArray(current) && defaultsList(sheet, name)) {
+        values[name] = [];
+        return;
+      }
       if (held && (touched || (!creating && sheetSource(sheet, name) === "preset"))) cleared.add(name);
       return;
     }
@@ -791,9 +865,146 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
     if (sheet.startFrom !== "") body.start_from = sheet.startFrom;
     return body;
   }
-  Object.assign(body, wasOf(sheet.held));
+  Object.assign(body, wasOf(sheet.held, sheet.fields));
   if (name !== sheet.named) body.old_name = sheet.named;
   return body;
+}
+
+/** The preset's own `start_text_off`: a copy of its items, `[]` where it holds the row
+ * empty, or null where it holds none. */
+function heldOff(sheet: Sheet): OffList {
+  const held = heldRow(sheet.held, START_TEXT_OFF);
+  if (held === undefined) return null;
+  if (held.items !== null && held.items.length > 0) return [...held.items];
+  return held.value === null ? [] : null;
+}
+
+/** Whether two lists hold the same names, order aside. A repeated name counts. */
+function sameNames(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  const rest = [...right];
+  for (const name of left) {
+    const at = rest.indexOf(name);
+    if (at < 0) return false;
+    rest.splice(at, 1);
+  }
+  return true;
+}
+
+/** The list the start-cost part shows: the one it told, in that order, else the one set
+ * here, else the preset's. */
+export function startOff(sheet: Sheet): OffList {
+  if (sheet.partTold) return sheet.toldOff === null ? null : [...sheet.toldOff];
+  if (sheet.cleared.includes(START_TEXT_OFF)) return null;
+  if (Object.hasOwn(sheet.edited, START_TEXT_OFF)) {
+    const value = sheet.edited[START_TEXT_OFF];
+    return Array.isArray(value) ? [...value] : null;
+  }
+  return heldOff(sheet);
+}
+
+/** The sheet after the part tells `off`. Null clears the row. The saved names in any
+ * order leave the row untouched. Any other list is kept as told, in that order. */
+export function takeStartOff(sheet: Sheet, off: OffList): Sheet {
+  if (off === null) return { ...clearRow(sheet, START_TEXT_OFF), partTold: true, toldOff: null };
+  const told = [...off];
+  const saved = heldOff(sheet);
+  const drop = sheet.cleared.filter((name) => name !== START_TEXT_OFF);
+  if (saved !== null && sameNames(told, saved)) {
+    const edited = { ...sheet.edited };
+    delete edited[START_TEXT_OFF];
+    return { ...sheet, edited, cleared: drop, partTold: true, toldOff: told, ...dropRefusal(sheet) };
+  }
+  return {
+    ...sheet, edited: { ...sheet.edited, [START_TEXT_OFF]: told }, cleared: drop,
+    partTold: true, toldOff: told, ...dropRefusal(sheet),
+  };
+}
+
+/** Whether `home` is a path, by the rule for a seat's home: it holds `/` or `\`, or
+ * starts with `~` or `.`. Any other text is a project key. */
+function homeIsPath(text: string): boolean {
+  return text.includes("/") || text.includes("\\") || text.startsWith("~") || text.startsWith(".");
+}
+
+/** The preset the count names: the one the sheet opened on, or, for a new one, the preset
+ * under Start from. None when a new preset starts from the user's defaults. */
+function countPreset(sheet: Sheet): { key: "seat" | "project_preset"; name: string } | null {
+  if (sheet.creating) {
+    const dot = sheet.startFrom.indexOf(".");
+    if (dot <= 0) return null;
+    const kind = sheet.startFrom.slice(0, dot);
+    const name = sheet.startFrom.slice(dot + 1);
+    if (name === "" || (kind !== "seat" && kind !== "project")) return null;
+    return { key: kind === "project" ? "project_preset" : "seat", name };
+  }
+  if (sheet.named === "") return null;
+  return { key: sheet.kind === "project" ? "project_preset" : "seat", name: sheet.named };
+}
+
+/** The value `base` gives `field`, as a launch spells it; null where it gives none. */
+function baseSent(sheet: Sheet, field: PanelField): string | string[] | null {
+  const row = formRow(sheet.base, field.name);
+  return row === undefined ? null : sendValue(field, valueFromRow(field, row));
+}
+
+/** The sheet whose harness edit is set aside while the form still belongs to the previous
+ * tool, so the count stays the last one until that form is in. */
+function countingSheet(sheet: Sheet): Sheet {
+  const harness = sheet.edited.harness;
+  if (typeof harness !== "string" || harness === "" || sheet.form === null
+      || harness === sheet.form.harness) {
+    return sheet;
+  }
+  const edited = { ...sheet.edited };
+  delete edited.harness;
+  return { ...sheet, edited };
+}
+
+/** A home set here, written as `cwd` or `project`. A cleared or emptied home is omitted:
+ * `home` cannot be left out, so the count keeps the saved one. A place this also names is
+ * taken out of `leave_out`, since a row cannot be both given and left out. */
+function placeHome(sheet: Sheet, values: Record<string, string | string[]>, leaveOut: string[]): void {
+  if (!Object.hasOwn(sheet.edited, HOME)) return;
+  const value = sheet.edited[HOME];
+  if (typeof value !== "string" || value === "") return;
+  const key = homeIsPath(value) ? "cwd" : "project";
+  values[key] = value;
+  const at = leaveOut.indexOf(key);
+  if (at >= 0) leaveOut.splice(at, 1);
+}
+
+/** The launch to count, for the sheet as it stands, or null before its form is in.
+ * `own_folder` is false: the sheet counts the preset, not a new agent's folder. */
+export function sheetCount(sheet: Sheet): { launch: Record<string, unknown>; own_folder: false } | null {
+  if (sheet.form === null) return null;
+  const counting = countingSheet(sheet);
+  const values: Record<string, string | string[]> = {};
+  const leaveOut: string[] = [];
+  for (const field of counting.fields) {
+    if (!inSheet(field) || field.name === NAME || field.name === START_TEXT_OFF || field.name === HOME) continue;
+    const edited = Object.hasOwn(counting.edited, field.name);
+    const cleared = counting.cleared.includes(field.name);
+    if (!edited && !cleared) continue;
+    if (edited) {
+      const sent = sendValue(field, counting.edited[field.name]);
+      if (sent === null) leaveOut.push(field.name);
+      else values[field.name] = sent;
+    } else {
+      const sent = baseSent(counting, field);
+      if (sent === null) leaveOut.push(field.name);
+      else values[field.name] = sent;
+    }
+  }
+  placeHome(counting, values, leaveOut);
+  const launch: Record<string, unknown> = {};
+  const preset = countPreset(counting);
+  if (preset !== null) launch[preset.key] = preset.name;
+  launch.values = values;
+  launch.leave_out = leaveOut;
+  launch.off_posture = counting.fields.some((field) =>
+    field.posture === true && Object.hasOwn(counting.edited, field.name));
+  return { launch, own_folder: false };
 }
 
 function problemsOf(data: unknown): SheetProblem[] {

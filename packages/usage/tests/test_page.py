@@ -70,7 +70,7 @@ def fresh_handlers(monkeypatch):
 @pytest.fixture(autouse=True)
 def turns(monkeypatch):
     """turns installed, with no pull to make: a stale Codex reading is never pulled."""
-    monkeypatch.setattr(limits, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: True)
     monkeypatch.setattr(limits, "_puller", lambda: (None, "the test makes no pull"))
 
 
@@ -348,9 +348,10 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
                                                "used.rows[].name"}
 
 
-def test_the_page_serves_its_five_components_and_the_build_stamp():
+def test_the_page_serves_its_six_components_and_the_build_stamp():
     assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "cost.js", "limits.js",
-                                                      "page.js", "project-facts.js", "row.js"]
+                                                      "page.js", "project-facts.js", "row.js",
+                                                      "session-facts.js"]
 
 
 def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
@@ -363,7 +364,8 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
             for name, c in module.COMPONENTS.items()} == {
         "page": ("page", False, "page.js"), "limits": ("block", True, "limits.js"),
         "cost": ("block", True, "cost.js"), "row": ("block", True, "row.js"),
-        "project-facts": ("inline", False, "project-facts.js")}
+        "project-facts": ("inline", False, "project-facts.js"),
+        "session-facts": ("block", True, "session-facts.js")}
     row = module.COMPONENTS["row"]
     assert (row["title"], row["home_as"], row["order"]) == ("Usage", "row", 300)
     facts = module.COMPONENTS["project-facts"]
@@ -371,18 +373,35 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert all(spec["type"] == "string" for spec in facts["attributes"].values())
     found = modules.load("usage", interface=1)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
+    session = module.COMPONENTS["session-facts"]
+    assert (session["home_as"], session["about"], session["order"], session["contract"]) == (
+        "facts", "session", 40, 1)
+    assert set(found.components) == {"page", "limits", "cost", "row", "project-facts", "session-facts"}
 
 
-def test_usage_offers_interfaces_1_to_13_and_no_other():
+def test_usage_offers_interfaces_1_to_24_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    assert module.INTERFACES == set(range(1, 25))
+    for interface in range(1, 25):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=14).ok
+    # a number this version leaves out is refused, and the reason names it
+    for missing in (0, 25):
+        refused = modules.load("usage", interface=missing)
+        assert not refused.ok and refused.api is None
+        assert refused.reason.endswith(f"the caller speaks {missing}")
+    # what interface 19 gives is the usage points' present shape
+    assert callable(api.job_usage_points) and "PointBounds" in api.__all__
+    # what interface 16 adds is the name of the launch's usage_cli stamp and its words
+    assert (api.CLI_ENV, api.CLI_OFF, api.CLI_OWN, api.CLI_ALL) == (
+        "MOXI_USAGE_CLI", "off", "own", "all")
+    # what interface 17 adds is the account a launch's own sessions root belongs to
+    assert callable(api.observed_account)
+    # what interface 15 adds is the read-only stored sign-in reads
+    assert callable(api.signin_state) and callable(api.signin_states)
+    assert "state" in api.SigninResult.__slots__
     # what interface 13 adds is the commit switch's stamp
     assert api.STOP_AT_COMMIT_ENV == "MOXI_USAGE_STOP_AT_COMMIT"
     # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
@@ -397,7 +416,7 @@ def test_usage_offers_interfaces_1_to_13_and_no_other():
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -779,6 +798,24 @@ def test_a_session_is_split_by_agent_and_model(seeded):
                                     "last_ts", *ROW_KEYS}
     assert body["rows"][0]["title"] == "Tidy the parser" and body["rows"][4]["title"] is None
     assert body["filters"] == [{"name": "session", "value": "s1"}]
+
+
+def test_a_cloud_copys_session_says_its_figures_are_a_lower_bound(seeded):
+    """`lower_bound` holds what sessions says the copy lacks; a local session's is
+    empty."""
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
+    sessions.cloud.cloud_add("session_0123456789abcdefABCDEF", source="hand")
+    sid = sessions.cloud.store_id("session_0123456789abcdefABCDEF")
+    t = ClaudeTranscript(sessions.cloud.store_root(), session_id=sid,
+                         project=sessions.cloud.STORE_PROJECT, cwd="/w/copy")
+    t.user("go")
+    t.assistant("done", usage=usage(output=5), request_id="req_cloud_copy")
+    t.write()
+    index.pass_(projects=None, readings=SimpleNamespace(prune=lambda **kw: 0), workers=1)
+    body = get("/api/session", session=sid, harness="claude", utc="true")
+    assert body["rows"] and body["lower_bound"] == sessions.cloud.lacks_of(sid)
+    assert body["lower_bound"][-1] == sessions.cloud.NO_SUBAGENTS
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
 
 
 def test_projects_send_a_key_or_a_cwd(seeded):
@@ -1492,6 +1529,28 @@ def test_limits_name_the_account_of_each_row(tmp_path):
     assert all(set(row) == set(page.WINDOW.items) for row in body["rows"])
 
 
+def test_limits_carries_stored_signin_state_on_window_rows(tmp_path, monkeypatch):
+    import subprocess
+    import moxi.config
+    from moxi_usage import signin
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default", "default": True},
+    ], by="test")
+    before = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert before and all(row["signin_state"] is None for row in before)
+
+    monkeypatch.setattr("moxi.harnesses.binary", lambda *args, **kwargs: "/bin/claude")
+    monkeypatch.setattr(
+        signin.proc, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 1, stdout=b'{"loggedIn": false}', stderr=b""))
+    signin.refresh_all(now=time.time(), force=True)
+
+    after = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert after and all(row["signin_state"] == "signed-out" for row in after)
+
+
 def test_limits_carry_when_each_window_opened():
     now = time.time()
     put_readings(Reading("codex", "codex", 300, "primary", 42.0, now + 3600, now - 60,
@@ -1575,7 +1634,7 @@ def test_the_summary_is_the_one_route_the_gateway_reaches_and_carries_no_mark():
     assert (summary["kind"], summary["query"], summary["stream"]) == ("read", {}, False)
     assert not summary["confirmed"]
     assert {key: _marks(shape, key) for key, shape in summary["returns"].items()} == {
-        "now": {}, "limits": {}, "cost": {}}
+        "now": {}, "limits": {}, "plans": {}, "cost": {}}
 
 
 def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
@@ -1588,15 +1647,45 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
         window_reading("claude", 12.0, ago=5 * MINUTE, now=now, minutes=readings.SEVEN_DAY,
                        resets=4 * 86400))
     body = get("/api/summary")
-    assert set(body) == {"now", "limits", "cost"} and body["cost"] is None
+    assert set(body) == {"now", "limits", "plans", "cost"} and body["cost"] is None
+    opened = {row["window_minutes"]: row["opened"] for row in get("/api/limits")["rows"]
+              if row["harness"] == "claude"}
     assert body["limits"] == {
         "harness": "claude", "observed_at": limits.iso(now - MINUTE),
         "seen_at": limits.iso(now - MINUTE),
         "windows": [
             {"window": "5h", "used_percent": 49.0, "resets_at": limits.iso(now + 3600),
-             "full_at": None},
+             "full_at": None, "opened": opened[readings.FIVE_HOUR]},
             {"window": "7d", "used_percent": 12.0, "resets_at": limits.iso(now + 4 * 86400),
-             "full_at": None}]}
+             "full_at": None, "opened": opened[readings.SEVEN_DAY]}]}
+    assert opened[readings.FIVE_HOUR] == limits.iso(now + 3600 - 5 * 3600)
+
+
+def test_the_summary_plans_hold_every_harness_in_the_limits_order():
+    now = time.time()
+    put_readings(
+        window_reading("codex", 41.0, ago=MINUTE, now=now),
+        window_reading("codex", 60.0, ago=MINUTE, now=now, minutes=readings.SEVEN_DAY,
+                       resets=3 * 86400),
+        window_reading("claude", 49.0, ago=2 * MINUTE, now=now))
+    body = get("/api/summary")
+    assert [plan["harness"] for plan in body["plans"]] == ["claude", "codex"]
+    assert body["plans"][1] == body["limits"]
+    codex = body["plans"][1]
+    assert (codex["observed_at"], codex["seen_at"]) == (limits.iso(now - MINUTE),) * 2
+    assert [(w["window"], w["used_percent"]) for w in codex["windows"]] == [
+        ("5h", 41.0), ("7d", 60.0)]
+    rows = {row["window_minutes"]: row for row in get("/api/limits")["rows"]
+            if row["harness"] == "codex"}
+    assert [w["opened"] for w in codex["windows"]] == [
+        rows[readings.FIVE_HOUR]["opened"], rows[readings.SEVEN_DAY]["opened"]]
+
+
+def test_with_no_main_window_read_there_are_no_plans():
+    now = time.time()
+    put_readings(window_reading("codex", 80.0, ago=MINUTE, now=now, limit_id="codex_other"))
+    body = get("/api/summary")
+    assert (body["limits"], body["plans"]) == (None, [])
 
 
 def test_the_summary_counts_from_the_last_report_of_the_figures():
@@ -1810,7 +1899,7 @@ def test_an_opened_window_needs_a_fresh_row(monkeypatch):
     assert get("/api/window", **{**asked, "minutes": 10080})["used_percent"] == 30.0
     claude = {"harness": "claude", "limit_id": "plan", "minutes": 300}
     assert get("/api/window", **claude)["used_percent"] == 12.0
-    monkeypatch.setattr(limits, "_turns_available", lambda: False)     # as limits() has it
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: False)
     assert all(row["state"] == "unavailable" for row in get("/api/limits")["rows"]
                if row["harness"] == "claude")
     assert refused("/api/window", **claude) == "there is no fresh reading of this window"

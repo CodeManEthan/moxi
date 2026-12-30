@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 
 import pytest
-from moxi import proc, units
+from moxi import harnesses as harness_table, proc, units
 from moxi_dev.testing import time_settings
 
 import launcher_fake_turns as fake_turns
@@ -50,7 +51,7 @@ def keychain(monkeypatch):
 
     def ask(argv, run_env):
         if argv[0] == signin.SECURITY:
-            return answer[0], "item"
+            return answer[0], "item", ""
         return real(argv, run_env)
 
     monkeypatch.setattr(signin, "_ask", ask)
@@ -85,6 +86,126 @@ def test_a_keychain_item_tells_a_locked_sign_in_from_a_sign_out(bin_dir, keychai
         signin.SIGNED_OUT
 
 
+# -- a status command whose answer the core declares ------------------------------------------
+
+#: Made-up values of an answer, none of which a reading may carry.
+MADE_UP = {"email": "user@example.com", "orgName": "Made-up Org",
+           "orgId": "00000000-made-up-org", "subscriptionType": "made-up-plan"}
+
+
+def claude_answer(signed_in) -> str:
+    """Claude Code's status answer as it prints it, over several lines."""
+    return json.dumps({"loggedIn": signed_in, **MADE_UP}, indent=2)
+
+
+@pytest.fixture
+def status_says(bin_dir, monkeypatch):
+    """Every command a reading runs is a stand-in: the status command prints `said["out"]`
+    and exits `said["code"]`, the keychain read exits `said["keychain"]`."""
+    write_harness(bin_dir, "pi")
+    said = {"out": "", "code": 0, "keychain": signin.NO_ITEM}
+
+    def run(argv, *, timeout_s, env):
+        if argv[0] == signin.SECURITY:
+            return subprocess.CompletedProcess(argv, said["keychain"], b"", b"")
+        return subprocess.CompletedProcess(argv, said["code"], said["out"].encode(), b"")
+
+    monkeypatch.setattr(signin.proc, "run", run)
+    return said
+
+
+def own_env(**more):
+    """This environment without a harness's own sign-in names, and with `more`."""
+    names = {name for harness in ("claude", "codex") for name in catalog.load(harness).signin.env}
+    return {**{k: v for k, v in os.environ.items() if k not in names}, **more}
+
+
+def test_claudes_status_command_is_the_one_the_core_declares_an_answer_for():
+    declared = harness_table.built_in()["claude"].signin_status
+    assert declared.args == catalog.load("claude").signin.status
+    assert declared.signed_in == "loggedIn"
+
+
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_claudes_answer_signed_in_reads_signed_in_whatever_the_exit_code(status_says, code):
+    status_says.update(out=claude_answer(signed_in=True), code=code)
+    got = signin.read("claude", own_env())
+    assert (got.state, got.why, got.fix) == (signin.SIGNED_IN, None, None)
+
+
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_claudes_answer_not_signed_in_reads_signed_out_whatever_the_exit_code(status_says,
+                                                                              code):
+    status_says.update(out=claude_answer(signed_in=False), code=code)
+    got = signin.read("claude", own_env())
+    assert got.state == signin.SIGNED_OUT
+    assert got.why == "claude auth status says it is not signed in"
+    assert got.fix.endswith("run claude auth login, then launch again")
+
+
+@pytest.mark.parametrize("out, is_json", [
+    pytest.param("Not logged in", False, id="no-json"),
+    pytest.param(json.dumps(MADE_UP, indent=2), True, id="no-field"),
+    pytest.param(claude_answer(signed_in="yes"), True, id="no-boolean"),
+    pytest.param(json.dumps([MADE_UP["email"]]), True, id="no-object"),
+])
+def test_an_answer_that_cant_be_read_falls_back_to_the_exit_code(status_says, out, is_json):
+    def why(code: int, verb: str) -> str:
+        if is_json:
+            return f"claude auth status exits {code} with no boolean loggedIn in its answer"
+        return f"claude auth status {verb} Not logged in"
+
+    status_says.update(out=out, code=0)
+    assert signin.read("claude", own_env()).state == signin.SIGNED_IN
+    status_says.update(code=1)
+    got = signin.read("claude", own_env())
+    assert (got.state, got.why) == (signin.SIGNED_OUT, why(1, "says"))
+    status_says.update(code=2)
+    got = signin.read("claude", own_env())
+    assert (got.state, got.why) == (signin.UNKNOWN, why(2, "answered"))
+
+
+@pytest.mark.parametrize("code", [0, 1])
+@pytest.mark.parametrize("keychain, want", [
+    (0, signin.SIGNED_IN_KEYCHAIN), (signin.NO_ITEM, signin.SIGNED_OUT), (36, signin.UNKNOWN)])
+def test_an_answer_not_signed_in_goes_on_to_the_keychain_item(status_says, code, keychain,
+                                                             want):
+    status_says.update(out=claude_answer(signed_in=False), code=code, keychain=keychain)
+    assert signin.read("claude", own_env(), system="macos").state == want
+    assert signin.read("claude", own_env(), system="linux").state == signin.SIGNED_OUT
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_an_answer_not_signed_in_with_a_sign_in_held_in_env_is_unknown(
+        status_says, code):
+    status_says.update(out=claude_answer(signed_in=False), code=code)
+    got = signin.read("claude", own_env(CLAUDE_CODE_OAUTH_TOKEN="made-up-token"))
+    assert got.state == signin.UNKNOWN
+    assert got.why == ("signs in through its environment (CLAUDE_CODE_OAUTH_TOKEN), which "
+                       "its status command doesn't judge")
+
+
+def test_codex_and_pi_still_go_by_the_exit_code(status_says):
+    status_says.update(out=claude_answer(signed_in=False), code=0)
+    assert signin.read("codex", own_env()).state == signin.SIGNED_IN
+    assert signin.read("pi", own_env(), model="made-up/model").state == signin.SIGNED_IN
+    status_says.update(out=claude_answer(signed_in=True), code=1)
+    assert signin.read("codex", own_env()).state == signin.SIGNED_OUT
+    assert signin.read("pi", own_env(), model="made-up/model").state == signin.SIGNED_OUT
+
+
+@pytest.mark.parametrize("answer", [True, False, "yes", None])
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_no_value_of_an_answer_leaves_in_a_reading(status_says, answer, code):
+    status_says.update(out=claude_answer(signed_in=answer), code=code)
+    for system in ("linux", "macos"):
+        got = signin.read("claude", own_env(), system=system)
+        shown = " ".join((json.dumps(got.as_dict()), signin.line(got), got.fix or ""))
+        for value in MADE_UP.values():
+            assert value not in shown
+        assert "}" not in (got.why or "")
+
+
 @pytest.fixture
 def asked(bin_dir, monkeypatch):
     """Pi on PATH; each status command run is kept, and answers `answer[0]`."""
@@ -94,7 +215,7 @@ def asked(bin_dir, monkeypatch):
 
     def ask(argv, run_env):
         runs.append(list(argv))
-        return answer[0]
+        return (*answer[0], "")
 
     monkeypatch.setattr(signin, "_ask", ask)
     return runs, answer

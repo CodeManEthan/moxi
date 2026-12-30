@@ -188,8 +188,8 @@ def start_settler(*, name: str, stage: str | None, build: str | None, act: str,
 
         spawn = moxi.proc.spawn
     try:
-        spawn([sys.executable, "-m", "moxi_rounds.settler", json.dumps(given)], env=env,
-              detached=True, output=os.devnull)
+        spawn([sys.executable, "-P", "-m", "moxi_rounds.settler", json.dumps(given)],
+              env=env, detached=True, output=os.devnull)
     except OSError:
         return False
     return True

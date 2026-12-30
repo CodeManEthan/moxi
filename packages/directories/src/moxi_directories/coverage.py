@@ -38,37 +38,97 @@ def misses(kind) -> str:
     return " and ".join(what) or f"outside the root {kind.root}"
 
 
-def outside_root(kind) -> tuple[list[Outside], str | None]:
-    """`(folders, warning)`: each project folder of `kind` outside its root, and a
-    sentence when projects is installed but can't be read."""
+def _projects():
+    """`(projects or None, warning or None)`."""
     import moxi.modules
 
     if not moxi.modules.available("projects"):
-        return [], None
+        return None, None
     found = moxi.modules.load("projects", interface=1)
     if found.state == "absent":
-        return [], None
+        return None, None
     if not found.ok:
-        return [], lookup.PROJECTS_UNREADABLE
+        return None, lookup.PROJECTS_UNREADABLE
     try:
-        projects = found.api.list_projects()
+        return found.api.list_projects(), None
     except found.api.Unreadable:
-        return [], lookup.PROJECTS_UNREADABLE
-    out = []
+        return None, lookup.PROJECTS_UNREADABLE
+
+
+def _any_archives() -> list:
+    from . import kinds
+
+    return [archive for kind in kinds.read() for archive in kind.archives]
+
+
+def outside_root(kind) -> tuple[list[Outside], str | None]:
+    """`(folders, warning)`: each project folder of `kind` outside its root, and a
+    sentence when projects is installed but can't be read."""
+    outside, _named, _skipped, warning = survey(kind)
+    return outside, warning
+
+
+def survey(kind) -> tuple[list[Outside], list[str], list[str], str | None]:
+    """`(outside, archive places, skipped, warning)`.
+
+    A row under this kind's own archive is named as that place. A row under another
+    archive, or an absolute spelling this system does not accept, is skipped. Neither is
+    stated. With no archives anywhere, this is the outside-root list and no skips."""
+    from .guard import join_place, owned, overlaps, spelling
+
+    projects, warning = _projects()
+    if projects is None:
+        return [], [], [], warning
+    archives = _any_archives()
+    if not archives:
+        out = []
+        for project in projects:
+            named = lookup.row_dir(kind, project)
+            if named is not None and not lookup.under(named, kind.root):
+                out.append(Outside(project.key, named))
+        return out, [], [], warning
+    outside: list[Outside] = []
+    named_places: list[str] = []
+    skipped: list[str] = []
     for project in projects:
-        named = lookup.row_dir(kind, project)
-        if named is not None and not lookup.under(named, kind.root):
-            out.append(Outside(project.key, named))
-    return out, None
+        text = lookup._row_text(kind, project)
+        if not text:
+            continue
+        spell = spelling(text)
+        if spell == "invalid":
+            skipped.append(f"project {project.key}'s folder {text} is not an absolute "
+                           "path this system reads")
+            continue
+        if spell != "absolute":
+            continue
+        own = owned(kind, text)
+        if own is not None:
+            named_places.append(
+                f"project {project.key}: {join_place(own[0], own[1])}")
+            continue
+        if overlaps(text, archives):
+            skipped.append(f"project {project.key}'s folder {text} overlaps an archive")
+            continue
+        row_dir = Path(os.path.normpath(text))
+        if not lookup.under(row_dir, kind.root):
+            outside.append(Outside(project.key, row_dir))
+    return outside, named_places, skipped, warning
 
 
 def old_root(kind) -> Path | None:
     """The root kind `kind`'s last taken state covered, when `root` has changed since and
-    that folder still holds files; else None."""
+    that folder still holds files; else None.
+
+    An old root that overlaps an archive is not read."""
+    from .guard import overlaps
+
     taken = state.read(kind.name).get("taken")
     if not isinstance(taken, dict) or not isinstance(taken.get("root"), str):
         return None
     old = Path(taken["root"])
+    archives = _any_archives()
+    if archives and overlaps(old, archives):
+        return None
     if lookup.under(old, kind.root) and lookup.under(kind.root, old):
         return None
     try:
@@ -79,4 +139,4 @@ def old_root(kind) -> Path | None:
     return old if holds else None
 
 
-__all__ = ["Outside", "misses", "outside_root", "old_root"]
+__all__ = ["Outside", "misses", "outside_root", "survey", "old_root"]

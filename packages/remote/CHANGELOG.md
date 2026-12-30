@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- The sweep timer's doctor row says what is wrong in one plain sentence, and whether
+  the fault is this machine's timer or record or a machine the pass could not sweep.
+  Its remedy comes as words, with `moxi install remote` or `moxi remote sweep` to copy
+  apart from them. A pass that failed and is also over 2 hours old names both.
+- remote's announcement gains its short line for the Modules page, and the hourly
+  sweep timer a title and a purpose for the services page. The timer's unit file and
+  digest stay the same. remote now announces 6.
+- Use a nine-character work folder name on every far machine, so longer job labels
+  leave room for the command's paths. Keep the full label in the marker and run output.
+- Remove remote's session start text, start count entry and `turns` extra. machines
+  gets the `moxi remote run` instructions through remote's interface 1. A preset
+  naming `machines` in `start_text_off` now gets no text on the machines.
+- Answer turns' start count: `moxi_remote.start:preview`, in the group
+  `moxi.turns.start_previews`, gives the start line the session's start would get and
+  changes nothing. It needs a turns of interface 16 and gives nothing without one.
+
+## 0.1.1 (2026-12-24)
+
+- Stop a run before it unpacks its tree when the far disk would keep less free than the
+  new `run.min_free_gib` (default 1 GiB, 0 turns the look off), with exit 125 and words
+  that say what is free, what is needed and what to do.
+- Add `sweep.prune_uv_cache`, off by default: each sweep by hand or by the hour then
+  deletes uv's editable builds on the far machine and runs `uv cache prune`, while no run
+  there is live and no other uv holds the cache, and says how much came free.
+- Programs start with the environment the command was given.
+- Stop reading the worktree when git gives no answer in five minutes; a git that hung
+  held `moxi remote run` for ever. Say "is not in a git worktree" only where git finds no
+  repository. A git that failed, was ended or could not start is said to be that, with all
+  git wrote. A `GIT_DIR` in the shell no longer decides which files are shipped. A
+  worktree whose own path is not UTF-8 can be shipped.
+- Start the command of a run on Linux and macOS in the far shell's foreground, with
+  SIGINT and SIGQUIT as that shell has them. It started with both ignored, so a test
+  that ends a process by an interrupt failed through the runner.
+- Name a run's far folder, and the `job` line of its marker, for the run's own job. A
+  start beside another job's marked folder could take that job's name. The near side
+  refuses a far folder named for another job.
+- Write the sweep's first-seen file through a name of each sweep's own, and never stop a
+  run when that file can't be written or renamed. Two runs that start at once on one
+  Windows machine no longer refuse one another with exit 125, and a later sweep removes
+  the file a killed sweep left.
+- Add a stale-work sweep each hour, off until `sweep.enabled` is true. It runs on the
+  sending machine through the core's timer writer and installs nothing on the far ones.
+  `moxi doctor remote` reports missing targets, stale passes and machines that could not be
+  swept.
+
 ## 0.1.0 (2026-12-18)
 
 - Add `moxi remote run`: ship a git worktree or an empty tree to a recorded machine,

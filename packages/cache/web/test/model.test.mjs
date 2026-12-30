@@ -4,10 +4,10 @@ import test from "node:test";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  Arrivals, CACHE_LINE, coldAt, countdown, EMPTY_LINE, isCold, isOld, keep, keyOf, lastLines, NAME_WAIT_MS,
+  Arrivals, CACHE_LINE, coldAt, countdown, countsOf, EMPTY_LINE, isCold, isOld, keep, keyOf, lastLines, NAME_WAIT_MS,
   NAMES_FAILED, NamesFeed, NO_READING_LINE, NOT_READING_LINE, openedModel, pageModel, parseNames, parsePageClocks,
-  parseSession, READ_TAIL, sortRows, STOPPED_LINE, timed, untimedFact, WAITING_LINE, WAITING_MS, WATCH_COMMAND,
-  watcherRow, watching, namesBy,
+  parseSession, READ_TAIL, rowMark, sessionsShown, sortRows, STOPPED_LINE, timed, UNREAD_LINE, untimedFact, WAITING_LINE,
+  WAITING_MS, WATCH_COMMAND, watcherRow, watching, namesBy,
 } from "../src/model.ts";
 import { sessionName, setHarnessWords } from "../src/words.ts";
 
@@ -489,4 +489,54 @@ test("names are asked one at a time, and a change while one is out is asked once
   closed.close();
   await closed.ask();
   assert.equal(closed.answer, null);
+});
+
+test("a fresh reading that names accounts it could not list draws the Watcher row", () => {
+  const parsed = parsePageClocks({ state: "up", detail: null, today: TODAY, clocks: [],
+                                   reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare", 7, "Old"] } });
+  assert.deepEqual(parsed.reading.unread, ["Spare", "Old"]);
+  assert.equal(parsePageClocks(clocks([])).reading.unread, undefined);
+  const fresh = { outcome: "fresh", at: NOW, last: NOW };
+  assert.deepEqual(watcherRow(fresh, TODAY, UTC, ["Spare", "Old"]),
+                   { what: "Not listing Spare, Old", line: UNREAD_LINE, copy: null });
+  assert.equal(watcherRow(fresh, TODAY, UTC, []), null);
+  const drawn = page(clocks([row("a")], { reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare"] } }));
+  assert.equal(drawn.watcher.what, "Not listing Spare");
+  assert.equal(drawn.groups[0].label, "1 warm");
+});
+
+test("no empty-state sentence while the reading names an account it could not list", () => {
+  const blank = page(clocks([], { reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare"] } }));
+  assert.deepEqual([blank.sentences, blank.watcher.what, blank.foot],
+                   [[], "Not listing Spare", { reading: "Last reading 19:08" }]);
+});
+
+test("a row's mark: warm runs, a warm row waiting uncovered is yours, cold is off, untimed idle", () => {
+  const drawn = (fields = {}) => ({ factHeavy: false, ...fields });
+  assert.deepEqual(rowMark("warm", drawn()), { state: "running", need: false });
+  assert.deepEqual(rowMark("warm", drawn({ factHeavy: true })), { state: "yours", need: true });
+  assert.deepEqual(rowMark("cold", drawn()), { state: "off", need: false });
+  assert.deepEqual(rowMark("untimed", drawn()), { state: "idle", need: false });
+});
+
+test("the Sessions section is drawn with a row, the untimed line or the empty state, and not for a Watcher alone", () => {
+  assert.equal(sessionsShown(page(clocks([row("a")]))), true);
+  assert.equal(sessionsShown(page(clocks([row("c", { kind: "fresh", last_request: null })]))), true);
+  assert.equal(sessionsShown(page(clocks([]))), true);
+  assert.equal(sessionsShown(page(clocks([], { reading: null }))), true);
+  const stoppedEmpty = page(clocks([], { reading: reading(NOW - 600, NOW - 600) }));
+  assert.equal(stoppedEmpty.watcher.what, "Stopped at 18:59");
+  assert.equal(sessionsShown(stoppedEmpty), false);
+  const notReading = page(clocks([], { reading: reading(NOW - 2, null) }));
+  assert.equal(notReading.watcher.what, "Not reading");
+  assert.equal(sessionsShown(notReading), false);
+  assert.equal(sessionsShown(page(clocks([], { reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare"] } }))), false);
+});
+
+test("the summary counts warm, cold and those with no cache reading, each only when some are", () => {
+  const both = page(clocks([row("a"), row("b", { last_request: NOW - 4000 }), row("c", { kind: "fresh", last_request: null })]));
+  assert.deepEqual(countsOf(both), [{ n: 1, words: "warm" }, { n: 1, words: "cold" },
+                                    { n: 1, words: "with no cache reading" }]);
+  assert.deepEqual(countsOf(page(clocks([row("a")]))), [{ n: 1, words: "warm" }]);
+  assert.deepEqual(countsOf(page(clocks([]))), []);
 });

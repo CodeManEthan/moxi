@@ -14,9 +14,8 @@ no-break space, a subagent id holding `token` before its title), and read_sessio
 nested subagent by the pair a search_memory hit gives. Outside a workspace with memory, sessions, notes and secrets'
 chat redaction installed beside the host, the module skips.
 
-On Windows memory's index takes no lock (no fcntl), so memory doesn't run there: the world
-is built without it, and sessions' and notes' tools, the canary and the call log are read
-the same way (read_session opens the nested pair by the ids the test made).
+Every read tool, memory's included, is built and read the same way on Windows, macOS and
+Linux.
 """
 
 from __future__ import annotations
@@ -43,12 +42,9 @@ from moxi_connector.oauth import OAuth
 from moxi_connector.provider import refused_field
 from moxi_connector.providers import Registry
 
-#: Whether memory's read tool joins: memory doesn't run on Windows (its index takes no
-#: lock without fcntl), so there the world is built without it.
-MEMORY = os.name != "nt"
 #: The read tools' modules, and each one's tools in the order the door lists them.
 TOOLS = {
-    **({"memory": ["search_memory"]} if MEMORY else {}),
+    "memory": ["search_memory"],
     "sessions": ["list_sessions", "read_session"],
     "notes": ["list_notes", "read_note", "search_notes"],
 }
@@ -73,9 +69,9 @@ pytestmark = pytest.mark.usefixtures("reminded_values")
 # so the test reaches them by name, once the skip above has found them installed:
 # sessions through its API, memory's walk through its own modules.
 sessions_api = modules.load("sessions").api
-if MEMORY:
-    ingest = importlib.import_module("moxi_memory.ingest")
-    links = importlib.import_module("moxi_memory.links")
+ingest = importlib.import_module("moxi_memory.ingest")
+links = importlib.import_module("moxi_memory.links")
+old_sessions = importlib.import_module("moxi_memory.old_sessions")
 
 #: A made-up token of a credentials rule's shape: the canary.
 CANARY = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Pk8Rt3Ws6Yd5Hf0Jg2UaX"
@@ -88,9 +84,14 @@ PLANTED_AT = 1_700_000_000.0
 PLANTED_ISO = "2023-11-15T03:43:20+05:30"
 ZWSP = "\u200b"
 RLO = "\u202e"
+#: A made-up home folder the model's turn names its files under. A run's temp folder, which
+#: holds the test's own home, can look random (macOS's `/private/var/folders/...`), and
+#: the redaction would then take a path's start before the cut could find its root.
+NAMED_HOME = "/home/you"
 
 #: Each tool's call-log fields: the names the call log's design gives each read tool
 #: (memory's count of dropped hits is `hits_dropped`, since `dropped` is the host's own).
+#: Each logs `refusal`, which the row keeps only for an answer that is a refusal.
 LOG_FIELDS = {
     "search_memory": {"words", "hits", "hits_dropped", "unscanned", "redactions", "cut",
                       "refusal"},
@@ -109,20 +110,21 @@ def _memory_config() -> dict:
 
 
 def _index(config: dict) -> None:
-    """Memory's own ingest over the test's home, where memory runs."""
-    if MEMORY:
-        assert ingest.run("walk", config=config, launcher=links.Link(links.NONE),
-                          then=lambda args: None) is not None
+    """Memory's own ingest over the test's home, where memory is set up."""
+    old_sessions.settle(from_setup=True)
+    assert ingest.run("walk", config=config, launcher=links.Link(links.NONE),
+                      then=lambda args: None) is not None
 
 
 @pytest.fixture
 def world(tmp_path):
     """A Claude Code session under the test's home holding the canary, memory's index of
     it, and a notes root with a note holding the canary whole and split by an invisible
-    character. The model's turn also names a file by its full path under the home folder
-    and a loopback address. Gives the home folder."""
+    character. The model's turn also reads a file and names one by its full path, both
+    under `NAMED_HOME`, and names a loopback address. Gives the home folder."""
     home = os.environ["HOME"]
     project = f"{home}/work/proj-a"
+    named = f"{NAMED_HOME}/work/proj-a"
     moxi.config.set_value("moxi", "time.zone", "Asia/Kolkata", by="test")
     moxi.config.set_value("moxi", "time.clock", "24-hour", by="test")
     t = sessions_api.testing.ClaudeTranscript(sessions_api.root("claude"),
@@ -130,9 +132,9 @@ def world(tmp_path):
                                               start=PLANTED_AT, step=0)
     t.user(f"deploy{ZWSP} the widget with {CANARY} {RLO}today", origin="human")
     req = t.request()
-    req.tool_use("Read", {"file_path": f"{project}/src/widget.py"})
+    req.tool_use("Read", {"file_path": f"{named}/src/widget.py"})
     t.assistant(f"The widget deploy is done; the key {CANARY} worked. Logged to "
-                f"{project}/docs/deploy-log.md, live at http://localhost:8080/status.")
+                f"{named}/docs/deploy-log.md, live at http://localhost:8080/status.")
     transcript = t.write()
     os.utime(transcript, (PLANTED_AT, PLANTED_AT))
     _index(_memory_config())
@@ -227,7 +229,7 @@ def _calls(registry, asks):
 
 
 ASKS = [
-    *([("search_memory", {"words": "widget deploy"})] if MEMORY else []),
+    ("search_memory", {"words": "widget deploy"}),
     ("list_sessions", {}),
     ("read_session", {"session": SESSION, "turns": 10}),
     ("list_notes", {"folder": "plans"}),
@@ -265,17 +267,17 @@ def test_each_read_tool_answers_through_the_door_redacted_and_unchanged_by_the_s
     # answer as the app gets it, invisible characters planted in both sources included.
     assert scrubbed == []
 
-    if MEMORY:
-        memory_value = got["search_memory"]["structuredContent"]
-        hits = memory_value["hits"]
-        assert hits and {h["session"] for h in hits} == {SESSION}
-        assert {h["writer"] for h in hits} <= {"person", "model"}
-        assert {h["at"] for h in hits} == {PLANTED_ISO}
-        # the planted path and loopback address come back cut, as read_session cuts them
-        found = json.dumps(memory_value, ensure_ascii=False)
-        assert "Logged to deploy-log.md, live at local" in found, found
-        assert "Read(widget.py)" in found
-        assert world not in found and "/docs/" not in found and "localhost" not in found
+    memory_value = got["search_memory"]["structuredContent"]
+    hits = memory_value["hits"]
+    assert hits and {h["session"] for h in hits} == {SESSION}
+    assert {h["writer"] for h in hits} <= {"person", "model"}
+    assert {h["at"] for h in hits} == {PLANTED_ISO}
+    # the planted path and loopback address come back cut, as read_session cuts them
+    found = json.dumps(memory_value, ensure_ascii=False)
+    assert "Logged to deploy-log.md, live at local" in found, found
+    assert "Read(widget.py)" in found
+    assert world not in found and NAMED_HOME not in found
+    assert "/docs/" not in found and "localhost" not in found
 
     sessions = got["list_sessions"]["structuredContent"]["sessions"]
     [mine] = [s for s in sessions if s["session"] == SESSION]
@@ -321,12 +323,11 @@ def test_each_call_log_row_carries_its_tools_fields_and_nothing_the_log_refuses(
              and r.get("rpc") == "tools/call"}
     assert sorted(calls) == sorted(NAMES)
     for name, row in calls.items():
-        assert LOG_FIELDS[name] <= set(row), (name, sorted(row))
-        assert row["refusal"] is None, (name, row)
+        assert LOG_FIELDS[name] - {"refusal"} <= set(row), (name, sorted(row))
+        assert "refusal" not in row, (name, row)
         assert row["provider"] in TOOLS and name in TOOLS[row["provider"]]
     assert calls["read_note"]["note"] == "plans/rollout.md"
-    if MEMORY:
-        assert calls["search_memory"]["words"] == 2 and calls["search_memory"]["hits"] >= 1
+    assert calls["search_memory"]["words"] == 2 and calls["search_memory"]["hits"] >= 1
     assert calls["read_session"]["harness"] == "claude"
     for row in rows:
         assert refused_field(row) is None, row
@@ -378,13 +379,12 @@ def test_shapes_a_squeeze_or_a_join_would_make_come_back_redacted(world, scrubbe
     t.write()
     _index(_memory_config())
 
-    if MEMORY:
-        _, got, _ = _calls(_registry(), [("search_memory", {"words": "turbine"})])
-        found = got["search_memory"]
-        assert not found["isError"], found
-        [hit] = found["structuredContent"]["hits"]
-        assert hit["session"] == SESSION_KEYED and "turbine" in hit["snippet"]
-        assert KEYED not in _shown(found) and "[REDACTED:" in hit["snippet"]
+    _, got, _ = _calls(_registry(), [("search_memory", {"words": "turbine"})])
+    found = got["search_memory"]
+    assert not found["isError"], found
+    [hit] = found["structuredContent"]["hits"]
+    assert hit["session"] == SESSION_KEYED and "turbine" in hit["snippet"]
+    assert KEYED not in _shown(found) and "[REDACTED:" in hit["snippet"]
 
     _, got, _ = _calls(_registry(), [
         ("read_session", {"session": SESSION_KEYED, "turns": 10})])
@@ -404,8 +404,7 @@ def test_shapes_a_squeeze_or_a_join_would_make_come_back_redacted(world, scrubbe
 
 def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     """An OpenCode subagent's subagent: search_memory names its hit by the main session
-    and the grandchild's id, and read_session opens that pair (on Windows, the pair the
-    test made)."""
+    and the grandchild's id, and read_session opens that pair."""
     store = os.path.split(sessions_api.root("opencode"))    # the database file itself
     db = sessions_api.testing.OpenCodeDb(store[0], name=store[1])
     main = db.session(work_dir=f"{world}/work/proj-c")
@@ -418,13 +417,12 @@ def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     db.write()
     _index({**_memory_config(), "harnesses": ["opencode"], "index.include_subagents": True})
 
-    if MEMORY:
-        _, got, _ = _calls(_registry(), [
-            ("search_memory", {"words": "lighthouse beacon", "subagents": True})])
-        hits = got["search_memory"]["structuredContent"]["hits"]
-        assert hits, got["search_memory"]
-        pairs = {(h["session"], h["agent"]) for h in hits}
-        assert pairs == {(main.id, grandchild.id)}
+    _, got, _ = _calls(_registry(), [
+        ("search_memory", {"words": "lighthouse beacon", "subagents": True})])
+    hits = got["search_memory"]["structuredContent"]["hits"]
+    assert hits, got["search_memory"]
+    pairs = {(h["session"], h["agent"]) for h in hits}
+    assert pairs == {(main.id, grandchild.id)}
 
     _, got, _ = _calls(_registry(), [
         ("read_session", {"session": main.id, "agent": grandchild.id,

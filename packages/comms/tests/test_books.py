@@ -57,7 +57,8 @@ def state(books, name=NAME) -> dict:
 def snapshot(books) -> tuple:
     conn = books._conn
     return tuple(conn.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
-                 for t in ("queue", "digests", "cursors", "dropped", "expiry_notices"))
+                 for t in ("queue", "digests", "cursors", "dropped", "expiry_notices",
+                           "hands"))
 
 
 def faulted(books, needle, call):
@@ -424,3 +425,184 @@ def test_delete_racing_open_digest_ends_withdrawn_or_in_a_digest(books):
         t.join(timeout=10)
     assert errors == []
     assert sum(outcomes.values()) == rounds
+
+
+# ------------------------------------------------------------------ hands
+
+def where(books, mid, name=NAME) -> str:
+    """`queue` or `hand`: a message in flight is in exactly one of them."""
+    row = books.has_row(name, mid) is not None
+    hand = books.open_hand(name, message_id=mid) is not None
+    assert row != hand, f"{mid} is in {'both' if row else 'neither'}"
+    return "queue" if row else "hand"
+
+
+def _take(books, mid=101, launch="launch-1"):
+    return books.take_hand(NAME, mid, launch=launch, adapter="grok", binding_id=3)
+
+
+def test_a_hand_takes_the_row_and_keeps_its_first_queued_at(books, clock):
+    books.add(NAME, 101)
+    queued_at = books.rows(NAME)[0].queued_at
+    clock.t += 600
+    hand = _take(books)
+    assert (hand.message_id, hand.launch, hand.adapter, hand.queued_at) == (
+        "101", "launch-1", "grok", queued_at)
+    assert where(books, 101) == "hand" and hand.is_open
+    clock.t += 600
+    moved = books.put_back(hand.id, books_mod.REFUSED, by=NAME, reason="busy")
+    assert moved.moved and moved.dropped is None and where(books, 101) == "queue"
+    assert books.rows(NAME)[0].queued_at == queued_at
+    assert books.put_back_ids(NAME) == {"101"}
+
+
+def test_a_hand_takes_no_row_in_a_digest_and_none_that_is_gone(books):
+    books.hand(NAME, 101, 3)
+    books.open_digest(NAME, 3, [101])
+    assert _take(books) is None and _take(books, 102) is None
+    assert books.open_hands() == []
+
+
+@pytest.mark.parametrize("move, needle", [
+    ("take", "DELETE FROM queue WHERE name"),
+    ("take", "INSERT INTO hands"),
+    ("seen", "UPDATE hands SET ended_at"),
+    ("seen", "INSERT INTO digests"),
+    ("seen", "INSERT INTO cursors"),
+    ("put back", "UPDATE hands SET ended_at"),
+    ("put back", "INSERT OR IGNORE INTO queue"),
+    ("put back withdrawn", "DELETE FROM queue WHERE name"),
+    ("put back withdrawn", "INTO dropped"),
+    ("put back expired", "INTO expiry_notices"),
+    ("send again", "UPDATE hands SET ended_at"),
+    ("send again", "INSERT OR IGNORE INTO queue"),
+    ("let go", "UPDATE hands SET ended_at"),
+])
+def test_a_fault_in_any_step_of_a_hand_move_leaves_it_where_it_was(books, clock, move,
+                                                                    needle):
+    books.add(NAME, 101)
+    _message(books, 101, expires=int(clock.t) + 60)
+    if move != "take":
+        hand = _take(books)
+    if move == "put back withdrawn":
+        books.withdraw(101)
+    if move == "put back expired":
+        clock.t += 120
+    calls = {
+        "take": lambda: _take(books),
+        "seen": lambda: books.end_seen(hand.id, text="t", by=NAME),
+        "put back": lambda: books.put_back(hand.id, books_mod.NEVER_HAD_IT),
+        "put back withdrawn": lambda: books.put_back(hand.id, books_mod.REFUSED),
+        "put back expired": lambda: books.put_back(hand.id, books_mod.REFUSED),
+        "send again": lambda: books.choose(NAME, 101, books_mod.SENT_AGAIN, by="lead"),
+        "let go": lambda: books.choose(NAME, 101, books_mod.LET_GO, by="lead"),
+    }
+    before = where(books, 101)
+    faulted(books, needle, calls[move])
+    assert where(books, 101) == before
+    calls[move]()                                  # and whole, once nothing fails
+    if move == "take":
+        assert where(books, 101) == "hand"
+    elif move in ("put back", "send again"):
+        assert where(books, 101) == "queue"
+    else:
+        assert books.has_row(NAME, 101) is None and books.open_hands() == []
+
+
+def test_seen_writes_one_answered_digest_and_takes_the_ack(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    moved = books.end_seen(hand.id, text="[lead] hello", by=NAME)
+    assert moved.moved and moved.hand.ended == books_mod.SEEN
+    digest = books.last_digest(NAME)
+    assert (digest["ids"], digest["text"], digest["outcome"]) == (
+        ["101"], "[lead] hello", books_mod.ANSWER)
+    assert books.cursor(NAME) == "101"
+    assert not books.end_seen(hand.id).moved, "an ended hand changes nothing"
+
+
+def test_let_go_and_an_open_hand_move_no_cursor(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    assert books.cursor(NAME) is None
+    moved = books.choose(NAME, 101, books_mod.LET_GO, by="lead")
+    assert (moved.moved, moved.hand.ended, moved.hand.ended_by) == (True, "let-go", "lead")
+    assert books.cursor(NAME) is None and books.hand_of(hand.id).ended_at
+
+
+def test_the_first_choice_wins_and_a_sighting_wins_over_both(books):
+    books.add(NAME, 101)
+    books.add(NAME, 102)
+    seen = _take(books, 101)
+    books.end_seen(seen.id)
+    moved = books.choose(NAME, 101, books_mod.SENT_AGAIN, by="lead")
+    assert (moved.moved, moved.hand.ended) == (False, books_mod.SEEN)
+    _take(books, 102, launch="launch-2")
+    assert books.choose(NAME, 102, books_mod.LET_GO, by="a").moved
+    second = books.choose(NAME, 102, books_mod.SENT_AGAIN, by="b")
+    assert (second.moved, second.hand.ended, second.hand.ended_by) == (False, "let-go", "a")
+    assert books.choose(NAME, 103, books_mod.LET_GO, by="a") is None
+
+
+def test_no_row_is_made_again_beside_any_hand_of_the_message(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    assert books.add(NAME, 101) is False
+    books.hand(NAME, 101, 3)
+    assert books.has_row(NAME, 101) is None and books.hand_blocks(NAME, 101)
+    books.end_seen(hand.id)
+    assert books.add(NAME, 101) is False and books.has_row(NAME, 101) is None
+    assert books.has_hand(NAME, 101) and not books.has_hand(OTHER, 101)
+
+
+def test_a_withdrawal_kept_on_a_hand_drops_it_when_put_back_and_not_when_seen(books):
+    for mid in (101, 102):
+        _message(books, mid)
+        books.add(NAME, mid)
+    back, seen = _take(books, 101), _take(books, 102, launch="launch-2")
+    for mid in (101, 102):
+        done = books.withdraw(mid)
+        assert (done.written, done.handed) == (False, [NAME])
+        assert _withdrawn_at(books, mid) is None
+    moved = books.put_back(back.id, books_mod.REFUSED)
+    assert moved.dropped == books_mod.WITHDRAWN
+    assert books.dropped_reason(NAME, 101) == books_mod.WITHDRAWN
+    assert books.end_seen(seen.id).moved
+    assert books.dropped_reason(NAME, 102) is None
+
+
+def test_the_fence_and_a_release_leave_hands_as_they_are(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    books.release(NAME)
+    books.fence()
+    assert books.open_hands() == [books.hand_of(hand.id)]
+    assert books.has_row(NAME, 101) is None
+
+
+def test_retention_holds_a_message_with_an_open_hand(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    assert books.held_ids() == {"101"}
+    books.end_seen(hand.id)
+    assert books.held_ids() == set()
+
+
+def test_a_refusal_reason_lasts_until_a_hand_of_the_message_is_seen(books):
+    books.add(NAME, 101)
+    first = _take(books)
+    books.put_back(first.id, books_mod.REFUSED, reason="busy")
+    second = _take(books)
+    assert books.refused_reason(NAME, 101)[0] == "busy"
+    books.put_back(second.id, books_mod.NEVER_HAD_IT)
+    assert books.refused_reason(NAME, 101)[0] == "busy"
+    books.end_seen(_take(books).id)
+    assert books.refused_reason(NAME, 101) is None
+
+
+def test_told_is_noted_once(books):
+    books.add(NAME, 101)
+    hand = _take(books)
+    assert books.note_told(hand.id, ["lead", "herald"])
+    assert not books.note_told(hand.id, [])
+    assert books.hand_of(hand.id).told_to == "lead herald"

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -49,6 +50,42 @@ def made(store: grants.Store, *, resource=ORIGIN.resource, label="phone") -> str
     return store.add_grant(cid, label=label, resource=resource,
                            access_hash=grants.digest(grants.new_token()),
                            refresh_hash=grants.digest(grants.new_token()))
+
+
+def test_the_file_is_one_line_of_json_without_indentation(config_file):
+    config_file("")
+    store = grants.Store()
+    made(store)
+    raw = store.path.read_bytes()
+    assert raw.endswith(b"}\n") and raw.count(b"\n") == 1
+    assert b": " not in raw and b", " not in raw
+    assert grants.parse(raw)["version"] == grants.VERSION
+
+
+def test_the_new_file_reads_as_an_older_connector_reads_it(config_file):
+    """An older connector reads the file with `json.loads` and builds each client with
+    `OAuthClientInformationFull.model_validate` from its metadata: both take the new form."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    config_file("")
+    store = grants.Store()
+    gid = made(store)
+    data = json.loads(store.path.read_text())
+    assert set(data) == {"version", "clients", "grants"} and data["version"] == 1
+    cid = data["grants"][gid]["client"]
+    client = OAuthClientInformationFull.model_validate(
+        {**data["clients"][cid]["metadata"], "client_id": cid, "client_secret": None})
+    assert [str(u) for u in client.redirect_uris] == list(CALLBACKS)
+
+
+def test_a_client_keeps_only_the_fields_read_again(config_file):
+    config_file("")
+    store = grants.Store()
+    store.add_client("c1", {"client_name": "Claude", "redirect_uris": list(CALLBACKS),
+                            "jwks": {"keys": []}, "logo_uri": "https://app.example.com/l",
+                            "client_id_issued_at": 1}, None)
+    assert store.client("c1")["metadata"] == {"client_name": "Claude",
+                                              "redirect_uris": list(CALLBACKS)}
 
 
 def test_a_grant_keeps_its_last_2000_retired_refresh_tokens(config_file):
@@ -251,6 +288,11 @@ def test_the_doctors_view_counts_live_grants_and_the_stale_ones(config_file):
     assert doctor.grants_view(None).stale == 0          # with no origin nothing is stale
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert row.state == "warn" and doctor.STALE in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so a sign-in made at the old one is refused",
+        "In each app that signed in before the change, remove the connector and add it "
+        "again with the new address. That ends the old sign-in, which works only if the "
+        "old address comes back", None)
 
 
 def test_grants_show_each_ones_kind_app_and_identity(config_file, monkeypatch, capsys):
@@ -287,10 +329,25 @@ def test_a_stale_key_asks_for_a_new_key_and_a_stale_sign_in_for_a_new_sign_in(
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert row.state == "warn" and doctor.STALE_KEY in row.detail
     assert doctor.STALE not in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so a key minted for the old one is refused",
+        "Mint a new key with moxi connector key --identity NAME, putting the identity the "
+        "old key acted as in place of NAME, and give it to the app in place of the old key",
+        None)
     made(store, resource=ORIGIN.resource)
     view = doctor.grants_view(OTHER)
     row = {r.name: r for r in doctor.build(_snap(view))}["grants"]
     assert doctor.STALE in row.detail and doctor.STALE_KEY in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The connector's address changed, so sign-ins and keys made for the old one are "
+        "refused",
+        "In each app that signed in before the change, remove the connector and add it "
+        "again with the new address, which ends the old sign-in; for each key, mint a new "
+        "one with moxi connector key --identity NAME, putting the old key's identity in "
+        "place of NAME, and give it to the app", None)
+    # No sentence or remedy names a grant, a key or a token.
+    for grant in grants.listing(store.view(), resource=OTHER.resource, now=0, days=30):
+        assert grant["id"] not in row.problem + row.fix_words
     assert cli.main(["grants"]) == 0
     out = capsys.readouterr().out
     assert doctor.STALE in out and doctor.STALE_KEY in out
@@ -380,7 +437,97 @@ def test_the_daemon_stopping_with_the_switch_off_revokes_every_grant(make_host, 
     assert grants.Store().grant(gid)["revoked_by"] == "stop"
 
 
+def _stop_with(make_host, fake, switch) -> None:
+    """Start and stop the daemon once, with `switch` as its switch."""
+    async def host_():
+        host = await make_host(providers={"demo": provider(fake, echo_tool(fake))})
+        host.signin = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
+        return host
+
+    with Running(run(host_()), ORIGIN, switch=switch):
+        pass
+
+
+UNREADABLE = {
+    "a missing quote": 'enabled = true\n[facilitate]\nreminder = "words of mine\n',
+    "an unknown key": "enabled = true\nportt = 8452\n",
+    "a wrong type": 'enabled = "yes"\n',
+}
+
+
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_a_stop_with_a_config_file_that_does_not_read_keeps_every_grant(
+        make_host, fake, config_file, caplog, text):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    config_file(text)
+    with caplog.at_level("WARNING", logger="moxi.connector"):
+        _stop_with(make_host, fake, settings.enabled)
+    assert not grants.Store().grant(gid)["revoked"]
+    said = [r for r in caplog.records if "couldn't be read at the stop" in r.getMessage()]
+    assert len(said) == 1 and "\n" not in said[0].getMessage()
+    assert "every sign-in is kept" in said[0].getMessage()
+    assert said[0].exc_info is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                    reason="a mode of 000 keeps only a POSIX non-root reader out")
+def test_a_stop_with_a_config_file_it_may_not_open_keeps_every_grant(make_host, fake,
+                                                                     config_file):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    path = config_file("enabled = false\n")
+    path.chmod(0)
+    try:
+        _stop_with(make_host, fake, settings.enabled)
+    finally:
+        path.chmod(0o600)
+    assert not grants.Store().grant(gid)["revoked"]
+
+
+@pytest.mark.parametrize("exc", [PermissionError(13, "Permission denied"),
+                                 OSError(33, "The process cannot access the file")],
+                         ids=["no permission", "a lock"])
+def test_a_stop_whose_switch_cannot_be_opened_keeps_every_grant(make_host, fake,
+                                                                config_file, exc):
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+
+    def switch():
+        raise exc
+
+    _stop_with(make_host, fake, switch)
+    assert not grants.Store().grant(gid)["revoked"]
+
+
+def test_a_stop_with_the_switch_read_off_from_the_file_revokes(make_host, fake,
+                                                               config_file):
+    from moxi_connector import settings
+
+    config_file("enabled = true\n")
+    gid = made(grants.Store())
+    config_file("enabled = false\n")
+    _stop_with(make_host, fake, settings.enabled)
+    assert grants.Store().grant(gid)["revoked_by"] == "stop"
+
+
 def _log():
     from moxi_connector.calllog import MemoryLog
 
     return MemoryLog()
+
+
+def test_the_listing_says_when_a_grant_was_revoked_and_by_what(config_file):
+    config_file("")
+    store = grants.Store(clock=lambda: 1000.0)
+    kept, gone = made(store), made(store, label="laptop")
+    assert store.revoke(gone, by="cli")
+    rows = {r["id"]: r for r in grants.listing(store.view(), resource=ORIGIN.resource,
+                                                now=1001.0, days=30)}
+    assert (rows[gone]["state"], rows[gone]["revoked"], rows[gone]["revoked_by"]) == (
+        "revoked", 1000.0, "cli")
+    assert (rows[kept]["revoked"], rows[kept]["revoked_by"]) == (None, None)

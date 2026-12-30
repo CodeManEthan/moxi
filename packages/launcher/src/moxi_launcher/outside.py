@@ -422,7 +422,7 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
     moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     found = reading if reading is not None else stuck.read(
         conn, row, session_id, cache=stuck.LOOK if cache is job.LOOK else cache,
-        now=moment)
+        env=env, now=moment)
     if not getattr(found, "stuck", False):
         return None
 
@@ -503,11 +503,17 @@ def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
     moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     api = slots.api() if slots_api is job.LOOK else slots_api
     found_comms = _comms_api() if comms is job.LOOK else comms
+    keyed = callable(getattr(found_comms, "tell", None))
     changed: list[str] = []
     when = datetime.fromtimestamp(moment, timezone.utc)
     at = store.stamp(when)
     for run in store.runs(conn):
-        if run.kind != "relaunch" or run.mode != "outside" or not run.open:
+        if run.kind != "relaunch" or run.mode != "outside":
+            continue
+        if not run.open:
+            if keyed and _watch_notice_owed(conn, run):
+                _tell_watch_end(conn, run, comms=found_comms, current=found_settings,
+                                retry=True)
             continue
         age_s = moment - store.parse_time(run.created_at).timestamp()
         if store.run_stale(run, lambda name: job.gone(name, slots_api=api), when):
@@ -516,14 +522,21 @@ def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
             word, detail = "overdue", "the outside relaunch stayed open past 15 minutes"
         else:
             continue
-        if not store.end_run(conn, run.run_id, "error", word=word, detail=detail, at=at):
-            continue
-        store.add_run_event(conn, run.run_id, "ended",
-                            {"outcome": "error", "word": word, "detail": detail}, at=at)
+        with store.writing(conn):
+            if not store.end_run(conn, run.run_id, "error", word=word, detail=detail, at=at):
+                continue
+            event = {"outcome": "error", "word": word, "detail": detail}
+            if keyed:
+                event["watch_notice"] = "owed"
+            store.add_run_event(conn, run.run_id, "ended", event, at=at)
         ended = store.get_run(conn, run.run_id)
-        row = store.get(conn, run.request_id)
         if ended is not None:
-            _tell_run(conn, ended, row, comms=found_comms, current=found_settings)
+            if keyed:
+                _tell_watch_end(conn, ended, comms=found_comms, current=found_settings,
+                                retry=False)
+            else:
+                _tell_run(conn, ended, store.get(conn, run.request_id), comms=found_comms,
+                          current=found_settings)
             changed.append(run.run_id)
 
     latest: dict[tuple[str, str], store.Run] = {}
@@ -542,6 +555,27 @@ def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
         if started is not None:
             changed.append(started.run_id)
     return tuple(changed)
+
+
+def _watch_notice_owed(conn: Any, run: store.Run) -> bool:
+    """Whether the watch ended this run and has yet to finish telling it."""
+    if run.outcome != "error" or run.word not in (store.JOB_GONE[1], "overdue"):
+        return False
+    events = store.run_events(conn, run.run_id)
+    return any(e.kind == "ended" and e.detail.get("watch_notice") for e in events) \
+        and not any(e.kind == "watch-notice-done" for e in events)
+
+
+def _tell_watch_end(conn: Any, run: store.Run, *, comms: Any,
+                    current: Mapping[str, Any], retry: bool) -> None:
+    retry_told = getattr(comms, "retry_told", None)
+    if retry and callable(retry_told):
+        try:
+            retry_told(notices.MODULE, prefix=("error", run.run_id))
+        except Exception:  # noqa: BLE001 -- try the keyed tells below
+            pass
+    _tell_run(conn, run, store.get(conn, run.request_id), comms=comms, current=current)
+    store.add_run_event(conn, run.run_id, "watch-notice-done", {})
 
 
 def _outside_runs(conn: Any, row: store.LaunchRow, *,

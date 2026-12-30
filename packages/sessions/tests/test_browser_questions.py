@@ -35,6 +35,7 @@ are the walks through them.
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -42,6 +43,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
+import test_browser_list
 from moxi import modules
 from playwright.sync_api import expect
 
@@ -49,6 +51,8 @@ from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, to
 from test_browser_list import (ZONE, changed_at, clock_pattern, count_line, date_words, day_key, day_label, day_words,
                                env_of, filter_button, group, in_zone, keys, noon, open_list, row, sid, tid)
 from test_browser_opened import open_row, opened
+
+_ui_days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -90,11 +94,16 @@ OPENCODE_REPLY = "Renamed it in four files."
 LEFT_OUT = re.compile(r"\b(running|working|busy|warm|cold|waiting|slot|held|turn \d|prompts|effort|Answer|"
                       r"Project|Comms|Cache|Cost|by hand)\b|\$")
 
+#: The list's column labels, drawn whatever the records carry.
+TABLE_WORDS = frozenset({"Session", "Folder", "State", "Last message", "Cache", "Harness", "Open"})
+#: A stored session's state words, which say it is not running.
+STORED_STATE = re.compile(r"^not running in Moxi(?: · \d+ subagents?)?$")
+
 START_LINE = "This is the start of the session."
 
 #: What the list's link to turns' page adds to a step: before the count, or alone where
 #: no filter line is drawn.
-TURNS_LINK = (["[a]", "Live sessions", "·"], ["[a]", "Live sessions"])
+TURNS_LINK = (["[a]", "Live sessions", "<moxi-ui-icon>"],)
 
 #: What a page shows, top to bottom: each run of text, each control, each element with a
 #: name of its own, and each row with the facts the list gave it. A slot shows what is
@@ -271,6 +280,27 @@ def seed(env: dict[str, str], now: float) -> str:
     return s.id
 
 
+#: The day in `ZONE` the records were last written for, and the moment they were
+#: timed from. Both are taken again when a midnight has passed since.
+_SEEDED_DAY: list = []
+_SEED_MOMENT: list = []
+
+
+def seed_moment() -> float:
+    """The moment the records now in both installs were timed from."""
+    return _SEED_MOMENT[0]
+
+
+def clear_records(env: dict[str, str]) -> None:
+    """Take every seeded record out of the roots `env` names, for a fresh seed."""
+    shutil.rmtree(Path(env["CLAUDE_CONFIG_DIR"]) / "projects", ignore_errors=True)
+    shutil.rmtree(Path(env["CODEX_HOME"]) / "sessions", ignore_errors=True)
+    data = Path(env["XDG_DATA_HOME"]) / "opencode"
+    if data.exists():
+        for path in data.glob("opencode.db*"):
+            path.unlink()
+
+
 @pytest.fixture(scope="module")
 def moment() -> float:
     """The moment every record of both installs is timed from."""
@@ -289,7 +319,29 @@ def installs(ui_shells, tmp_path_factory, moment) -> dict:
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
     assert made["small"].opencode == made["full"].opencode
+    _SEEDED_DAY[:] = [test_browser_list.DAYS.today()]
+    _SEED_MOMENT[:] = [moment]
     return made
+
+
+@pytest.fixture(autouse=True)
+def records_on_page_day(installs, ui_days):
+    """Keep the records and the page on one day: wait out a midnight that is close,
+    and when the day is no longer the seeded one, take the shared anchor anew and
+    write the records anew for it, so a day's name, its group and the counts all
+    count from the day the page reads now."""
+    type(ui_days)(zone=ZONE).wait_out_midnight()
+    today = datetime.now(ZoneInfo(ZONE)).date()
+    if _SEEDED_DAY and _SEEDED_DAY[0] == today:
+        return
+    test_browser_list.DAYS = _ui_days.Days(zone=ZONE)
+    test_browser_list.DAYS.today()
+    now = time.time()
+    for shell in installs.values():
+        clear_records(shell.env)
+        shell.opencode = seed(shell.env, now)
+    _SEEDED_DAY[:] = [today]
+    _SEED_MOMENT[:] = [now]
 
 
 @pytest.fixture
@@ -298,7 +350,8 @@ def on_both(installs, ui_contexts):
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
     page and the session page's `Questions 0`, and hold no element that is not sessions'
-    own or the kit's row, switch, segment and frame. Returns what was shown."""
+    own or the kit's empty state, frame, icon, mark, row, segment and switch. Returns what
+    was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -321,8 +374,10 @@ def on_both(installs, ui_contexts):
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
             assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-sessions-thread>",
-                              "<moxi-ui-row>", "<moxi-ui-switch>", "<moxi-ui-segment>", "<moxi-ui-frame>"}, placed
-            said = [line for line in step if not line.startswith("row ") and LEFT_OUT.search(line)]
+                              "<moxi-ui-empty>", "<moxi-ui-frame>", "<moxi-ui-icon>", "<moxi-ui-mark>",
+                              "<moxi-ui-row>", "<moxi-ui-segment>", "<moxi-ui-switch>"}, placed
+            said = [line for line in step if not line.startswith("row ") and line not in TABLE_WORDS
+                    and not STORED_STATE.match(line) and LEFT_OUT.search(line)]
             assert said == []
         return seen["full"]
 
@@ -365,15 +420,17 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projec
     for name, shell in installs.items():
         page = ui_contexts(shell).pages[0]
         page.goto("/m/ui/modules")
-        cards = page.locator("#moxi-panel > moxi-ui-page [data-module]")
-        expect(cards.first).to_be_visible()
-        held[name] = sorted(set(cards.evaluate_all("all => all.map((one) => one.dataset.module)")))
+        rows = page.locator("#moxi-panel moxi-ui-modules [data-group=installed] .item[data-module]")
+        expect(rows.first).to_be_visible()
+        # The core has a row of its own, which is no module of the scan.
+        named = rows.evaluate_all("all => all.map((one) => one.dataset.module)")
+        held[name] = sorted(set(named) - {"moxi"})
     assert held["small"] == sorted(SMALL)
     assert set(held["full"]) == {found.name for found in modules.scan()} - {"projects"}
     assert len(held["full"]) > len(held["small"])
 
 
-def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, installs, moment,
+def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, installs,
                                                                                          ui_times):
     for shell in installs.values():
         ui_times.apply(shell)
@@ -391,23 +448,26 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         named = row(view, "claude", sid(TOOLTIPS))
         expect(named.locator(".name")).to_have_text("fix-tooltips")
         expect(named.locator(".where")).to_have_text("proj-a")
-        expect(named.locator(".l2")).to_have_text(re.compile(
-            rf"^\s*2 subagents\s*·\s*(?:yesterday )?{clock}\s*You:\s*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
+        expect(named.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi · 2 subagents\s*$"))
+        expect(named.locator(".c-time")).to_have_text(re.compile(rf"^(?:yesterday )?{clock}$"))
+        expect(named).to_have_attribute("said-by", "you")
+        expect(named).to_have_attribute("rest", TOOLTIPS_PROMPT)
         # An unnamed one is told by its folder and when it started.
         unnamed = row(view, "claude", sid(PARSER))
         expect(unnamed.locator(".name")).to_have_text(
-            re.compile(rf"^proj-b · started {day_word(moment - 2100)} {clock}$"))
-        expect(unnamed.locator(".l2")).to_have_text(re.compile(r"You:\s*" + re.escape(PARSER_PROMPT)))
+            re.compile(rf"^proj-b · started {day_word(seed_moment() - 2100)} {clock}$"))
+        expect(unnamed).to_have_attribute("rest", PARSER_PROMPT)
         # One nobody typed in is its name alone: no reply stands in for a typed message.
         quiet = row(view, "claude", sid(SCRATCH))
         expect(quiet.locator(".name")).to_have_text(re.compile(r"^scratch · started "))
-        expect(quiet.locator(".l2")).to_be_hidden()
+        expect(quiet).not_to_have_attribute("said-by", re.compile(""))
+        expect(quiet.locator(".c-time")).to_be_empty()
         expect(view.get_by_text(SCRATCH_REPLY)).to_have_count(0)
 
         # What a program started in the last hour is not this group's: it is counted
         # under its own day.
         expect(row(view, "claude", sid(NIGHTLY))).to_have_count(0)
-        today = group(view, shown_day(moment))
+        today = group(view, shown_day(seed_moment()))
         expect(today.locator('[data-line="program"] span')).to_have_text("1 started by a program")
 
         # Nothing says what runs now: no group but the last hour's, the days and
@@ -415,7 +475,9 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         named_groups = view.locator("section").evaluate_all("all => all.map((one) => one.dataset.group)")
         assert all(re.fullmatch(r"recent|earlier|\d{4}-\d\d-\d\d", key) for key in named_groups), named_groups
         expect(view.locator("moxi-ui-row[fact]")).to_have_count(0)
-        expect(recent.locator("moxi-ui-row [slot='acts']")).to_have_text(["Open", "Open"])
+        expect(recent.locator("moxi-ui-row .c-state moxi-ui-mark")).to_have_count(3)
+        for mark in recent.locator("moxi-ui-row .c-state moxi-ui-mark").all():
+            expect(mark).to_have_attribute("state", "off")
         ui_times.check(view)
         return [shown(page)]
 
@@ -499,8 +561,8 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(day.locator("moxi-ui-row")).to_have_count(10)
         expect(target.locator(".name")).to_have_text("release-notes")
         expect(target.locator(".where")).to_have_text("proj-b")
-        expect(target.locator(".l2")).to_have_text(
-            re.compile(r"^\s*1 subagent\s*·.*You:\s*" + re.escape(RELEASE_PROMPT) + r"\s*$"))
+        expect(target.locator(".c-state")).to_have_text(re.compile(r"^\s*not running in Moxi · 1 subagent\s*$"))
+        expect(target).to_have_attribute("rest", RELEASE_PROMPT)
         steps.append(shown(page))
 
         # What programs started yesterday is one line under the day, opened and shut.
@@ -548,7 +610,9 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
-            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*$", re.S))
+            re.compile(r"^\s*Folder\s*all.*Harness\s*all.*When\s*any time▾?\s*$", re.S))
+        expect(view.locator('[data-part="summary"]')).to_have_text(f"{ALL} sessions")
+        expect(view.locator('[data-part="acts"]').get_by_role("button", name="Upload")).to_be_visible()
 
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.
@@ -612,7 +676,7 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
 
 
 def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act(
-        on_both, installs, ui_browser, moment, ui_times):
+        on_both, installs, ui_browser, ui_times):
     settled = pytest.importorskip("moxi_ui.testing.browser").settled
     clipboard = ui_browser.browser_type.name == "chromium"
     for shell in installs.values():
@@ -649,7 +713,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(head.locator('[data-line="name"]')).to_have_text("fix-tooltips")
         expect(head.locator('[data-line="where"]')).to_have_text("proj-a")
         expect(head.locator('[data-line="session"]')).to_have_text(
-            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} {clock_pattern(ui_times)} · 1 prompt$"))
+            re.compile(rf"^claude · [^·]+ · started {day_word(seed_moment() - 2400)} {clock_pattern(ui_times)} · 1 prompt$"))
         window = panel.locator('[data-part="window"]')
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)

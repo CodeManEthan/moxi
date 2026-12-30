@@ -177,7 +177,7 @@ export interface Delivery {
   held: boolean;
 }
 
-/** One message as comms' reads send it. */
+/** One message from comms, with any separate quotes and question joined to its text. */
 export interface Mail {
   message_id: string;
   at: number;
@@ -219,6 +219,17 @@ export function mailPath(name: string, before: string | null = null): string {
 /** comms' read of the mail state, which names the operator's addresses. */
 export const MAIL_STATE_PATH = "api/mail-state";
 
+/** The wording follows comms' `messageText`. */
+function mailText({ text, said, asked, author_tier }: Record<string, unknown>): string | null {
+  if (!isText(text)) return null;
+  const quotes = words(said);
+  if (quotes.length === 0) return text;
+  const label = author_tier === "operator" ? "Your words" : "Quotes you";
+  const question = isText(asked) ? ` Asked: "${asked}"` : "";
+  const line = `${label}: ${quotes.map((quote) => `"${quote}"`).join(" ")}${question}`;
+  return text === "" ? line : `${text}\n${line}`;
+}
+
 function parseMail(item: unknown): Mail | null {
   if (!isRow(item) || !isText(item.message_id) || !finite(item.at) || !isText(item.author)) return null;
   const rows = Array.isArray(item.rows) ? item.rows.filter(isRow).filter((row) => isText(row.qualified) && isText(row.state)) : [];
@@ -229,7 +240,7 @@ function parseMail(item: unknown): Mail | null {
     author_tier: isText(item.author_tier) ? item.author_tier : "",
     to: words(item.to),
     posture: isText(item.posture) ? item.posture : null,
-    text: isText(item.text) ? item.text : null,
+    text: mailText(item),
     withdrawn: item.withdrawn === true,
     rows: rows.map((row) => ({ qualified: row.qualified as string, state: row.state as string, held: row.held === true })),
   };

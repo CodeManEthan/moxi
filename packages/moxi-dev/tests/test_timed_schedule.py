@@ -477,6 +477,17 @@ RECORD = ('[machines.host-b]\nreach = "none"\nos = "windows"\n'
           '[machines.box-c]\nhost = "box-c"\nos = "linux"\n')
 
 
+@pytest.fixture
+def needs_machines():
+    """Skip a test of the check `--take` makes against the machines record where the
+    machines module, an extra of moxi-dev, doesn't load: without it there is no check."""
+    from moxi import modules
+
+    found = modules.load("machines", interface=1)
+    if not found.ok:
+        pytest.skip(f"needs the machines module, moxi-dev's machines extra: {found.reason}")
+
+
 @pytest.mark.parametrize("name", ["host-b", "HOST-B", "box-c"])
 def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
         clone, env, fakes, tmp_path, name):
@@ -487,7 +498,7 @@ def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
 
 
 def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
-        clone, env, fakes, tmp_path, capsys):
+        clone, env, fakes, tmp_path, capsys, needs_machines):
     write_machines(RECORD)
     results = tmp_path / "results"
     results.mkdir()
@@ -501,7 +512,7 @@ def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
 
 
 def test_take_with_the_record_unreadable_exits_2_with_its_reason(
-        clone, env, fakes, tmp_path, capsys):
+        clone, env, fakes, tmp_path, capsys, needs_machines):
     write_machines('[machines.host-b]\nos = "plan9"\n')
     results = tmp_path / "results"
     results.mkdir()
@@ -1213,6 +1224,45 @@ def test_remove_tree_moves_a_refused_path_into_the_trash_unless_its_rename_is_re
     assert [(path, type(exc)) for path, exc in stayed][:1] == [
         (tree / "sub" / "held.pyd", PermissionError)]
     assert (tree / "sub" / "held.pyd").exists() and len(list(trash.iterdir())) == 1
+
+
+def test_remove_tree_adds_bits_to_nothing_above_its_root(tmp_path, monkeypatch):
+    from moxi_dev import temp
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "file").write_text("x\n")
+    real_chmod, real_rmdir, real_unlink = os.chmod, os.rmdir, os.unlink
+    chmodded, refused = [], {"root": True, "file": True}
+
+    def chmod(path, mode, *args, **kwargs):
+        chmodded.append(Path(path))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    def rmdir(path, *args, **kwargs):
+        if refused["root"] and Path(path) == tree:
+            raise PermissionError(13, "held", str(path))
+        return real_rmdir(path, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        if refused["file"] and Path(path).name == "file":
+            refused["file"] = False
+            raise PermissionError(13, "held", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    monkeypatch.setattr(os, "unlink", unlink)
+    stayed = []
+    temp._remove_tree(tree, stayed=stayed)
+    assert [path for path, _exc in stayed] == [tree]
+    assert set(chmodded) == {tree / "sub", tree, tree / "sub" / "file"}
+    chmodded.clear()
+    stayed.clear()
+    temp._remove_tree(tree, stayed=stayed)
+    assert chmodded == [tree] and [path for path, _exc in stayed] == [tree]
+    refused["root"] = False
+    temp._remove_tree(tree, stayed=stayed)
+    assert not tree.exists()
 
 
 def _refused(held, path):

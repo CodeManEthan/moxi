@@ -9,6 +9,7 @@ import type {
   TermsRow, Window,
 } from "./feed.ts";
 import type { Clock } from "./days.ts";
+import { earlyWords, NO_CLAUDE_WINDOW, NOT_REPORTED } from "./limits-model.ts";
 
 /** The sum of what `pick` reads off each item. */
 function sum<T>(items: T[], pick: (item: T) => number): number {
@@ -395,7 +396,7 @@ export interface Meter {
   key: string;
   title: string;
   state: string;
-  /** The state as words: normally `state`, or `not reported since <time>`. */
+  /** The state in words, including an absent or no longer reported window. */
   status: string;
   /** The bar's fill, 0 to 1. */
   fill: number;
@@ -403,6 +404,8 @@ export interface Meter {
   tone: Tone;
   /** When it resets: `resets in 2h 05m (2026-11-02 18:00)`, or null. */
   reset: string | null;
+  /** The reset ahead of schedule its period began with (`earlyWords`), or null. */
+  early: string | null;
   /** How old the reading is, or null. */
   age: string | null;
   /** When it fills, or why that isn't known. */
@@ -414,7 +417,6 @@ export interface Meter {
 /** Where a meter turns to warn and to error, in percent. */
 export const WARN_AT = 75;
 export const ERROR_AT = 90;
-const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
 
 export function meter(row: Window, now: number, clock: Clock): Meter {
   const used = row.used_percent;
@@ -424,17 +426,20 @@ export function meter(row: Window, now: number, clock: Clock): Meter {
   const reported = isoSeconds(row.seen_at) ?? isoSeconds(row.observed_at);
   const full = isoSeconds(row.full_at);
   const notReported = row.reason === NOT_REPORTED;
-  const reason = [notReported ? null : row.reason, row.note].filter((line): line is string => !!line).join("; ");
+  const absent = row.reason === NO_CLAUDE_WINDOW;
+  const reason = [notReported || absent ? null : row.reason, row.note].filter((line): line is string => !!line).join("; ");
   return {
     key: `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`,
     title: `${row.harness} ${row.label}`,
     state: row.state,
-    status: notReported && reported !== null ? `not reported since ${fmtMoment(reported, clock)}` : row.state,
+    status: absent ? NO_CLAUDE_WINDOW
+      : notReported && reported !== null ? `not reported since ${fmtMoment(reported, clock)}` : row.state,
     fill: used === null ? 0 : Math.min(1, Math.max(0, used / 100)),
     percent: fmtPercent(used),
     tone,
     reset: notReported || resets === null ? null
       : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets, clock)})` : `reset ${fmtAgo(resets, now)}`,
+    early: fresh ? earlyWords(row, clock.day(now), clock) : null,
     age: notReported || reported === null ? null : `read ${fmtAgo(reported, now)}`,
     full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full, clock)})`
       : fresh && row.projection ? `no fill time: ${row.projection}` : null,

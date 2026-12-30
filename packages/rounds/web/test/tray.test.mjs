@@ -5,7 +5,8 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
   ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, correctableRuling, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH,
-  eachLeadWords, FIELD_MAX, isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords,
+  eachLeadWords, FIELD_MAX, isAnswerable, isUnmarked, kindWords, leadCommand, leadsKnown, messageWords, mintId, overCap, postsOf,
+  recipientWords,
   noLeadWords, receiptLines, RULE_LINE,
   RULE_LINE_ALONE, sameRuling, sendable, sendNowWords, sendWords, Tray, trayKey,
 } from "../src/tray.ts";
@@ -161,12 +162,31 @@ test("with no comms the page records its kinds and an own-words answer, and a co
                "page records it");
   // The words stay out of the command, whatever they hold, so it reads the same in any shell.
   assert.equal(chipOf(draft("correct", { text: "no" }, "kestrel/billing-export", "C2"), alone),
-               "moxi rounds rule kestrel/billing-export --text TEXT --said SAID --supersedes C2 --record PTR");
+               "moxi rounds rule kestrel/billing-export --text TEXT [--said SAID unless PTR is comms:<digits>] "
+               + "--supersedes C2 --record PTR");
   const mixed = [draft("words", { text: "x" }), draft("park"),
                  draft("pick", { chose: "a" }, "kestrel/ledger"), draft("correct", { text: "no" })];
   assert.equal(sendable(mixed, alone).length, 3);
   assert.equal(sendWords(mixed, alone), "Record 3 answers");
   assert.equal(sendWords(mixed, each), "Send");
+});
+
+// The commands the server gives at `PTR` (`pageacts.command`), pinned in
+// tests/test_page_answers.py and tests/test_answering.py with these same characters.
+const SERVER_AT_PTR = {
+  correct: "moxi rounds rule atlas/billing-export --text TEXT [--said SAID unless PTR is comms:<digits>] "
+    + "--supersedes C1 --record PTR",
+  words: "moxi rounds rule atlas/billing-export Q4 --text TEXT [--said SAID unless PTR is comms:<digits>] "
+    + "--record PTR",
+};
+
+test("the page shows the command the server gives at PTR, for a correction and for own words", () => {
+  const alone = { comms: false, to: EACH, leadOf };
+  const correct = draft("correct", { text: "a TSV" }, "atlas/billing-export", "C1");
+  assert.equal(leadCommand(correct), SERVER_AT_PTR.correct);
+  assert.equal(chipOf(correct, alone), SERVER_AT_PTR.correct);
+  assert.equal(leadCommand(draft("words", { text: "yes" }, "atlas/billing-export", "Q4")), SERVER_AT_PTR.words);
+  assert.equal(leadCommand(draft("explain")), null);
 });
 
 test("an own-words answer is sent with no comms and with no lead", () => {
@@ -415,6 +435,44 @@ test("a sent correction reads recorded, by its actor, once the corrected ruling'
   assert.equal(receiptLines(other, { today: TODAY, clock: UTC })[2].offer, "correct");
   // Only a correction reads it.
   assert.equal(correctionFound(draft("words"), record(ruling({}))), null);
+});
+
+test("a marked correction names the act as its pointer and reads recorded from a ruling at it", () => {
+  const act = "page:rounds/x@2026-11-21T11:40:00Z";
+  const command = `moxi rounds rule kestrel/billing-export --text TEXT --said SAID --supersedes C3 --record ${act}`;
+  const sent = { ...draft("correct", { text: "the first, not the second" }, "kestrel/billing-export", "C3"), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "C3", kind: "correct", state: "sent", record: act, command,
+    message: { to: "atlas", at: AT, id: "m2", delivery: "delivered" } } };
+  const lines = (one) => receiptLines(one, { today: TODAY, clock: UTC }).map((line) => line.text);
+  assert.deepEqual(lines(sent), ['"the first, not the second"', "Sent to atlas at 11:40, comms m2. The pointer is this act:",
+    act, "With atlas, not recorded yet", command]);
+  assert.equal(isUnmarked(sent), false);
+  assert.equal(isAnswerable("ruling", "open", sent, { fresh: true }), false);
+  const ruled = { ...sent, found: { id: "C5", text: "a, the first", record: act, actor: "builder-1", at: AT } };
+  assert.deepEqual(lines(ruled).slice(3), ["Recorded as C5: a, the first", "by builder-1"]);
+  const other = { ...sent, found: { ...ruled.found, record: "comms:m2" } };
+  assert.deepEqual(lines(other).slice(3), ["Ruled as C5 from comms:m2, not from this act"]);
+});
+
+test("an unmarked correction shows how it can still count, no command, and offers its form again", () => {
+  const reason = "This page wasn't signed in at your own terminal, so the lead has no command to record this correction.";
+  const sent = { ...draft("correct", { text: "the first" }, "kestrel/billing-export", "C3"), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "C3", kind: "correct", state: "sent", reason,
+    message: { to: "atlas", at: AT, id: "m2", delivery: "delivered" } } };
+  const lines = receiptLines(sent, { today: TODAY, clock: UTC });
+  assert.deepEqual(lines.map((line) => line.text), ['"the first"', "Sent to atlas at 11:40, comms m2.", reason]);
+  assert.ok(lines.every((line) => !line.mono && !line.text.includes("not recorded yet")));
+  assert.equal(isUnmarked(sent), true);
+  assert.equal(isAnswerable("ruling", "open", sent, { fresh: true }), true);
+  // A row with a record, a reason and no command shows the reason, and its form stays hidden.
+  const recorded = { ...sent, receipt: { ...sent.receipt, record: "page:rounds/x@2026-11-21T11:40:00Z" } };
+  assert.deepEqual(receiptLines(recorded, { today: TODAY, clock: UTC }).map((line) => line.text).slice(2), [reason]);
+  assert.equal(isAnswerable("ruling", "open", recorded, { fresh: true }), false);
+  // A correction kept from before, with a command and no record, is no unmarked one.
+  const before = { ...sent, receipt: { ...sent.receipt, reason: null,
+                                       command: "moxi rounds rule kestrel/billing-export --supersedes C3 --record comms:m2" } };
+  assert.equal(isUnmarked(before), false);
+  assert.equal(isAnswerable("ruling", "open", before, { fresh: true }), false);
 });
 
 test("a found ruling is the same only when every field is", () => {

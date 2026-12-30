@@ -6,6 +6,10 @@ second records the end before it does fallible indexing, then copies only the jo
 source session's normalized request vectors and matching window boundaries into the
 compact readings store.  Repeating either call with the same facts is harmless.
 
+A run may carry a label, a group and a part (`moxi_usage.groups`), given at its start or
+later by its id.  An ended run that belongs to an open opening of its group is kept
+past the retention days until that opening closes.
+
 The tables deliberately contain no prompts, responses, credentials, environment or
 configured home path.  A SHA-256 key proves which configured source root was expected;
 the path itself remains in config and the token index, where the join is performed.
@@ -21,7 +25,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from . import accounts, readings
+from . import accounts, groups, readings
 
 TOKEN_PROVENANCE = json.dumps(
     {"normalization": "sessions-request-v1", "source": "usage-token-index"},
@@ -59,12 +63,17 @@ class JobResult:
 
 def begin_job(run_id: str, entry: str, harness: str, usage_account: str, work: str,
               model: str | None, started_at: float, *,
+              group: str | None = None, part: str | None = None,
               env: Mapping[str, str] | None = None) -> JobStart:
     """Start one passive observation and return its stable handle.
 
     ``run_id`` is the launcher's request id.  The immutable facts must match when a
     repeated call finds the row.  The configured source root is used for the later join,
     but only its digest is copied to the compact tables.
+
+    ``group`` and ``part`` are the run's label, given together or not at all.  A repeated
+    call that gives a label sets it on a row that has none, and is refused when the row
+    holds another.
     """
     ident = _text(run_id, "run_id")
     rotation = _text(entry, "entry")
@@ -73,6 +82,7 @@ def begin_job(run_id: str, entry: str, harness: str, usage_account: str, work: s
     work_label = _text(work, "work")
     model_name = _optional_text(model, "model")
     started = _number(started_at, "started_at")
+    label = groups.run_label(group, part)
     account = accounts.by_id(account_id, env=env)
     if account.harness != harness_name:
         raise ValueError(
@@ -104,6 +114,14 @@ def begin_job(run_id: str, entry: str, harness: str, usage_account: str, work: s
                 "source_root_key": root_key, "started_at": started,
             }
             _same_identity(row, expected)
+            if label is not None:
+                conn.execute(
+                    "UPDATE usage_jobs SET label_group = ?, label_part = ? "
+                    "WHERE run_id = ? AND label_group IS NULL", (*label, ident))
+                _same_identity(
+                    conn.execute("SELECT * FROM usage_jobs WHERE run_id = ?", (ident,)
+                                 ).fetchone(),
+                    {"label_group": label.group, "label_part": label.part})
             _begin_windows(conn, row, account)
         prune_store(conn, now=started, days=_history_days(env))
     finally:
@@ -114,7 +132,8 @@ def begin_job(run_id: str, entry: str, harness: str, usage_account: str, work: s
 def finish_job(start: JobStart, ended_at: float, outcome: str,
                session_id: str | None = None, *,
                env: Mapping[str, str] | None = None) -> JobResult:
-    """Finish and ingest one observation, preserving the end if indexing fails."""
+    """Finish and ingest one observation, preserving the end if indexing fails. A run
+    with no session id has nothing to join, so it runs no index pass."""
     if not isinstance(start, JobStart):
         raise TypeError("start must be the JobStart returned by begin_job")
     ended = _number(ended_at, "ended_at")
@@ -135,6 +154,8 @@ def finish_job(start: JobStart, ended_at: float, outcome: str,
         if lane is None or _root_key(lane.source_root) != row["source_root_key"]:
             return _set_failure(start.run_id, "root-mismatch", "unavailable",
                                 "configured source root changed", env)
+        if session is None:
+            return _set_failure(start.run_id, "missing", "unavailable", "no session id", env)
         indexed = index.pass_(lanes=[lane.id], env=env, now=ended)
         if indexed is not None and indexed.lanes.get(lane.id, {}).get("state") != index.ONLINE:
             return _set_failure(start.run_id, "listing-unavailable", "unavailable",
@@ -237,11 +258,33 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
 
 
 def prune_store(conn: Any, *, now: float, days: float) -> int:
-    """Delete ended compact observations older than ``points.history_days``."""
+    """Delete ended compact observations older than ``points.history_days``, except a
+    labelled run that belongs to an open opening of its group. Keep a count of lost
+    runs for each recorded closed opening, apart from runs that started no turn."""
+    from moxi.store import transaction
+
+    from . import points
+
     cutoff = now - days * readings.DAY
-    return conn.execute(
-        "DELETE FROM usage_jobs WHERE ended_at IS NOT NULL AND ended_at < ?", (cutoff,)
-    ).rowcount
+    with transaction(conn):
+        affected = conn.execute(
+            "SELECT DISTINCT o.label_group, o.opened_at, o.closed_at "
+            "FROM usage_jobs j JOIN usage_group_openings o ON o.label_group = j.label_group "
+            "AND o.opened_at <= j.started_at AND j.started_at < o.closed_at "
+            "WHERE j.ended_at < ?", (cutoff,)).fetchall()
+        for group, opened_at, closed_at in affected:
+            expired = points._expiring_group_runs(conn, group, opened_at, closed_at, cutoff)
+            if expired:
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = value + excluded.value",
+                    (groups._expired_runs_key(group, opened_at), expired))
+        return conn.execute(
+            "DELETE FROM usage_jobs WHERE ended_at < ? "
+            "AND NOT EXISTS (SELECT 1 FROM usage_group_openings o "
+            "WHERE o.label_group = usage_jobs.label_group AND o.closed_at IS NULL "
+            "AND o.opened_at <= usage_jobs.started_at)", (cutoff,)
+        ).rowcount
 
 
 def _record_end(start: JobStart, ended: float, outcome: str, session_id: str | None,

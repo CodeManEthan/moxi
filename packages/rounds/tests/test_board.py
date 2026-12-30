@@ -4,14 +4,22 @@ says of each build given as `steps.Seen`."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
+import types
 
+import design_kit
 import pytest
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
+from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, render_step, ruling, showing, steps,
-                         step_workers, verdicts, workers)
+from moxi_rounds import (board, checking, closing, commissioning, drift, events, freezing,
+                         index, listing, log, next_step, opening, parked, render_step,
+                         ruling, showing, steps, step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
+from moxi_rounds import state as states
 from moxi_rounds.errors import Unmet
 
 ROUND = "kestrel/billing-export"
@@ -53,7 +61,7 @@ def stage(id_: str, *, after=(), round_=None) -> str:
         return "\n".join(["[[stage]]", f'id = "{id_}"', f'round = "{round_}"',
                           "after = []"])
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "kestrel"',
-                      f'branch = "branch-{id_.lower()}"',
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
                       f"after = [{', '.join(repr(one) for one in after)}]"])
 
 
@@ -65,7 +73,7 @@ def question(id_: str, blocks: str | None = None) -> str:
 def fold(round_dir, *entries, prose: str = "") -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n{prose}```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="lead")
 
 
@@ -76,6 +84,8 @@ def verdict(round_dir, word: str = "publishable", **keys) -> None:
     count = next(_reports)
     lines = [f'verdict = "{word}"', 'pass = "full"', 'by = "checker"', 'model = "m"']
     lines += [f"{key} = {value}" for key, value in keys.items()]
+    if keys.get("kind") == '"design"':
+        lines.append('exists = "searched"')
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# Report {count}\n\n```toml rounds\n" + "\n".join(lines) + "\n```\n",
                     encoding="utf-8")
@@ -701,7 +711,13 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     made = part()
     assert all(one["then"] == [] for one in made.groups)
     found = board.record(made, "commission", "B1", board.Items())
-    assert found["next"]["then"] == [f"moxi rounds commission {ROUND} B1 --builder NAME"]
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    # The kit's round has no finished line, so its first commission takes one.
+    expected = [f"moxi rounds commission {ROUND} B1 --builder NAME {told.words} "
+                "--finished-line TEXT"]
+    if told.kinds:
+        expected.append(told.kinds)
+    assert found["next"]["then"] == expected
     assert found["next"]["by"] == "lead"
     assert found["state"] == "owed"
 
@@ -820,6 +836,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
 
 @pytest.mark.parametrize(("event", "expected"), [
     ({"type": "build.dropped", "stage": "B2"}, ("commission", "B2")),
+    ({"type": "build.handed_in", "stage": "B2", "state": "done"}, ("verify-build", "B2")),
+    ({"type": "build.level", "stage": "B2", "level": "Plain"}, ("commission", "B2")),
+    ({"type": "drive.did", "stage": "B2", "step": "fix"}, ("fix", "B2")),
+    ({"type": "drive.ended", "stage": "B2", "step": "verify-build"}, ("verify-build", "B2")),
     ({"type": "ruling.recorded", "rules": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.settled", "id": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.raised", "id": "B1.M2"}, ("ratify", None)),
@@ -856,6 +876,13 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
       "pass": "drift"}, "drift re-check passed"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "fold-first"}, "sent back"),
     ({"type": "build.commissioned"}, "commissioned"),
+    ({"type": "build.handed_in", "stage": "B1", "state": "done"}, "handed in"),
+    ({"type": "build.level", "stage": "B1", "level": "Plain"}, "level set"),
+    ({"type": "stage.parked", "stage": "B1", "state": "parked"}, "park marked"),
+    # A log from before the park mark keeps its hold marks, said the same way.
+    ({"type": "hold.marked", "stage": "B1", "state": "held"}, "park marked"),
+    ({"type": "drive.did", "stage": "B1", "step": "fix"}, "driver acted"),
+    ({"type": "drive.ended", "stage": "B1", "step": "fix"}, "queue job ended"),
     ({"type": "finding.marked", "id": "B1.L2", "state": "fixed"}, "B1.L2 marked fixed"),
     ({"type": "build.dropped"}, "dropped"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "publishable",
@@ -863,6 +890,9 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
     ({"type": "brief.sized", "stage": "B1", "slice": 2}, "brief sized"),
     ({"type": "ruling.recorded", "id": "B1.M2", "rules": "B1.M2"}, "ruling recorded"),
     ({"type": "ci.read", "reading": "green"}, "CI green"),
+    ({"type": "check.sending"}, "check being sent to a cloud session"),
+    ({"type": "check.sent"}, "send to a cloud session ended"),
+    ({"type": "check.unfinished"}, "check in a cloud session not finished"),
     ({"type": "wait.marked", "id": "B1.W1", "state": "done"}, "job marked done"),
     ({"type": "finish.action", "stage": "B1", "id": "merge", "kind": "merge",
       "state": "ok"}, "finish: merge ok"),
@@ -913,6 +943,78 @@ def test_the_strip_carries_the_exact_builds_workers(kit):
     assert [(one["role"], one["harness"], one["session"], one["agent"],
              one["known"], one["ended"]) for one in found["workers"]] == [
         ("builder", "codex", "session-1", "thread-1", True, None)]
+
+
+def _day_part(history: list[dict]) -> board.Part:
+    """A part of `ROUND` whose log is `history`, for the day's acts alone."""
+    found = types.SimpleNamespace(state=types.SimpleNamespace(history=history),
+                                  name=ROUND, project="kestrel")
+    return board.Part(found=found, seen={}, every=(), groups=())
+
+
+def _event(n: int, at: str, kind: str, **fields) -> dict:
+    return {"n": n, "at": at, "type": kind, **fields}
+
+
+def test_the_days_acts_are_the_build_events_since_the_cutoff_newest_first(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    ran(round_dir, code=1)
+    build_verdict(round_dir, "fold-first")
+    append(round_dir, "build.handed_in", stage="B1", state="done", block="state: done")
+    acts = board.day_acts(part(), board.day_since())
+    assert [(one["stage"], one["kind"], one["act"]) for one in acts] == [
+        ("B1", "build", "handed in"), ("B1", "build", "sent back"),
+        ("B1", "build", "check failed"), ("B1", "build", "commissioned")]
+    assert {one["round"] for one in acts} == {ROUND}
+    assert {one["project"] for one in acts} == {"kestrel"}
+    assert [one["n"] for one in acts] == sorted((one["n"] for one in acts), reverse=True)
+    # The design's verdict names no stage, and the round's opening is no build's event.
+    assert board.day_acts(part(), "9999-01-01T00:00:00Z") == ()
+
+
+def test_the_days_acts_stop_at_the_first_event_before_the_cutoff():
+    history = [_event(1, "2026-12-25T01:00:00Z", "build.commissioned", stage="B1"),
+               _event(2, "2026-12-24T07:00:00Z", "build.handed_in", stage="B1"),
+               _event(3, "2026-12-25T09:00:00Z", "check.ran", stage="B1", exit_code=0,
+                      step="check"),
+               _event(4, "2026-12-25T10:00:00Z", "queue.join", stage="B1"),
+               _event(5, "2026-12-25T10:30:00Z", "question.asked", id="Q1")]
+    acts = board.day_acts(_day_part(history), "2026-12-25T00:00:00Z")
+    # Event 2 is older than the cutoff, so the reading stops there: event 1 isn't read.
+    assert [(one["n"], one["kind"], one["act"]) for one in acts] == [
+        (4, "landing", "joined the queue"), (3, "build", "check passed")]
+    assert board.day_since("2026-12-25T10:00:00Z") == "2026-12-24T10:00:00Z"
+
+
+def test_a_build_the_queue_landed_reads_as_one_landing():
+    history = [_event(1, "2026-12-25T08:00:00Z", "build.commissioned", stage="B1"),
+               _event(2, "2026-12-25T09:00:00Z", "queue.join", stage="B1"),
+               _event(3, "2026-12-25T09:10:00Z", "queue.batch", stage="B1"),
+               _event(4, "2026-12-25T09:30:00Z", "finish.action", stage="B1"),
+               _event(5, "2026-12-25T09:30:00Z", "finish.done", stage="B1"),
+               _event(6, "2026-12-25T09:30:00Z", "queue.landed", stage="B1"),
+               # A later build of the stage, landed by its own finish.
+               _event(7, "2026-12-25T10:00:00Z", "build.commissioned", stage="B1"),
+               _event(8, "2026-12-25T10:30:00Z", "finish.done", stage="B1"),
+               _event(9, "2026-12-25T10:40:00Z", "build.dropped", stage="B2")]
+    acts = board.day_acts(_day_part(history), "2026-12-25T00:00:00Z")
+    assert [(one["n"], one["kind"], one["act"]) for one in acts] == [
+        (9, "build", "dropped"), (8, "build", "landed"), (7, "build", "commissioned"),
+        (6, "landing", "landed by the queue"), (3, "landing", "batched"),
+        (2, "landing", "joined the queue"), (1, "build", "commissioned")]
+
+
+def test_the_days_list_is_every_rounds_acts_newest_first_cut_at_its_size():
+    one = [{"round": "a", "n": n, "at": f"2026-12-25T0{n}:00:00Z"} for n in (1, 5, 7)]
+    other = [{"round": "b", "n": n, "at": f"2026-12-25T0{n}:00:00Z"} for n in (2, 3)]
+    old = [{"round": "c", "n": 1, "at": "2026-12-23T00:00:00Z"}]
+    made = board.day_of([one, other, old], "2026-12-24T00:00:00Z")
+    assert [(act["round"], act["n"]) for act in made] == [
+        ("a", 7), ("a", 5), ("b", 3), ("b", 2), ("a", 1)]
+    assert len(board.day_of([one, other], "2026-12-24T00:00:00Z", size=2)) == 2
+    assert board.DAY_MAX == 100
 
 
 def test_a_dropped_build_has_a_done_dropped_terminal_step_in_the_strip(kit):
@@ -1040,6 +1142,23 @@ def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit)
     assert items.questions == ("Q1",)
 
 
+def test_an_install_step_is_the_directors_switch_and_not_the_operators(kit):
+    kit()
+    view = switch_state(install_switch(), switch_stage_finished("B1"))
+    body = dict(index._switches(view))["N1"]
+    restored = switches.from_body("N1", body)
+    found = dataclasses.replace(switch_shown(view), settings=own.load(),
+                                project_lead="round-lead")
+    made = board.part(found, {}, models={})
+
+    assert restored.kind == switches.INSTALL
+    assert switches.obligation(restored).by == switches.DIRECTOR
+    assert listing.operator_owes(body) is None
+    close = board.close_cell(made, board.Items())
+    assert (close["state"], close["word"], close["by"]) == (
+        "owed", "switch", "round-lead")
+
+
 # -- each stage's facts and the round's versions -----------------------------------------
 
 def line_of(made: board.Part, stage_id: str, reader=None) -> dict:
@@ -1120,6 +1239,59 @@ def test_a_round_serves_when_it_opened_and_each_frozen_version(kit):
     assert all(one["at"] for one in value["versions"])
 
 
+def test_a_round_serves_its_parked_stages_with_what_parks_each(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    # B1 under an old hold mark, from a log written before the park mark.
+    append(round_dir, "hold.marked", stage="B1", state="held", record="comms:9")
+    commission(round_dir, "B2")
+    append(round_dir, "build.level", stage="B2", kind="backlog", level="parked",
+           as_set={"runs": "never", "lands_while_paused": False, "side": "after"},
+           rank=0, reason="later work", by="operator")
+    made = part()
+    held = [{"stage": one, **parked.of(made.state, None, one).data()}
+            for one in ("B1", "B2")]
+
+    value = board.round_value(made, board.columns([made.state.steps]), board.Items(),
+                              step=None, counts={}, on_hold=held)
+
+    assert [(one["stage"], one["whose"], one["said"]) for one in value["on_hold"]] == [
+        ("B1", "stage", "own mark, record comms:9"),
+        ("B2", "level", "level parked, kind backlog, reason later work")]
+
+
+def test_a_round_s_value_is_handed_what_needs_every_round_without_its_log(kit):
+    """`handed` lays other columns, workers, counts, stalls and holds over a value as
+    `round_value` makes it with them, and gives the value itself when nothing differs."""
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    commission(round_dir, "B1")
+    append(round_dir, "hold.marked", stage="B2", state="held", record="comms:9")
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef", role="build",
+           harness="claude", session="s-1", act="a-1")
+    made = part()
+    own = board.columns([made.state.steps])
+    wide = board.columns([made.state.steps,
+                          [{"step": "their-own-step", "kind": "user", "command": "x"}]])
+    known = workers.read({made.name: made.state.history})
+    listed = {"counts": {"open": 2}, "stalls": [{"stage": "B1", "days": 3}],
+              "on_hold": [{"stage": "B2", **parked.of(made.state, None, "B2").data()}]}
+    bare = board.round_value(made, own, board.Items(), step=None, counts={},
+                             known=workers.read({}))
+    builds_ = board.line_builds(made, bare)
+    assert "0123456789abcdef" in builds_ and None in builds_
+
+    given = board.handed(bare, own, builds_, wide, known=known, **listed)
+    assert given == board.round_value(made, wide, board.Items(), step=None, known=known,
+                                      **listed)
+    assert any(line["workers"] for line in given["lines"])
+    again = board.handed(given, wide, builds_, wide, known=known, **listed)
+    assert again is given
+    # Back under its own columns with nothing handed it is the value it was made as.
+    assert board.handed(given, wide, builds_, own, known=workers.read({}), counts={},
+                        stalls=(), on_hold=()) == bare
+
+
 def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
     kit("fix")
     made = part()
@@ -1128,3 +1300,26 @@ def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
     assert value["opened_at"] is not None
     assert (value["versions"], value["version"]) == ([], None)
     assert value["lines"][0]["waits"] == []
+
+
+def test_the_fix_step_has_no_column_and_its_worker_record_breaks_nothing(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    append(round_dir, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
+           head=TIP, by="checker", model="m", report="report.md", findings=[
+               {"id": "L2", "severity": "major", "state": "open", "text": "a slip",
+                "goes": "fix"}], decisions=[])
+    append(round_dir, step_workers.EVENT, step="fix", stage="B1", worker="fixer-1",
+           role="builder")
+    made = part(seen=seen_of("B1"))
+    columns = board.columns([made.state.steps])
+
+    assert "fix" not in [one["id"] for one in columns]
+    assert cell_of(made, "fix", "B1")["state"] == "owed"
+    value = board.round_value(made, columns, board.Items(), step=None, counts={})
+    assert "fix" not in [one["column"] for line in value["lines"]
+                         for one in line["cells"] if "column" in one]
+    found = board.record(made, "verify-build", "B1", board.Items())
+    assert [one["id"] for one in found["findings"]["open"]] == ["B1.L2"]
+    assert "goes" not in found["findings"]["open"][0]

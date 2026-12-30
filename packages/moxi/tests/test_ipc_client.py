@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from conftest import ServerThread
@@ -667,6 +668,25 @@ def test_a_call_whose_request_cannot_be_written_times_out_and_ends_the_connectio
     with pytest.raises(ipc.IpcError) as caught:
         bounded(lambda: f.client.call("echo", [1], timeout_s=1))
     assert not isinstance(caught.value, ipc.Timeout)
+
+
+def test_send_waits_again_when_a_timed_lock_acquire_returns_early(monkeypatch):
+    """An early timed-acquire return spends the rest of the test's own clock."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyLock:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    client = object.__new__(_client.Client)
+    client._write_lock = EarlyLock()
+    monkeypatch.setattr(_client, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    assert not client._send({}, deadline=100.2)
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 def test_a_call_waiting_on_another_calls_blocked_write_times_out(fake):

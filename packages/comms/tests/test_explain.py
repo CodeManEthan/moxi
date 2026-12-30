@@ -13,7 +13,7 @@ it is asking about.
 from __future__ import annotations
 
 import pytest
-from conftest import cursor_of, put_cursor, wait_for_queue, wait_until
+from conftest import cursor_of, put_cursor, synced, wait_for_queue, wait_until
 
 from moxi_comms.store import books
 from moxi_comms.client import DaemonClient
@@ -55,7 +55,8 @@ def deliver_one(rig, shim, text="for the reviewer"):
 def test_every_named_reason_has_a_sentence():
     """A name with no sentence is a second thing to look up, which is the problem the
     card is about."""
-    names = {books.NO_CURSOR_YET, books.ALREADY_PAST, books.BEHIND, books.WAITING}
+    names = {books.NO_CURSOR_YET, books.ALREADY_PAST, books.BEHIND, books.WAITING,
+             books.UNSEEN}
     assert names == set(books.REASONS), "every name is in the table, and only names are"
     for name, sentence in books.REASONS.items():
         assert sentence.endswith(".") and len(sentence) > 60, name
@@ -78,7 +79,7 @@ def test_explain_compares_against_the_message_it_is_asked_about(rig):
 def test_the_four_cases_each_have_a_sentence():
     assert set(CASE_REASONS) == {CASE_HANDLED, CASE_NOT_ADDRESSABLE, CASE_IGNORED,
                                  CASE_TURN_INCOMPLETE, "expired", "withdrawn",
-                                 "reserved"}
+                                 "reserved", "sent-not-shown"}
 
 
 def test_explain_classifies_with_classify_over_handed_at(rig):
@@ -135,6 +136,61 @@ def test_delivered_but_the_turn_never_completed(rig):
     assert info["injected_through"] == message_id
     assert info["cursor"]["reason"] == books.NO_CURSOR_YET
     assert "for the reviewer" in info["digest"], "the input, not only the verdict"
+
+
+def _injected(rig, reviewer, text):
+    message_id = deliver_one(rig, reviewer, text)
+    reviewer.on_turn_boundary()                 # injects; the turn does not complete
+    assert wait_until(lambda: rig.daemon.injected_digest.get(IDENTITY))
+    return message_id
+
+
+def test_a_failed_hand_in_never_reads_as_shown(rig):
+    """A hand-in that failed before any turn took it (refused, lost or expired) says
+    that it isn't known whether its text went in, and never that it was shown."""
+    reviewer = rig.shim(name="reviewer", scope="proj-a")
+    message_id = _injected(rig, reviewer, "the text that may not have gone in")
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+
+    info = ask()
+    assert info["injected_unknown"] is True
+    assert message_id in info["waiting"]
+    code, out = rig.cli(["explain", IDENTITY], name="planner", scope="proj-a")
+    assert code == 0
+    assert "isn't known" in out and "whether the text went in" in out
+    assert "characters handed in" in out
+    assert "which may never have been shown" in out
+    assert "the text that may not have gone in" in out
+    assert "this identity was shown" not in out and "characters shown" not in out
+
+
+def test_a_turn_that_took_the_digest_still_reads_as_shown(rig):
+    """A digest a turn took was shown, however its hand-in's wait ended later; a turn
+    that ended unhandled showed it too. The next injection clears a failed one."""
+    reviewer = rig.shim(name="reviewer", scope="proj-a")
+    _injected(rig, reviewer, "taken by a turn")
+    reviewer._client.notify("activity", {"identity": IDENTITY,
+                                         "ref": [reviewer.awaiting_digest]})
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+
+    _injected(rig, reviewer, "a turn that failed")
+    reviewer._complete_turn(failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+
+    _injected(rig, reviewer, "a hand-in that failed")
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is True
+    rig.daemon.injected_digest.pop(IDENTITY)
+    _injected(rig, reviewer, "the next one")
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+    code, out = rig.cli(["explain", IDENTITY], name="planner", scope="proj-a")
+    assert "this identity was shown" in out and "isn't known" not in out
 
 
 def test_handled_says_so_and_names_the_cursor_reason(rig):
@@ -251,6 +307,32 @@ def test_the_verb_prints_the_facts_the_card_asked_for(rig):
     assert books.NO_CURSOR_YET in out                        # the named reason
     assert "the cursor moves on the adapter's turn boundary" in out.lower()
     assert "the diff needs a second pair of eyes" in out       # the input
+
+
+def test_the_verb_says_when_a_message_was_sent_into_a_terminal_and_why_mail_waits():
+    """A message sent into a terminal has no row; its facts say when it went, how it
+    ended or that it hasn't shown, and, for a session that asks, its own words."""
+    from moxi_comms import cli
+
+    hand = {"hand": 4, "message_id": "101", "recipient": IDENTITY, "state": "open",
+            "adapter": "grok", "queued_at": "2026-01-01T00:00:00Z",
+            "sent_at": "2026-01-01T00:01:00Z", "told_at": None, "ended_at": None,
+            "ended_by": None, "refused": None, "withdrawn_at": None,
+            "launch_bound": False}
+    info = {"identity": IDENTITY, "binding": None, "deliveries": 0, "waiting": [],
+            "injected_through": None, "digest": None, "activity_for": None,
+            "cursor": books.explain_cursor(None, "101"), "archive": None,
+            "delivery": {"message_id": "101", "delivered_for": None, "asked_for": True,
+                         "hand": hand, "unsent_reason": "an approval is open"}}
+    out = "\n".join(cli._render_facts(info))
+    assert "into its grok terminal" in out and "not shown there yet" in out
+    assert "its launch isn't bound" in out
+    assert "its session's words: an approval is open" in out
+    ended = "\n".join(cli._render_facts({**info, "delivery": {
+        **info["delivery"], "unsent_reason": None,
+        "hand": {**hand, "state": "let-go", "ended_by": "lead",
+                 "ended_at": "2026-01-01T00:09:00Z"}}}))
+    assert "ended let-go by lead" in ended and "unsent" not in ended
 
 
 def test_a_long_digest_is_cut_and_says_how_much_it_cut(rig):

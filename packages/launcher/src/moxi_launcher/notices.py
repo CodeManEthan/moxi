@@ -8,7 +8,8 @@ relaunches it flagged.
 |---|---|---|
 | `relaunched`, not flagged | new | nobody |
 | `relaunched`, flagged (its word the finding) | new, held on a screen or not ready | directors, then fallback |
-| `expired`, `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
+| `expired` | untouched: the session never went quiet in time | a self run's session, one note once no turn is open, unless it asked again |
+| `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
 | `changed` | untouched: a `/clear` since, the conversation that armed the run is gone | a self run's session, one note |
 | `changed`, word `later-turn` | untouched: a turn came after the one that asked | the session, one note once no turn is open, unless it asked again: bring the handoff up to date and ask again |
 | `refused` | untouched: its launch would have been refused | a self run's session, one note; a director's directors, then fallback |
@@ -19,18 +20,31 @@ relaunches it flagged.
 | `relaunch-failed`, `first-turn-not-sent`, `gone`, `error` | down, or up without its handoff | directors, then fallback |
 | `note-not-taken` | the note was refused or lost | directors, then fallback |
 
+**A self run whose session runs old Moxi code** (its `old-code` event, written once the
+job read the session's `code` old) sends the session no message at an end before the
+exit, since its cache may be cold by then and a message would wake it (`quiet_end`).
+`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before
+the exit tell nobody: turns' second request for a restart, or doctor's row, follows. Its
+`note` event records the verdict `not-sent` with the reason, so nothing reads as
+`note-not-taken`. A run a later turn called off keeps its note, which waits as above: that
+turn has just warmed the cache. `refused` and `not-exited` go to the directors, then the
+fallback, as a director's run's do (`OLD_TOLD`). The ends after the exit are told as
+above.
+
 **The note** goes to the session as a plain delivery through turns, bounded by
 `relaunch.wait_s`; refused, lost or not answered in time, it is not taken, and that is told
 past the session as `note-not-taken`. The run's own outcome stays what it ended with (the
 run was ended before the note, so the session can arm again at once); the note's fate is
 an event of the run.
 
-**The note of a run a later turn called off waits** (`waits_for_idle`). Sent at once it
-would queue behind the open turn and open the next one, which would call off the relaunch
-the agent asks for again in that turn. So the job sends it only while no turn is open
-(`note_if_idle`), and not at all once the agent has asked again, or past its bound; a note
-not sent is the run's `note` event with the verdict `not-sent` and the reason
-(`note_not_sent`), and nobody is told instead.
+**The note of a run a later turn called off, or of one that gave up waiting, waits**
+(`waits_for_idle`). Sent at once it would queue behind the open turn and open the next one,
+which would call off the relaunch the agent asks for again in that turn. So the job sends it
+only while no turn is open (`note_if_idle`), and not at all once the agent has asked again,
+or past its bound; a note not sent is the run's `note` event with the verdict `not-sent` and
+the reason (`note_not_sent`), and nobody is told instead. Whether a note waits and which
+words it has are asked apart: a run a later turn called off (`is_later_turn`) is told to
+bring its handoff up to date (`LATER_TURN_NOTE`), one that gave up waiting keeps `NOTE`.
 
 **A notice** goes through comms under the launcher's reserved send-only name, `console`,
 to the directors the launch named (`values_json["director"]`) and the box's policy
@@ -96,6 +110,14 @@ LATER_TURN = "later-turn"
 NOT_IDLE = ("busy-turn", "stale-turn", "loading")
 #: The verdict of a note that was never tried.
 NOT_SENT = "not-sent"
+#: The run event of a self run that read its session's code old (`oldcode.OLD_CODE`).
+OLD_CODE = "old-code"
+#: The ends of an old session's run told past the session, to the directors and then the
+#: fallback, rather than by a note.
+OLD_TOLD = ("refused", "not-exited")
+#: Why an old session's run sent it no note (`quiet_end`).
+OLD_QUIET = ("the session runs old Moxi code and its cache may be cold: a message would "
+             "wake it, so none was sent")
 
 NOTE = ("Relaunch note from launcher: run {run} did not run ({word}: {detail}). Nothing "
         "was exited. Carry on, and arm it again at your next pause point if you still "
@@ -147,8 +169,10 @@ def owes_note(run: store.Run, outcome: str | None,
               events: Sequence[store.RunEvent] = ()) -> bool:
     """Whether a self run that ended `outcome` tells its session by a note: the session
     was left in place, untouched (`NOTE_OUTCOMES`), not exited (`not-exited`), or past an
-    error before the run's `exit` event."""
-    if run.mode != "self" or outcome is None:
+    error before the run's `exit` event. Never for a run whose session runs old code
+    (`is_old_code`): its later-turn note waits (`waits_for_idle`), and its other ends are
+    quiet (`quiet_end`) or told past the session (`OLD_TOLD`)."""
+    if run.mode != "self" or outcome is None or is_old_code(events):
         return False
     if outcome in NOTE_OUTCOMES:
         return True
@@ -161,14 +185,43 @@ def note_text(run: store.Run) -> str:
     """The note a self run's session left in place is sent."""
     word = _own_word(run)
     detail = run.detail or "no detail"
-    template = LATER_TURN_NOTE if waits_for_idle(run) else NOTES.get(run.outcome or "", NOTE)
+    template = LATER_TURN_NOTE if is_later_turn(run) else NOTES.get(run.outcome or "", NOTE)
     return template.format(
         run=run.run_id, word=run.word or run.outcome or "ended", detail=detail,
         why=f" ({word})" if word else "", said=f"{word}: {detail}" if word else detail)
 
 
-def waits_for_idle(run: store.Run) -> bool:
-    """Whether the run's note waits until no turn is open: a later turn called the run off."""
+def waits_for_idle(run: store.Run, events: Sequence[store.RunEvent] = ()) -> bool:
+    """Whether the note of the self run `run` waits until no turn is open: a later turn
+    called the run off (`is_later_turn`), or it gave up waiting (`expired`) and its
+    `events` don't say its session runs old code (`is_old_code`). Sent at once, either note
+    could open the turn after the one the agent asks again in."""
+    return run.mode == "self" and (
+        is_later_turn(run) or (run.outcome == "expired" and not is_old_code(events)))
+
+
+def is_old_code(events: Sequence[store.RunEvent]) -> bool:
+    """Whether a run's `events` say it read its session's code old (`OLD_CODE`)."""
+    return any(event.kind == OLD_CODE for event in events)
+
+
+def quiet_end(run: store.Run, outcome: str | None,
+              events: Sequence[store.RunEvent] = ()) -> bool:
+    """Whether the self run `run`, whose session runs old code (`is_old_code`), ended
+    `outcome` before the exit telling nobody: an end that would have sent a note, less a
+    later turn's (`is_later_turn`) and those told past the session (`OLD_TOLD`)."""
+    if run.mode != "self" or outcome is None or not is_old_code(events):
+        return False
+    if is_later_turn(run) or outcome in OLD_TOLD:
+        return False
+    if outcome in NOTE_OUTCOMES:
+        return True
+    return outcome == "error" and not any(event.kind == "exit" for event in events)
+
+
+def is_later_turn(run: store.Run) -> bool:
+    """Whether a turn after the one the agent asked in called the run off: it ended
+    `changed`, word `LATER_TURN`. Its note is `LATER_TURN_NOTE`."""
     return run.outcome == "changed" and run.word == LATER_TURN
 
 
@@ -538,6 +591,9 @@ __all__ = [
     "NOT_IDLE",
     "NOT_SENT",
     "OFFLINE_RETRY_S",
+    "OLD_CODE",
+    "OLD_QUIET",
+    "OLD_TOLD",
     "RELAUNCHED",
     "RELAUNCH_LINE",
     "RESERVED_RETRY_S",
@@ -546,6 +602,8 @@ __all__ = [
     "directors",
     "hold_line",
     "is_flagged",
+    "is_later_turn",
+    "is_old_code",
     "note",
     "note_if_idle",
     "note_not_sent",
@@ -553,6 +611,7 @@ __all__ = [
     "notify",
     "owes_note",
     "policy_directors",
+    "quiet_end",
     "recipients",
     "settings_of",
     "tell_operator",

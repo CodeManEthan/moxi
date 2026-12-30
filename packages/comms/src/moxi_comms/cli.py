@@ -3,16 +3,17 @@
     moxi comms send <name[,name...]> "text"   --posture none|optional|once|open
                                          [--cap N | --no-cap] [--standing]
                                          [--reply-to ID] [--audience NAME] [--held]
-                                         [--interrupt] [--expires DURATION|never]
+                                         [--steer] [--expires DURATION|never]
                                          [--new] [--new-name] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
     moxi comms reply <message-id> "text"      [--posture none|optional|once|open]
                                          [--cap N | --no-cap] [--standing]
-                                         [--audience NAME] [--held] [--interrupt]
+                                         [--audience NAME] [--held] [--steer]
                                          [--expires DURATION|never] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
+    moxi comms send|reply ... --message-file FILE   (the file in place of "text")
     moxi comms remove <message-id>            [--json]
     moxi comms agents                         [--seats | --json]
     moxi comms history <identity>             [--limit N]
@@ -20,6 +21,7 @@
     moxi comms whois <name>
     moxi comms explain <identity> [<message-id>]
     moxi comms notices [--json | --resolve MESSAGE-ID RECIPIENT --as NAME]
+    moxi comms unseen [--json | --send-again|--let-go MESSAGE-ID RECIPIENT --as NAME]
     moxi comms cache [<name> | <session-id>] ...   (the policy's cache callers only)
     moxi comms doctor
     moxi comms migrate [--dry-run]
@@ -129,15 +131,17 @@ cold, on any adapter, is HELD: the message is posted as an ordinary one, exit 0,
 waits for that session's next start, /clear, compaction or turn (an `agent-N` has only
 its current session, and its held mail ends with its binding). The `sent` line comes
 first, one `held:` line per held recipient with when its cache went cold, and the last
-line says when each held recipient reads it.
+line says when each held recipient reads it. A recipient whose session a usage limit has
+stopped (its read is `unknown`, code `limit-blocked`) is held the same way, and its
+`held:` line says since when.
 Recipients that pass get the message now. An agent comms has no clock for, a model with
 no lifetime row included, reads `no-cache` and gets its mail at once, and the send
 reports it `unchecked` with a line saying why, since it may wake a cold session. A read
 comms cannot make refuses the whole post -- nothing posted, exit 75 (`TEMPFAIL`, outcome
 `cache-unread`) -- and the refusal opens with "Nothing was sent:" and each refused
 recipient's reason, and closes with "Nothing was sent.": a bound recipient whose read is
-`unknown` (no session id yet, a transcript comms cannot read), a failed `session` query,
-a name that unbound while comms checked it, and, with `[cache] required = true`, a read
+`unknown` for another reason (no session id yet, a transcript comms cannot read), a
+failed `session` query, a name that unbound while comms checked it, and, with `[cache] required = true`, a read
 that finds the cache module missing. There is no size exception and no sender exemption: the operator's
 lane and every reserved name are held like any agent. There is no
 override. On every exit path the outcome line is last and every NOTE comes before it,
@@ -149,6 +153,11 @@ recipient's next turn, or until its session starts, is cleared or is compacted; 
 wakes it for this message alone. It holds a warm recipient too. It reads the recipients'
 caches like any send and is accepted for every recipient; to the operator it is ignored,
 with a NOTE.
+
+`--steer` asks the daemon, in the same `session` read, whether each bound recipient's
+session would take this sender's message mid-turn, by what its adapter told. A recipient
+it answers no for gets a NOTE that the message waits until the turn ends; the message is
+posted all the same, exit 0. Where the adapter told nothing, nothing is said.
 
 Length is the verb's business too. The record seam declares `max_content_length`, the
 one cap on one message; the verb checks it before any credential is resolved, and a
@@ -170,7 +179,7 @@ import time
 from moxi import exit as moxi_exit, times
 
 from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
-               directory, glossary, machine_line, policy, sending)
+               directory, glossary, history_page, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
 from .store import books
@@ -211,11 +220,25 @@ def _offline(e: DaemonOffline) -> int:
 def cmd_send(args, ctx: Context) -> int:
     """`moxi comms send`: the library's send, rendered. It decides nothing of its own.
     With `--as NAME`, a program's send under the send-only name NAME
-    (`cmd_send_under`)."""
+    (`cmd_send_under`). On the operator's lane the send runs the person test, and a
+    test that holds marks the message (`sending.PERSON_TEST`). With `--message-file`,
+    the text and the operator's words come from the file (`_take_message_file`), which
+    goes once it is sent (`_remove_message_file`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
     if getattr(args, "as_name", None) is not None:
+        if getattr(args, "message_file", None) is not None:
+            ctx.say("--as doesn't take --message-file: a send-only name carries no "
+                    "operator's words. Give the text on the command line; nothing was "
+                    "sent")
+            return moxi_exit.USAGE
         return cmd_send_under(args, ctx, tags)
-    return _render(ctx, sending.run(ctx, args, tags=tags))
+    taken = _take_message_file(args, ctx)
+    if isinstance(taken, int):
+        return taken
+    args.person = sending.PERSON_TEST
+    result = sending.run(ctx, args, tags=tags)
+    _remove_message_file(args, ctx, result, taken)
+    return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
 #: The send flags `--as` refuses, by their `args` field: each shapes a reply, an ask or
@@ -230,7 +253,7 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
     """`moxi comms send --as NAME TO TEXT`: a send under NAME, a send-only name a program
     registered with `moxi comms send-only add`, with no claim socket: its token is read
     through this process's credential chain, as `api.send_under` does. The posture is
-    always `none`; `--expires`, `--interrupt` and `--check` combine with it, and every
+    always `none`; `--expires`, `--steer` and `--check` combine with it, and every
     other send flag is a usage error."""
     for field_name, flag in _NOT_WITH_AS:
         if getattr(args, field_name, None):
@@ -256,8 +279,15 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
 
 
 def cmd_reply(args, ctx: Context) -> int:
-    """`moxi comms reply`: the library's reply, rendered."""
-    return _render(ctx, sending.run(ctx, args))
+    """`moxi comms reply`: the library's reply, rendered, with the person test on the
+    operator's lane as `cmd_send` runs it, and `--message-file` as `cmd_send` takes it."""
+    taken = _take_message_file(args, ctx)
+    if isinstance(taken, int):
+        return taken
+    args.person = sending.PERSON_TEST
+    result = sending.run(ctx, args)
+    _remove_message_file(args, ctx, result, taken)
+    return _render(ctx, result) if taken is None else _render_words(ctx, result, taken)
 
 
 def cmd_remove(args, ctx: Context) -> int:
@@ -280,12 +310,138 @@ def _render(ctx: Context, result: sending.SendResult) -> int:
     return result.exit_code
 
 
+def _render_words(ctx: Context, result: sending.SendResult, taken) -> int:
+    """`_render` for a send from a message file (`taken`): when it carries words, they
+    follow, as the record holds them, read back by the message's id, right after its
+    `sent` line; or, for `--check`, the words that would go, after everything else."""
+    lines = result.lines()
+    if not taken.said:
+        return _render(ctx, result)
+    if result.outcome == sending.OUTCOME_WOULD_SEND:
+        for line in lines:
+            ctx.say(line)
+        for line in _words_lines(taken.said, taken.asked):
+            _say_exact(ctx, line)
+        return result.exit_code
+    sent = f"sent {result.message_id} "
+    after = next((at + 1 for at, line in enumerate(lines) if line.startswith(sent)),
+                 len(lines)) if result.posted else len(lines)
+    for line in lines[:after]:
+        ctx.say(line)
+    if result.posted:
+        for line in _read_back(ctx, result.message_id):
+            _say_exact(ctx, line)
+    for line in lines[after:]:
+        ctx.say(line)
+    return result.exit_code
+
+
+def _take_message_file(args, ctx: Context):
+    """Read `--message-file` into `args` (`text`, `words`, `asked`): the file it read
+    (`message_file.MessageFile`), None when the command gives no file, or the exit code
+    once a refusal is said. Text on the command line and the file both, or neither, is
+    a usage refusal. No refusal quotes the file."""
+    import functools
+
+    from . import message_dir, message_file
+
+    path = getattr(args, "message_file", None)
+    verb = getattr(args, "verb", None) or "send"
+    if path is None:
+        if getattr(args, "text", None) is None:
+            ctx.say(f"{verb} needs the message: give its text, or --message-file "
+                    "FILE; nothing was sent")
+            return moxi_exit.USAGE
+        return None
+    if getattr(args, "text", None) is not None:
+        ctx.say(f"{verb} takes its text or --message-file, not both: the file holds "
+                "the text. Leave the text off the command line; nothing was sent")
+        return moxi_exit.USAGE
+    try:
+        taken = message_file.read(path, new_file=functools.partial(
+            message_dir.new_message_file, ctx.env,
+            encoding=message_dir.output_encoding(ctx.out), sweep=False))
+    except message_file.FileRefused as exc:
+        log.info("message file refused: %s", exc.code)
+        ctx.say(f"--message-file {path}: {exc} Nothing was sent.")
+        return moxi_exit.USAGE
+    args.text = taken.text if taken.text is not None else ""
+    args.words = None if taken.said is None else list(taken.said)
+    args.asked = taken.asked
+    return taken
+
+
+#: What a send says of its message file once it is posted: gone, or still there.
+MESSAGE_FILE_REMOVED = ("the message file was sent and is removed; write a new one for "
+                        "another message")
+MESSAGE_FILE_LEFT = ("NOTE: the message was sent, but its message file could not be removed "
+                     "({why})")
+
+
+def _remove_message_file(args, ctx: Context, result: sending.SendResult, taken) -> None:
+    """Remove the message file `taken` was read from once its message is posted, where it
+    lies in the folder comms names for such files (`message_dir.remove_sent`), and say so
+    in one line; a removal that fails is a NOTE. The lines come before the send's own, so
+    its last line stays last. Nothing after `--check`, a refusal or an outcome comms can't
+    tell, and nothing for a file anywhere else."""
+    if taken is None or not result.posted:
+        return
+    from . import message_dir
+
+    gone = message_dir.remove_sent(args.message_file, taken.identity, ctx.env)
+    if gone is True:
+        ctx.say(MESSAGE_FILE_REMOVED)
+    elif gone:
+        log.info("message file of msg %s not removed: %s", result.message_id, gone)
+        ctx.say(MESSAGE_FILE_LEFT.format(why=gone))
+
+
+#: What a send from a message file says when the record doesn't give its words back.
+WORDS_UNREAD = ("the words could not be read back from the record ({why}); msg {id} "
+                "holds what was sent")
+
+
+def _read_back(ctx: Context, message_id) -> list[str]:
+    """The words message `message_id` carries, as the record holds them: `said:` per
+    quote, then `asked:`; or the one line that says they could not be read back."""
+    from . import words
+
+    try:
+        message = ctx.record.get_message(message_id)
+    except RecordError as exc:
+        log.info("words of msg %s not read back: %s", message_id, type(exc).__name__)
+        return [WORDS_UNREAD.format(why="the record could not be read", id=message_id)]
+    carried = None if message is None else words.parse(message.content)
+    if carried is None:
+        why = ("no such message" if message is None else "it ends in no words line")
+        return [WORDS_UNREAD.format(why=why, id=message_id)]
+    return _words_lines(carried.said, carried.asked)
+
+
+def _words_lines(said, asked) -> list[str]:
+    return ([f"said: {quote}" for quote in said]
+            + ([f"asked: {asked}"] if asked is not None else []))
+
+
+def _say_exact(ctx: Context, line: str) -> None:
+    """Say one line of the operator's words so a terminal shows it exactly: as it is
+    when the output's encoding writes every character of it, else with the words as a
+    JSON string, every character outside ASCII as an escape. Never a `?`, never an
+    error."""
+    encoding = getattr(ctx.out, "encoding", None) or "utf-8"
+    try:
+        line.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        label, _, said = line.partition(": ")
+        line = f"{label}: {json.dumps(said, ensure_ascii=True)}"
+    ctx.say(line)
+
+
 def cmd_agents(args, ctx: Context) -> int:
     """`moxi comms agents`: who can be messaged.
 
     The text forms, with and without `--seats`, render the daemon's `agents` answer
-    through `roster_view.render_agents`, the function the session-start snapshot calls,
-    so the snapshot is this verb's text by construction; they stay on that answer.
+    through `roster_view.render_agents`.
     `--seats` adds the mail waiting for each name, which no API function carries.
 
     `--json` prints `api.roster_rows()`, the rows comms' page shows, as one object:
@@ -303,6 +459,13 @@ def cmd_agents(args, ctx: Context) -> int:
     finally:
         client.close()
     ctx.say(render_agents(info, seats=getattr(args, "seats", False), now=ctx.clock()))
+    # A session that takes mail into its terminal itself: why its mail waits, in its
+    # session's words, while some does (queued, or pushed and not taken).
+    waiting = info.get("waiting") or {}
+    for b in info.get("bindings") or ():
+        reason = b.get("unsent_reason")
+        if reason and (b.get("qualified") in waiting or b.get("handed")):
+            ctx.say(f"unsent: {b['qualified']}: its session's words: {reason}")
     return moxi_exit.OK
 
 
@@ -350,27 +513,13 @@ def cmd_history(args, ctx: Context) -> int:
             return moxi_exit.OK
     with ctx.db() as db:
         room = directory.room_by_name(db, NAMES)
-        # An older comms' record (`[archive] record`) reads as the start of this one.
-        msgs, from_archive = archive.timeline(ctx.record, room["room_id"], args.limit)
-        rows = []
-        # The effective audience of every message IN THIS PAGE, oldest first (the seam's
-        # `history` is ascending), so a hand-typed reply can show the audience it
-        # inherited. A referent outside the page is not fetched:
-        # history reads the record it holds, not the daemon's index.
-        effective: dict[str, str | None] = {}
-        for m in msgs:
-            ml = machine_line.parse(m.content)
-            if ml is None:
-                continue
-            effective[m.id] = ml.audience or (effective.get(ml.reply_to)
-                                              if ml.reply_to else None)
-            author = attribution.from_record(db, m)
-            if window is not None and not _in_window(m, window):
-                continue
-            addressed = any(_tag_matches(t, identity) for t in ml.recipients)
-            if author.qualified != identity and not addressed:
-                continue
-            rows.append((m, ml, author, "from" if author.qualified == identity else "to"))
+        # The newest messages from or to the name; an older comms' record
+        # (`[archive] record`) reads as the start of this one. A reply shows the
+        # audience it inherited from a referent the page spans; a referent older than
+        # the page is not fetched.
+        page = history_page.read(db, ctx.record, room["room_id"] if room else None,
+                                 identity, args.limit, window=window)
+        rows, effective, from_archive = page.rows, page.effective, page.from_archive
         # The store's drop rows are comms.db's; an archive message has none.
         dropped = _history_dropped(db, [m.id for m, *_ in rows if not from_archive(m)])
     if not rows:
@@ -527,7 +676,18 @@ def cmd_explain(args, ctx: Context) -> int:
                 ctx.say(line)
         elif args.message_id is not None:
             dropped = books.read_dropped(qualified, args.message_id)
-            if dropped is not None:
+            hands = books.read_hands(name=qualified, message_id=args.message_id)
+            if hands:
+                from .daemon import CASE_REASONS, CASE_UNSEEN
+                from .unseen import view as unseen_view
+
+                ctx.say(f"{qualified}   {CASE_UNSEEN}   message {args.message_id}")
+                ctx.say("")
+                ctx.say("\n".join(_wrap(CASE_REASONS[CASE_UNSEEN], 74, "  ")))
+                ctx.say("")
+                for line in _field("sent", _hand_fact(unseen_view(hands[-1]))):
+                    ctx.say(line)
+            elif dropped is not None:
                 from .daemon import CASE_REASONS
 
                 ctx.say(f"{qualified}   {dropped}   message {args.message_id}")
@@ -725,9 +885,14 @@ def cmd_cache(args, ctx: Context) -> int:
 
 #: The adapter binaries `moxi comms doctor` looks for.
 DOCTOR_BINARIES = ("claude", "codex", "opencode")
-#: The doctor's line under `codex` on Windows, until a real machine has shown it.
-CODEX_SANDBOX_UNPROVED = ("on Windows, whether Codex's sandbox lets the agent's shell "
-                          "reach comms' named pipe is not proved yet")
+#: The doctor's Windows notes under `codex` describe how the agent sends and when its shell runs.
+CODEX_WINDOWS_SANDBOX = (
+    "On Windows, agents send with comms' tools. The unelevated sandbox blocks shell writes "
+    "to comms' named pipe. Keep comms' [mcp] enabled for replies.",
+    "With no Windows sandbox selected, Codex runs workspace-write sessions read-only and blocks "
+    "shell commands. See [windows] sandbox in Codex's config.toml "
+    '("unelevated" or "elevated") at https://learn.chatgpt.com/docs/windows/windows-sandbox',
+)
 #: How long one `<binary> --version` may take before doctor says so and moves on.
 DOCTOR_VERSION_TIMEOUT = 5.0
 
@@ -737,7 +902,8 @@ def _binary_version(path: str) -> str:
 
     try:
         proc = subprocess.run([path, "--version"], capture_output=True, text=True,
-                              timeout=DOCTOR_VERSION_TIMEOUT, stdin=subprocess.DEVNULL)
+                              timeout=DOCTOR_VERSION_TIMEOUT, stdin=subprocess.DEVNULL,
+                              env=dict(os.environ))
     except (OSError, subprocess.SubprocessError) as exc:
         return f"version not read ({exc})"
     first = (proc.stdout or proc.stderr or "").strip().splitlines()
@@ -836,8 +1002,16 @@ def cmd_doctor(args, ctx: Context) -> int:
     for name in DOCTOR_BINARIES:
         path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
-        if name == "codex" and sys.platform == "win32":
-            row("", CODEX_SANDBOX_UNPROVED)
+        if name == "codex":
+            from .adapters.codex_wrapper import _host_refusal
+
+            reason = _host_refusal(ctx.env)
+            if reason is not None:
+                row("", "moxi comms codex is refused here, as turns' Codex host can't "
+                    f"start: {reason}")
+            if sys.platform == "win32":
+                for note in CODEX_WINDOWS_SANDBOX:
+                    row("", note)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:
@@ -941,6 +1115,90 @@ def cmd_notices(args, ctx: Context) -> int:
     return moxi_exit.OK
 
 
+def cmd_unseen(args, ctx: Context) -> int:
+    """`moxi comms unseen`: the messages sent into a terminal that hasn't shown them,
+    read from comms' store, so it works with the daemon down; or one choice for one of
+    them: `--send-again` puts it back in its recipient's row and sends it again,
+    `--let-go` ends it there so the messages behind it move. The choice is the daemon's:
+    with the daemon down nothing changes. The first choice, or a sighting before it,
+    wins.
+
+    Exits: `OK`; `USAGE`; `REFUSED` when the message was never sent into that
+    recipient's terminal; `TEMPFAIL` with the daemon down; `ERROR` when the store
+    can't be read."""
+    from . import pagereads, unseen
+
+    chosen = args.send_again or args.let_go
+    if (chosen is not None) != (args.as_name is not None):
+        ctx.say("--send-again or --let-go goes with --as")
+        return moxi_exit.USAGE
+    if chosen is None:
+        try:
+            hands = unseen.rows(env=ctx.env)
+        except sqlite3.Error as exc:
+            ctx.say(f"the messages sent into terminals can't be read: {exc}")
+            return moxi_exit.ERROR
+        if args.json:
+            ctx.say(json.dumps({"unseen": hands}, sort_keys=True))
+        elif not hands:
+            ctx.say("No message sent into a terminal is waiting to show there.")
+        else:
+            for hand in hands:
+                ctx.say(f"{times.moment(hand['sent_at'])}  message {hand['message_id']} to "
+                        f"{hand['recipient']}  ({hand['adapter']})"
+                        f"{unseen.told_words(hand)}")
+        return moxi_exit.OK
+    message_id, recipient = chosen
+    if not pagereads.is_message_id(message_id) or not recipient or not args.as_name.strip():
+        ctx.say("--send-again and --let-go need a numeric MESSAGE-ID, a RECIPIENT and "
+                "--as NAME")
+        return moxi_exit.USAGE
+    choice = unseen.SEND_AGAIN if args.send_again else unseen.LET_GO
+    qualified = identity_of(recipient)
+    try:
+        client = ctx.daemon()
+    except DaemonOffline as exc:
+        ctx.say(f"{exc}\nNothing was changed: the daemon makes this choice.")
+        return _offline(exc)
+    try:
+        answer = client.call("unseen", {"message_id": message_id, "recipient": qualified,
+                                        "choice": choice, "by": args.as_name.strip()})
+    except DaemonError as exc:
+        ctx.say(f"{exc}. Nothing was changed.")
+        return moxi_exit.REFUSED if exc.refused else moxi_exit.ERROR
+    finally:
+        client.close()
+    ctx.say(_unseen_answer(answer, choice))
+    return moxi_exit.OK
+
+
+def _unseen_answer(answer: dict, choice: str) -> str:
+    """What `moxi comms unseen` says of the daemon's answer to one choice."""
+    from . import unseen
+
+    mid, q = answer["message_id"], answer["recipient"]
+    state, by = answer["state"], answer.get("ended_by")
+    at = times.moment(answer["ended_at"]) if answer.get("ended_at") else "just now"
+    if answer["chosen"]:
+        if answer.get("dropped"):
+            return (f"Message {mid} to {q} came back from its terminal "
+                    f"{answer['dropped']}: it was dropped, not sent again.")
+        if choice == unseen.SEND_AGAIN:
+            return (f"Message {mid} to {q} is sent again: it goes into the terminal as "
+                    "soon as its session takes it. If it was only late, it shows twice.")
+        return (f"Message {mid} to {q} is let go: it won't be sent again, and the "
+                "messages behind it move.")
+    if state == books.SEEN:
+        return f"It was seen at {at}. Nothing was changed."
+    if state in (books.REFUSED, books.NEVER_HAD_IT):
+        return (f"It came back from the terminal at {at} ({state}) and waits in its row "
+                "again. Nothing was changed.")
+    if state == books.OPEN:
+        return "It is still open. Nothing was changed."
+    who = f" by {by}" if by else ""
+    return f"It was already {state}{who} at {at}. Nothing was changed."
+
+
 def cmd_send_only(args, ctx: Context) -> int:
     """`moxi comms send-only add|renew|remove NAME`: a program's send-only name, written
     straight to comms.db and the credential chain under the reserved names' lock, so each
@@ -976,6 +1234,154 @@ def cmd_send_only(args, ctx: Context) -> int:
     if result.failed:
         return moxi_exit.ERROR
     return moxi_exit.REFUSED if result.unreadable else moxi_exit.OK
+
+
+def _wake_key(ctx: Context) -> str:
+    """The wake key: from a no-echo prompt on a terminal, else one line of stdin."""
+    import getpass
+
+    if sys.stdin.isatty():
+        return getpass.getpass("wake key (not shown): ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
+def _wake_gate(ctx: Context, verb: str) -> str | None:
+    """The gate of `wake set` and `wake remove` on this process: the shell check, then
+    the walk of its ancestry against every live session (`connector.gate`)."""
+    from types import SimpleNamespace
+
+    from moxi import proc as moxi_proc
+
+    from . import gate
+
+    words = f"moxi comms wake {verb}"
+    refused = gate.shell(ctx.env, verb=words)
+    if refused is not None:
+        return refused
+    me = os.getpid()
+    return gate.peer(SimpleNamespace(pid=me, proc=moxi_proc.identity(me)),
+                     refusal=gate.PEER_REFUSED_FOR.format(by="comms", verb=words),
+                     what=f"wake {verb}")
+
+
+def cmd_wake(args, ctx: Context) -> int:
+    """`moxi comms wake set|list|remove`: the wake route of each connector name
+    (`wakes`). `set` and `remove` run only outside every agent session's process tree."""
+    from . import secrets, wakes
+
+    try:
+        cfg = config.load(env=ctx.env)
+    except config.ConfigError as exc:
+        ctx.say(f"comms' config can't be read: {exc}")
+        return moxi_exit.ERROR
+    names = cfg.connector.name_set
+    if args.action == "list":
+        return _wake_list(args, ctx, cfg, names)
+    identity = args.identity
+    if identity not in names:
+        ctx.say(f"{identity} isn't a name comms' connector acts for (" +
+                ", ".join(names) + "); nothing was changed")
+        return moxi_exit.USAGE
+    if args.action == "set":
+        why = wakes.check_url(args.webhook)
+        if why is not None:
+            ctx.say(f"{why}: a webhook is https:// with a DNS host, no user name, "
+                    "password or fragment; nothing was changed")
+            return moxi_exit.USAGE
+    refused = _wake_gate(ctx, args.action)
+    if refused is not None:
+        ctx.say(refused)
+        return moxi_exit.REFUSED
+    try:
+        chain = secrets.from_config(cfg, env=ctx.env)
+        if args.action == "set":
+            key = _wake_key(ctx)
+            why = wakes.check_key(key)
+            if why is not None:
+                ctx.say(f"{why}; nothing was changed")
+                return moxi_exit.USAGE
+            step = wakes.set_route(identity, args.webhook, key, chain=chain, env=ctx.env)
+            ctx.say(f"{identity} rings by webhook to {wakes.host_of(args.webhook)}; its "
+                    f"key is in the {step} step of the credential chain")
+            return moxi_exit.OK
+        had, steps = wakes.remove_route(identity, chain=chain, env=ctx.env)
+    except wakes.Unreadable as exc:
+        ctx.say(str(exc))
+        return moxi_exit.ERROR
+    except secrets.SecretError as exc:
+        ctx.say(f"the credential chain refused: {exc}")
+        return moxi_exit.ERROR
+    if not had and not steps:
+        ctx.say(f"{identity} has no wake route; nothing was changed")
+        return moxi_exit.OK
+    ctx.say(f"{identity}'s wake route is removed" + (
+        f"; its key was taken out of the {', '.join(steps)} step(s)" if steps else
+        "; no chain step held its key"))
+    return moxi_exit.OK
+
+
+def _wake_list(args, ctx: Context, cfg, names) -> int:
+    """Each wake route, and each key with no route: identity, route, host, whether the
+    chain holds a key and whether it matches the URL, whether it is stale, the last
+    attempt. Reads the chain; never shows a key or a full URL."""
+    from . import chat_address, secrets, wakes
+
+    found = wakes.read(ctx.env)
+    if found.state == wakes.UNREADABLE:
+        ctx.say(found.why())
+        return moxi_exit.ERROR
+    try:
+        chain = secrets.from_config(cfg, env=ctx.env)
+    except secrets.SecretError as exc:
+        ctx.say(f"the credential chain can't be read: {exc}")
+        return moxi_exit.ERROR
+    rows = []
+    for name in names:
+        entry = found.entries.get(name)
+        try:
+            value = chain.get(wakes.secret_id(name), owner=wakes.owner())["value"]
+            key_state = "held"
+        except secrets.SecretNotFound:
+            value, key_state = None, "none"
+        except secrets.SecretError as exc:
+            value, key_state = None, f"unknown ({exc})"
+        if entry is None and value is None:
+            continue
+        doc = chat_address.read(name=name, names=names, env=ctx.env) or {}
+        rows.append({
+            "identity": name,
+            "route": entry["route"] if entry else None,
+            "host": wakes.host_of(entry["url"]) if entry else None,
+            "key": key_state,
+            "matches": (bool(entry and value and wakes.key_for(value, entry["url"]))
+                        if value is not None else None),
+            "stale": wakes.stale_text(name, entry) if entry else None,
+            "last_attempt": doc.get("webhook_last"),
+        })
+    if args.json:
+        ctx.say(json.dumps({"routes": rows}, indent=2))
+        return moxi_exit.OK
+    if not rows:
+        ctx.say("no wake routes: every name rings by the claude route")
+        return moxi_exit.OK
+    for row in rows:
+        bits = [row["identity"], row["route"] or "no route (a key with no entry)"]
+        if row["host"]:
+            bits.append(row["host"])
+        bits.append(f"key {row['key']}" + ("" if row["matches"] is None else
+                                           ", matches" if row["matches"] else
+                                           ", doesn't match"))
+        if row["stale"]:
+            bits.append(row["stale"])
+        last = row["last_attempt"]
+        if isinstance(last, dict):
+            from .ring import parse_stamp
+
+            bits.append(f"last attempt {last.get('seq')} at "
+                        f"{times.moment(parse_stamp(last.get('at')) or 0)}: "
+                        f"{last.get('cls')}")
+        ctx.say(" · ".join(bits))
+    return moxi_exit.OK
 
 
 def cmd_reserved(args, ctx: Context) -> int:
@@ -1171,9 +1577,16 @@ def _render_facts(info: dict) -> list[str]:
         lines += _field("delivered", f"{when}{of}")
 
     through = info["injected_through"]
+    unknown = bool(info.get("injected_unknown"))
     if through is None:
         lines += _field("injected", "nothing reported"
                         + ("" if b is None else " under this binding"))
+    elif unknown:
+        size = ("" if info["digest"] is None
+                else f", {len(info['digest'])} characters handed in")
+        lines += _field("injected", f"through {through}{size}",
+                        "its hand-in failed before any turn took it: it isn't known",
+                        "whether the text went in; its mail waits to go in again")
     else:
         size = ("" if info["digest"] is None
                 else f", {len(info['digest'])} characters shown")
@@ -1188,12 +1601,34 @@ def _render_facts(info: dict) -> list[str]:
     lines += _field("waiting", "none" if not waiting
                     else f"{len(waiting)} in the queue for its next release point: "
                          f"{', '.join(waiting[:5])}")
+    hand = None if d is None else d.get("hand")
+    if hand is not None:
+        lines += _field("sent", _hand_fact(hand))
+    if d is not None and d.get("unsent_reason"):
+        lines += _field("unsent", f"its session's words: {d['unsent_reason']}")
     lines += _render_cursor(info["cursor"]).splitlines()
 
-    if info["digest"]:
+    if info["digest"] and unknown:
+        lines += ["", "  the text handed in, verbatim, which may never have been shown:"]
+        lines += _digest_lines(info["digest"])
+    elif info["digest"]:
         lines += ["", "  the text this identity was shown, verbatim:"]
         lines += _digest_lines(info["digest"])
     return lines
+
+
+def _hand_fact(hand: dict) -> str:
+    """`explain`'s line for the newest time the message was sent into a terminal."""
+    from .unseen import told_words
+
+    sent = f"into its {hand['adapter']} terminal {times.moment(hand['sent_at'])}"
+    if hand["state"] == books.OPEN:
+        session = ("" if hand.get("launch_bound") is None
+                   else "; its launch is bound" if hand["launch_bound"]
+                   else "; its launch isn't bound")
+        return f"{sent}, not shown there yet{session}{told_words(hand)}"
+    by = f" by {hand['ended_by']}" if hand.get("ended_by") else ""
+    return f"{sent}, ended {hand['state']}{by} {times.moment(hand['ended_at'])}"
 
 
 def _digest_lines(digest: str, max_lines: int = 14, max_chars: int = 900) -> list[str]:
@@ -1214,13 +1649,6 @@ def _digest_lines(digest: str, max_lines: int = 14, max_chars: int = 900) -> lis
     return lines
 
 
-def _in_window(msg, window) -> bool:
-    from .daemon import _epoch
-    start, end = window
-    ts = _epoch(msg.timestamp)
-    return ts >= start - 1 and (end is None or ts <= end + 1)
-
-
 # --------------------------------------------------------------------------- parser
 
 #: The help both verbs share for `--cap` and `--no-cap`.
@@ -1229,9 +1657,10 @@ CAP_HELP = ("on an open thread you opened: close it after N replies. On the send
 NO_CAP_HELP = ("on an open thread you opened: no reply limit (it still closes after an "
                "hour with no message). On the send, or on any reply of yours in the thread")
 
-INTERRUPT_HELP = ("go into the recipient's running turn where its harness can take it "
-                  "there, instead of waiting for the turn to end. A recipient whose cache "
-                  "is cold still gets it at its next release point. Not with --held")
+STEER_HELP = ("go into the recipient's running turn where its harness can take it "
+              "there, instead of waiting for the turn to end. A recipient whose cache is "
+              "cold still gets it at its next release point. The recipient's setup "
+              "decides who may, and the send says when this one can't. Not with --held")
 EXPIRES_HELP = ("drop the message undelivered if it still waits after this long: a whole "
                 "number with s, m, h or d (30m, 6h, 3d), or never. The default is the "
                 "config's [delivery] expiry (24h). The sender is not told")
@@ -1279,6 +1708,172 @@ CHECK_HELP = ("run every check this send makes before posting and then stop: pos
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
               "refusal, with its exit code")
+TEXT_HELP = ("the message, in your own words; left out with --message-file. It never "
+             "carries the operator's words: what the operator said goes in the said field "
+             "of a message file (--message-file), or in the words field of the session's "
+             "comms send or reply tool")
+MESSAGE_FILE_HELP = ("take the text, and the operator's exact words, from FILE, never from "
+                     "the command line: UTF-8 JSON with mark, which must be the mark the "
+                     "example below holds, character for character, then text, said (the "
+                     "operator's quotes, exactly as heard) and asked (the question they "
+                     "answered). Write it whole, as one literal piece of text, with your "
+                     "own file tool or, in bash or zsh, a here-document whose end word is "
+                     "quoted, to the new file the example below names. A relative path is "
+                     "read from the working folder. Don't put it together "
+                     "from pieces: then the mark can be exact and a word changed. After "
+                     "the post the words are printed back as the record holds them. Not "
+                     "with the text on the command line")
+
+
+def _message_file_epilog(verb: str, new) -> str:
+    """The example the help of `send` and `reply` ends with: a message file, the new file
+    `new` (`message_dir.new_message_file`) to write it to, how a shell writes one, and
+    what becomes of it."""
+    from . import message_file
+
+    target = "NAME --posture none" if verb == "send" else "ID"
+    more = ("For a second recipient, name\nboth in one send or write a new file."
+            if verb == "send" else "For another reply, write\na new file.")
+    if new.outside:
+        where, after = "to this new file in the message-file folder", (
+            "Each message gets its own file, and each file is sent once: this help names a\n"
+            f"new one each time, and comms removes it after the send. {more}\n"
+            "comms removes no file that lies anywhere else.\n")
+    else:
+        where, after = "to a new file in the working folder, such as", (
+            "Each message gets its own file: this help names a new one each time. comms\n"
+            "removes no file from the working folder: delete yours after the send.\n")
+    return ("a message file (--message-file), written whole as one literal piece of\n"
+            f"text, {where}:\n\n  {new.path}\n\nIt holds:\n\n"
+            + textwrap.indent(message_file.example(), "  ")
+            + "\n\nin bash or zsh, with the here-document's end word quoted (at the left\n"
+            "margin, so that a copy of it ends where it should):\n\n"
+            f"cat > {new.quoted} <<'EOF'\n"
+            + message_file.example()
+            + f"\nEOF\nmoxi comms {verb} {target} --message-file {new.quoted}\n\n{after}")
+
+
+class _ExampleHelpFormatter(argparse.HelpFormatter):
+    """The default help, with a text that holds line breaks (the message file's example
+    at the end) kept as it is written."""
+
+    def _fill_text(self, text, width, indent):
+        if "\n" in text:
+            return "".join(indent + line for line in text.splitlines(keepends=True))
+        return super()._fill_text(text, width, indent)
+
+
+def _steer_options(parser) -> None:
+    """`--steer`, and `--interrupt`, which means the same and is left out of the help.
+    Both set `interrupt`, the typed wish to steer (`sending._send_checks`)."""
+    parser.add_argument("--steer", dest="interrupt", action="store_true", help=STEER_HELP)
+    parser.add_argument("--interrupt", dest="interrupt", action="store_true",
+                        help=argparse.SUPPRESS)
+
+
+#: A shortened flag that begins two flags of `send` and `reply`, which argparse would
+#: refuse as ambiguous, and the one flag it is read as.
+_SHORT_FLAGS = {"--st": "--standing"}
+
+
+def _keep_short_flags(parser) -> None:
+    """Read each shortened flag of `_SHORT_FLAGS` as its flag in `parser`'s arguments, up
+    to a `--`: `--st` begins both `--standing` and `--steer`, and is `--standing`."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if args is not None:
+            args = list(args)
+            for at, item in enumerate(args):
+                if item == "--":
+                    break
+                if item in _SHORT_FLAGS:
+                    args[at] = _SHORT_FLAGS[item]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _flag_as_term(parser) -> None:
+    """Read `help`'s one word as the term when it is written as a flag (`--steer`): the
+    glossary names flags among its words. The parser reads `-h`, `--help` and its
+    abbreviations as help flags."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if (args is not None and len(args) == 1 and args[0].startswith("--")
+                and not "--help".startswith(args[0])):
+            args = ["--", args[0]]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _exact_help(parser, verb: str) -> None:
+    """End `parser`'s help with the message file's example (`_message_file_epilog`), whose
+    new file is named when the help is asked for, never when the parser is built, and
+    print it so the example's mark is exact on any terminal: as it is
+    when the output's encoding writes every character, else with the example's
+    characters outside ASCII as JSON escapes, which a message file reads as the same
+    mark (and any other such character of the help as a backslash escape)."""
+    from . import message_dir, message_file
+
+    plain = parser.format_help
+
+    def format_help(encoding: str | None = None) -> str:
+        parser.epilog = _message_file_epilog(
+            verb, message_dir.new_message_file(encoding=encoding))
+        return plain()
+
+    def print_help(file=None) -> None:
+        file = file if file is not None else sys.stdout
+        encoding = message_dir.output_encoding(file)
+        text = format_help(encoding)
+        try:
+            text.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            for lead in ("  ", ""):
+                text = text.replace(
+                    textwrap.indent(message_file.example(), lead),
+                    textwrap.indent(message_file.example(ascii_only=True), lead))
+            try:
+                text.encode(encoding)
+            except (UnicodeEncodeError, LookupError):
+                text = text.encode("ascii", "backslashreplace").decode("ascii")
+        file.write(text)
+
+    parser.format_help = format_help
+    parser.print_help = print_help
+
+
+def _text_after_flags(parser) -> None:
+    """Let `parser`'s optional `text` come after a flag, as it could while it was required.
+
+    argparse fills an optional positional with nothing in the first run of positionals it
+    reads, so in `send NAME --check "hello"` the text would be left over as an unknown
+    argument. When the text is still unset, the first leftover that isn't a flag (or the
+    one after a `--`) is the text; every other leftover is refused as before.
+    """
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        namespace, extras = known(args, namespace)
+        if getattr(namespace, "text", None) is None and extras:
+            rest = list(extras)
+            for at, item in enumerate(rest):
+                if item == "--" and at + 1 < len(rest):
+                    namespace.text = rest[at + 1]
+                    del rest[at:at + 2]
+                    break
+                if item == "-" or not item.startswith("-"):
+                    namespace.text = item
+                    del rest[at]
+                    break
+            extras[:] = rest
+        return namespace, extras
+
+    parser.parse_known_args = parse_known_args
+
 
 def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=prog, description="agent-to-agent comms")
@@ -1287,9 +1882,15 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`), each with a parser of its own;
+    # `acp`, `claude`, `codex`, `opencode`, `pi` and `terminal` are the wrappers
+    # (`adapters/acp_wrapper.py`, `adapters/session.py`, `adapters/codex_wrapper.py`,
+    # `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`, and `acp_wrapper.py` again
+    # for `terminal`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
+    sub.add_parser("acp", add_help=False,
+                   help="start an ACP session with a comms identity, through turns' "
+                        "ACP host (`acp --help` for its options). The options of "
+                        "`moxi comms` itself, such as --backend, do not apply to it")
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
                         "(`claude --help` for its options). The options of "
@@ -1308,10 +1909,18 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "turns' OpenCode host (`opencode --help` for its options). The "
                         "options of `moxi comms` itself, such as --backend, do not apply "
                         "to it")
+    sub.add_parser("terminal", add_help=False,
+                   help="start a tool in this terminal with a comms identity, through "
+                        "turns' terminal host, its own command line after -- "
+                        "(`terminal --help` for its options). The options of `moxi "
+                        "comms` itself, such as --backend, do not apply to it")
 
-    s = sub.add_parser("send", help="message an identity by name")
+    s = sub.add_parser("send", help="message an identity by name",
+                       formatter_class=_ExampleHelpFormatter)
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
-    s.add_argument("text")
+    s.add_argument("text", nargs="?", help=TEXT_HELP)
+    s.add_argument("--message-file", dest="message_file", metavar="FILE",
+                   help=MESSAGE_FILE_HELP)
     s.add_argument("--reply-to", dest="reply_to",
                    help="correlate with this message id (rides the machine line as "
                         "re:<id>; digits only)")
@@ -1325,7 +1934,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    s.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(s)
     s.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     s.add_argument("--posture", choices=machine_line.POSTURES,
                    help="required on a new message: what you want back. none: no reply "
@@ -1348,12 +1957,18 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     s.add_argument("--as", dest="as_name", metavar="NAME",
                    help="send under NAME, a send-only name registered with `moxi comms "
                         "send-only add`, from outside every session; the posture is "
-                        "none, and only --expires, --interrupt and --check go with it")
+                        "none, and only --expires, --steer and --check go with it")
     s.set_defaults(func=cmd_send)
+    _exact_help(s, "send")
+    _text_after_flags(s)
+    _keep_short_flags(s)
 
-    r = sub.add_parser("reply", help="answer a message")
+    r = sub.add_parser("reply", help="answer a message",
+                       formatter_class=_ExampleHelpFormatter)
     r.add_argument("message_id")
-    r.add_argument("text")
+    r.add_argument("text", nargs="?", help=TEXT_HELP)
+    r.add_argument("--message-file", dest="message_file", metavar="FILE",
+                   help=MESSAGE_FILE_HELP)
     r.add_argument("--standing", action="store_true",
                    help="declare that every recipient is a STANDING identity (the "
                         "message's author, or for your own message its recipients); "
@@ -1366,7 +1981,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    r.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(r)
     r.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     r.add_argument("--posture", choices=machine_line.POSTURES,
                    help="leave it out: a reply takes its posture from the message it "
@@ -1376,6 +1991,9 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     _question_options(r)
     r.add_argument("--check", action="store_true", help=CHECK_HELP)
     r.set_defaults(func=cmd_reply, reply_to=None)
+    _exact_help(r, "reply")
+    _text_after_flags(r)
+    _keep_short_flags(r)
 
     dl = sub.add_parser("remove", help="withdraw a message you sent from every recipient "
                                        "that hasn't had it yet")
@@ -1403,6 +2021,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the word, as you saw it — marks resolve with or without "
                         "their punctuation ((unverified), [no reply], re:)")
     g.set_defaults(func=cmd_help)
+    _flag_as_term(g)
 
     w = sub.add_parser("whois", help="read the card an identity wrote about itself")
     w.add_argument("name",
@@ -1463,6 +2082,23 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "--resolve)")
     n.set_defaults(func=cmd_notices)
 
+    un = sub.add_parser("unseen", help="messages sent into a terminal that hasn't shown "
+                                       "them, and the choice for one")
+    unseen_action = un.add_mutually_exclusive_group()
+    unseen_action.add_argument(
+        "--json", action="store_true",
+        help="print one JSON object with the open ones, oldest first")
+    unseen_action.add_argument(
+        "--send-again", dest="send_again", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="put it back in the recipient's row and send it again (if it is only late, "
+             "it shows twice)")
+    unseen_action.add_argument(
+        "--let-go", dest="let_go", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="end it there, so the messages behind it move")
+    un.add_argument("--as", dest="as_name", metavar="NAME",
+                    help="the person or agent choosing (required with a choice)")
+    un.set_defaults(func=cmd_unseen)
+
     rs = sub.add_parser("reserved", help="the send-only names modules reserve")
     rs_sub = rs.add_subparsers(dest="action", required=True)
     rn = rs_sub.add_parser("renew", help="mint a fresh token for a reserved name into "
@@ -1490,7 +2126,20 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     sx.add_argument("name")
     so.set_defaults(func=cmd_send_only)
 
-    wh = sub.add_parser("whoami", help="what comms identity this session holds")
+    wk = sub.add_parser("wake", help="the wake route each connector name rings by")
+    wk_sub = wk.add_subparsers(dest="action", required=True)
+    wks = wk_sub.add_parser("set", help="ring IDENTITY by a webhook: the key is read "
+                                        "from a prompt, or one line of stdin")
+    wks.add_argument("identity")
+    wks.add_argument("--webhook", required=True, metavar="URL",
+                     help="the https:// URL the ring posts to")
+    wkl = wk_sub.add_parser("list", help="each wake route, its host, key and last attempt")
+    wkl.add_argument("--json", action="store_true", help="one JSON object: routes")
+    wkr = wk_sub.add_parser("remove", help="take IDENTITY's wake route and its key away")
+    wkr.add_argument("identity")
+    wk.set_defaults(func=cmd_wake)
+
+    wh = sub.add_parser("whoami", help="whether a send from here would go out, and as whom")
     wh.set_defaults(func=cmd_whoami)
 
     st = sub.add_parser("status", help="one session's mail: what is queued for its name, "
@@ -1521,9 +2170,13 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
 
 def cmd_whoami(args, ctx: Context) -> int:
-    """What comms identity this session holds, read from its claim, or why it holds
-    none. Reads the claim socket and nothing else."""
-    return claimhold.whoami(ctx.env, say=ctx.say)
+    """Whether a send from this process would go out, and as whom, by the check a send
+    makes (`claimhold.whoami`): this session's claim, its state and credential, or the
+    operator's lane and its credential (`sending.operator_token`). Sends nothing."""
+    def credential():
+        return sending.operator_token(ctx)[1]
+
+    return claimhold.whoami(ctx.env, say=ctx.say, credential=credential)
 
 
 def cmd_status(args, ctx: Context) -> int:
@@ -1606,6 +2259,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     """`moxi comms <verb>`: the umbrella calls this in process as `main(argv,
     prog="moxi comms")`, so the usage and help lines name the command as typed."""
     argv = list(argv if argv is not None else sys.argv[1:])
+    if argv[:1] == ["acp"]:
+        from .adapters import acp_wrapper
+        return acp_wrapper.main(argv[1:], prog=f"{prog} acp")
     if argv[:1] == ["claude"]:
         from .adapters import session
         return session.main(argv[1:], prog=f"{prog} claude")
@@ -1618,6 +2274,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     if argv[:1] == ["pi"]:
         from .adapters import pi_wrapper
         return pi_wrapper.main(argv[1:], prog=f"{prog} pi")
+    if argv[:1] == ["terminal"]:
+        from .adapters import acp_wrapper
+        return acp_wrapper.terminal_main(argv[1:], prog=f"{prog} terminal")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

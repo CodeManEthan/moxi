@@ -13,7 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi.units import Acted, Applied, UnitChange, UnitState, Wrapped
+import moxi.units
+from moxi.units import (Acted, Applied, ArmedTimers, Definition, Program, PutBack,
+                        UnitChange, UnitState, Wrapped)
 
 from moxi_services import units as services_units
 
@@ -37,9 +39,32 @@ class Unit:
     since: float | None = None
     #: a daemon that is not active reads `failed` rather than `inactive`.
     failed: bool = False
+    #: when it last stopped running and what its last process exited with; the state
+    #: read carries them only on a daemon that is not active, as the core sets them.
+    ended: float | None = None
+    exit: int | None = None
+    #: when a timer fires next; the state read carries it only on an active timer.
+    next_run: float | None = None
+    #: a timer that is stopped though still enabled: it reads `inactive`.
+    stopped: bool = False
     #: the gate's run lines for a timer, oldest first; the newest is its `last` when
     #: `last` is not given.
     runs: list = field(default_factory=list)
+
+
+class WrittenUnits(dict):
+    """services' written units, by name; called as `written(module, name)`, it is the
+    core's write record of `module/name` (`FakeUnits.records`)."""
+
+    def __init__(self, units: dict, owner: "FakeUnits") -> None:
+        super().__init__(units)
+        self.owner = owner
+
+    def __call__(self, module, name):
+        self.owner.calls.append(("written", module, name))
+        if self.owner.record_raises is not None:
+            raise self.owner.record_raises
+        return self.owner.records.get((module, name))
 
 
 @dataclass
@@ -55,6 +80,8 @@ class FakeUnits:
     foreign: dict = field(default_factory=dict)
     #: other modules' units, by (module, name).
     modules: dict = field(default_factory=dict)
+    #: the `cleared` set of each `apply`, in order; None for a call that gave none.
+    cleared: list = field(default_factory=list)
     #: foreign timers wrapped, by name.
     wrapped: dict = field(default_factory=dict)
     #: (act, name) pairs whose act fails.
@@ -83,11 +110,48 @@ class FakeUnits:
     kinds: list = field(default_factory=list)
     #: on systemd, the further socket units a daemon has, by (module, name): a count.
     sockets: dict = field(default_factory=dict)
+    #: the user's timer refs the inventory read returns.
+    armed: tuple[str, ...] = ()
+    #: a failed inventory read, or None.
+    armed_problem: str | None = None
+    #: unit definitions as the supervisor holds them, by ref: a tuple of `(source, name,
+    #: value)` fields, or a problem's text. A foreign unit with none set reads as one
+    #: command named for it (a timer's with a schedule and the service it triggers).
+    definitions: dict = field(default_factory=dict)
+    #: the refs `definition` was asked for, in order.
+    defined: list = field(default_factory=list)
+    #: the core's write records (`moxi.units.Written`), by (module, name).
+    records: dict = field(default_factory=dict)
+    #: an exception a read of a write record raises.
+    record_raises: Exception | None = None
+    #: what `program` reads, by ref: the argv, or a problem's text. A ref with none set
+    #: can't be read.
+    programs: dict = field(default_factory=dict)
+    #: how `put_back` of (module, name) goes: `problem` (its text, after the copy),
+    #: `copy_fails` (nothing changed), `left` (files left, the program not back),
+    #: `restored` (the files it says it wrote, in place of the one it would), each as a
+    #: key of the dict given; with none set, the recorded program is back.
+    put_backs: dict = field(default_factory=dict)
+    #: the folders `put_back` was given its copies in, in order.
+    kept: list = field(default_factory=list)
+    #: what `differs` reads, by (module, name): a `moxi.units.Difference`; one with none
+    #: set differs in nothing. Only a fake given `with_differs` has `differs`.
+    differences: dict = field(default_factory=dict)
+    #: the foreign daemons a hold keeps, and the refs whose hold or release fails.
+    held_refs: set = field(default_factory=set)
+    hold_fails: set = field(default_factory=set)
+
+    def __post_init__(self):
+        self.written = WrittenUnits(self.written, self)
 
     # -- the calls services makes ------------------------------------------------------
 
     def backend(self):
         return self.supervisor
+
+    def armed_timers(self):
+        self.calls.append(("armed_timers",))
+        return ArmedTimers(self.supervisor, self.armed, self.armed_problem)
 
     def ids(self, module, name, kind="daemon"):
         """As the core names a unit here: on systemd a daemon's first socket unit
@@ -113,6 +177,8 @@ class FakeUnits:
         self._held()
         if self.plan_raises is not None:
             raise self.plan_raises
+        if module != "services":
+            return self._plan_module(module, only)
         declared = services_units.declared()
         out = []
         names = set()
@@ -139,11 +205,47 @@ class FakeUnits:
                                       reason))
         return out
 
-    def apply(self, changes, *, say=print, replace=False, restart=False, runner=None):
+    def _plan_module(self, module, only):
+        """Another module's plan, from its real declarations: a unit this fake holds
+        (`modules`) is kept, any other added."""
+        declared = moxi.units.declarations(module)
+        out = []
+        for kind, table in (("daemon", declared.daemons), ("timer", declared.timers)):
+            for name, entry in table.items():
+                if only is not None and name not in only:
+                    continue
+                if self.plan_as is not None:
+                    action, cause, reason = self.plan_as
+                else:
+                    action = "keep" if (module, name) in self.modules else "add"
+                    cause, reason = None, f"{action} {name}"
+                out.append(UnitChange(module, name, kind, action, cause, (), None, reason,
+                                      entry=entry))
+        return out
+
+    def apply(self, changes, *, say=print, replace=False, restart=False, runner=None,
+              cleared=None):
         self.calls.append(("apply", tuple((c.name, c.action) for c in changes)))
         self._held()
+        self.cleared.append(cleared)
         out = []
         for change in changes:
+            if change.module != "services" and change.action in ("add", "change", "keep"):
+                # Another module's unit: a timer is written only when cleared by name,
+                # as the core writes under a cleared set.
+                held = (change.kind == "timer" and cleared is not None
+                        and change.unit not in cleared)
+                if self.apply_fails and not held:
+                    out.append(Applied(change, ok=False,
+                                       lines=(f"{change.unit}: Job failed",)))
+                    continue
+                if change.action != "keep" and not held:
+                    self.modules[(change.module, change.name)] = Unit(change.kind, enabled=True)
+                    out.append(Applied(change, ok=True,
+                                       lines=(f"{change.unit} {change.action}",)))
+                else:
+                    out.append(Applied(change, ok=True))
+                continue
             if change.action in ("refuse", "skip"):
                 out.append(Applied(change, change.cause == "editable"
                                    if change.action == "refuse" else True,
@@ -207,6 +309,7 @@ class FakeUnits:
                     unit.active = False
                 elif act == "enable":
                     unit.enabled, unit.active = True, unit.kind == "daemon"
+                    unit.stopped = False
                 elif act == "disable":
                     unit.enabled, unit.active = False, False
             out.append(Acted(owner, name, act, ok=True, lines=(f"{name} {act}ed",)))
@@ -258,7 +361,7 @@ class FakeUnits:
             return UnitState(module, name, unit.kind, self.supervisor, "unknown",
                              detail="systemctl show failed")
         if unit.kind == "timer":
-            st = "active" if unit.enabled else "inactive"
+            st = "active" if (unit.enabled or unit.active) and not unit.stopped else "inactive"
         else:
             st = "active" if unit.active else ("failed" if unit.failed else "inactive")
         triggers = None
@@ -268,11 +371,171 @@ class FakeUnits:
         if last is None and unit.runs:
             last = dict(unit.runs[-1])
         running = st == "active"
+        stopped_daemon = not running and unit.kind == "daemon"
         return UnitState(module, name, unit.kind, self.supervisor, st, last=last,
+                         ended=unit.ended if stopped_daemon else None,
+                         exit=unit.exit if stopped_daemon else None,
+                         next_run=unit.next_run if running and unit.kind == "timer" else None,
                          detail=unit.detail, enabled=unit.enabled, wrapped=wrapped,
                          log=f"journalctl --user -u {name}", triggers=triggers,
                          pid=unit.pid if running and unit.kind == "daemon" else None,
                          since=unit.since if running else None)
+
+    def definition(self, ref, *, runner=None):
+        """A unit's definition, as `definitions` sets it, else one made from the foreign
+        unit of that ref; a ref the fake supervisor doesn't hold has a problem."""
+        self.defined.append(ref)
+        found = self.definitions.get(ref)
+        if isinstance(found, str):
+            return Definition(ref, self.supervisor, problem=found)
+        if found is not None:
+            return Definition(ref, self.supervisor, tuple(found))
+        if self.supervisor is None:
+            return Definition(ref, None, problem=moxi.units.NO_SUPERVISOR)
+        if ref not in self.foreign:
+            return Definition(ref, self.supervisor, problem=f"{ref} is not loaded (not-found)")
+        stem = ref.rsplit(".", 1)[0]
+        service = f"{stem}.service"
+        run = (service, "ExecStart", f"{{ path=/usr/bin/{stem} ; argv[]=/usr/bin/{stem} }}")
+        if ref.endswith(".timer"):
+            return Definition(ref, self.supervisor, (
+                (ref, "TimersCalendar", "{ OnCalendar=*-*-* 02:00:00 }"),
+                (ref, "Triggers", service), run))
+        return Definition(ref, self.supervisor, (run,))
+
+    def program(self, ref, *, runner=None):
+        """What `programs` sets for `ref`; a ref with none can't be read."""
+        self.calls.append(("program", ref))
+        found = self.programs.get(ref)
+        if found is None:
+            return Program(ref, self.supervisor, problem=f"{ref} is not read here")
+        if isinstance(found, str):
+            return Program(ref, self.supervisor, problem=found)
+        return Program(ref, self.supervisor, tuple(found))
+
+    def put_back(self, module, name, *, keep, whole=False, runner=None):
+        """As the core's: the whole file copied into `keep` first (a drop-in on systemd,
+        the plist on launchd, the task's XML on Task Scheduler), then the recorded program
+        is what the unit starts. It never touches whether a unit runs. With `whole`, what
+        `differences` names of the unit is put back (`_put_back_whole`)."""
+        if whole:
+            return self._put_back_whole(module, name, Path(keep))
+        self.calls.append(("put_back", module, name))
+        record = self.records.get((module, name))
+        if self.supervisor is None:
+            return PutBack(module, name, None, problem=moxi.units.NO_SUPERVISOR)
+        if record is None:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"{module}/{name} has no complete unit write record")
+        how = self.put_backs.get((module, name), {})
+        keep = Path(keep)
+        self.kept.append(keep)
+        ref = self.ids(module, name, record.kind)[-1]
+        if self.supervisor == "systemd":
+            source = (Path.home() / ".config" / "systemd" / "user" / f"{ref}.d"
+                      / "override.conf")
+        elif self.supervisor == "launchd":
+            source = Path.home() / "Library" / "LaunchAgents" / f"{ref}.plist"
+        else:
+            source = Path.home() / "tasks" / f"{name}.xml"
+        if "copy_fails" in how:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"could not copy {source} before changing it")
+        keep.mkdir(parents=True, exist_ok=True)
+        copy = keep / source.name
+        copy.write_text(f"the old {ref}\n")
+        if "left" in how:
+            return PutBack(module, name, self.supervisor, (copy,), (), tuple(how["left"]))
+        self.programs[ref] = tuple(record.program)
+        if self.supervisor != "systemd":
+            # The whole plist or task is written as recorded: its other edits go too.
+            self.definitions.pop(ref, None)
+        return PutBack(module, name, self.supervisor, (copy,),
+                       tuple(how.get("restored", (source,))), problem=how.get("problem"))
+
+    def with_differs(self):
+        """Give this fake core `differs`, which reads `differences`; without it the fake is
+        a core that can't say what differs."""
+        self.differs = self._differs
+        return self
+
+    def _differs(self, module, name, *, runner=None):
+        self.calls.append(("differs", module, name))
+        found = self.differences.get((module, name))
+        if found is None:
+            return moxi.units.Difference(module, name, self.supervisor)
+        return found
+
+    def _put_back_whole(self, module, name, keep):
+        """A whole put-back: each file `differences` names copied into `keep` first, then
+        written as recorded (a drop-in Moxi didn't write removed), the program and the
+        definition back as Moxi wrote them; `put_backs` as `put_back` reads it, and its
+        `partial`, the files that still differ after it."""
+        self.calls.append(("put_back_whole", module, name))
+        self.kept.append(keep)
+        how = self.put_backs.get((module, name), {})
+        found = self.differences.get((module, name))
+        if found is None or not found.changed:
+            return PutBack(module, name, self.supervisor)
+        if "copy_fails" in how:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"could not copy {found.files[0].path} before changing it")
+        keep.mkdir(parents=True, exist_ok=True)
+        copied = []
+        for item in found.files:
+            copy = keep / item.path.name
+            copy.write_text("\n".join(item.now or ()))
+            copied.append((item.path, copy))
+        record = self.records.get((module, name))
+        ref = self.ids(module, name, "daemon")[-1]
+        if record is not None:
+            self.programs[ref] = tuple(record.program)
+        self.definitions.pop(ref, None)
+        self.differences[(module, name)] = moxi.units.Difference(
+            module, name, self.supervisor, files=tuple(how.get("partial", ())),
+            load_again=self.supervisor == "launchd")
+        return PutBack(module, name, self.supervisor, tuple(c for _f, c in copied),
+                       tuple(item.path for item in found.files), problem=how.get("problem"),
+                       copied=tuple(copied))
+
+    def hold(self, ref, *, runner=None):
+        self.calls.append(("hold", ref))
+        self._held()
+        if ref in self.hold_fails:
+            return Acted(None, ref, "hold", ok=False, lines=(f"{ref}: the hold failed",))
+        self.held_refs.add(ref)
+        return Acted(None, ref, "hold", ok=True, lines=(f"{ref} held",))
+
+    def release(self, ref, *, runner=None):
+        self.calls.append(("release", ref))
+        self._held()
+        if ref in self.hold_fails:
+            return Acted(None, ref, "release", ok=False,
+                         lines=(f"{ref}: the release failed",))
+        self.held_refs.discard(ref)
+        return Acted(None, ref, "release", ok=True, lines=(f"{ref} released",))
+
+    def declarations(self, module, *, env=None):
+        return moxi.units.declarations(module, env=env)
+
+    def digest(self, entry):
+        return moxi.units.digest(entry)
+
+    # The pause records are files in the test's own home: the core's own calls.
+    PauseUnreadable = moxi.units.PauseUnreadable
+    pauses = staticmethod(moxi.units.pauses)
+    put_pause = staticmethod(moxi.units.put_pause)
+    end_pauses = staticmethod(moxi.units.end_pauses)
+    end_all_pauses = staticmethod(moxi.units.end_all_pauses)
+    pause_records = staticmethod(moxi.units.pause_records)
+    pause_of = staticmethod(moxi.units.pause_of)
+    has_run_out = staticmethod(moxi.units.has_run_out)
+
+    write_fix = staticmethod(moxi.units.write_fix)
+
+    def unwritten_timers(self, module, key):
+        """No timer of a switch lacks its unit here; a test that needs one says so."""
+        return []
 
     def last_runs(self, module, timer, n=1):
         """The newest `n` run lines of a written or module timer, oldest first."""

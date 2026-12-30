@@ -1,6 +1,7 @@
 """The gate, `moxi run`: its strict argument list, the switch read against `moxi.config`
 in every state, its exit codes and run lines, `--log`, `--restart`, `--runtime`, the two
-wrap forms, and the core's stores in a module's state directory."""
+wrap forms, which unit's run a process is in, and the core's stores in a module's state
+directory."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import cli, config, files, paths, run
+from moxi import cli, config, files, paths, run, units
 from moxi.config import ConfigError, Schema
 
 SCHEMA = """
@@ -54,7 +55,8 @@ def demo(site, tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     for name in ("CONFIG_HOME", "STATE_HOME", "HOME", "RUNTIME_DIR"):
         monkeypatch.delenv(f"MOXI_DEMO_{name}", raising=False)
-    for name in ("SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS"):
+    for name in ("SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID",
+                 "MOXI_RUN_UNIT"):
         monkeypatch.delenv(name, raising=False)
     path = paths.Layout("demo").config_file()
     assert str(path).startswith(str(tmp_path))
@@ -191,6 +193,35 @@ def test_moxi_run_is_the_gate(demo, capsys):
     assert cli.main(["run"]) == 2
 
 
+def test_the_command_starts_with_a_copy_of_the_gate_s_env(demo, monkeypatch):
+    seen = []
+    real = subprocess.Popen
+
+    def popen(argv, *args, **options):
+        seen.append(options.get("env"))
+        return real(argv, *args, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setenv("MOXI_GATE_NOTE", "from-the-gate")
+    assert run.main(["--record", "demo/snapshot", "--", PY, "-c", "pass"]) == 0
+    mark = seen[0].pop("MOXI_RUN_UNIT")
+    assert seen[0] == dict(os.environ) and seen[0] is not os.environ
+    assert mark.startswith(f"demo/snapshot {os.getpid()} ")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the variable is put on Windows only")
+def test_the_gate_s_command_doesn_t_hold_what_the_gate_put_for_itself(demo):
+    holds = ("import os, sys; sys.exit(3 if 'NoDefaultCurrentDirectoryInExePath' in "
+             "os.environ else 0)")
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    done = subprocess.run([PY, "-P", "-m", "moxi", "run", "--record", "demo/snapshot", "--",
+                           PY, "-I", "-c", holds], capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
+    assert [r["exit"] for r in lines()] == [0]
+
+
 # -- the switch, against moxi.config in every state --------------------------------------
 
 def settings():
@@ -277,6 +308,14 @@ def test_on_runs_the_command_and_exits_with_its_code(demo):
 def test_without_if_the_command_just_runs(demo):
     assert run.main(["--record", "demo/user-row", "--", PY, "-c", "pass"]) == 0
     assert [(r["unit"], r["result"]) for r in lines()] == [("demo/user-row", "ran")]
+
+
+def test_a_runtime_run_line_keeps_its_precise_start_alongside_the_stamp(demo):
+    args = run.parse(["--record", "demo/daemon", "--runtime", "--", PY])
+    run._line(args, at=1_767_225_600.875, seconds=0.125, result="ran", code=3)
+    [line] = lines()
+    assert line == {"unit": "demo/daemon", "at": "2026-01-01T00:00:00Z",
+                    "started": 1_767_225_600.875, "seconds": 0.125, "result": "ran", "exit": 3}
 
 
 def test_a_command_that_cannot_start_is_127(demo, tmp_path):
@@ -455,7 +494,7 @@ def test_restart_waits_double_to_60_and_start_again_after_ten_minutes_up(demo, m
     lasted = iter([1, 1, 1, 1, 1, 1, 1, 700, 1, 1, 0])
     codes = iter([1] * 10 + [0])
 
-    def once(args, stopper):
+    def once(args, stopper, env):
         return next(codes), next(lasted)
 
     monkeypatch.setattr(run, "_once", once)
@@ -610,6 +649,7 @@ def test_condition_on_writes_the_stamp_and_exits_0(demo):
     assert lines() == []
     held = json.loads(stamp().read_text())
     assert held["at"].endswith("Z") and isinstance(held["mono"], float)
+    assert "invocation" not in held            # not run by systemd
     assert stamp().parent == paths.core().runtime_dir() / "units"
 
 
@@ -800,8 +840,8 @@ def _gate_words(backend: str, spec) -> list[str]:
     [group] = SchtasksBackend(user="PC\\ana").render(spec)
     root = ET.fromstring(group.files[0][1].encode("utf-16"))
     words = _windows_split(root.find(f"{{{NS}}}Actions/{{{NS}}}Exec/{{{NS}}}Arguments").text)
-    assert words[:3] == ["-m", "moxi", "run"]
-    return words[3:]
+    assert words[:4] == ["-P", "-m", "moxi", "run"]
+    return words[4:]
 
 
 def _spec(kind: str, command=ODD, **kw):
@@ -865,6 +905,432 @@ def test_the_runtime_file_the_gate_writes_reads_live_in_the_task_scheduler_backe
             proc.wait()
     assert not runtime.exists()
     assert backend.running([task], None) == frozenset()
+
+
+# -- the pause ---------------------------------------------------------------------------
+
+def entry(until, **more) -> dict:
+    return {"until": until, "by": {"comms": "tester"}, "at": time.time(), "why": "", **more}
+
+
+def pause(name: str, *entries: dict, text: str | None = None) -> Path:
+    path = run.pause_path("demo", name)
+    files.atomic_write(path, text if text is not None else json.dumps({"entries": list(entries)}))
+    return path
+
+
+ON_ARGV = ["--if", "demo.snapshot.enabled", "--record", "demo/snapshot", "--"]
+
+
+@pytest.fixture
+def on(demo):
+    config.set_value("demo", "snapshot.enabled", value=True, by="cli")
+    config.set_value("demo", "rows.backup", value=True, by="cli")
+    return demo
+
+
+def marked(tmp_path) -> tuple[list[str], Path]:
+    marker = tmp_path / "ran"
+    return [PY, "-c", f"open({str(marker)!r}, 'w')"], marker
+
+
+@pytest.mark.parametrize("entries", [
+    [entry(None)],                                             # kept
+    [entry(time.time() + 3600)],                               # ahead
+    [entry(time.time() - 60), entry(time.time() + 3600)],      # one past, one ahead
+    [entry(time.time() + 60), entry(None, why="kept")],        # several
+])
+def test_a_standing_entry_runs_nothing_and_writes_one_paused_line(on, tmp_path, entries):
+    pause("snapshot", *entries)
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0
+    assert not marker.exists()
+    [line] = lines()
+    assert (line["unit"], line["result"], line["exit"]) == ("demo/snapshot", "paused", 0)
+    assert set(line) == {"unit", "at", "seconds", "result", "exit"}
+
+
+@pytest.mark.parametrize("text", [None, '{"entries": []}'])
+def test_no_record_an_empty_list_and_past_entries_run_on(on, tmp_path, text):
+    if text is not None:
+        pause("snapshot", text=text)
+    pause("other", entry(None))                                # another unit's pause
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    pause("snapshot", entry(time.time() - 1), entry(time.time() - 3600))
+    marker.unlink()
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    assert [r["result"] for r in lines()] == ["ran", "ran"]
+
+
+def test_past_the_end_the_next_run_goes_on_with_nobody_acting(on, tmp_path):
+    pause("snapshot", entry(time.time() + 1.5))
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0 and not marker.exists()
+    time.sleep(1.6)
+    assert run.main([*ON_ARGV, *command]) == 0 and marker.exists()
+    assert [r["result"] for r in lines()] == ["paused", "ran"]
+
+
+@pytest.mark.parametrize("text", [
+    '{"entries": [{"until": nu',                               # half a file
+    "[]", '{"entries": {}}', '{"other": []}',
+    '{"entries": [1]}',
+    '{"entries": [{"until": "soon", "by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": true, "by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": Infinity, "by": {}, "at": 1, "why": ""}]}',
+    pytest.param('{"entries": [{"until": 1' + "0" * 400 + ', "by": {}, "at": 1, "why": ""}]}',
+                 id="until-too-large"),
+    pytest.param('{"entries": [{"until": null, "by": {}, "at": 1' + "0" * 400
+                 + ', "why": ""}]}', id="at-too-large"),
+    pytest.param("[" * 200000, id="nested-too-deep"),
+    '{"entries": [{"by": {}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": null, "by": {"comms": 1}, "at": 1, "why": ""}]}',
+    '{"entries": [{"until": null, "by": {}, "at": "now", "why": ""}]}',
+    '{"entries": [{"until": null, "by": {}, "at": 1}]}',
+    "\xff",
+])
+def test_a_record_that_cant_be_read_runs_nothing_and_names_its_file(on, tmp_path, text,
+                                                                     capsys):
+    path = pause("snapshot", text=text)
+    command, marker = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 3 and not marker.exists()
+    [line] = lines()
+    assert (line["result"], line["exit"], line["pause_file"]) == ("unreadable", 3, str(path))
+    assert str(path) in capsys.readouterr().err
+    pause("backup", text=text)
+    assert run.main(COND) == 255
+    assert [(r["result"], r.get("pause_file")) for r in lines()][1:] == [
+        ("unreadable", str(run.pause_path("demo", "backup")))]
+
+
+def test_an_unreadable_config_names_no_pause_file(demo):
+    write_config(demo, "[snapshot\n")
+    assert run.main([*ON_ARGV, PY, "-c", "pass"]) == 3
+    assert "pause_file" not in lines()[0]
+
+
+def test_a_timer_that_is_off_reads_off_whatever_its_pause(demo, tmp_path):
+    pause("snapshot", entry(None))
+    command, _ = marked(tmp_path)
+    assert run.main([*ON_ARGV, *command]) == 0
+    pause("snapshot", text="{")
+    assert run.main([*ON_ARGV, *command]) == 0
+    assert [r["result"] for r in lines()] == ["off", "off"]
+
+
+def test_a_timer_with_no_switch_is_paused_too(demo, tmp_path):
+    pause("user-row", entry(None))
+    command, marker = marked(tmp_path)
+    assert run.main(["--record", "demo/user-row", "--", *command]) == 0
+    assert not marker.exists() and lines()[0]["result"] == "paused"
+
+
+def test_a_daemons_gate_never_looks(demo, tmp_path):
+    pause("snapshot", entry(None))
+    command, marker = marked(tmp_path)
+    assert run.main(["--record", "demo/snapshot", "--restart", "--", *command]) == 0
+    assert marker.exists()
+    pause("snapshot", text="{")
+    assert run.main(["--record", "demo/snapshot", "--restart", "--", PY, "-c", "pass"]) == 0
+    assert [r["result"] for r in lines()] == ["ran", "ran"]
+
+
+def test_condition_paused_writes_paused_and_exits_1_and_result_counts_nothing(on):
+    pause("backup", entry(time.time() + 3600))
+    files.atomic_write(stamp(), json.dumps({"at": "2026-01-01T00:00:00Z", "mono": 1.0}))
+    assert run.main(COND) == 1
+    assert not stamp().exists()               # the stale stamp went first
+    assert run.main(RESULT) == 0
+    assert [(r["unit"], r["result"], r["exit"]) for r in lines()] == [
+        ("demo/backup", "paused", 0)]
+
+
+def test_condition_past_the_end_runs(on):
+    pause("backup", entry(time.time() - 1))
+    assert run.main(COND) == 0 and stamp().exists() and lines() == []
+
+
+def test_the_gate_reads_a_record_a_writer_keeps_replacing(on, tmp_path):
+    """A writer replaces the record again and again beside gates that run: each reads
+    the old list or the new one, never half of one, so none is unreadable."""
+    import threading
+
+    path = pause("snapshot", entry(None))
+    stopped: list[bool] = []
+
+    def write() -> None:
+        flip = False
+        while not stopped:
+            flip = not flip
+            body = {"entries": [entry(None, why="x" * 4000)] if flip else []}
+            files.update(path, lambda _old, body=body: json.dumps(body).encode())
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(8):
+            done = gate(*ON_ARGV, PY, "-c", "pass")
+            assert done.returncode == 0, done.stderr
+    finally:
+        stopped.append(True)
+        writer.join()
+    assert {r["result"] for r in lines()} <= {"ran", "paused"}
+    assert len(lines()) == 8
+
+
+# -- which unit's run ---------------------------------------------------------------------
+
+def test_units_exports_the_gates_run_lookup_and_mark():
+    assert units.run_unit is run.run_unit
+    assert units.RUN_UNIT_ENV is run.RUN_UNIT_ENV
+
+
+#: A command that writes what it is told and what `run_unit` answers, as JSON, to the path
+#: in its first argument.
+ASKS = textwrap.dedent("""\
+    import json, os, pathlib, sys
+    from moxi.run import run_unit
+    pathlib.Path(sys.argv[1]).write_text(json.dumps(
+        {"env": dict(os.environ), "unit": run_unit()}))
+    """)
+
+
+def told(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def test_the_command_is_told_its_run_and_finds_its_unit(demo, tmp_path):
+    seen = tmp_path / "seen.json"
+    assert run.main(["--record", "demo/snapshot", "--", PY, "-c", ASKS, str(seen)]) == 0
+    answer = told(seen)
+    assert answer["unit"] == "demo/snapshot"
+    unit, pid, started = answer["env"]["MOXI_RUN_UNIT"].split(" ")
+    from moxi import proc as mproc
+    assert (unit, int(pid)) == ("demo/snapshot", os.getpid())
+    assert float(started) == mproc.identity(os.getpid()).started
+
+
+def test_a_gate_that_cant_read_itself_passes_on_no_mark(demo, tmp_path, monkeypatch):
+    from moxi import proc as mproc
+
+    monkeypatch.setattr(mproc, "identity", lambda pid: None)
+    monkeypatch.setenv("MOXI_RUN_UNIT", f"demo/other {os.getpid()} 1.0")
+    seen = tmp_path / "seen.json"
+    assert run.main(["--record", "demo/snapshot", "--", PY, "-c", ASKS, str(seen)]) == 0
+    assert "MOXI_RUN_UNIT" not in told(seen)["env"]
+
+
+def test_the_restart_loop_names_one_run_in_each_start(demo, tmp_path, monkeypatch):
+    monkeypatch.setattr(run._Stopper, "sleep", lambda self, s: False)
+    count = tmp_path / "count"
+    code = run.main(["--record", "demo/daemon", "--restart", "--", *py(f"""
+        import os, pathlib, sys
+        p = pathlib.Path({str(count)!r})
+        p.write_text((p.read_text() if p.exists() else "") + os.environ["MOXI_RUN_UNIT"] + "\\n")
+        sys.exit(0 if len(p.read_text().splitlines()) == 2 else 1)
+        """)])
+    assert code == 0
+    first, second = count.read_text().splitlines()
+    assert first == second and first.startswith(f"demo/daemon {os.getpid()} ")
+
+
+def test_a_run_that_is_off_or_paused_loads_no_process_reader(on, tmp_path):
+    pause("backup", entry(None))
+    code = textwrap.dedent("""\
+        import sys
+        from moxi.run import main
+        codes = [main(["--if", "demo.rows.missing", "--record", "demo/missing", "--",
+                       sys.executable, "-c", "pass"]),
+                 main(["--record", "demo/backup", "--", sys.executable, "-c", "pass"])]
+        loaded = [m for m in ("moxi.proc", "psutil") if m in sys.modules]
+        print(codes, loaded)
+        """)
+    done = subprocess.run([PY, "-I", "-c", code], capture_output=True, text=True,
+                          timeout=60, check=True)
+    assert done.stdout.strip() == "[0, 0] []"
+    assert [r["result"] for r in lines()] == ["off", "paused"]
+
+
+def _mark(pid: int, started: float, unit: str = "demo/snapshot") -> dict:
+    return {**os.environ, "MOXI_RUN_UNIT": f"{unit} {pid} {started!r}"}
+
+
+def test_a_mark_names_its_unit_only_while_its_gate_runs(demo):
+    from moxi import proc as mproc
+
+    me = mproc.identity(os.getpid())
+    assert run.run_unit(_mark(me.pid, me.started)) == "demo/snapshot"
+    # The same number given to a later process: its start differs.
+    assert run.run_unit(_mark(me.pid, me.started - 3600)) is None
+    assert run.run_unit(_mark(me.pid, me.started + 3600)) is None
+    assert run.run_unit({**os.environ}) is None
+
+
+@pytest.mark.parametrize("value", [
+    "", "demo/snapshot", "demo/snapshot 1", "demo/snapshot x 1.0", "demo 1 1.0",
+    "Demo/snapshot 1 1.0", "demo/snapshot 0 1.0", "demo/snapshot -1 1.0",
+    "demo/snapshot 1 nan", "demo/snapshot 1 inf", "demo/snapshot  1 1.0",
+    "demo/snapshot 1 1.0 more",
+])
+def test_a_mark_that_is_not_the_gate_s_names_no_unit(demo, value):
+    assert run.run_unit({**os.environ, "MOXI_RUN_UNIT": value}) is None
+
+
+@POSIX
+def test_a_killed_gate_s_command_is_in_no_run(demo, tmp_path):
+    import psutil
+
+    seen, after, go = tmp_path / "seen.json", tmp_path / "after.json", tmp_path / "go"
+    command = py(f"""
+        import json, os, pathlib, time
+        from moxi.run import run_unit
+        part = pathlib.Path({str(seen) + '.part'!r})
+        part.write_text(json.dumps(dict(os.environ)))
+        os.replace(part, {str(seen)!r})
+        deadline = time.monotonic() + 60
+        while not pathlib.Path({str(go)!r}).exists():
+            if time.monotonic() >= deadline:
+                raise SystemExit("timed out waiting for the test")
+            time.sleep(0.02)
+        part = pathlib.Path({str(after) + '.part'!r})
+        part.write_text(json.dumps(run_unit()))
+        os.replace(part, {str(after)!r})
+        """)
+    argv = [*GATE, "--record", "demo/snapshot", "--", *command]
+    gate_proc = subprocess.Popen(argv)
+    try:
+        _wait_for(seen.exists)
+        env = json.loads(seen.read_text())
+        assert run.run_unit(env) == "demo/snapshot"
+        assert psutil.Process(gate_proc.pid).cmdline()[1:] == argv[1:]
+        gate_proc.kill()
+        assert gate_proc.wait(timeout=20) == -signal.SIGKILL
+    finally:
+        go.touch()
+        gate_proc.wait(timeout=20)
+    _wait_for(after.exists)
+    assert json.loads(after.read_text()) is None
+
+
+def test_a_child_that_outlives_its_gate_is_in_no_run(demo, tmp_path):
+    """A timer's run whose command leaves a child behind: the child asks while the run is
+    on, then again once the gate has ended, and gets the unit only the first time."""
+    during, after, go = tmp_path / "during.json", tmp_path / "after.json", tmp_path / "go"
+    child = textwrap.dedent(f"""\
+        import json, os, pathlib, time
+        from moxi.run import run_unit
+        pathlib.Path({str(during)!r}).write_text(json.dumps(run_unit()))
+        for _ in range(1200):
+            if pathlib.Path({str(go)!r}).exists():
+                break
+            time.sleep(0.05)
+        pathlib.Path({str(after)!r}).write_text(json.dumps(run_unit()))
+        """)
+    command = py(f"""
+        import pathlib, sys, time
+        from moxi import proc
+        proc.spawn([sys.executable, "-c", {child!r}], detached=True)
+        for _ in range(1200):
+            if pathlib.Path({str(during)!r}).exists():
+                break
+            time.sleep(0.05)
+        """)
+    done = subprocess.run([*GATE, "--record", "demo/snapshot", "--stop", "process", "--",
+                           *command], timeout=90)
+    assert done.returncode == 0
+    go.write_text("")
+    _wait_for(after.exists, 60)
+    assert json.loads(during.read_text()) == "demo/snapshot"
+    assert json.loads(after.read_text()) is None
+
+
+INVOCATION = "6f1c9d0b2a6e4c0d9a3b1e2f4c5d6e7f"
+
+
+def test_a_wrapped_run_is_found_by_its_invocation_until_its_result(on, monkeypatch):
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    assert run.main(COND) == 0
+    assert json.loads(stamp().read_text())["invocation"] == INVOCATION
+    assert run.run_unit({**os.environ}) == "demo/backup"
+    assert run.run_unit({**os.environ, "INVOCATION_ID": "0" * 32}) is None
+    monkeypatch.setenv("SERVICE_RESULT", "success")
+    monkeypatch.setenv("EXIT_CODE", "exited")
+    monkeypatch.setenv("EXIT_STATUS", "0")
+    assert run.main(RESULT) == 0
+    assert run.run_unit({**os.environ}) is None
+
+
+def test_a_result_that_cannot_unlink_the_stamp_empties_it(on, monkeypatch):
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    monkeypatch.setenv("SERVICE_RESULT", "exit-code")
+    monkeypatch.setenv("EXIT_CODE", "exited")
+    monkeypatch.setenv("EXIT_STATUS", "4")
+    assert run.main(COND) == 0
+    assert run.run_unit() == "demo/backup"
+    path = stamp()
+    unlink = os.unlink
+
+    def unlink_elsewhere(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("cannot unlink the start stamp")
+        return unlink(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", unlink_elsewhere)
+        assert run.main(RESULT) == 0
+    assert path.read_bytes() == b""
+    assert run.run_unit() is None
+    [line] = lines()
+    assert (line["result"], line["exit"], line["service_result"]) == ("ran", 4, "exit-code")
+
+
+def test_a_skipped_wrapped_run_is_in_no_run(demo, monkeypatch):
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    assert run.main(COND) == 1                     # off
+    assert run.run_unit({**os.environ}) is None
+
+
+def test_the_next_condition_ends_a_stale_stamp_s_run(on, monkeypatch):
+    """A run whose `--result` never ran leaves its stamp; what it left running is in no
+    run once the next run starts."""
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    assert run.main(COND) == 0
+    monkeypatch.setenv("INVOCATION_ID", "1" * 32)
+    assert run.main(COND) == 0
+    assert run.run_unit({**os.environ, "INVOCATION_ID": INVOCATION}) is None
+    assert run.run_unit({**os.environ}) == "demo/backup"
+
+
+def test_a_dead_mark_falls_back_to_the_invocation(on, monkeypatch):
+    from moxi import proc as mproc
+
+    monkeypatch.setenv("INVOCATION_ID", INVOCATION)
+    assert run.main(COND) == 0
+    me = mproc.identity(os.getpid())
+    assert run.run_unit(_mark(me.pid, me.started - 3600, "demo/other")) == "demo/backup"
+    assert run.run_unit(_mark(me.pid, me.started, "demo/other")) == "demo/other"
+
+
+def test_only_a_start_stamp_names_a_unit(demo):
+    units_dir = run.stamp_path("demo", "backup").parent
+    held = json.dumps({"at": "2026-01-01T00:00:00Z", "mono": 1.0, "invocation": INVOCATION})
+    # The two with a capital differ from the real stamp in more than case: where the file
+    # system ignores case, the real one would be written into them and keep their name.
+    for file_name in ("demo-backup.json", "demo.start", "Demo-other.start",
+                      "demo-Other.start", "demo-backup.start.part"):
+        files.atomic_write(units_dir / file_name, held)
+    files.atomic_write(units_dir / "demo-broken.start", "{not json")
+    files.atomic_write(units_dir / "demo-listed.start", json.dumps([INVOCATION]))
+    (units_dir / "demo-folder.start").mkdir()
+    env = {**os.environ, "INVOCATION_ID": INVOCATION}
+    assert run.run_unit(env) is None
+    for record in ({}, {"at": 0, "mono": 1.0}, {"at": "2026-01-01T00:00:00Z", "mono": []}):
+        files.atomic_write(stamp(), json.dumps({**record, "invocation": INVOCATION}))
+        assert run.run_unit(env) is None
+    files.atomic_write(units_dir / "demo-backup.start", held)
+    assert run.run_unit(env) == "demo/backup"
+    assert run.run_unit({**os.environ, "INVOCATION_ID": ""}) is None
 
 
 # -- the core's stores, and the import cost ----------------------------------------------

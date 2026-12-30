@@ -1,8 +1,9 @@
 """The announcement of fixture, the page module the ui module's tests install.
 
-It has a page, a block for the modules view, two rows for the shell's Home that report
+It has a page, two blocks for the Modules page (the first, `banner`, draws taller than a
+screen once the summary it reads answers), two rows for the shell's Home that report
 only what a test tells them to, an inline component with a required attribute, and one
-component written for a contract the shell doesn't place yet, which the modules view lists
+component written for a contract the shell doesn't place yet, which the Modules page lists
 as refused. Its settings hold every type and a switch table,
 `rows`, whose entry `backup` only the timer below names (no test installs the timer), and
 its config check refuses more `workers` than `limit`. Its doctor check fails while a test
@@ -27,6 +28,8 @@ PAGE = "moxi_fixture.page:PAGE"
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Fixture", "doc": "The fixture's panel",
              "contract": 1, "place": "page"},
+    "banner": {"script": "banner.js", "title": "Fixture banner", "doc": "The fixture's count, drawn tall",
+               "contract": 1, "place": "block", "home": True},
     "block": {"script": "block.js", "title": "Fixture count", "doc": "The fixture's count",
               "contract": 1, "place": "block", "home": True},
     "row-one": {"script": "row-one.js", "title": "Fixture one", "doc": "A row for Home",

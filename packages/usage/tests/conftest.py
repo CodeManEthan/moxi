@@ -160,11 +160,14 @@ def usage_guard(fence, tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_real_harness(monkeypatch, tmp_path_factory):
-    """No test in this process starts a real harness's usage command: a program found
-    outside the tests' tmp reads as not installed, so a fake in the tmp still runs.
+    """No test in this process starts a real harness for its limits, by a usage command
+    (Antigravity's) or a screen (Grok's): a program found outside the tests' tmp reads as
+    not installed, so a fake in the tmp still runs.
 
-    Browser shells are child processes and have their own harness-program stand-ins from
-    `moxi_ui.testing`.
+    It covers this process alone. A browser test's shell and its page servers are child
+    processes with the real reader table; what keeps them off a real harness is the
+    stand-in `moxi_ui.testing` puts ahead of the machine's PATH for every harness program
+    the core knows, `grok` and `agy` among them.
     """
     from moxi_usage import limit_commands
 
@@ -178,6 +181,45 @@ def no_real_harness(monkeypatch, tmp_path_factory):
         return found if base in Path(os.path.realpath(found)).parents else None
 
     monkeypatch.setattr(limit_commands, "_resolve", resolve)
+
+
+@pytest.fixture
+def ui_contexts(ui_contexts):
+    """ui's `ui_contexts`, with each context it opened and the context's open pages
+    unrouted before ui closes them, errors ignored. A route's handler that reads an answer
+    (`fetch_read`) can still be reading when its test ends; unrouted so, its read ends
+    quietly with the test, and no "Response has been disposed" or "Request context
+    disposed" reaches the next test. Errors are ignored rather than waited out, as some
+    tests hold a route open on purpose."""
+    opened = []
+
+    def open_context(*args, **kwargs):
+        context = ui_contexts(*args, **kwargs)
+        opened.append(context)
+        return context
+
+    try:
+        yield open_context
+    finally:
+        for context in opened:
+            unroute_context(context)
+
+
+def unroute_context(context) -> None:
+    """Drop every route on `context` and its open pages, ignoring errors from handlers
+    still running, as Playwright's `unroute_all(behavior="ignoreErrors")` does."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    for page in list(context.pages):
+        if not page.is_closed():
+            try:
+                page.unroute_all(behavior="ignoreErrors")
+            except PlaywrightError:
+                pass
+    try:
+        context.unroute_all(behavior="ignoreErrors")
+    except PlaywrightError:
+        pass
 
 
 # --- helpers --------------------------------------------------------------------------

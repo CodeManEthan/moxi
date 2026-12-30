@@ -84,10 +84,44 @@ group = "config"
 sub = "Roots"
 label = "Usage state root"
 
+[memory_snapshot]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+doc = "The memory snapshot the session runs on, a seat: memory, sessions and notes read what stood before its moment, in the run's clone of the repo."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot"
+
+[memory_snapshot_sandboxed]
+type = "bool"
+default = false
+requires = "memory"
+condition = "memory-snapshot-sandboxed"
+doc = "Run a memory snapshot seat's shell calls in its harness's own OS sandbox, on Linux and macOS, for Claude Code alone: they can't read or write anything live. Needs memory_snapshot, or a launch from inside a seat."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot sandboxed"
+
+[memory_snapshot_session]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+offered_with = "memory_snapshot"
+doc = "A session the memory snapshot's cut list holds, whose copy, cut where the snapshot cut it and made under a new id in the home the launch's harness runs with, the seat's main session resumes; empty starts it fresh."
+fork = "drop"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot session"
+
 [identity]
 type = "string"
 default = ""
-doc = "The comms name the session holds; ignored, with a warning, without comms."
+doc = "The comms name the session holds. Without comms it is ignored, with a warning, but a launch on the acp target is refused."
 fork = "drop"
 group = "seat"
 sub = "Comms"
@@ -127,6 +161,29 @@ sub = "Comms"
 label = "Takes policy directors"
 shown_with = "comms"
 
+[steered_by]
+type = "enum"
+default = ""
+values = ["anyone", "director", "nobody"]
+requires = "comms"
+doc = "Whose messages may go into the agent's running turn: anyone, director (its directors, or the agent that started it where it names none) or nobody; the operator always may, and everyone else's wait for the turn's end. Unset, comms' own default."
+fork = "drop"
+group = "seat"
+sub = "Comms"
+label = "Who may steer it"
+shown_with = "comms"
+
+[comms_tools]
+type = "bool"
+default = false
+requires = "comms"
+doc = "Give the agent comms' message tools even where its shell can send; off, comms gives them only where the shell can't send, or where it can't tell."
+fork = "copy"
+group = "seat"
+sub = "Comms"
+label = "Always gets comms' tools"
+shown_with = "comms"
+
 [instructions]
 type = "string"
 default = ""
@@ -144,6 +201,15 @@ fork = "drop"
 group = "seat"
 sub = "Instructions"
 label = "Standing instructions (file)"
+
+[writing_skill]
+type = "string"
+default = ""
+doc = "The skill that holds your writing rules. The agent gets its main page at the start and is stopped at drafts and commits until it has read that place's page. Holds on this computer only: a cloud session gets neither the rules nor the stop."
+fork = "copy"
+group = "seat"
+sub = "Instructions"
+label = "Writes in my name"
 
 [brief]
 type = "string"
@@ -244,6 +310,42 @@ group = "access"
 sub = "Tool limit"
 label = "Tool list"
 
+[tracker_access]
+type = "bool"
+default = false
+doc = "Give this launch access to the tracker. Queued jobs get no tracker access."
+fork = "own"
+group = "access"
+sub = "Tracker"
+label = "Tracker access"
+
+# No `requires`, and stamped on a plain harness's launch too (Grok, Muse in plain mode,
+# Antigravity), though those link no usage: the stamp is read by `moxi usage`, which runs
+# in the session's shell wherever usage is installed, not by the harness or its links.
+# Nothing is stamped where the installed usage lacks the stamp's name.
+[usage_cli]
+type = "enum"
+default = "off"
+values = ["off", "own", "all"]
+doc = "Which usage commands an agent of this launch may run: off (none), own (only those naming its own session) or all. A run outside a launch, such as your own terminal or an agent you opened by hand, is never limited."
+fork = "copy"
+group = "access"
+sub = "Usage commands"
+label = "Usage commands"
+
+# No `requires`, for the same reason: a plain harness's links leave turns out, though turns
+# gives start text to its sessions over ACP and in turns' terminal host. The launch warns
+# where the installed turns or comms can't leave a text out.
+[start_text_off]
+type = "list"
+default = []
+repeatable = true
+doc = "The start texts the session goes without, each named as turns' start list (start.order) writes it: a module such as memory, a file, or a program as run:<path>. The module or program still does its work at each start; only its text stays out. launcher can't be named. An agent without comms' text isn't told that other agents' messages are information, not orders. Leave machines on for an agent that should know your machines and how to run a check on one."
+fork = "copy"
+group = "seat"
+sub = "Instructions"
+label = "Start texts left out"
+
 [skills]
 type = "list"
 default = []
@@ -298,7 +400,7 @@ label = "Notes folder"
 type = "string"
 default = "2x"
 requires = "usage"
-doc = "The context mark at which usage warns the session, and a launch that relaunches itself is told it may: 1x, 1.5x, 2x or off; 2x unless set, none for a seat or Codex launch unless set."
+doc = "The context mark at which usage warns the session, and a launch that relaunches itself is told it may: 1x, 1.5x, 2x, a whole percent of the context window from 1% to 90% such as 30%, or off; 2x unless set, none for a seat or Codex launch unless set. A percent holds for the main session; its subagents are warned at 2x."
 fork = "drop"
 group = "lifecycle"
 sub = "Context"
@@ -328,13 +430,25 @@ group = "lifecycle"
 sub = "Cache"
 label = "Recycle on cache expiry"
 
+[handoff_before_expiry]
+type = "enum"
+default = "off"
+values = ["off", "on"]
+requires = ["turns", "cache"]
+condition = "cache-timer"
+doc = "Ask an idle session once, shortly before its prompt cache expires, to write its handoff. The turn keeps the cache one more hour; at the next expiry nothing is sent. Only a named Claude session in a terminal or a slot takes it, in a permission mode that writes the handoff without asking."
+fork = "drop"
+group = "lifecycle"
+sub = "Cache"
+label = "Handoff before cache expiry"
+
 [recycle_at_limit]
 type = "enum"
 default = "off"
 values = ["off", "relaunch"]
 retired_values = { compact = "compact at the context limit is gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = clear to clear the session once its cache expires (compact there needs compaction.enabled)" }
 requires = ["turns", "usage"]
-doc = "Let the session relaunch itself with its handoff once its context passes warn_at; off, the default, leaves it out."
+doc = "Let the session relaunch itself with its handoff once its context passes warn_at; off, the default, leaves it out. Only a Claude session in a slot, outside a scratch folder, can; as a default it is left out of any other."
 fork = "drop"
 group = "lifecycle"
 sub = "Context"
@@ -360,6 +474,26 @@ group = "lifecycle"
 sub = "Context"
 label = "Stop mark"
 
+[stop_at_commit]
+type = "bool"
+default = false
+requires = ["usage", "turns"]
+doc = "Hold the session to wrapping up from its first commit past warn_at, before its stop mark; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Stop at commit"
+
+[hand_in_root]
+type = "path"
+default = ""
+requires = ["usage", "turns"]
+doc = "An existing folder a stopped session may still write its .md notes in, besides its handoff folder; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Hand-in folder"
+
 [headless_exit]
 type = "list"
 default = []
@@ -376,7 +510,7 @@ shown_with = "comms"
 type = "bool"
 default = false
 requires = ["turns", "fleet"]
-doc = "Launch the fleet lead: the session over the other agents, given its role, its task paths and the Moxi modules installed at every start. fleet's start row gives it that text; no other session's start changes."
+doc = "Give the fleet lead its role, task paths and one line for each installed Moxi module. The text travels with the seat's instructions where supported, or in fleet's start row."
 fork = "drop"
 group = "seat"
 sub = "Role"

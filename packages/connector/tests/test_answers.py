@@ -7,6 +7,7 @@ import contextlib
 import logging
 import threading
 import time
+import types
 
 import jsonschema
 import pytest
@@ -397,49 +398,108 @@ def test_a_restarting_call_still_carries_the_line(fake):
     assert got.content[0].text.count(line) == 1
 
 
-def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(caplog):
+#: The reply wait the held-clock tests give: exact in binary, so the clock's sums are too.
+HELD_WAIT_S = 0.25
+
+
+class _HeldClockLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock moves only when the test moves it: a wait for an answer
+    ends when the test says its time is up, however slow the machine."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        super().__init__()
+
+    def time(self) -> float:
+        return self.now
+
+
+def _on_held_clock(monkeypatch, main):
+    """Runs `main(loop)` on a `_HeldClockLoop`, whose clock is also the one the registry
+    measures a reply run's age by."""
+    from moxi_connector import providers as providers_mod
+
+    with asyncio.Runner(loop_factory=_HeldClockLoop) as runner:
+        loop = runner.get_loop()
+        monkeypatch.setattr(providers_mod, "time", types.SimpleNamespace(
+            monotonic=loop.time))
+        return runner.run(main(loop))
+
+
+def _threads(before, *names):
+    """The reply threads named `names` that are running and weren't in `before`."""
+    return [thread for thread in threading.enumerate()
+            if thread.name in names and thread not in before]
+
+
+async def _ended(loop, before, *names):
+    """Once the reply threads named `names` that weren't in `before` have ended, and with
+    them every answer's hand-back of what they returned."""
+    await asyncio.gather(*(loop.run_in_executor(None, thread.join)
+                           for thread in _threads(before, *names)))
+
+
+def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(caplog,
+                                                                             monkeypatch):
     from moxi_connector.providers import Registry
 
     gate = threading.Event()
+    # Each of a and b goes on only once the other has begun (the timeout only stops a
+    # failing run from hanging), and ends only once every answer has asked, so that the
+    # twenty find it running.
+    both_begun = threading.Barrier(2, timeout=60)
+    all_asked = threading.Event()
     calls = []
 
+    def together(value):
+        def line(_identity):
+            calls.append(value)
+            both_begun.wait()
+            all_asked.wait()
+            return value
+        return line
+
     def hung(_identity):
-        calls.append("called")
+        calls.append("hung")
         gate.wait()
         return "late"
 
-    async def main():
+    async def main(loop):
+        before = set(threading.enumerate())
         providers = {
-            "a": Provider(reply_key="a_line", reply_line=lambda _identity:
-                          (time.sleep(0.1), "a")[1]),
-            "b": Provider(reply_key="b_line", reply_line=lambda _identity:
-                          (time.sleep(0.1), "b")[1]),
+            "a": Provider(reply_key="a_line", reply_line=together("a")),
+            "b": Provider(reply_key="b_line", reply_line=together("b")),
             "hung": Provider(reply_key="hung_line", reply_line=hung),
         }
         registry = Registry.of(providers)
         await registry.start({})
-        started = time.perf_counter()
-        first = await asyncio.gather(*(registry.reply_lines(None) for _ in range(20)))
-        elapsed = time.perf_counter() - started
-        again_started = time.perf_counter()
-        second = await registry.reply_lines(None)
-        again_elapsed = time.perf_counter() - again_started
-        running = [thread for thread in threading.enumerate()
-                   if thread.name == "moxi-connector-reply-hung"]
+        asked = [asyncio.ensure_future(registry.reply_lines(None, wait_s=HELD_WAIT_S))
+                 for _ in range(20)]
+        await asyncio.sleep(0)    # each answer has asked, and started its clock
+        all_asked.set()
+        await _ended(loop, before, "moxi-connector-reply-a", "moxi-connector-reply-b")
+        loop.now = HELD_WAIT_S / 2
+        for _ in range(3):
+            await asyncio.sleep(0)
+        waiting = not any(answer.done() for answer in asked)
+        loop.now = HELD_WAIT_S
+        first = await asyncio.gather(*asked)
+        second = await registry.reply_lines(None, wait_s=HELD_WAIT_S)
+        running = _threads(before, "moxi-connector-reply-hung")
         gate.set()
-        for _ in range(100):
-            if not running or not running[0].is_alive():
-                break
-            await asyncio.sleep(0.01)
+        await _ended(loop, before, "moxi-connector-reply-hung")
         await registry.stop()
-        return first, elapsed, second, again_elapsed, running
+        return waiting, first, second, running
 
     with caplog.at_level(logging.WARNING, logger="moxi.connector.providers"):
-        first, elapsed, second, again_elapsed, running = asyncio.run(main())
+        waiting, first, second, running = _on_held_clock(monkeypatch, main)
+    # The answers waited for the hung one until the limit, and not past it.
+    assert waiting
     assert first == [{"a_line": "a", "b_line": "b"}] * 20
-    assert elapsed < 0.35
     assert second == {"a_line": "a", "b_line": "b"}
-    assert again_elapsed < 0.35 and calls == ["called"]
+    # One run of each for the twenty answers, one for the second, and none again of the
+    # hung one while it hangs.
+    assert sorted(calls) == ["a", "a", "b", "b", "hung"]
     assert len(running) == 1 and running[0].daemon
     assert sum("reply line of hung" in record.message for record in caplog.records) == 1
 
@@ -497,7 +557,8 @@ def test_answers_share_a_run_of_their_own_identity_only():
     assert sorted(calls, key=str) == [None, "call-chat"]
 
 
-def test_a_function_hung_for_one_identity_leaves_the_others_their_line_up_to_a_bound():
+def test_a_function_hung_for_one_identity_leaves_the_others_their_line_up_to_a_bound(
+        monkeypatch):
     from moxi_connector.providers import REPLY_LATE_MAX, Registry
 
     gate = threading.Event()
@@ -509,20 +570,31 @@ def test_a_function_hung_for_one_identity_leaves_the_others_their_line_up_to_a_b
             gate.wait()
         return "the line"
 
-    async def main():
+    async def main(loop):
+        before = set(threading.enumerate())
         registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=line)})
         await registry.start({})
+
+        async def given_up(identity):
+            # The answer asks, then its wait runs out on the clock: the run it gave up
+            # is exactly its wait old when the next is asked.
+            answer = asyncio.ensure_future(registry.reply_lines(identity,
+                                                                wait_s=HELD_WAIT_S))
+            await asyncio.sleep(0)
+            loop.now += HELD_WAIT_S
+            return await answer
+
         try:
-            hung = [await registry.reply_lines("chat-0", wait_s=0.05)]
-            other = await registry.reply_lines(None)
-            hung += [await registry.reply_lines(f"chat-{n}", wait_s=0.05)
-                     for n in range(1, REPLY_LATE_MAX + 2)]
+            hung = [await given_up("chat-0")]
+            other = await registry.reply_lines(None, wait_s=HELD_WAIT_S)
+            hung += [await given_up(f"chat-{n}") for n in range(1, REPLY_LATE_MAX + 2)]
         finally:
             gate.set()
+        await _ended(loop, before, "moxi-connector-reply-demo")
         await registry.stop()
         return hung, other
 
-    hung, other = asyncio.run(main())
+    hung, other = _on_held_clock(monkeypatch, main)
     assert other == {"wake": "the line"}
     assert hung == [{}] * (REPLY_LATE_MAX + 2)
     assert calls == ["chat-0", None, *(f"chat-{n}" for n in range(1, REPLY_LATE_MAX))]

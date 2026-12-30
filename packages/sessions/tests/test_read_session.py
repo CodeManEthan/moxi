@@ -23,7 +23,8 @@ from moxi_sessions.errors import Unreadable
 from moxi_sessions.locate import Located
 from moxi_sessions.opencode import Snapshot
 from moxi_sessions.source import Source
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, research_pair
+from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession,
+                                   helper_run, research_pair)
 from moxi_sessions.writer import OUTPUT_WRAPPERS
 
 #: A made-up token of a credentials rule's shape.
@@ -622,6 +623,22 @@ def test_a_subagent_s_transcript_reads_under_the_same_rules(transcript):
     assert out["agent"] == "a0190b0000000001"
     assert [row["kind"] for row in out["rows"]] == ["command output", "message", "message"]
     assert "secret" not in result.text
+
+
+def test_a_copilot_session_reads_its_main_agent_alone_and_a_helper_reads_its_own(tmp_path):
+    session, wrote = helper_run(tmp_path / "copilot")
+    kid, grand = wrote["agents"]["kid"], wrote["agents"]["grand"]
+    source = Source("copilot", str(session.path), session.session_id)
+    result, _ = read(source, turns=10)
+    said = [row.get("text") for row in messages_shown(result)]
+    assert said == ["Start the helpers.", "started"]
+    for helpers_own in ("kid done", "grand done", "do grand"):
+        assert helpers_own not in result.text
+    for agent, answer in ((kid, "kid done"), (grand, "grand done")):
+        result, _ = read(source, agent=agent, turns=10)
+        assert result.structured["agent"] == agent
+        assert answer in [row.get("text") for row in messages_shown(result)]
+        assert "started" not in [row.get("text") for row in messages_shown(result)]
 
 
 #: A made-up value of no rule's shape alone, as a title.

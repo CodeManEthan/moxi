@@ -18,6 +18,10 @@ from . import headless as headless_mod
 from .word import BOUND, await_word, exit_of
 
 
+#: What a plan says of a launch that goes without comms' start text.
+START_TEXT_OFF_LINE = "  start text comms' own is off for this launch"
+
+
 def sessions_dir(env=None) -> Path:
     """The runtime parent of the directories made for wrapped sessions."""
     return runtime_root(env) / "comms-sessions"
@@ -36,15 +40,74 @@ class HostedLaunch:
     comms_path: str | None = None
     comms_path_class: str | None = None
     key: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    #: Where comms' daemon serves the tools (served), and why not where it doesn't.
     tools_url: str | None = None
     tools_why: str = ""
+    #: Whether the launch asked for the tools (`--comms-tools`).
+    tools_asked: bool = False
+    #: Whether the agent's shell sends (`shell_send.answer`), or None where it wasn't
+    #: asked: then a served launch gives the tools, and any other keeps its words files in
+    #: its working folder.
+    shell_answer: object = None
     resume: str | None = None
     exit_rule: headless_mod.ExitRule | None = None
     brief: str | None = None
+    #: Whether the launch goes without comms' start text (`context.leaves_start_text_out`).
+    start_text_off: bool = False
+    #: The caller's own instructions file, for a wrapper that takes one; None for none.
+    caller_instructions_path: str | None = None
 
     KIND: ClassVar[str] = "hosted"
     INSTRUCTIONS_NAME: ClassVar[str] = "instructions.md"
     BRIEF_NAME: ClassVar[str] = "brief.md"
+
+    def __post_init__(self) -> None:
+        # The agent carries whether its session gets comms' start text, so its adapter
+        # knows it in every process, the Windows one its spec starts included.
+        self.agent.without_start_text = not self.gets_start_text
+
+    @property
+    def gets_start_text(self) -> bool:
+        """Whether the session gets comms' start text (`context.gets_start_text`), by
+        what this wrapper writes and its harness: the agent's, else the launch's kind."""
+        from ..context import gets_start_text
+
+        return gets_start_text(off=self.start_text_off,
+                               harness=getattr(self.agent, "harness", None) or self.KIND,
+                               writes_layer_one=self.writes_layer_one)
+
+    @property
+    def gives_tools(self) -> bool:
+        """Whether the agent gets comms' tools (given): served, and asked for or needed
+        by its shell (`session.tools_given`)."""
+        from .session import tools_given
+
+        return tools_given(self.tools_url, asked=self.tools_asked, answer=self.shell_answer)
+
+    @property
+    def given_url(self) -> str | None:
+        """The URL the launch stamps for comms' tools: the served one where they are
+        given, else None."""
+        return self.tools_url if self.gives_tools else None
+
+    def stamp_message_file_dir(self, env: dict) -> None:
+        """Stamp `env` for an agent that keeps its words files in its working folder
+        (`session.stamp_message_file_dir`)."""
+        from .session import stamp_message_file_dir
+
+        stamp_message_file_dir(env, given=self.gives_tools, answer=self.shell_answer)
+
+    def tools_lines(self) -> list[str]:
+        """The launch print's tools line: the tools given, the shell the agent sends
+        from where they are served and not given, nothing where they aren't served."""
+        from .session import shell_line, tools_line
+
+        if self.gives_tools:
+            return [tools_line(self.tools_url, asked=self.tools_asked,
+                               answer=self.shell_answer)]
+        if self.tools_url is not None:
+            return [shell_line(self.shell_answer)]
+        return []
 
     @property
     def headless(self) -> bool:
@@ -64,6 +127,25 @@ class HostedLaunch:
         return self.dir / self.INSTRUCTIONS_NAME
 
     @property
+    def writes_layer_one(self) -> bool:
+        """Whether the wrapper writes layer one to the host's instructions file."""
+        return not self.start_text_off
+
+    @property
+    def host_instructions(self) -> str | None:
+        """The instructions file the host is given: the wrapper's own, which holds layer
+        one, else the caller's file as it is, else None."""
+        if self.writes_layer_one:
+            return str(self.instructions)
+        return self.caller_instructions_path
+
+    @property
+    def instructions_args(self) -> list[str]:
+        """The host's words for `host_instructions`; none when there is no file."""
+        path = self.host_instructions
+        return [] if path is None else ["--instructions-file", path]
+
+    @property
     def brief_path(self) -> Path:
         return self.dir / self.BRIEF_NAME
 
@@ -72,8 +154,7 @@ class HostedLaunch:
         return log_dir() / f"{self.KIND}-{self.key}.log"
 
     def host_argv(self, host) -> list[str]:
-        return [str(host), "--cwd", self.cwd, *self.flags,
-                "--instructions-file", str(self.instructions)]
+        return [str(host), "--cwd", self.cwd, *self.flags, *self.instructions_args]
 
     def write(self) -> Path:
         """Make the session's private runtime directory and return it."""
@@ -209,5 +290,5 @@ def adapter_stdio(env: dict, log_path, *, stdin_lifeline: bool = False) -> None:
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 
-__all__ = ["HostedLaunch", "_open_log", "adapter_stdio", "headless_plan", "launch",
-           "sessions_dir"]
+__all__ = ["HostedLaunch", "START_TEXT_OFF_LINE", "_open_log", "adapter_stdio",
+           "headless_plan", "launch", "sessions_dir"]

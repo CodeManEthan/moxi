@@ -1,6 +1,6 @@
 ---
 name: moxi-handoff
-description: Write a handoff, the short file the next session of your seat reads first. Use when you are asked to write a handoff or hand off, when you stop with work left for the next session of the same seat, when the context warning says this launch lets you recycle yourself and you are mid-work, and when your posture reads relaunched.
+description: Write a handoff, the short file the next session of your seat reads first. Use when you are asked to write a handoff or hand off, when you stop with work left for the next session of the same seat, when the context warning says this launch lets you recycle yourself and you are mid-work, when Moxi says it was updated while your session ran and asks you to restart, when Moxi says the person typed /relaunch, and when your posture reads relaunched.
 ---
 
 # Handoff
@@ -17,6 +17,13 @@ every start of your seat shows the same handoff again.
 
 ## What goes in it
 
+- Right under the title, one line that says what your session was about, in this form:
+
+      About this session: Moved the checkout form to the new layout; tests pass, copy is still open.
+
+  Keep it to about 120 characters and leave private things out. It is kept as the
+  description of your session, so a later session can tell your past sessions apart and
+  find the one it needs.
 - Where the work is, in two or three lines.
 - Pointers by path to everything else: designs, notes, reports, branches, worktrees.
 - What the next session does first.
@@ -59,13 +66,26 @@ so a new handoff never overwrites an old one.
 
 ## Recycling yourself
 
-Recycle only when the context warning has said this launch lets you recycle yourself,
-and only when you are mid-work with more to do. If the work is nearly done, finish it and
-stop as usual; don't recycle at the end of a task.
+Recycle for one of three reasons:
+
+- the context warning has said this launch lets you recycle yourself;
+- Moxi was updated while your session ran, and a line says part of it still runs the old
+  version. Finish what you're doing first, and if the person is talking with you, finish
+  that with them. If you've just been given a long piece of work, and not by the person,
+  put it in the handoff and recycle before you start it.
+- Moxi says the person typed /relaunch. Recycle now, at the end of a task too: write the
+  handoff and run the command as your last act. If you are already doing that, carry on
+  and write nothing twice; if you have run the command since your handoff was written,
+  there is nothing to do. The restart then doesn't wait for the person to leave the
+  terminal, but a line half typed in the prompt box or the pane in scroll mode still
+  holds it, and a line the person sends takes the request back.
+
+For the first two, recycle only when you are mid-work with more to do: if the work is
+nearly done, finish it and stop as usual; don't recycle at the end of a task.
 
 1. Reach a pause point, let your subagents finish, and start nothing new.
 2. Write the handoff, as above.
-3. Stop your background shells.
+3. Stop your background shells. One that should keep running is registered with moxi services first.
 4. Run `moxi launcher relaunch --self --handoff <file>` in your session's shell.
 5. End your turn and make no further tool call. The launcher exits the session once it is
    idle and starts it again in the same place, with your handoff as its first turn.

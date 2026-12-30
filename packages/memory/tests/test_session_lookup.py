@@ -4,15 +4,12 @@ generation when memory next writes to it."""
 
 import json
 import sqlite3
-import sys
 import time
 
 import pytest
 
 from moxi_memory import index, references
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 LOOKUP_INDEXES = ("rows_by_session", "tails_by_session", "sources_by_session", "rows_by_agent")
 
@@ -162,8 +159,8 @@ def test_a_schema_three_generation_gains_the_lookup_indexes_when_memory_next_wri
     with index.writer() as writer:
         writer.connect().close()
     with index.open_read() as reader:
-        assert index.schema_version(reader.conn) == len(index.SCHEMA) == 4
-        assert index.meta_get(reader.conn, "schema") == "4"
+        assert index.schema_version(reader.conn) == len(index.SCHEMA) == 5
+        assert index.meta_get(reader.conn, "schema") == "5"
         assert {"sources_by_session", "rows_by_agent"} <= _indexes(reader.conn)
     for session_id in ("sess-000002", "agent-000002"):
         assert references.SESSION.resolve(session_id, "/no/such") is True

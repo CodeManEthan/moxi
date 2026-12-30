@@ -21,6 +21,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import fixture_kit
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -47,7 +48,7 @@ SOCKET_TESTS = (
 SOCKET_SKIP = ("the gateway's endpoint is TCP on every system until a system's socket probe "
                "passes, so these wait for the socket endpoint: " + "; ".join(SOCKET_TESTS))
 TCP_LINE = "listens on a port another program could take while Moxi isn't running"
-DOWN = "Moxi isn't running or the gateway is off"
+DOWN = "The computer answered, but Moxi didn't."
 AWAY = "Can't reach the computer"
 #: Polls in the page (no `wait_for_function`: the gateway's policy allows no eval).
 WORKER = """async () => {
@@ -447,7 +448,7 @@ def test_a_passkey_pairs_and_signs_in_again_after_a_restart(
         shell.start()
         wait_hold(shell, shell.gateway_port)
         page.goto("/m/ui/")
-        expect(page).to_have_title("Moxi: sign in")
+        expect(page).to_have_title("Sign in - Moxi")
         page.get_by_role("button", name="Sign in with a passkey").click()
         page.wait_for_url(ORIGIN + "/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
@@ -536,8 +537,8 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     health = home.locator("moxi-ui-health")
     checks = health.locator(".check")
     # Each check's module and name, a path in the name cut to its last folder name.
-    expect(checks).to_have_text([re.compile(r"^\s*turns · guard\s*failing\s*$"),
-                                 re.compile(r"^\s*projects · roots\s*warning\s*$"),
+    expect(checks).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+                                 re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
                                  re.compile(r"^\s*repo · hooks proj-b\s*warning\s*$")])
     expect(home).not_to_contain_text("/var/lib/someone")
     for row_ in KEPT_ROWS:
@@ -560,6 +561,50 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
     expect(reads).to_be_visible()
     assert reads.bounding_box() == line
+
+
+#: What an install adds to the fixture's announcement to have two of the desk's sections.
+SECTIONS = '''
+COMPONENTS["log"] = {"script": "log.js", "title": "Fixture log", "doc": "What ended",
+                     "contract": 1, "place": "block", "home": True, "home_as": "log", "order": 999}
+COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
+                       "contract": 1, "place": "block", "home": True, "home_as": "tools"}
+'''
+
+
+def test_on_the_phone_a_log_component_is_a_row_by_its_order_and_no_section_is_drawn(
+        phones, tmp_path_factory):
+    site = fixture_kit.install(tmp_path_factory.mktemp("sections-site"))
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(SECTIONS)
+    for name in ("log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n', encoding="utf-8")
+    shell = gateway_shell(tmp_path_factory.mktemp("sections-gw"), [site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        page = pair_page(phones(bridge), shell)
+        home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+        log = home.locator(".entry[data-row='fixture.log']")
+        # Placed with the rows, and hidden with no line until it reports.
+        expect(log.locator("moxi-fixture-log")).to_be_attached()
+        expect(log).to_be_hidden()
+        expect(log.locator(".row")).to_have_count(0)
+        expect(home.locator("moxi-fixture-tools")).to_have_count(0)
+        expect(home.locator("[data-section]")).to_have_count(0)
+        # One that reports is a row like any other, in its place by `order`.
+        page.evaluate("""() => { for (const row of ["log", "row-one"]) {
+          window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {
+            row, report: {parts: [{text: `${row} here`}]}}}));
+        } }""")
+        expect(log.locator(".fact")).to_have_text("log here")
+        above = home.locator(".entry[data-row='fixture.row-one']")
+        expect(above.locator(".fact")).to_have_text("row-one here")
+        assert above.bounding_box()["y"] < log.bounding_box()["y"]
+    finally:
+        bridge.stop()
+        shell.stop()
 
 
 def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points_to_the_desk(gw, phones):
@@ -600,6 +645,48 @@ def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points
     sheet.get_by_role("button", name="Close").click()
     expect(sheet).not_to_be_attached()
     assert page.evaluate("() => window.__kit.actions") == ["replace desk"]
+
+
+def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_checks(gw, phones):
+    shell, bridge = gw
+    page = pair_page(phones(bridge), shell)
+    page.set_viewport_size({"width": 400, "height": 800})
+    page.goto(ORIGIN + "/m/ui/modules")
+    view = page.locator("#moxi-panel > moxi-ui-page moxi-ui-modules")
+    expect(page.locator("#moxi-reads")).to_have_text("This phone reads only here.")
+    # Each problem one line, its module and its name, a path in the name cut to its last
+    # folder name; no detail, no fix, and nothing to press.
+    health = view.locator("[data-group=health]")
+    expect(health.locator(".notice")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+                                                   re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
+                                                   re.compile(r"^\s*repo\s*·\s*hooks proj-b\s*warning\s*$")],
+                                                  use_inner_text=True)
+    expect(view).not_to_contain_text("/var/lib/someone")
+    for row in KEPT_ROWS:
+        expect(view).not_to_contain_text(row["detail"])
+        if row["fix"]:
+            expect(view).not_to_contain_text(row["fix"])
+    expect(health.get_by_role("button")).to_have_count(0)
+    expect(view.locator("[data-group=add]")).to_have_count(0)
+    # ui's row opens read-only: its checks as counts, its Servers, Requires and Used by,
+    # and no foot.
+    ui = view.locator(".item[data-module=ui]")
+    ui.locator(".chev button").click()
+    opened = ui.locator("[data-part=opened]")
+    expect(opened).not_to_have_attribute("data-waiting", "")
+    expect(ui.locator("[data-line=Checks]")).to_have_text(re.compile(r"^\s*Checks\s*1 check passes\s*$"))
+    expect(ui.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    expect(ui.locator("[data-line='Used by']")).to_contain_text("show their pages in it")
+    expect(opened.locator("[data-part=foot], [data-action=check-one], [data-action=copy]")).to_have_count(0)
+    # The fixture's Components still place its blocks.
+    fixture = view.locator(".item[data-module=fixture]")
+    fixture.locator(".chev button").click()
+    fixture.locator("[data-action=show-components]").click()
+    block = fixture.locator(".blocks section[data-block='fixture.block']")
+    expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(re.compile(r"^Count: \d+$"))
+    expect(block).to_be_visible()
+    expect(fixture.locator(".blocks")).not_to_have_attribute("data-held", "")
+    expect(page).to_have_url(ORIGIN + "/m/ui/modules/fixture/components")
 
 
 def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are_changed(gw, phones):
@@ -684,9 +771,15 @@ def _expect_answered(page, times, start: float, said: str) -> None:
     `start` in `times`' zone and clock, and holds no other time."""
     offline = page.locator("main#moxi-offline")
     expect(offline).to_contain_text(said)
-    expect(offline).to_contain_text("Moxi last answered at ")
-    shown = re.search(r"Moxi last answered at (.+?)\.", offline.inner_text()).group(1)
+    expect(offline.locator(".facts .k")).to_have_text("Moxi last answered")
+    fact = offline.locator(".facts .f")
+    expect(fact).to_have_text(re.compile(r"^(today|yesterday) "))
+    word, shown = re.fullmatch(r"(today|yesterday) (.+)", fact.inner_text()).groups()
     assert shown in _clocks(times, start, time.time()), shown
+    # The day word is the zone's day of the time shown, which began at `start` at the
+    # earliest: yesterday only across a midnight.
+    if word == "yesterday":
+        assert datetime.fromtimestamp(start, ZoneInfo(times.zone)).date() < datetime.now(ZoneInfo(times.zone)).date()
     times.check(page)
 
 
@@ -720,6 +813,35 @@ def test_the_offline_page_for_a_stopped_shell_the_off_answer_and_no_answer(
         shell.stop()
 
 
+def test_the_band_of_a_signed_in_page_says_the_offline_pages_words_in_one_line(
+        tmp_path_factory, fixture_site, phones, ui_times):
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        ui_times.apply(shell)
+        context = phones(bridge, **ui_times.context_args)
+        start = time.time()
+        page = pair_page(context, shell)
+        band = page.locator("#moxi-band")
+        expect(band).to_be_hidden()
+        # The open page's next read gets the bridge's answer for a computer with no Moxi.
+        shell.stop()
+        expect(band).to_be_visible(timeout=60_000)
+        expect(band).to_contain_text(DOWN)
+        text = band.inner_text()
+        said, word, shown = re.fullmatch(
+            r"(.+?) Moxi last answered (today|yesterday) (.+?)\.", text).groups()
+        assert said == DOWN + " Moxi isn't running on gw.moxi.test, or its phone access is off."
+        assert shown in _clocks(ui_times, start, time.time()), shown
+        assert "\n" not in text and "Tailscale" not in text
+        # The offline page's last line, about what the phone keeps, stays off the band.
+        assert "kept on this phone" not in text
+        ui_times.check(page)
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
 def test_a_planted_worker_is_replaced_at_the_next_update_check(
         tmp_path_factory, fixture_site, phones):
     port = free_port()
@@ -740,9 +862,9 @@ def test_a_planted_worker_is_replaced_at_the_next_update_check(
         # The update check installs the gateway's worker, with no session on the phone; it
         # takes the registration and loads this tab again, which the planted worker would
         # have answered as `squatter`.
-        expect(page).to_have_title("Moxi: sign in", timeout=30_000)
+        expect(page).to_have_title("Sign in - Moxi", timeout=30_000)
         page.goto("/m/ui/")
-        expect(page).to_have_title("Moxi: sign in")
+        expect(page).to_have_title("Sign in - Moxi")
     finally:
         bridge.stop()
         shell.stop()
@@ -1243,7 +1365,7 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         assert page.evaluate(OFF) == 503
         page.goto("/m/ui/")
         expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
-        expect(page).to_have_title("Moxi: offline")
+        expect(page).to_have_title("Offline - Moxi")
         assert page.evaluate(NOT_PLANTED) is True
         assert page.evaluate(CLIENT_STATUS) == 503
         assert page.evaluate(OWN_HEADERS) == {
@@ -1253,7 +1375,7 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         listeners = list(bridge._listeners)
         bridge.stop()  # nothing answers
         _goto_with_nothing_answering(page, bridge, listeners)
-        expect(page).to_have_title("Moxi: offline")
+        expect(page).to_have_title("Offline - Moxi")
         assert page.evaluate(NOT_PLANTED) is True
         assert page.evaluate(CLIENT_STATUS) == 0
         assert page.evaluate(STILL_PLANTED) is True  # the copies were there all along

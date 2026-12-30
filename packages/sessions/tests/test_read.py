@@ -181,6 +181,34 @@ def test_records_come_with_the_header_from_the_files_head(projects, codex_root):
     assert header.session_id == r.thread_id
 
 
+def test_a_rollout_of_codex_0_172_0_shows_every_line_as_recognised(codex_root):
+    """The rows the Sessions page shows (`view.whole`) and the session's facts: Codex
+    0.172.0's new lines are records like any other, and its new line-1 keys are listed."""
+    from moxi_sessions import view
+
+    r = CodexRollout(codex_root, cli_version="0.172.0",
+                     meta_fields={"creator_user_id": "user-made-up-1",
+                                  "creator_account_id": "acct-made-up-1"})
+    r.turn()
+    r.additional_tools()
+    r.item("configuration_update", reasoning={"effort": "high"})
+    r.line("retained_context", {"type": "verified_answer", "question_id": "q-1"})
+    r.user("go")
+    r.request()
+    r.turn_end()
+    r.write()
+    shown = view.whole(codex_source(r))
+    rows = list(shown.rows)
+    assert {row.get("raw_kind") for row in rows if row["kind"] == "other"} == {
+        "response_item/additional_tools", "response_item/configuration_update",
+        "retained_context"}
+    assert all(row.get("recognised") is not False for row in rows)
+    assert not any("Unrecognised record" in line for row in rows for line in view.lines(row))
+    header = shown.header_of()
+    assert header.meta["unlisted_keys"] == () and header.version == "0.172.0"
+    assert "acct-made-up-1" not in json.dumps(rows)
+
+
 def test_an_unreadable_source_raises_unreadable_never_an_empty_read(tmp_path, codex_root):
     with pytest.raises(Unreadable) as missing:
         records(Source("claude", str(tmp_path / "gone.jsonl"), "s"))
@@ -1577,16 +1605,18 @@ def test_sessions_read_by_id_prints_only_up_to_the_entrys_byte(cut_roots, capsys
 
 
 def test_sessions_read_by_id_refuses_an_entry_that_changed_and_a_session_not_in_the_list(
-        cut_roots, capsys):
+        cut_roots, capsys, tmp_path):
     path = claude_session(cut_roots["claude"]).write()
     claude_session(cut_roots["claude"], SESSION_B, start=AT + 10).write()
     cut(cut_roots)
 
     code, out, err = read_cli(capsys, SESSION_B)
     assert (code, out) == (1, "")
-    assert f"is not in the cut list {cut_roots['list']}" in err
+    assert "is not among the sessions shown here" in err and str(cut_roots["list"]) in err
+    assert "cut" not in err.replace(str(cut_roots["list"]), "").replace(str(tmp_path), "")
     path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
     code, out, err = read_cli(capsys, SESSION_A)
     assert (code, out) == (1, "")
-    assert f"session {SESSION_A} is in the cut list {cut_roots['list']}" in err
-    assert "changed since the snapshot: the file's bytes before its cut differ" in err
+    assert f"session {SESSION_A} is listed in {cut_roots['list']} but can't be read" in err
+    assert "changed since it was listed: the file's bytes before its cut differ" in err
+    assert "snapshot" not in err.replace(str(cut_roots["list"]), "").replace(str(tmp_path), "")

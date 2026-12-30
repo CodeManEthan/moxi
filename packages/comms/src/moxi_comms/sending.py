@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -21,20 +22,18 @@ from moxi import exit as moxi_exit
 from moxi import modules
 
 from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
-               machine_line, policy, wire)
+               envelope, kept_asks, machine_line, policy, wire, words)
 from . import asks as asks_mod
-from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
 from .envelope import scrub
 from .client import (DaemonClient, DaemonError, DaemonNoAnswer, DaemonOffline,
                      DaemonTimeout, VersionMismatch)
 from .record import RecordError
-from .paths import OutsideRuntime, comms_db
+from .paths import comms_db
 from .provision import NAMES
 from .scoping import (GLOBAL, NAME_RE, identity_of, is_auto_name, project_key, qualify,
                       split_tag, tag_matches)
-from .sender import (MalformedStamp, OperatorRefused, SendFailed, SenderIdentity,
-                     operator_credential, operator_from_env, sender_from_env)
+from .sender import SendFailed, SenderIdentity, operator_credential
 
 log = logging.getLogger("comms.send")
 
@@ -77,6 +76,22 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
                 "that does not load turns' Claude plugin never gets one; `moxi comms "
                 "doctor` lists the sessions waiting.")
 
+#: A bound recipient whose adapter takes messages into its terminal one at a time and
+#: asks the daemon before each (`asks` in the daemon's `session` answer, as in its
+#: `agents` answer): the message waits in the queue until the terminal takes it.
+HANDED_NOTE = ("NOTE: {name}: handed over when its terminal is free; Moxi tells you if it "
+               "doesn't show there. If its session ends first, it waits for the name's "
+               "next one.")
+#: Added to `HANDED_NOTE` when the recipient's terminal host says its terminal holds more
+#: than one session open (turns' `PutIn.sessions`, `several`): a message may run in the
+#: session the person left, after `/clear` or a `/resume` back.
+LEFT_SESSION = " It may be in the session the person left."
+#: The turns interface whose `put_in` with no text says how many sessions are open.
+SESSIONS_TURNS_INTERFACE = 14
+#: How long a send waits, in all, for the terminal hosts it asks, in seconds: one bound
+#: for every handed recipient together, asked at once.
+SESSIONS_WAIT_S = 1.5
+
 #: The same, in the connector's chat: the person there runs no command, so it says only
 #: that the message is held.
 WAITING_NOTE_CONNECTOR = ("NOTE: {name}'s session can't be reached right now, so the "
@@ -98,20 +113,61 @@ HELD_NOTE_SESSION_ONLY = ("NOTE: {name} reads this after its own next turn in th
 HELD_IGNORED_OPERATOR = ("NOTE: --held was ignored for operator: the operator has no "
                          "session to hold it for, so it went as an ordinary message.")
 
-#: `--interrupt` with the operator among the recipients: the operator has no session to
+#: `--steer` with the operator among the recipients: the operator has no session to
 #: steer.
-INTERRUPT_IGNORED_OPERATOR = ("NOTE: --interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR = ("NOTE: --steer was ignored for operator: the operator "
                               "has no session to steer, so it went as an ordinary message.")
 
-INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: steer was ignored for operator: the operator "
                                    "has no session to steer, so it went as an ordinary "
                                    "message.")
 
-#: `--interrupt` beside `--held`: one says go into a running turn, the other wait for
-#: the next release point.
-INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running turn, and "
+#: `--steer` beside `--held`: one says go into a running turn, the other wait for the
+#: next release point.
+INTERRUPT_WITH_HELD = ("--steer asks for the message to go into a running turn, and "
                        "--held asks for it to wait for the recipient's next turn. They "
                        "can't both hold; nothing was sent. Drop one of them.")
+
+
+#: A recipient a send that asked to steer can't steer, by the reason the daemon's
+#: `session` answer gave (`steers_not`). It says only what is certain: this message
+#: waits for the turn's end where the recipient is in one. `{harness}` is ` on <the
+#: harness's name>`, or nothing where the binding's kind names no harness.
+STEER_NOTES = {
+    "director": "NOTE: only its lead can steer {name}; if it is in a turn, this waits "
+                "until the turn ends.",
+    "nobody": "NOTE: {name} takes no message mid-turn from another agent; if it is in a "
+              "turn, this waits until the turn ends.",
+    "harness": "NOTE: {name}'s session{harness} takes no message mid-turn; if it is in a "
+               "turn, this waits until the turn ends.",
+}
+#: Added to a `STEER_NOTES` line when the sender set an expiry on this message.
+STEER_EXPIRES = " It expires in {span}, whether or not that turn has ended."
+
+
+# --------------------------------------------------------------------------- the person mark
+
+#: `args.person` for the terminal's `send` and `reply`: run the person test
+#: (`moxi.terminal.person()`) in this process when the send is the operator's lane. A bool
+#: True is a mark the caller read where it sent (the comms page's server reads the page's
+#: own); anything else, absent included, sends no mark, as every API caller does.
+PERSON_TEST = "person-test"
+
+
+def _person_mark(args) -> bool:
+    """The person mark an operator's send carries: True only when `args.person` asks for
+    the person test and it holds, or is a mark of True. A test that raises says no."""
+    asked = getattr(args, "person", None)
+    if asked is True:
+        return True
+    if asked != PERSON_TEST:
+        return False
+    import moxi.terminal
+
+    try:
+        return moxi.terminal.person() is True
+    except Exception:  # noqa: BLE001 - a test that fails says no
+        return False
 
 
 # --------------------------------------------------------------------------- the result
@@ -147,7 +203,8 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   live       delivered now (a warm or fresh read, a person, or a free model);
 #:   unchecked  delivered now as `live` is, but comms has no clock to read the cache by
 #:              (`cache.NO_CLOCK_CODES`), so the delivery may wake a cold session;
-#:   held-cold  held for the recipient's next release point, its cache read cold;
+#:   held-cold  held for the recipient's next release point whose read passes, its cache
+#:              read cold or its session read `limit-blocked` (`cache.waits`);
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
 #:              holds the mail until it finds one; or it is the Claude apps' chat, and no
@@ -184,6 +241,12 @@ class Recipient:
     delivery: str
     cold_at: int | None = None
     reason: str | None = None
+    #: On a send that asked to steer: True where the daemon said the recipient's setting
+    #: lets this sender in and its session takes messages mid-turn, and the message is
+    #: delivered now (`live` or `unchecked`); False where the send said it can't
+    #: (`STEER_NOTES`). It is no receipt: the recipient's adapter decides when the
+    #: message comes. None in every other case, and on every send that didn't ask.
+    steers: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -191,7 +254,13 @@ class SendResult:
     """What a send did, as data. `message_id` is set exactly when the message was posted;
     `refusal` exactly when the outcome is not `sent` or `would-send`. `recipients` holds
     one `Recipient` per resolved name on a send that posted or would post. `notes` are
-    the NOTE lines, in the order the verb says them. `lines()` is the verb's text."""
+    the NOTE lines, in the order the verb says them. `replies_until` is the Unix time
+    until which the posted message takes replies, None when it takes none, a mark that
+    was asked for and couldn't be kept included. `reply_notes` are the lines about a
+    posted reply that the module that keeps questions answered, worded for a sender who
+    can run no command: its lines, and on a failure `not marked` with the reason and
+    `STILL_OPEN`, never its commands; empty on every other send. `lines()` is the
+    verb's text."""
 
     outcome: str
     message_id: str | None = None
@@ -201,6 +270,8 @@ class SendResult:
     said: tuple = ()
     #: The verb's `moxi.exit` code; None reads the outcome's (`EXIT_CODES`).
     code: int | None = None
+    replies_until: float | None = None
+    reply_notes: tuple = ()
 
     @property
     def exit_code(self) -> int:
@@ -229,6 +300,14 @@ class _Capture:
     #: The send's exit code when it posted but something after the post failed (its
     #: questions weren't recorded); None reads the outcome's.
     code: int | None = None
+    #: Until when the posted message takes replies, as the daemon said it kept the mark.
+    replies_until: float | None = None
+    #: What the asks provider answered about the posted reply, with no command
+    #: (`SendResult.reply_notes`).
+    reply_notes: tuple = ()
+    #: The identity a delete went out as while the operator's stamp in its environment
+    #: was ignored (`claimhold.sender_verdict`); None when no stamp was.
+    stamp_ignored: str | None = None
 
 
 # --------------------------------------------------------------------------- the sender
@@ -591,6 +670,17 @@ def _reply_targets(ctx: Context, sender, author, referent):
                   f"recipients: {names} in {NAMES}")
 
 
+def _resolve_frame(tag: str, reply_to, sender, operator_id) -> dict:
+    """The `resolve` frame for one recipient: a reply also names its referent and its
+    sender, so the daemon can say whether a send-only name's message takes it. A daemon
+    without marks reads the name alone."""
+    frame = {"name": tag}
+    if reply_to is not None and sender is not None:
+        frame.update(reply_to=str(reply_to), sender=sender.qualified,
+                     operator=operator_id is not None)
+    return frame
+
+
 def send_only_refusal(qualified: str, env=None) -> str:
     """The send and reply verbs' refusal of a send-only recipient, in the words the
     config file's `[policy] labels` gives that identity (else "a send-only identity")."""
@@ -599,66 +689,39 @@ def send_only_refusal(qualified: str, env=None) -> str:
             "wants a report names whom to report to.")
 
 
-def _inside_a_session() -> bool:
-    """Is this process inside a live comms session by the membership rule?"""
-    live = claimfile.live_records()
-    return bool(live) and bool(sessions_of(os.getpid(), claimfile.membership_table(live)))
+#: What each way a refused verdict ends is, as a send's step.
+_VERDICT_ENDS = {claimhold.END_REFUSED: _REFUSED, claimhold.END_FAILED: _FAILED,
+                 claimhold.END_OFFLINE: _OFFLINE}
+
+
+def _refused_by(ctx, refused: claimhold.Refused) -> int:
+    """Say `refused` as the send's refusal and answer its step."""
+    _refuse(ctx, refused.code, refused.text)
+    return _VERDICT_ENDS.get(refused.end, _REFUSED)
 
 
 def _claim_sender(ctx: Context, path):
     """The identity and answer read from this session's claim, or an exit code once a
-    refusal that leaves no identity is said."""
-    try:
-        answer = (claimhold.call(path, "claim") if ctx.deadline is None else
-                  claimhold.call(path, "claim", timeout=ctx.deadline))
-    except AdapterMismatch as exc:
-        _refuse(ctx, "adapter-mismatch", str(exc))
-        return _FAILED
-    except ClaimUnreachable:
-        answer = claimhold.dead_adapter_answer(path)
-        if answer is None:
-            _refuse(ctx, "adapter-gone",
-                    "this session's comms adapter is gone and it holds no comms "
-                    "identity — nothing was sent.")
-            return _REFUSED
+    refusal that leaves no identity is said (`claimhold.claim_sender`)."""
+    answer, refused = claimhold.claim_sender(path, timeout=ctx.deadline)
+    if refused is not None:
+        return _refused_by(ctx, refused)
+    return _claim_identity(answer), answer
+
+
+def _claim_identity(answer: dict) -> SenderIdentity:
     claim = answer.get("claim") or {}
-    refusal = answer.get("error") if not answer.get("ok") else answer.get("line")
-    if refusal and not claim.get("qualified"):
-        _refuse(ctx, "claim-refused", f"{refusal} — nothing was sent.")
-        return _REFUSED
-    sender = SenderIdentity(qualified=claim["qualified"], scope=claim["scope"],
-                            name=claim["name"])
-    return sender, answer
+    return SenderIdentity(qualified=claim["qualified"], scope=claim["scope"],
+                          name=claim["name"])
 
 
 def _claim_token(ctx: Context, sender: SenderIdentity, answer: dict):
-    """Apply every send-time claim check. Return its token or an exit code."""
-    if answer.get("dead_adapter"):
-        _refuse(ctx, "offline",
-                f"{sender.qualified} is offline: this session's comms adapter is gone, "
-                "so it holds no posting credential — nothing was sent. Relaunch the "
-                "session.")
-        return _OFFLINE
-    state = answer.get("state")
-    if state == claimfile.OFFLINE:
-        _refuse(ctx, "offline",
-                f"{sender.qualified} is offline: this session's comms adapter is not "
-                "connected to the daemon, so it holds no posting credential — nothing "
-                "was sent. The adapter reconnects on its own; send again once `moxi "
-                "comms whoami` shows bound.")
-        return _OFFLINE
-    if state != claimfile.BOUND:
-        refusal = answer.get("line") or f"{sender.qualified} is held by another session"
-        _refuse(ctx, "claim-refused", f"{refusal} — nothing was sent.")
-        return _REFUSED
-    token = answer.get("token")
-    if not isinstance(token, str) or not token:
-        _refuse(ctx, "claim-credential",
-                f"{sender.qualified} is bound, but this session's adapter handed comms "
-                "no posting credential — nothing was sent. Relaunch the session; if a "
-                "module holds this name, update it.")
-        return _REFUSED
-    return token
+    """Apply every send-time claim check (`claimhold.token_refusal`). Return its token
+    or an exit code."""
+    refused = claimhold.token_refusal(sender.qualified, answer)
+    if refused is not None:
+        return _refused_by(ctx, refused)
+    return answer["token"]
 
 
 def _send(args, ctx: Context, *, tags, reply_to, channel_room, referent=None,
@@ -671,104 +734,36 @@ def _send(args, ctx: Context, *, tags, reply_to, channel_room, referent=None,
                               tags=tags, reply_to=reply_to, channel_room=channel_room,
                               project=project, referent=referent, author=author,
                               bound=bound)
-    try:
-        # A claim socket outside comms' runtime directory is asked nothing.
-        claim_path = claimhold.socket_from_env(ctx.env)
-    except OutsideRuntime as exc:
-        _refuse(ctx, "outside-runtime", f"{exc} Nothing was sent.")
-        return _REFUSED
-    if claim_path:
-        if (ctx.env.get(constants.OPERATOR_ENV) or "").strip():
-            _refuse(ctx, "operator-in-session",
-                    "comms cannot tell who this process is: it carries the operator's "
-                    "own stamp inside an agent's session — nothing was sent. The "
-                    "operator's lane is its own terminal.")
-            return _REFUSED
-        got = _claim_sender(ctx, claim_path)
-        if isinstance(got, int):
-            return got
-        sender, claim_answer = got
-        return _send_resolved(args, ctx, sender=sender, operator_id=None, tags=tags,
-                              reply_to=reply_to, channel_room=channel_room,
-                              project=project, referent=referent,
-                              claim_answer=claim_answer, claim_path=claim_path,
-                              author=author)
-    try:
-        operator_id = operator_from_env(ctx.env)
-    except OperatorRefused:
-        # The operator's stamp and an agent's claim in one environment. Neither is
-        # preferred: a claimed session is never the operator, and a verb that picked one
-        # of the two would be inventing the answer to "who is this". The sentence names
-        # no variable and no seat -- both are in this process's log, where `detail` went.
-        _refuse(ctx, "operator-and-claim",
-                "comms cannot tell who this process is: it carries the operator's own "
-                "stamp and an agent's claim at the same time — nothing was sent. A "
-                "claimed session is never the operator, and comms will not choose "
-                "between them on your behalf. The operator's lane is its own terminal. "
-                "(Both stamps are named in this process's comms log.)")
-        return _REFUSED
-    if operator_id is not None and _inside_a_session():
-        # The operator's lane is a terminal outside every session: a process the
-        # membership rule places inside a live session is refused it, even when it
-        # carries no agent's claim. That keeps a session from taking the operator's lane
-        # by mistake. It is no wall against a process of this user outside every
-        # session, which can read the operator's credential just as this verb does.
-        _refuse(ctx, "operator-in-session",
-                "comms cannot tell who this process is: it carries the operator's own "
-                "stamp inside an agent's session — nothing was sent. The operator's "
-                "lane is its own terminal.")
-        return _REFUSED
-    if operator_id is not None:
-        # The operator is not an agent and borrows nothing: no bundle, no seat, no name
-        # on the wire (the record reads the display off the operators row). Its identity
-        # is the global `operator`; no scope of anyone's decides what a name means.
-        sender = SenderIdentity(qualified=OPERATOR, scope=GLOBAL)
-        return _send_resolved(args, ctx, sender=sender, operator_id=operator_id, tags=tags,
-                              reply_to=reply_to, channel_room=channel_room, project=project,
-                              referent=referent, author=author)
-    # The env path is closed: only a live session holding a name sends under it, so a
-    # process with no claim socket, outside the operator's lane, sends under no
-    # identity. A stamp is no live session
-    # holding a name. `sender_from_env` is read only to NAME, in the refusal, the
-    # identity the stamp claims; nothing is ever sent as it.
-    stamped = _stamped_identity(ctx.env, project)
-    if stamped is None:
-        # No stamp and no socket: nothing to say on the wire. The cure is the wrapper's:
-        # a session gets its claim socket from its comms adapter, and nothing an agent
-        # exports gives it one.
-        _refuse(ctx, "no-identity",
-                "comms has no identity for this process: nothing was sent. A session "
-                "sends as its identity through its own claim socket, which its comms "
-                "adapter gives it at launch, and this process has none. Launching is "
-                "the operator's; ask them.")
-        return _REFUSED
-    if any(claimfile.names_identity(r, stamped) for _k, r in claimfile.live_records()):
-        # A live session holds the name (as a claim, a waiting launch claim included),
-        # and this process is not inside it: say so.
-        _refuse(ctx, "not-in-session",
-                f"this process is not inside the session that holds {stamped} — "
-                "nothing was sent. A session sends as its identity through its own claim "
-                "socket.")
-        return _REFUSED
-    _refuse(ctx, "no-claim-socket",
-            f"this process has no comms claim socket, so it sends under no identity — "
-            f"nothing was sent. Its launch stamp names {stamped}, but a stamp is not a "
-            "live session holding a name: a session sends as its identity through its own "
-            "claim socket.")
-    return _REFUSED
+    # Who this process sends as: the one check `whoami` makes too.
+    verdict = claimhold.sender_verdict(ctx.env, timeout=ctx.deadline)
+    if verdict.refused is not None:
+        return _refused_by(ctx, verdict.refused)
+    if verdict.lane == claimhold.LANE_AGENT:
+        return _send_resolved(args, ctx, sender=_claim_identity(verdict.answer),
+                              operator_id=None, tags=tags, reply_to=reply_to,
+                              channel_room=channel_room, project=project,
+                              referent=referent, claim_answer=verdict.answer,
+                              claim_path=verdict.path, author=author,
+                              stamp_ignored=verdict.stamp_ignored)
+    # The operator is not an agent and borrows nothing: no bundle, no seat, no name on
+    # the wire (the record reads the display off the operators row). Its identity is
+    # the global `operator`; no scope of anyone's decides what a name means.
+    sender = SenderIdentity(qualified=OPERATOR, scope=GLOBAL)
+    return _send_resolved(args, ctx, sender=sender, operator_id=verdict.user_id, tags=tags,
+                          reply_to=reply_to, channel_room=channel_room, project=project,
+                          referent=referent, author=author)
 
 
-def _stamped_identity(env, project) -> str | None:
-    """The qualified identity a launch stamp claims, for a refusal to name, or None when
-    there is no stamp. A malformed stamp still names its identity (`sender_from_env`
-    logs the malformed value); it is refused like any other stamp."""
+def operator_token(ctx: Context, room: str = NAMES):
+    """The operator's credential for a post in `room`, read the declared way
+    (`operator_credential`): `(token, None)`, or `(None, the refusal)` when it doesn't
+    resolve. A send, a remove and `whoami` read it here."""
     try:
-        sender = sender_from_env(env, project)
-    except MalformedStamp:
-        name = env.get(constants.NAME_ENV)
-        scope = GLOBAL if env.get(constants.GLOBAL_ENV) else (env.get(constants.SCOPE_ENV) or GLOBAL)
-        return qualify(name, scope)
-    return sender.qualified if sender is not None else None
+        with ctx.db() as db:
+            token, _channel_id = operator_credential(db, room=room, env=ctx.env)
+    except (SendFailed, RecordError) as exc:
+        return None, claimhold.Refused("credential", str(exc), claimhold.END_FAILED)
+    return token, None
 
 
 def _send_only_row(name: str, env):
@@ -826,13 +821,17 @@ def _send_reserved(args, ctx: Context, *, module: str | None, name: str, tags) -
     sid, owner = reserved.credential(name, module, holder)
     whose = f" for {module}" if module else ""
     try:
-        chain = secrets.from_config(env=ctx.env)
-        token = chain.get(sid, owner=owner)["value"]
+        with secrets.keyring_pass() if getattr(args, "check", False) else contextlib.nullcontext():
+            chain = secrets.from_config(env=ctx.env)
+            token = chain.get(sid, owner=owner)["value"]
     except secrets.SecretNotFound:
         _refuse(ctx, "credential",
                 f"comms holds no token for {name}{whose} in this process's "
                 "credential chain — nothing was sent. Run `moxi doctor`.")
         return _REFUSED
+    except secrets.KeyringUnavailable as exc:
+        _refuse(ctx, exc.code, f"{exc} Nothing was sent.")
+        return _FAILED
     except secrets.SecretError as exc:
         _refuse(ctx, "credential", f"{exc} Nothing was sent. Run `moxi doctor`.")
         return _FAILED
@@ -942,7 +941,7 @@ def _send_scoped(args, ctx: Context, *, module: str, parent: str, word, tags,
 def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                    channel_room, project, referent=None, claim_answer=None,
                    claim_path=None, author=None, reserved_token=None, bound=None,
-                   scoped: bool = False) -> int:
+                   scoped: bool = False, stamp_ignored: bool = False) -> int:
     """Everything a send does once it knows WHO is sending: the checks, the machine
     line, the length cap and the post.
 
@@ -955,9 +954,10 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     Every refusal is made by `_send_checks`, in its one order, before anything is
     posted; this function composes, posts and prints what the checks planned. Two
     refusals follow the checks here, because they need the composed bodies and the
-    credential: a message too long to send at all (`_bodies`) and a credential that will
-    not resolve. `--check` runs all of this and stops right before the post
-    (`_say_would_send`), so it refuses wherever send would, in send's words.
+    credential: a message `_bodies` refuses (too long to send at all, or ending in a
+    words line) and a credential that will not resolve. `--check` runs all of this and
+    stops right before the post (`_say_would_send`), so it refuses wherever send would,
+    in send's words.
 
     `author` is `moxi comms reply`'s: the referent's author, from which `_reply_targets` takes
     the recipients now that the sender is known, and says the "replying to" line. A reply
@@ -968,6 +968,13 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
 
     `scoped` says `sender` is a scoped sender, posted with `reserved_token` only to a
     daemon whose hello lists `scoped-senders`.
+
+    `stamp_ignored` says the operator's stamp is in this process's environment and its
+    claim holder answered for it with an identity (`claimhold.sender_verdict`): a send
+    that goes out says so in one line (`claimhold.STAMP_IGNORED`).
+
+    A send that carries the operator's words gets one NOTE when they won't count as the
+    operator's where they are read (`_words_note`); it goes out all the same.
     """
     typed_names = author is None
     if not typed_names:
@@ -994,17 +1001,15 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                      interrupt=plan.interrupt, expires_at=expires_at, tail=plan.tail,
                      **plan.marks)
     if bodies is None:
-        return _REFUSED             # over the cap; _bodies said why
+        return _REFUSED             # _bodies said why
+    plan.words_note = _words_note(args, ctx, sender, operator=operator_id is not None)
     token = None
     if operator_id is not None:
-        try:
-            with ctx.db() as db:
-                # The operator's lane needs a credential like every other lane:
-                # the holder's own token out of the store, read the declared way.
-                token, _channel_id = operator_credential(db, room=channel_room, env=ctx.env)
-        except (SendFailed, RecordError) as exc:
-            _refuse(ctx, "credential", str(exc))
-            return _FAILED
+        # The operator's lane needs a credential like every other lane: the holder's own
+        # token out of the store, read the declared way.
+        token, refused = operator_token(ctx, channel_room)
+        if refused is not None:
+            return _refused_by(ctx, refused)
     if getattr(args, "check", False):
         # `--check` stops here, at the post: every refusal above is send's own, said in
         # send's words with send's exit code, and nothing below has run. No post, no
@@ -1014,11 +1019,13 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     (body,) = bodies
     if operator_id is None:
         posted = (_post_bound(ctx, sender, bound, body) if bound is not None else
-                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped)
+                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped,
+                                 replies_until=getattr(args, "replies_until", None))
                   if reserved_token is not None else
                   _post_from_claim(ctx, claim_path, sender, claim_answer["token"], body))
     else:
-        posted = _post_as_operator(ctx, operator_id, token, body)
+        posted = _post_as_operator(ctx, operator_id, token, body,
+                                   person=_person_mark(args))
     if isinstance(posted, int):
         return posted
     message_id = str(posted)
@@ -1034,12 +1041,50 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     # caller's line marker or carries an id.
     for line in plan.sent_lines:
         ctx.say(line)
+    if stamp_ignored:
+        ctx.say(claimhold.STAMP_IGNORED.format(verb="Sent", name=sender.qualified))
     _say_notes(ctx, plan)
     if held:
         # The outcome line, last: `tail -1` says the message was held, and when
         # each held recipient reads it.
         ctx.say(_held_last_line(held, tiers=tiers, operator=operator_id is not None))
     return _OK
+
+
+#: The NOTE a send that carries the operator's words gets when they won't count as the
+#: operator's where they are read; `{why}` is the words test's own reason.
+WORDS_NOTE = "NOTE: these words won't count as the operator's: {why}"
+
+
+def _words_note(args, ctx: Context, sender: SenderIdentity, *, operator: bool) -> str | None:
+    """`WORDS_NOTE` for a send that carries the operator's words (`args.words`) when the
+    test their reader makes (`moxi_comms.api.operator_words`) would not count them,
+    asked now with the sender's name and the tier it has now: the operator's, or the
+    one the binding history holds for it at this moment. Any agent may carry words;
+    only the connector's names and those in `[words] from`, verified and standing, or
+    the operator, count. None when they count, and when it can't be told (a config or a
+    binding history that can't be read). The test is imported here, when it is asked,
+    and nowhere else in the send."""
+    said = getattr(args, "words", None)
+    if said is None:
+        return None
+    from . import words_rights
+    from .store.books import stamp
+
+    try:
+        cfg = config.load(env=ctx.env)
+        senders = tuple(dict.fromkeys((*cfg.connector.names, *cfg.words.senders)))
+        if operator:
+            name, tier = OPERATOR, attribution.TIER_OPERATOR
+        else:
+            name = sender.qualified
+            tier = words_rights.tier_at(name, stamp(ctx.clock()))
+        carried = words.validate(list(said), getattr(args, "asked", None))
+        why = words_rights.refusal(name, tier, attribution.VERIFIED, "", carried, senders)
+    except (config.ConfigError, DaemonError, words.WordsRefused) as exc:
+        log.info("the words note was not asked: %s", type(exc).__name__)
+        return None
+    return None if why is None else WORDS_NOTE.format(why=why)
 
 
 def _post_from_claim(ctx: Context, path, sender: SenderIdentity, token: str,
@@ -1179,16 +1224,28 @@ def _no_answer(ctx) -> str:
 
 #: The daemon's capability a send under a scoped sender needs.
 SCOPED_CAPABILITY = "scoped-senders"
+#: The daemon capability that keeps a send-only name's message that takes replies.
+REPLY_MARKS_CAPABILITY = "reply-marks"
 
 
 def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: str, *,
-                   scoped: bool = False):
+                   scoped: bool = False, replies_until: float | None = None):
     """A post under a reserved name, with its token, or, with `scoped`, under a scoped
-    sender, refused before the post when the daemon running has no scoped senders.
-    Returns the message id, or a step code once the refusal is said."""
+    sender, refused before the post when the daemon running has no scoped senders. With
+    `replies_until`, the message takes replies until then, refused before the post when
+    the daemon running keeps no such marks. Returns the message id, or a step code once
+    the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
+        if replies_until is not None and REPLY_MARKS_CAPABILITY not in (
+                getattr(client, "capabilities", None) or ()):
+            from .checks import restart
+
+            _refuse(ctx, "protocol-mismatch", "the comms daemon running is older than this "
+                    f"comms and keeps no replies to a send-only name. Restart it "
+                    f"({restart()}), then send again. Nothing was sent.")
+            return _FAILED
         if scoped and SCOPED_CAPABILITY not in (getattr(client, "capabilities", None)
                                                 or ()):
             from .checks import restart
@@ -1198,7 +1255,8 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                     "again. Nothing was sent.")
             return _FAILED
         try:
-            answer = client.send(sender.qualified, token, content)
+            answer = client.send(as_=sender.qualified, token=token, content=content,
+                                 replies_until=replies_until)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"comms refused the token for "
@@ -1208,6 +1266,7 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                 _refuse(ctx, _RESERVED_CODES[exc.code], f"{exc} — nothing was sent.")
                 return _REFUSED
             raise
+        _keep(ctx, replies_until=answer.get("replies_until"))
         return answer["message_id"]
     except DaemonNoAnswer:
         _refuse(ctx, "post-no-answer", _no_answer(ctx))
@@ -1232,15 +1291,17 @@ _RESERVED_CODES = {wire.NAME_RESERVED: "name-reserved",
                    wire.SCOPED_RECIPIENT: "scoped-recipient"}
 
 
-def _post_as_operator(ctx: Context, user_id: str, token: str, content: str):
+def _post_as_operator(ctx: Context, user_id: str, token: str, content: str, *,
+                      person: bool = False):
     """The operator's post: `send` as `operator` with the operator's credential, the
-    one writer being the daemon. Returns the message id, or a step code once the
-    refusal is said."""
+    one writer being the daemon, and the person mark when `person`. Returns the message
+    id, or a step code once the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
         try:
-            answer = client.send("operator", token, content, user=user_id)
+            answer = client.send(as_="operator", token=token, content=content,
+                                 user=user_id, person=person)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"{exc} — nothing was sent.")
@@ -1290,14 +1351,17 @@ def _say_unchecked(ctx: Context, plan) -> None:
     unbound = {q for q, _tier in plan.deferred}
     held = {state.target for state in plan.held}
     for qualified, state in plan.unchecked.items():
-        if qualified in unbound or qualified in held or qualified in plan.waiting:
+        if (qualified in unbound or qualified in held or qualified in plan.handed
+                or qualified in plan.waiting):
             continue
         ctx.say(unchecked_line(state))
 
 
 def _say_notes(ctx: Context, plan) -> None:
     """Every NOTE a send prints, from its plan: one per recipient not bound, the `--held`
-    NOTE per bound recipient, then the checks' own. The post and `--check` both print
+    NOTE per bound recipient, then one per recipient a send that asked to steer can't
+    steer (`STEER_NOTES`), in line zero's order, then the checks' own, then the words NOTE
+    (`WORDS_NOTE`). The post and `--check` both print
     them through here, so a check says what the send would; each was planned by
     `_send_checks` before anything was posted."""
     unbound = {q for q, _tier in plan.deferred}
@@ -1317,24 +1381,99 @@ def _say_notes(ctx: Context, plan) -> None:
     held = {state.target for state in plan.held}
     if not plan.flagged:
         for qualified in dict.fromkeys(plan.resolved):
-            if qualified in plan.waiting and qualified not in held:
+            if qualified in unbound or qualified in held:
+                continue
+            if qualified in plan.handed:
+                ctx.note(_handed_note(plan, qualified))
+            elif qualified in plan.waiting:
                 ctx.note(_waiting_note(qualified, plan.waiting[qualified], ctx))
+    for qualified in dict.fromkeys(plan.resolved):
+        if qualified in plan.steer_notes:
+            ctx.note(plan.steer_notes[qualified])
     for note in plan.notes + plan.ask_notes:
         ctx.note(note)
+    if plan.words_note is not None:
+        ctx.note(plan.words_note)
+
+
+def _handed_note(plan, qualified: str) -> str:
+    """`HANDED_NOTE` for `qualified`, with `LEFT_SESSION` where its terminal holds more
+    than one session open."""
+    note = HANDED_NOTE.format(name=qualified)
+    return note + LEFT_SESSION if qualified in plan.several else note
+
+
+def _several_open(targets) -> frozenset:
+    """The labels of `targets` (handed recipients) whose terminal host says, asked now,
+    that its terminal holds more than one session open. Each host is found by the
+    session id the daemon's `session` answer gave and asked `put_in` with no text, all at
+    once, with one deadline for them all (`SESSIONS_WAIT_S`): a host not found, one that
+    errs or doesn't answer in time, an older turns or host, and any other answer count
+    as one session, and the send goes on as before."""
+    asked = [t for t in targets if t.session_id]
+    if not asked or not modules.load("turns", interface=SESSIONS_TURNS_INTERFACE).ok:
+        return frozenset()
+    import moxi_turns
+
+    several: set[str] = set()
+    lock = threading.Lock()
+
+    def ask(target) -> None:
+        try:
+            session = moxi_turns.find(session_id=target.session_id)
+            if session is None:
+                return
+            with session:
+                answer = session.put_in()
+        except Exception as exc:                              # noqa: BLE001
+            log.info("%s's terminal host didn't say how many sessions are open: %s",
+                     target.label, exc)
+            return
+        if getattr(answer, "sessions", None) == "several":
+            with lock:
+                several.add(target.label)
+
+    threads = [threading.Thread(target=ask, args=(target,), daemon=True,
+                                name="comms-send-sessions") for target in asked]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + SESSIONS_WAIT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        return frozenset(several)
 
 
 def _asleep(ctx, targets) -> dict:
-    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
-    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
-    connector's own binding of `[connector] identity` is that chat."""
+    """The Claude apps' chats among `targets` while ringing is on and no ring can wake
+    them, each by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else
+    empty. Only the connector's own bindings of the names it acts for
+    (`ConnectorConfig.name_set`) are those chats. A name with a wake route (`wakes`) is
+    asleep only while its route is marked stale, whatever its address file says; while
+    `wakes.json` can't be read, no name can be woken."""
+    from . import wakes
+
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
     connector = config.load(env=ctx.env).connector
-    if not connector.ring_chat or connector.identity not in bound:
+    if not connector.ring_chat:
         return {}
-    state = chat_address.wake_state(chat_address.read(ctx.env), connector.identity)
-    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+    asleep = {}
+    routes = wakes.read(ctx.env)
+    for name in connector.name_set:
+        if name not in bound:
+            continue
+        entry = routes.entries.get(name)
+        if routes.state == wakes.UNREADABLE or (entry is not None and entry.get("stale")):
+            asleep[name] = CHAT_ASLEEP
+            continue
+        if entry is not None:
+            continue
+        doc = chat_address.read(name=name, names=connector.name_set, env=ctx.env)
+        if chat_address.wake_state(doc, name) in chat_address.CANT_WAKE:
+            asleep[name] = CHAT_ASLEEP
+    return asleep
 
 
 def _waiting_note(qualified: str, seconds, ctx) -> str:
@@ -1375,14 +1514,22 @@ class SendPlan:
     #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
     #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
-    #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).
+    #: Line zero carries `[interrupt]`, the stored mark of a message sent to steer
+    #: (`--steer`, or the connector's `steer`, to a non-operator).
     interrupt: bool = False
     #: The recipients delivered with no clock to read their cache by, each with its read
     #: (`DELIVERY_UNCHECKED`).
     unchecked: dict = field(default_factory=dict)
-    #: Each cold recipient's lines, on a flagged send too: its `cache.hold_line`, then a
-    #: line for each `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
+    #: The lines of each recipient that waits on its cache read (`cache.waits`), on a
+    #: flagged send too: its `cache.hold_line`, then a line for each
+    #: `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
     cold: dict = field(default_factory=dict)
+    #: The bound recipients whose adapter asks the daemon before it hands each message
+    #: into its terminal (`HANDED_NOTE`).
+    handed: frozenset = frozenset()
+    #: The handed recipients whose terminal holds more than one session open
+    #: (`LEFT_SESSION`).
+    several: frozenset = frozenset()
     #: Seconds from the post to the message's expiry (`--expires`, else the config's
     #: default); None: it never expires.
     expires_in: int | None = None
@@ -1394,8 +1541,17 @@ class SendPlan:
     #: `prepare` handed back; None when nothing is recorded.
     asks_provider: object = None
     asks_plan: object = None
-    #: The person's reply is handed to this provider after the post (`replied`).
+    #: A reply from a person, or one that carries a words line, is handed to this
+    #: provider after the post (`replied`).
     replied_to: object = None
+    #: The NOTE a send that carries the operator's words gets when they won't count as
+    #: theirs (`WORDS_NOTE`), set once the body is composed; None when there is none.
+    words_note: str | None = None
+    #: On a send that asked to steer: each bound recipient's `steers`, as the daemon's
+    #: `session` answer gave it (None where it gave none), and the `STEER_NOTES` line of
+    #: each the send says it can't steer.
+    steers: dict = field(default_factory=dict)
+    steer_notes: dict = field(default_factory=dict)
 
 
 def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, project,
@@ -1405,7 +1561,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
 
       1. the flag checks, before the daemon: the `--reply-to` digits, the audience, the
          posture requirement, `--new` with `--reply-to`, `--cap` with `--no-cap`, the
-         `--cap` shape, `--interrupt` with `--held`, the `--expires` shape, the config
+         `--cap` shape, `--steer` with `--held`, the `--expires` shape, the config
          file's `block`;
       2. the daemon block: the connection (refused when the daemon's wire version
          doesn't match or the daemon is offline), resolution (with the send-only
@@ -1417,9 +1573,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
       4. the reply checks: read the referent, then a reply to `[no reply]`, `--posture
          open` on a reply to a once ask, the open-thread
          check and the rest of the `--cap` refusals;
-      5. the cache reads: refused for a read comms cannot make, held for a cold one
-         (its lines asked of each `moxi.comms.hold_lines` entry), and the send's cold-at
-         for each recipient;
+      5. the cache reads: refused for a read comms cannot make, held for a cold one or
+         a session read `limit-blocked` (its lines asked of each
+         `moxi.comms.hold_lines` entry), and the send's cold-at for each recipient;
       6. the audience table, on the referent read in step 4;
       7. the questions (`_question_checks`): `--see` with no `--ask`, `--ask` and
          `--asks` with nothing that records them, a sentence that isn't one line, the
@@ -1480,10 +1636,19 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "cap-shape", CAP_SHAPE)
             return _USAGE, None
         cap = int(text)
+    # Two attributes of `args` ask to steer. `interrupt` is the typed wish: `--steer` or
+    # its older spelling `--interrupt`, a tool's `steer` or `interrupt`, the API's
+    # `steer=` or `interrupt=`; it is noted for the operator and refused beside `--held`.
+    # `steer` is the connector's own wish, which only its `send` sets, for a message
+    # with the operator's words; it is noted nowhere.
     interrupt_typed = bool(getattr(args, "interrupt", False))
     if interrupt_typed and getattr(args, "held", False):
         _refuse(ctx, "interrupt-with-held", INTERRUPT_WITH_HELD)
         return _USAGE, None
+    # The wish to steer is worked out here, before the daemon is asked, so the `session`
+    # read can carry the question.
+    steer = bool(getattr(args, "steer", False))
+    wish = interrupt_typed or steer
     expires = getattr(args, "expires", None)
     if expires is None:
         expires_in = config.load(env=ctx.env).delivery.expiry_seconds
@@ -1530,18 +1695,22 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     check_asks = ((reply_to is None or noting) and not getattr(args, "new", False)
                   and not exempt)
     nominated, ask_notes = [], []
+    question, words_known = (_steer_question(args, ctx, sender, operator=operator_id
+                                             is not None) if wish else (None, True))
     try:
         resolved, deferred = [], []
         for tag in tags:
             try:
-                r = client.call("resolve", {"name": tag})
+                r = client.call("resolve", _resolve_frame(tag, reply_to, sender,
+                                                          operator_id))
             except DaemonError as exc:
                 _refuse(ctx, "resolve-refused", _refused_tag(tag, exc))
                 return _REFUSED, None
-            if r.get("send_only"):
+            if r.get("send_only") and r.get("takes_reply") is not True:
                 # The whole post, before anything is posted: a send-only identity
                 # receives nothing, bound or not, and a reply to one of its messages
-                # resolves to it and is refused the same way.
+                # resolves to it and is refused the same way, unless that message takes
+                # this sender's reply (`reply_marks`).
                 _refuse(ctx, "send-only", send_only_refusal(r["qualified"]))
 
                 return _REFUSED, None
@@ -1580,7 +1749,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
                 # from it is never later than the read's last turn plus its lifetime.
                 t_ask[r["qualified"]] = ctx.clock()
                 if r["bound"]:
-                    targets.append(cache.session_target(client, r["qualified"]))
+                    targets.append(cache.session_target(
+                        client, r["qualified"],
+                        steer=None if r["qualified"] == OPERATOR else question))
         if claim_answer is not None:
             checked = _claim_token(ctx, sender, claim_answer)
             if isinstance(checked, int):
@@ -1659,13 +1830,14 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     # ---- 5. the cache reads ---------------------------------------------------------
     # A read comms cannot make refuses the WHOLE post, exit 75, nothing posted:
     # an `unknown` verdict, a name that unbound while comms checked it, a failed query.
-    # The sender sends again in a moment. A `cold` read posts and the message waits in
-    # the queue (every adapter); a passing read delivers. `--held` reads like any
-    # send, and its recipients wait as flagged whatever the read.
+    # The sender sends again in a moment. A `cold` read, or an `unknown` one whose code is
+    # `limit-blocked`, posts and the message waits in the queue (every adapter); a passing
+    # read delivers. `--held` reads like any send, and its recipients wait as flagged
+    # whatever the read.
 
     states = [cache.kind_of(target) for target in targets]
     refused = [state for state in states
-               if state.kind not in cache.PASSING and state.kind != cache.COLD]
+               if state.kind not in cache.PASSING and not cache.waits(state)]
     absent = [state for state in states
               if state.kind == cache.NO_CACHE and state.code == cache.MODULE_ABSENT]
     if absent and config.load(env=ctx.env).cache.required:
@@ -1680,12 +1852,14 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     flagged = held_typed and any(q != OPERATOR for q in resolved)
     if held_typed and OPERATOR in resolved:
         notes.append(HELD_IGNORED_OPERATOR)
-    # `[interrupt]` likewise: the operator has no session to steer.
-    interrupt = interrupt_typed and any(q != OPERATOR for q in resolved)
+    # `[interrupt]`, the stored mark of a message sent to steer, likewise: the operator
+    # has no session to steer. The connector's `steer` asks for it too, and its sender
+    # typed no `--steer`, so only the typed wish is noted.
+    interrupt = wish and any(q != OPERATOR for q in resolved)
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
                      else INTERRUPT_IGNORED_OPERATOR)
-    colds = [state for state in states if state.kind == cache.COLD]
+    colds = [state for state in states if cache.waits(state)]
     held = [] if flagged else colds
     cold = {state.target: _cold_lines(ctx, sender, state) for state in colds}
     # The send's cold-at, which the daemon reads when its own read is unknown: on every
@@ -1704,12 +1878,24 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     waiting.update(_asleep(ctx, targets))
     unchecked = {state.target: state for state in states
                  if state.kind == cache.NO_CACHE and state.code in cache.NO_CLOCK_CODES}
+    # The bound recipients whose adapter asks before each text it puts in, by the
+    # `session` answer the cache read already has; an older daemon's says none.
+    handed = frozenset(t.label for t in targets if t.asks)
+    several = frozenset() if flagged else _several_open(
+        [t for t in targets if t.asks and t.label not in {h.target for h in held}])
+    steers = ({t.label: t.steers for t in targets if t.label != OPERATOR}
+              if interrupt else {})
+    steer_notes = (_steer_notes(ctx, targets, cold=cold, words_known=words_known,
+                                expires_in=None if expires is None else expires_in)
+                   if interrupt else {})
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
                     audience=audience, posture=posture, flagged=flagged,
                     cold_at=cold_at, marks=marks, sent_lines=sent_lines,
                     notes=notes, ask_notes=ask_notes, waiting=waiting,
                     interrupt=interrupt, expires_in=expires_in,
-                    unchecked=unchecked, cold=cold)
+                    unchecked=unchecked, cold=cold,
+                    handed=handed, several=several, steers=steers,
+                    steer_notes=steer_notes)
 
     # ---- 7. the questions -------------------------------------------------------------
     code = _question_checks(args, ctx, plan, sender=sender, exempt=exempt, typed=typed,
@@ -1717,6 +1903,72 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     if code is not None:
         return code, None
     return None, plan
+
+
+# --------------------------------------------------------------------------- steering
+
+def _steer_question(args, ctx: Context, sender, *, operator: bool) -> tuple:
+    """`(question, words_known)`: what a send that asks to steer adds to each bound
+    recipient's `session` read (`{"sender", "operator", "words"}`), and whether its
+    `words` could be told. `words` is True only when the sender is one of the
+    connector's names, carries the operator's words, and they will count
+    (`words_rights.connector_words_count`); a name in `[words] from` relays words but is
+    none of those. A config or a binding history that can't be read leaves it False and
+    `words_known` False."""
+    name = OPERATOR if operator else getattr(sender, "qualified", None)
+    question = {"sender": name, "operator": operator, "words": False}
+    said = getattr(args, "words", None)
+    if operator or said is None:
+        return question, True
+    from . import words_rights
+    from .store.books import stamp
+
+    try:
+        names = tuple(config.load(env=ctx.env).connector.names)
+        if name not in names:
+            return question, True
+        carried = words.validate(list(said), getattr(args, "asked", None))
+        tier = words_rights.tier_at(name, stamp(ctx.clock()))
+    except (config.ConfigError, DaemonError, words.WordsRefused) as exc:
+        log.info("whether the words count was not told: %s", type(exc).__name__)
+        return question, False
+    question["words"] = words_rights.connector_words_count(name, tier, carried, names)
+    return question, True
+
+
+def _steer_notes(ctx: Context, targets, *, cold: dict, words_known: bool,
+                 expires_in: int | None) -> dict:
+    """The `STEER_NOTES` line of each bound recipient the daemon's `session` answer says
+    this message can't steer (`steers` false), by its reason. None for the operator, a
+    recipient whose cache read holds the message (its `held:` line says when it reads
+    it), or, where whether the words count couldn't be told, a reason that is the
+    setting's. `expires_in` is the expiry the sender set on this message, in seconds;
+    None adds nothing."""
+    out = {}
+    for t in targets:
+        if t.label == OPERATOR or t.steers is not False or t.label in cold:
+            continue
+        if t.steers_not != "harness" and not words_known:
+            continue
+        harness = _harness_named(t.adapter) if t.steers_not == "harness" else None
+        note = STEER_NOTES[t.steers_not].format(
+            name=t.label, harness=f" on {harness}" if harness else "")
+        if expires_in is not None:
+            note += STEER_EXPIRES.format(span=cache.spoken_span(expires_in))
+        out[t.label] = note
+    return out
+
+
+def _harness_named(adapter: str | None) -> str | None:
+    """The name a person knows the harness of a binding of kind `adapter` by
+    (`moxi.harnesses.display_name`), or None for a kind that names no harness."""
+    from moxi import harnesses
+
+    from . import kinds
+
+    kind = kinds.load().get(adapter) if adapter else None
+    harness = getattr(kind, "harness", None)
+    return harnesses.display_name(harness) if harness else None
 
 
 # --------------------------------------------------------------------------- questions
@@ -1746,6 +1998,8 @@ SEE_UNREAD = ("{see}: the module that records questions doesn't take references 
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
+#: What follows `NOT_MARKED` in the chat and on the Comms page.
+STILL_OPEN = "What was not marked is still open."
 
 
 def _listed(args, field_name) -> list:
@@ -1766,8 +2020,9 @@ def _refs(args) -> list:
 
 
 def _chat_names(ctx) -> set:
-    """The chat's names: comms' `[connector] identity`."""
-    return {config.load(env=ctx.env).connector.identity}
+    """The chat's names: every name comms' connector acts for (`ConnectorConfig.name_set`),
+    `[connector] identity`, each of `[connector] identities` and each app name."""
+    return set(config.load(env=ctx.env).connector.name_set)
 
 
 def _is_chat(qualified, answer, chat) -> bool:
@@ -1798,6 +2053,13 @@ def _sender_is_person(ctx, sender, *, exempt: bool) -> bool:
     finally:
         client.close()
     return bool(r.get("person"))
+
+
+def _carries_words(args) -> bool:
+    """Does the send carry a words line: the operator's quotes (`args.words`), from a
+    message tool's `words`, a message file's or the page's send box? `_bodies` refuses
+    any it can't compose, so nothing is posted with words that aren't on its line."""
+    return bool(getattr(args, "words", None))
 
 
 def _work_dir_of(args) -> str | None:
@@ -1831,7 +2093,10 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         sentence goes as a `Question:` line, then one `See:` line of the references,
         and the send carries the no-target note. A prepare failure refuses the send,
         whether it names questions or the gate asked for the check, and nothing is posted.
-    A person's reply is marked for the provider's `replied` after the post.
+    A reply is marked for the provider's `replied` after the post when its sender is a
+    person or it carries a words line (`_carries_words`), whoever sent it: whether the
+    words count is the provider's to say. `person` stays the sender's own, so an agent
+    whose reply carries words is still an agent at the gate.
     """
     tool = _tool(ctx)
     ask, refs, see = _listed(args, "ask"), _refs(args), _listed(args, "see")
@@ -1858,7 +2123,7 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     person = None
     if reply_to is not None:
         person = _sender_is_person(ctx, sender, exempt=exempt)
-        if person:
+        if person or _carries_words(args):
             plan.replied_to = provider
     chat = _chat_names(ctx)
     asked = [q for q in dict.fromkeys(plan.resolved)
@@ -1871,7 +2136,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     if not (naming or gate):
         return None
     request = {"sender": sender.qualified, "ask": [a.strip() for a in ask], "asks": refs,
-               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args)}
+               "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args),
+               "to": list(dict.fromkeys(plan.resolved))}
     if see:
         request["see"] = [one.strip() for one in see]
     try:
@@ -1910,9 +2176,14 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 
 
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
-    """What runs once the message is posted: its questions recorded, and a person's reply
-    handed to the provider. A failure is said, never raised; one that leaves a question
-    unrecorded makes the send exit 1."""
+    """What runs once the message is posted: its questions recorded, the message marked as
+    kept by the provider once it recorded any of them (`kept_asks`), and a reply from a
+    person or that carries a words line handed to the provider with the send's `cures`.
+    A failure is said, never raised; one that leaves a question unrecorded makes the send
+    exit 1. A mark that can't be written is logged and changes nothing else: comms then
+    counts the ask as well. What the provider answers about a reply is said as notes
+    (`_reply_lines`), so every caller that shows a send's notes shows it, and kept as
+    the result's `reply_notes`."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
@@ -1920,6 +2191,9 @@ def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_
             log.exception("the asks provider's record failed")
             answer = {"failed": f"{type(exc).__name__}: {exc}"}
         lines, failed, commands = asks_mod.outcome(answer)
+        if lines:
+            kept_asks.keep(message_id, asks_mod.provider_name() or "questions",
+                           target=ctx.db_path, env=ctx.env)
         for line in lines:
             ctx.say(line)
         if failed is not None:
@@ -1931,17 +2205,28 @@ def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_
         try:
             answer = plan.replied_to.replied({"reply_id": str(message_id),
                                               "referent_id": str(reply_to),
-                                              "by": sender.qualified})
+                                              "by": sender.qualified,
+                                              "cures": getattr(ctx, "cures", CURES_CLI)})
         except Exception as exc:  # noqa: BLE001
             log.exception("the asks provider's replied failed")
             answer = {"failed": f"{type(exc).__name__}: {exc}"}
         lines, failed, commands = asks_mod.outcome(answer)
-        for line in lines:
-            ctx.say(line)
-        if failed is not None:
-            ctx.say(NOT_MARKED.format(why=failed))
-            for command in commands:
-                ctx.say(command)
+        for line in _reply_lines(lines, failed, commands, runs_commands=not _connector(ctx)):
+            ctx.note(line)
+        _keep(ctx, reply_notes=tuple(_reply_lines(lines, failed, commands,
+                                                  runs_commands=False)))
+
+
+def _reply_lines(lines, failed, commands, *, runs_commands: bool) -> list:
+    """What a send says of the provider's answer about a reply: each of its lines, and on
+    a failure `NOT_MARKED` with the reason, then each command where the sender can run
+    one, or `STILL_OPEN` where they can't (`runs_commands` false: the chat, and the
+    result's `reply_notes`, which the comms page shows)."""
+    said = list(lines)
+    if failed is not None:
+        said.append(NOT_MARKED.format(why=failed))
+        said += list(commands) if runs_commands else [STILL_OPEN]
+    return said
 
 
 #: A `moxi comms send` to an identity comms has never seen bound, without `--new-name`.
@@ -2558,12 +2843,14 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     carried.
     `--audience` is left out: a reply takes the ask's.
 
-    `tool`: the same, as the tools' parameters (`, interrupt: true`). A tool passes no
-    `--held` or `--standing`, so only `interrupt`, `expires` and `posture` can be named."""
+    `--steer` names the typed wish to steer, whichever spelling was typed.
+
+    `tool`: the same, as the tools' parameters (`, steer: true`). A tool passes no
+    `--held` or `--standing`, so only `steer`, `expires` and `posture` can be named."""
     if args is None:
         return ""
     if tool:
-        params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
+        params = ["steer: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
             params.append(
                 f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
@@ -2574,7 +2861,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
         return "".join(f", {param}" for param in params)
     flags = ["--held"] if getattr(args, "held", False) else []
     if getattr(args, "interrupt", False):
-        flags.append("--interrupt")
+        flags.append("--steer")
     if getattr(args, "expires", None) is not None:
         flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
@@ -2664,9 +2951,9 @@ def _open_asks_note(open_asks, resolved, *, now: float) -> str:
 def _ask_first_line(content) -> str:
     """An ask's first line of text below line zero, scrubbed of control and format
     characters like any returned body, and cut to `ASK_LINE_MAX_CHARS` with `...` when
-    it is longer."""
+    it is longer. Every break `envelope.lines` knows ends a line, so the line holds none."""
     _line_zero, _, body = str(content).partition("\n")
-    for raw in body.split("\n"):
+    for raw in envelope.lines(body):
         line = scrub(raw).strip()
         if line:
             if len(line) > ASK_LINE_MAX_CHARS:
@@ -2803,13 +3090,20 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap and refused; the refusal is printed here.
+    the cap, its text or `tail` ends in a words line, or its words can't go on one,
+    and refused; the refusal is printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
 
-    Only `args.text` is read off `args`; `tail` is added after it (the questions a send
-    names). `[held]` (`next_turn`), the cold-at, `posture`,
+    Only `args.text`, `args.words` and `args.asked` are read off `args`; `tail` is added
+    after the text (the questions a send names), and the words line (`words.compose`)
+    after that, so it stays last. `args.words` is the operator's quotes and
+    `args.asked` the question they answered, from a message tool's structured inputs
+    or the page's send box, or from a command's `--message-file` (`message_file.read`);
+    either one unset or missing is None, and a command's send without the file carries
+    neither. The cap counts the whole body, words line included.
+    `[held]` (`next_turn`), the cold-at, `posture`,
     `[open]`, the cap tokens, the thread mark, `[interrupt]` and the expiry are keywords the verb decided on its
     checks; None is the open posture with no explicit token, exactly as `format_line`
     has it.
@@ -2819,7 +3113,28 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                                     open_mark=open_mark, cap=cap, no_cap=no_cap,
                                     thread_mark=thread_mark, interrupt=interrupt,
                                     expires_at=expires_at)
-    body = f"{line}\n{args.text}{tail}"
+    if words.parse(args.text) or words.parse(f"{args.text}{tail}"):
+        _refuse(ctx, "words-line",
+                f"that message ends in a {words.SIGIL} line, the line that carries the "
+                "operator's exact words, and comms doesn't take one typed into a "
+                "message's text. Nothing was sent. Leave the line out, or put a line of "
+                "your own after it if you are only showing it.")
+        return None
+    content = f"{args.text}{tail}"
+    said, asked = getattr(args, "words", None), getattr(args, "asked", None)
+    if said is not None or asked is not None:
+        try:
+            carried = words.compose(words.validate(said or [], asked))
+        except words.WordsRefused as exc:
+            _refuse(ctx, "words-shape",
+                    f"the operator's words can't go on that message: {exc}. Nothing was "
+                    f"sent. Give words 1 to {words.SAID_MAX} quotes, each one thing the "
+                    "operator said, exactly as heard, on one line and not empty, at most "
+                    f"{words.WORDS_MAX_CHARS} characters with asked; give asked only "
+                    "beside words, or leave both out.")
+            return None
+        content = f"{content}\n{carried}" if content else carried
+    body = f"{line}\n{content}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
         return [body]
@@ -2914,11 +3229,15 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     in the result's `lines()`.
 
     `args` carries the verb's fields by their flag names: `text`, `posture`, `cap`,
-    `no_cap`, `audience`, `new`, `held`, `interrupt`, `expires`, `standing`,
+    `no_cap`, `audience`, `new`, `held`, `interrupt` (`--steer`, or its older spelling
+    `--interrupt`), `expires`, `standing`,
     `new_name`, `check`, and either
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
-    from the message it answers). The sender is the one `ctx.env` describes, or
-    `sender`, a `Sender.bound` (comms' tools, inside the daemon)."""
+    from the message it answers). `person`, read only on the operator's lane, is
+    `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
+    `sender`, a `Sender.bound` (comms' tools, inside the daemon). `steer`, which only the
+    connector's `send` passes, asks for `[interrupt]`, the stored mark of a message sent to
+    steer, as `interrupt` does, apart from it: no note and no cure names it."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
     ctx.capture = capture
@@ -2964,7 +3283,9 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
                           said=said)
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
-                      notes=notes, said=said, code=capture.code)
+                      notes=notes, said=said, code=capture.code,
+                      replies_until=capture.replies_until,
+                      reply_notes=tuple(capture.reply_notes))
 
 
 def unchecked_line(state) -> str:
@@ -2981,8 +3302,8 @@ HOLD_LINES = "moxi.comms.hold_lines"
 
 
 def _cold_lines(ctx, sender, state) -> str:
-    """A cold recipient's lines: `cache.hold_line`, then each answer of a
-    `moxi.comms.hold_lines` entry, one line each, in the entries' name order. An entry
+    """The lines of a recipient that waits (`cache.waits`): `cache.hold_line`, then each
+    answer of a `moxi.comms.hold_lines` entry, one line each, in the entries' name order. An entry
     that raises or answers anything but text or None is logged and adds nothing, so a
     send never fails on one."""
     lines = [cache.hold_line(state)]
@@ -3014,8 +3335,9 @@ def _recipients(plan, ctx) -> tuple:
     `waiting` is a bound recipient whose session has no turns endpoint, as the daemon
     reports it for a binding whose adapter says so (a Claude session's), or the Claude
     apps' chat while no ring can wake it (`_asleep`); a held recipient
-    reads held, since its mail waits for a release point either way. A cold recipient's
-    reason is its lines (`SendPlan.cold`), after the `--held` NOTE on a flagged send."""
+    reads held, since its mail waits for a release point either way. A recipient that
+    waits on its cache read has its lines as its reason (`SendPlan.cold`), after the
+    `--held` NOTE on a flagged send."""
     unbound = {q for q, _tier in plan.deferred}
     held = {state.target: state for state in plan.held}
     cold_at = {}
@@ -3037,6 +3359,8 @@ def _recipients(plan, ctx) -> tuple:
                 reason += "\n" + plan.cold[qualified]
         elif qualified in held:
             delivery, reason = DELIVERY_HELD_COLD, plan.cold[qualified]
+        elif qualified in plan.handed:
+            delivery, reason = DELIVERY_WAITING, _handed_note(plan, qualified)
         elif qualified in plan.waiting:
             delivery, reason = DELIVERY_WAITING, _waiting_note(
                 qualified, plan.waiting[qualified], ctx)
@@ -3046,8 +3370,20 @@ def _recipients(plan, ctx) -> tuple:
             delivery, reason = DELIVERY_LIVE, None
         at = cold_at.get(qualified)
         at = None if at is None or at == machine_line.COLD_AT_LIVE else int(at)
-        out.append(Recipient(qualified, delivery, at, reason))
+        out.append(Recipient(qualified, delivery, at, reason,
+                             steers=_steers(plan, qualified, delivery)))
     return tuple(out)
+
+
+def _steers(plan, qualified: str, delivery: str) -> bool | None:
+    """`Recipient.steers`: False where the send said this one can't be steered, True
+    where the daemon said it can and the message is delivered now, else None."""
+    if qualified in plan.steer_notes:
+        return False
+    if (plan.steers.get(qualified) is True
+            and delivery in (DELIVERY_LIVE, DELIVERY_UNCHECKED)):
+        return True
+    return None
 
 
 # --------------------------------------------------------------------------- delete
@@ -3123,10 +3459,16 @@ def delete(ctx: Context, message_id, *, sender=None) -> DeleteResult:
     withdrawn = tuple(data.get("withdrawn") or ())
     delivered = tuple(data.get("delivered") or ())
     expired = tuple(data.get("expired") or ())
+    handed = tuple(data.get("handed") or ())
     lines = ([f"withdrawn from {q}" for q in withdrawn]
              + [f"already delivered to {q}" for q in delivered]
-             + [f"expired before delivery to {q}" for q in expired])
+             + [f"expired before delivery to {q}" for q in expired]
+             + [f"sent into {q}'s terminal and not shown there yet: dropped if it comes "
+                "back from there" for q in handed])
     if code == _OK:
+        if capture.stamp_ignored:
+            lines.append(claimhold.STAMP_IGNORED.format(verb="Withdrawn",
+                                                        name=capture.stamp_ignored))
         return DeleteResult(outcome=DELETE_DELETED, message_id=mid, withdrawn=withdrawn,
                             delivered=delivered, expired=expired,
                             said=tuple(lines + said))
@@ -3139,44 +3481,45 @@ def delete(ctx: Context, message_id, *, sender=None) -> DeleteResult:
                         said=tuple(lines + said))
 
 
+#: The refusals of a session's own claim, which a delete says in a send's words.
+_CLAIM_REFUSALS = frozenset({"adapter-mismatch", "adapter-gone", "claim-refused"})
+
+
 def _delete(ctx: Context, mid: str, *, bound=None):
     """The delete's sender and its one request: (step code, the daemon's answer, or the
     names a refusal carries)."""
-    try:
-        claim_path = None if bound is not None else claimhold.socket_from_env(ctx.env)
-    except OutsideRuntime as exc:
-        _refuse(ctx, "outside-runtime", f"{exc} Nothing was withdrawn.")
-        return _REFUSED, None
-    user = None
+    user, stamp_ignored = None, False
     if bound is not None:
         who, token = bound.identity, bound.token
-    elif claim_path and not (ctx.env.get(constants.OPERATOR_ENV) or "").strip():
-        got = _claim_sender(ctx, claim_path)
-        if isinstance(got, int):
-            return got, None
-        sender, claim_answer = got
-        token = _claim_token(ctx, sender, claim_answer)
-        if isinstance(token, int):
-            return token, None
-        who = sender.qualified
     else:
-        try:
-            operator_id = None if claim_path else operator_from_env(ctx.env)
-        except OperatorRefused:
-            operator_id = None
-        if operator_id is None or _inside_a_session():
+        # Who this process deletes as: the one check a send and `whoami` make.
+        verdict = claimhold.sender_verdict(ctx.env, timeout=ctx.deadline)
+        refused = verdict.refused
+        if refused is not None and refused.code == "outside-runtime":
+            _refuse(ctx, refused.code, refused.text.removesuffix(" Nothing was sent.")
+                    + " Nothing was withdrawn.")
+            return _REFUSED, None
+        if refused is not None and refused.code in _CLAIM_REFUSALS:
+            return _refused_by(ctx, refused), None
+        if verdict.lane == claimhold.LANE_AGENT:
+            sender = _claim_identity(verdict.answer)
+            token = _claim_token(ctx, sender, verdict.answer)
+            if isinstance(token, int):
+                return token, None
+            who, stamp_ignored = sender.qualified, verdict.stamp_ignored
+        elif verdict.lane == claimhold.LANE_OPERATOR:
+            token, refused = operator_token(ctx, NAMES)
+            if refused is not None:
+                return _refused_by(ctx, refused), None
+            who, user = OPERATOR, verdict.user_id
+        else:
             _refuse(ctx, "no-identity",
                     "comms has no identity for this process to delete as: a session "
                     "deletes its own messages through its own claim socket, and the "
                     "operator from a terminal outside any session. Nothing was withdrawn.")
             return _REFUSED, None
-        try:
-            with ctx.db() as db:
-                token, _channel_id = operator_credential(db, room=NAMES, env=ctx.env)
-        except (SendFailed, RecordError) as exc:
-            _refuse(ctx, "credential", str(exc))
-            return _FAILED, None
-        who, user = OPERATOR, operator_id
+    if stamp_ignored:
+        _keep(ctx, stamp_ignored=who)
     client = None
     try:
         client = ctx.daemon()
@@ -3193,6 +3536,7 @@ def _delete(ctx: Context, mid: str, *, bound=None):
         return _OFFLINE, None
     except DaemonError as exc:
         names = {k: exc.data.get(k) for k in ("delivered", "expired")}
+        names["handed"] = exc.data.get("handed")
         if exc.refused:
             _refuse(ctx, wire.CODE_NAMES.get(exc.code, "refused"),
                     f"{exc} — nothing was withdrawn.")

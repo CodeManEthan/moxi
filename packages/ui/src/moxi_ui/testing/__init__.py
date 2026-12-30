@@ -19,10 +19,13 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `conftest.py` to give `site` (directories put on the shell's `PYTHONPATH`, holding
     distributions a test installs), `child_args` (for every page server the shell starts,
     such as `["--idle-s", "0.5"]`), `leave_out` (installed modules the shell's snapshot
-    leaves out, such as `["cache"]`), `failed_for` (the seconds a page server's failed
+    leaves out, such as `["cache"]`, and as `<module>[<extra>]` extras that read not
+    installed, such as `"ui[gateway]"`), `failed_for` (the seconds a page server's failed
     start answers with its failure, 10 unless given, for a test that waits out several),
     `checks` (True lets the shell run the doctor for its kept run, which a test shell
-    otherwise never starts), `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
+    otherwise never starts), `kept` (a doctor run written to the shell's `checks.json`
+    before it starts, `{"rows": [...], "at": ..., "error": ...}`, `at` now unless given),
+    `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
     the shell's environment, which its page servers inherit, such as
     `{"GIT_CONFIG_NOSYSTEM": "1"}`; not one that keeps the shell under its home). No
     setting or variable reaches these.
@@ -38,17 +41,17 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     The Playwright browser, headless: Chromium, or the one `--ui-browser` names
     (`chromium`, `firefox` or `webkit`). One per pytest process, so under pytest-xdist
     each worker has its own. Tests that use no browser fixture, `asyncio.run()` among
-    them, run beside browser tests in one run.
+    them, run beside browser tests in one run; `ui_times` counts as a browser fixture
+    there, since it opens its context while the test runs.
 `ui_contexts`
     `ui_contexts(shell=None, *, sign_in=True, **context_args)` opens a fresh browser
     context on `shell` (`ui_shell` by default), its waits `WAIT_MS`, signed in with its
     first page on the shell's document at `LANDING_PATH` (`/m/ui/blank`). That page places
     no module's component, so no module's page server starts until a test opens something
     of that module; a test that reads Home opens `/m/ui/` itself. A shell is signed in
-    once, through its sign-in page, with every request for another module's `/m/<module>/`
-    refused, so the sign-in starts no page server either; each context after that starts
-    from the cookie and key that sign-in stored, and a fresh sign-in replaces them once the
-    shell refuses them. A trace is kept
+    once without opening a page, so the sign-in starts no page server; each context after
+    that starts from the cookie and key that sign-in stored, and a fresh sign-in replaces
+    them once the shell refuses them. A trace is kept
     for a failed test, in `--ui-traces` (`<pytest's temp root>/ui-traces` by default). A
     relative `--ui-traces` is taken from the directory pytest started in, and the plugin
     makes that directory when the run starts, before any test is fenced in, so it may lie
@@ -59,11 +62,12 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `LANDING_PATH`.
 `ui_days` (module scope)
     A `moxi_ui.testing.days.Days`: dates `days_ago` days before one today, the module's
-    anchor, read the first time it is asked and past midnight when that was less than two
-    minutes away. `ui_days.noon(2)` seeds a fixture's data and `ui_days.key(2)` names the
-    day the page groups it under, and the two agree even when the run crosses midnight.
-    `ui_days.wait_out_midnight()` waits out a midnight less than two minutes away, for
-    steps of a test that must fall on one date.
+    anchor, read the first time it is asked and past midnight when that was close: within
+    what the test's pytest-timeout bound leaves after half a minute for the test, and
+    within two minutes at most (`days.margin_for`). `ui_days.noon(2)` seeds a fixture's
+    data and `ui_days.key(2)` names the day the page groups it under, and the two agree
+    even when the run crosses midnight. `ui_days.wait_out_midnight()` waits out a midnight
+    as close, for steps of a test that must fall on one date.
 `ui_times`
     A `moxi_ui.testing.times.TimeArrangement`, given in turn as each of the two
     arrangements a page's times are tested in, so a test that takes it runs twice: the
@@ -104,13 +108,17 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
     on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
     below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at the
-    second the call began, before the page loads; opens the page through `navigate()`;
-    and shoots it with the shell's band shown, hidden and shown again, each top down in at
-    most 3 viewport-high tiles. For each of `--ui-shot-dark-widths` (1280 unless given;
+    second the call began, before the shell document that hosts the shot loads. It opens
+    the page through `navigate()` and shoots it with the shell's band shown, hidden and
+    shown again, each top down in at most 3 viewport-high tiles. For each of
+    `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
-    and hidden. A shot equal to one already taken is kept once, as `same_as`. It reads the
-    clipped-text check at each shot (`read_clipped`) and keeps what it finds rather than
-    failing. The PNGs, named from `shot_stem`, and the page's record, `<stem>.json`
+    and hidden. Each shot needs two consecutive takes with identical PNG bytes, settling
+    the page before each take. Four takes without a match fail the test without
+    publishing the page's pictures. A shot equal to one already kept is listed as
+    `same_as`. It records what the clipped-text check finds at each shot
+    (`read_clipped`) without failing the test. The PNGs, named from `shot_stem`, and
+    the page's record, `<stem>.json`
     (`page`, `stem`, `module`, `route`, `data` (`fixture`), `test`, `clock_at`, `shots`
     and `clipped`, as `index.json` holds a page), go into a folder under pytest's temp
     root, and into `DIR` once the test's teardown is over, outside its fence, the record
@@ -274,6 +282,9 @@ KEY_ITEM = "moxi-ui-key"
 #: `asyncio.run()` refuses to start; so a test that uses no browser fixture runs with the
 #: mark taken off, and a browser and asyncio tests can share one pytest run.
 _playwright_loop: asyncio.AbstractEventLoop | None = None
+#: The fixtures that count as a test's browser for that mark: `ui_browser`, and
+#: `ui_times`, which opens its context on `ui_browser` while the test runs.
+_BROWSER_FIXTURES = frozenset({"ui_browser", "ui_times"})
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -381,7 +392,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Itera
 
 
 def _without_playwright_loop(item: pytest.Item) -> Iterator[None]:
-    if _playwright_loop is None or "ui_browser" in item.fixturenames:
+    if _playwright_loop is None or not _BROWSER_FIXTURES.isdisjoint(item.fixturenames):
         return (yield)
     if asyncio._get_running_loop() is _playwright_loop:
         asyncio._set_running_loop(None)
@@ -422,7 +433,11 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
     """In a pytest-xdist worker, a `method="thread"` bound writes the overrunning test's
     stacks to standard error before pytest-timeout's own ending (see the module doc). Any
     other bound is pytest-timeout's alone, and so is this one when pytest-timeout has no
-    ending this can hand over to."""
+    ending this can hand over to. Every bound is noted first, for the margin a wait out of
+    midnight takes in this test (`moxi_ui.testing.days.margin_for`)."""
+    from .days import note_bound
+
+    note_bound(settings.timeout)
     if settings.method != "thread" or not hasattr(item.config, "workerinput"):
         return None
     ending = _pytest_timeouts_ending()
@@ -439,6 +454,13 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
     item.cancel_timeout = cancel  # pytest-timeout's own cancel hook calls it
     timer.start()
     return True
+
+
+def pytest_runtest_logfinish(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    """The test has ended: the next one's bound is its own, or none."""
+    from .days import note_bound
+
+    note_bound(None)
 
 
 #: Whether this process has said that pytest-timeout has no ending to hand over to.
@@ -722,7 +744,8 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
     _playwright_loop = asyncio._get_running_loop()
     try:
         try:
-            browser = getattr(playwright, name).launch()
+            launch_options = {"args": ["--disable-partial-raster"]} if name == "chromium" else {}
+            browser = getattr(playwright, name).launch(**launch_options)
         except Error as exc:
             if name == "chromium":
                 raise
@@ -757,15 +780,20 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
 @pytest.fixture
 def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
                 tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., Any]]:
-    """`ui_contexts(shell=None, *, sign_in=True, **context_args)`: a fresh browser context
-    on `shell` (`ui_shell` by default), signed in unless `sign_in` is false, its first page
-    then on the shell's document at `LANDING_PATH`, which places no module's component. A
-    test that reads Home opens `/m/ui/` itself. Closed when the test ends, its trace kept
-    when the test failed.
+    """A fresh browser context on `shell` (`ui_shell` by default), signed in unless
+    `sign_in` is false. Its first page opens the shell's document at `LANDING_PATH`
+    unless `open_landing` is false. The landing places no module's component. A test
+    that reads Home opens `/m/ui/` itself. Closed when the test ends, its trace kept when
+    the test failed.
 
-    When `context_args` names `color_scheme`, the signed-in page also takes it through
-    `page.emulate_media`, which holds across its later navigations to documents the shell
-    serves: in Firefox a context's scheme never reaches a document the shell serves, as
+    In Chromium, `ui_render` opens signed-in shot contexts with `open_landing=False`.
+    Their first page is ready for a fixture to add routes and init scripts before
+    the kit fixes its clock and opens the shell. A fixture may pass
+    `open_landing=True` when its setup needs the loaded shell.
+
+    When the fixture opens the landing and `context_args` names `color_scheme`, the page
+    also takes it through `page.emulate_media`, which holds across later shell documents.
+    In Firefox a context's scheme never reaches a document the shell serves, as
     each is sent with `Cross-Origin-Opener-Policy: same-origin`. Firefox drops it when
     the page moves to a document sent without that header (one a test routes itself), so
     the test calls `page.emulate_media(color_scheme=...)` again after that navigation, as
@@ -775,10 +803,11 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     opened: list[Any] = []
     driver = request.config.stash[_DRIVER]
 
-    def open_context(shell: Any = None, *, sign_in: bool = True, **context_args: Any) -> Any:
+    def open_context(shell: Any = None, *, sign_in: bool = True, open_landing: bool = True,
+                     **context_args: Any) -> Any:
         shell = shell if shell is not None else request.getfixturevalue("ui_shell")
         if sign_in:
-            context_args.setdefault("storage_state", _stored_sign_in(ui_browser, shell, driver))
+            context_args.setdefault("storage_state", _stored_sign_in(shell))
         context = driver.call("opening a context", ui_browser.new_context, base_url=shell.url,
                               **context_args)
         context.set_default_timeout(WAIT_MS)
@@ -787,10 +816,11 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
         opened.append(context)
         if sign_in:
             page = driver.call("opening a page", context.new_page)
-            _open_settled(page, LANDING_PATH)
-            if "color_scheme" in context_args:
-                driver.call("setting the colour scheme", page.emulate_media,
-                            color_scheme=context_args["color_scheme"])
+            if open_landing:
+                _open_settled(page, LANDING_PATH)
+                if "color_scheme" in context_args:
+                    driver.call("setting the colour scheme", page.emulate_media,
+                                color_scheme=context_args["color_scheme"])
         return context
 
     try:
@@ -918,14 +948,12 @@ def _open_settled(page: Any, path: str) -> None:
     _first_load(page, opening, opening)
 
 
-def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
-    """The browser state `shell`'s one sign-in stored: signed in through the sign-in page
-    the first time, and again whenever the shell no longer takes the stored cookie and
-    key (a test signed out, or the session expired).
+def _stored_sign_in(shell: Any) -> dict[str, Any]:
+    """The browser state `shell`'s one sign-in stored: signed in without a page the first
+    time, and again whenever the shell no longer takes the stored cookie and key (a test
+    signed out, or the session expired)."""
+    from moxi_ui.session import MAX_AGE
 
-    The sign-in page goes on to Home, so it signs in from a context of its own, with
-    service workers blocked and every request for another module's `/m/<module>/`
-    aborted: Home's rows can't reach the shell, and the sign-in starts no page server."""
     from .shell import Session
 
     state = _SIGNED_IN.get(shell)
@@ -936,16 +964,27 @@ def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]
         status, _ = Session(shell.port, cookie, key).get("/m/ui/api/modules")
         if status == 200:
             return state
-    context = driver.call("opening a context", browser.new_context, base_url=shell.url,
-                          service_workers="block")
-    try:
-        context.set_default_timeout(WAIT_MS)
-        driver.call("routing the sign-in's requests", context.route, _another_modules,
-                    lambda route: route.abort())
-        shell.sign_in(driver.call("opening a page", context.new_page))
-        state = driver.call("reading the signed-in state", context.storage_state)
-    finally:
-        driver.call("closing a context", context.close)
+    session = Session.sign_in(shell.port, shell.ticket())
+    name, _, value = session.cookie.partition("=")
+    host = urlsplit(shell.url).hostname
+    if host is None:
+        raise ValueError(f"the test shell has no host: {shell.url}")
+    state = {
+        "cookies": [{
+            "name": name,
+            "value": value,
+            "domain": host,
+            "path": "/",
+            "expires": time.time() + MAX_AGE,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Strict",
+        }],
+        "origins": [{
+            "origin": shell.url,
+            "localStorage": [{"name": KEY_ITEM, "value": session.key}],
+        }],
+    }
     _SIGNED_IN[shell] = state
     return state
 
@@ -1072,17 +1111,19 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     config = request.config
     runs = [(width, "light") for width in config.stash[_SHOT_WIDTHS]]
     runs += [(width, "dark") for width in config.stash[_DARK_WIDTHS]]
+    # In Chromium the context's colour scheme holds through the first navigation.
+    # Firefox needs a loaded shell document for the page's emulated scheme to take.
+    open_landing = config.getoption("--ui-browser") != "chromium"
     for width, theme in runs:
         context = open_context(shell, viewport={"width": width, "height": shot_height(width)},
-                               device_scale_factor=1, color_scheme=theme)
+                               device_scale_factor=1, color_scheme=theme, open_landing=open_landing)
         context.clock.set_fixed_time(clock_at)
         page = context.pages[0]
-        # The landing page loads again, so the fixed clock holds from the document's start.
         _open_settled(page, LANDING_PATH)
         _open_page(page, module, route)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
-                                  kept=kept, again=theme == "light")
+                                  kept=kept, again=theme == "light", require_stable=True)
         shots += taken
         clipped += found
     record = {"page": name, "stem": stem, "module": module, "route": route,

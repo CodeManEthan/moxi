@@ -13,7 +13,7 @@
      3. extensions: each entry of a group `moxi.<m>` or `moxi.<m>.<part>` whose owner `m`
         is absent (`off`, needing `m`, when the offering module lists `m` in `OPTIONAL`);
      4. units: `moxi.units.plan` against what is written, the supervisor's state from one
-        `moxi.units.status` call, each timer's switch and newest run line, each active
+        `moxi.units.status` call, each timer's switch, pause and newest run line, each active
         daemon's `HEALTH`, a `HEALTH` key that names no daemon, and each wrap the module
         holds on a foreign timer (a daemon with a `socket`: see `_daemon_seen`);
      5. stores: each declared store's existence, mode and size cap, and the core's own
@@ -31,7 +31,10 @@
         (`moxi.source`), whether its sources are level with their branches, behind
         them, built from uncommitted changes, or in an update that is running or
         didn't finish; no record, no row;
-    11. records left by `moxi.doctor.record`;
+    11. records left by `moxi.doctor.record`, then one `fail` row per store whose
+        upgrade by loose code was refused and still matters, on the module whose code
+        asked, with the refused command again and `MOXI_CHECKOUT_STORE_UPGRADE=1` as the
+        fix (`refusal_rows`);
     12. placements: each placement `moxi.place` holds that is `stale`, `modified` or
         `missing` (a gone source reads "source missing: <path>"), and, on module `moxi`,
         each harness row and `skills.harnesses` name the placer skips, each row or key the
@@ -56,9 +59,14 @@
         (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
         each present module's daemon that declares a `slice`, with it, or that this
         system's supervisor ignores it (`moxi.memgate.doctor_rows`);
-    17. each `moxi.doctor` extension entry's rows;
-    18. each module's `DOCTOR` rows;
-    19. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    17. the disk row, on module `moxi`: the room left on the disks that hold the home
+        folder and the core's data, state, cache and config roots, naming the one with
+        the least, failing once that is under `disk.min_free_gib` (0, the default, sets
+        no limit) or on a figure below 0, and warning on a disk it can't read
+        (`disk_row`);
+    18. each `moxi.doctor` extension entry's rows;
+    19. each module's `DOCTOR` rows;
+    20. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -66,12 +74,14 @@ Module names restrict the rows to those modules; `moxi` names the core's own row
 `DOCTOR` target and a `moxi.doctor` entry run in a worker thread with `DOCTOR_SECONDS`
 each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or returns
 another type is a `fail` row naming it, and a thread that overran is left to finish on
-its own (a daemon thread, its result dropped).
+its own (a daemon thread, its result dropped). The rows a `DOCTOR` target or an entry gave
+before it overran are kept, above its `fail` row, which says how many came.
 
 The checks only read (the placements too: the doctor never places or removes one), with
-three exceptions: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against,
-`--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
+four exceptions: the refusal rows remove each note of a refused store upgrade that no
+longer needs showing (`moxi._store_claim.kept_notes`), `--costs` appends one sample per
+measured daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken
+against, `--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
 records each present module's declared keys in `STATE/moxi/keys.json`
 (`moxi._keys`), so an older copy elsewhere can leave out a key it does not know.
 """
@@ -130,8 +140,8 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_dependents, _check_setup,
               _check_source,
-              _check_records, _check_placements, _check_terminal, _check_units_path,
-              _check_time, _check_memory_cap, _check_entries, _check_doctors]
+              _check_records, _check_refusals, _check_placements, _check_terminal, _check_units_path,
+              _check_time, _check_memory_cap, _check_disk, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -140,7 +150,8 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
         except Exception as exc:  # noqa: BLE001 - one broken check never hides the others
             name = check.__name__.removeprefix("_check_")
             failed.append(Row("moxi", f"check {name}", "fail",
-                              f"the doctor's {name} check failed: {_describe(exc)}"))
+                              f"the doctor's {name} check failed: {_describe(exc)}",
+                              problem=f"Moxi could not complete its {name.replace('_', ' ')} check"))
     return [row for row in rows if ctx.wanted(row.module)] + failed
 
 
@@ -183,7 +194,8 @@ def _check_modules(ctx: _Context) -> list[Row]:
             rows.append(Row(found.name, "module", "ok",
                             f"present: {found.distribution} {found.version}"))
         else:
-            rows.append(Row(found.name, "module", "fail", found.reason or found.state))
+            rows.append(Row(found.name, "module", "fail", found.reason or found.state,
+                            problem=f"Moxi could not load the {found.name} module"))
         if not found.distribution:
             continue
         for req in cli.requirements(found.distribution):
@@ -194,19 +206,34 @@ def _check_modules(ctx: _Context) -> list[Row]:
             if cli._distribution(req.name) is None:
                 rows.append(Row(found.name, f"requires {module}", "fail",
                                 f"{found.name} requires {cli.requirement_text(req)}, "
-                                "which is not installed", f"moxi install {module}"))
+                                "which is not installed",
+                                problem=f"The {found.name} module needs {module} to be installed",
+                                fix_words=f"Install the required {module} module",
+                                fix_command=["moxi", "install", module]))
     if ctx.selected is not None:
         for name in ctx.selected:
             if name != names.HARNESS and name not in ctx.found:
                 rows.append(Row(name, "module", "fail",
-                                "not installed in this environment", _install_line(name)))
+                                "not installed in this environment",
+                                problem=f"The {name} module is missing from this installation",
+                                **_install_fix(name)))
     return rows
 
 
-def _install_line(module: str) -> str:
+def _install_fix(module: str, *, alternative: str = "") -> dict:
+    """Install the missing module through a module that specifies its version, if any."""
     from .. import cli
 
-    return cli.install_hint(module).removeprefix("install it: ")
+    speakers = cli.speakers_of(module)
+    if not speakers:
+        command = ["moxi", "install", module]
+        words = f"Install {module}"
+    else:
+        first = speakers[0]
+        command = ["moxi", "install", first.module, "--with", module]
+        ranges = ", ".join(f"{speaker.module} needs {speaker.requirement}" for speaker in speakers)
+        words = f"Install {module} through {first.module} ({ranges})"
+    return {"fix_words": words + alternative, "fix_command": command}
 
 
 # -- 2. settings -------------------------------------------------------------------------------
@@ -225,7 +252,8 @@ def _check_settings(ctx: _Context) -> list[Row]:
             schema = schema_of()
         except config.ConfigError as exc:
             rows.append(Row(module, "settings", "fail",
-                            f"its settings schema cannot be read: {_problem(exc)}", exc.fix))
+                            f"its settings schema cannot be read: {_problem(exc)}", exc.fix,
+                            problem=f"Moxi could not read the settings definition for {module}"))
             continue
         if schema is None:
             continue
@@ -234,7 +262,8 @@ def _check_settings(ctx: _Context) -> list[Row]:
             config._check_config(module, schema, check)
             settings = config.load(module, schema)
         except config.ConfigError as exc:
-            rows.append(Row(module, "settings", "fail", _problem(exc), exc.fix))
+            rows.append(Row(module, "settings", "fail", _problem(exc), exc.fix,
+                            problem=f"Moxi could not load the settings for {module}"))
             continue
         path = settings.file
         declared = [name for name, words in settings.left_out.items()
@@ -244,7 +273,9 @@ def _check_settings(ctx: _Context) -> list[Row]:
                             f"{path}: {', '.join(declared)} "
                             f"{'is' if len(declared) == 1 else 'are'} left out: "
                             f"{settings.left_out[declared[0]]}",
-                            "compare the copies: moxi doctor moxi's dependent rows"))
+                            problem=f"The {module} module skips settings that another installation recognizes",
+                            fix_words="Compare the installations listed under dependents in the core doctor check",
+                            fix_command=["moxi", "doctor", "moxi"]))
         else:
             rows.append(Row(module, "settings", "ok",
                             f"{path} reads clean" if path is not None
@@ -257,8 +288,11 @@ def _check_settings(ctx: _Context) -> list[Row]:
                 rows.append(Row(module, f"setting {key.name}", "warn",
                                 f"{key.name} is set, and it works only with {needs}, "
                                 "which is not installed",
-                                f"{_install_line(needs)}, or: moxi config unset {module} "
-                                f"{key.name}"))
+                                problem=f"A setting for {module} has no effect without the {needs} module",
+                                **_install_fix(needs, alternative=(
+                                    f", or remove the setting with moxi config unset {module} "
+                                    f"{key.name}"
+                                ))))
     return rows
 
 
@@ -295,7 +329,8 @@ def _check_extensions(ctx: _Context) -> list[Row]:
             else:
                 rows.append(Row(ext.module, label, "warn",
                                 f"its owner {owner} is not installed, so nothing reads it",
-                                _install_line(owner)))
+                                problem=f"An extension from {ext.module} has no effect without the {owner} module",
+                                **_install_fix(owner)))
     return rows
 
 
@@ -327,7 +362,8 @@ def _check_units(ctx: _Context) -> list[Row]:
         module = found.name
         if failure is not None:
             rows.append(Row(module, "units", "fail",
-                            f"the supervisor's state could not be read: {failure}"))
+                            f"the supervisor's state could not be read: {failure}",
+                            problem=f"Moxi could not read the system's service status for {module}"))
         rows += _module_units(found, by_unit)
         for ref, wrapped in sorted(wraps[module].items()):
             rows += _wrap_rows(module, ref, wrapped, by_ref.get(ref))
@@ -344,17 +380,20 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
     except units.DeclarationError as exc:
         decl = None
         rows.append(Row(module, "UNITS_FROM", "fail", f"UNITS_FROM failed: {exc.text}",
-                        f"fix {found.units_from}, then: {units.write_fix(module)}"))
+                        problem=f"Moxi could not load the background jobs supplied by {module}",
+                        fix_words=f"Fix {found.units_from}, then run {units.write_fix(module)}"))
     if decl is not None:
         for (kind, key), reason in sorted(decl.rejected.items()):
             if kind == "health":
                 rows.append(Row(module, f"health {key}", "warn", reason,
-                                "name a daemon of DAEMONS or UNITS_FROM in HEALTH"))
+                                problem=f"A health check for {module} names a service it does not define",
+                                fix_words="Point the health check at a service the module defines in DAEMONS or UNITS_FROM"))
     try:
         changes = units.plan(module)
     except Exception as exc:  # noqa: BLE001
         rows.append(Row(module, "units", "fail", f"its units cannot be planned: "
-                                                 f"{_describe(exc)}"))
+                                                 f"{_describe(exc)}",
+                        problem=f"Moxi could not plan how to install the background jobs for {module}"))
         return rows
     daemons = decl.daemons if decl is not None else found.daemons
     socket_rows = {change.name for change in changes if change.kind == "socket"}
@@ -368,6 +407,7 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
             label = f"timer {change.name}"
             if change.switch is not None:
                 rows.append(_switch_row(found, label, change.switch))
+            rows += _pause_rows(module, change.name, label, state)
             rows.append(_last_row(module, label, _run_line(state, module, change.name),
                                   state.log if state is not None else None))
         # Only a running daemon's HEALTH runs, so a daemon idle under its listening socket
@@ -411,46 +451,78 @@ def _unit_row(change, state, install: str | None = None, *, socket=None,
 
     A change whose IPv6 addresses `plan` left out keeps that note in its row, and a
     socket change names the units it drops."""
-    from .. import units
-
     module = change.module
     label = f"{change.kind} {change.name}"
-    install = install or units.write_fix(module)
-    action, cause = change.action, change.cause
-    note = _left_out(change)
-    if action == "keep":
-        planned = ("ok", "up to date" + note, None)
-    elif action == "add":
-        planned = ("warn", "not installed" + note, install)
-    elif action == "change":
-        drops = (f" (drops {', '.join(path.name for path in change.dropped)})"
-                 if change.dropped else "")
-        planned = ("warn", _stale(change) + drops + note, install)
-    elif action == "remove":
-        planned = ("warn", "switched off, unit still installed" if cause == "switch"
-                   else "no longer declared", install)
-    elif action == "refuse" and cause == "editable":
-        planned = ("ok", "editable install: units are not written here", None)
-    elif action == "refuse" and cause == "foreign":
-        what = change.foreign.name if change.foreign is not None else "its file"
-        planned = ("warn", f"{what} exists and was not written by moxi",
-                   units.write_fix(module, replace=True))
-    elif action == "refuse":
-        planned = ("fail", change.reason, _fix_in(change.reason))
-    elif action == "skip" and cause == "declaration":
-        planned = ("fail", change.reason, None)
-    elif action == "skip" and cause == "switch":
-        planned = ("off", "switched off", f"moxi config set {module} {change.switch} true")
-    else:
-        planned = ("off", change.reason, None)
-    if state is None or action not in ("keep", "change", "remove"):
-        return Row(module, label, *planned)
+    planned = _planned_unit(change, label, install)
+    if state is None or change.action not in ("keep", "change", "remove"):
+        return planned
     if change.kind == "daemon" and socket is not None:
         seen = _daemon_seen(change, state, socket, socket_row=socket_row)
     else:
         seen = _state_of(change, state)
-    worse = seen if _RANK[seen[0]] > _RANK[planned[0]] else planned
-    return Row(module, label, worse[0], f"{planned[1]}; {seen[1]}", worse[2])
+    detail = f"{planned.detail}; {seen[1]}"
+    if _RANK[seen[0]] > _RANK[planned.state]:
+        return Row(module, label, seen[0], detail, problem=seen[2], **seen[3])
+    return planned._replace(detail=detail)
+
+
+def _planned_unit(change, label: str, shared_fix: str | None) -> Row:
+    from .. import units
+
+    module = change.module
+    kind = "service" if change.kind == "daemon" else change.kind
+    what = f"The {module} {change.name} {kind}"
+    action, cause = change.action, change.cause
+    note = _left_out(change)
+    install = units.write_fix(module)
+    remedy = ({"fix_words": f"Turn off the shared setting, write the jobs, then turn it back on: {shared_fix}"}
+              if shared_fix else {"fix_words": f"Write the background jobs for {module}",
+                                  "fix_command": install.split()})
+    if action == "keep":
+        return Row(module, label, "ok", "up to date" + note)
+    if action == "add":
+        problem = f"{what} has not been installed"
+        return Row(module, label, "warn", "not installed" + note, problem=problem,
+                   **remedy)
+    if action == "change":
+        drops = (f" (drops {', '.join(path.name for path in change.dropped)})"
+                 if change.dropped else "")
+        detail, fault = _stale(change)
+        return Row(module, label, "warn", detail + drops + note, problem=f"{what} {fault}",
+                   **remedy)
+    if action == "remove":
+        switched = cause == "switch"
+        detail = "switched off, unit still installed" if switched else "no longer declared"
+        fault = "is still installed after you turned it off" if switched else "is installed but no longer declared"
+        return Row(module, label, "warn", detail, problem=f"{what} {fault}",
+                   fix_words=f"Update the background jobs for {module} to remove it",
+                   fix_command=install.split())
+    if action == "refuse" and cause == "editable":
+        return Row(module, label, "ok", "editable install: units are not written here")
+    if action == "refuse" and cause == "foreign":
+        file = change.foreign.name if change.foreign is not None else "its file"
+        return Row(module, label, "warn", f"{file} exists and was not written by moxi",
+                   problem=f"Moxi does not own the existing file for the {module} {change.name} {kind}",
+                   fix_words=f"Replace the existing file when writing the background jobs for {module}",
+                   fix_command=units.write_fix(module, replace=True).split())
+    if action == "refuse":
+        fault = {
+            "command": "has a command Moxi cannot run",
+            "switch": "has a setting Moxi cannot use to turn it on or off",
+            "socket": "cannot listen on its configured address",
+            "locator": "cannot be installed with a custom store location",
+            "declaration": "has a definition Moxi cannot use",
+        }.get(cause, "could not be prepared for installation")
+        fix = _fix_in(change.reason)
+        return Row(module, label, "fail", change.reason, problem=f"{what} {fault}",
+                   fix_words=fix[:1].upper() + fix[1:] if fix else None)
+    if action == "skip" and cause == "declaration":
+        return Row(module, label, "fail", change.reason,
+                   problem=f"Moxi left the {module} {change.name} {kind} in place because the job definitions failed to load")
+    if action == "skip" and cause == "switch":
+        return Row(module, label, "off", "switched off",
+                   f"moxi config set {module} {change.switch} true")
+    return Row(module, label, "off", change.reason)
 
 
 #: The end of the note `plan` adds to each change of a daemon whose IPv6 addresses it left
@@ -465,7 +537,7 @@ def _left_out(change) -> str:
     return f"; {tail}" if sep and tail.endswith(LEFT_OUT) else ""
 
 
-def _daemon_seen(change, state, socket, *, socket_row: bool) -> tuple[str, str, str | None]:
+def _daemon_seen(change, state, socket, *, socket_row: bool) -> tuple[str, str, str, dict]:
     """A daemon with a `socket`, read beside its socket's state. Like a timer between
     runs, a daemon whose socket listens is waiting, not down: its process `inactive`
     under a socket `active` is `ok`, "idle, socket listening". Every other pair reads the
@@ -491,31 +563,30 @@ def _daemon_seen(change, state, socket, *, socket_row: bool) -> tuple[str, str, 
     `HEALTH` runs, so one idle under its socket has no health row.
     """
     if state.state == "inactive" and socket.state == "active":
-        return "ok", "idle, socket listening", None
+        return "ok", "idle, socket listening", "", {}
     seen = _state_of(change, state)
     if socket_row or socket.state in ("active", "off", "nobackend"):
         return seen
     held = _state_of(change, socket)
     worse = held if _RANK[held[0]] > _RANK[seen[0]] else seen
-    return worse[0], f"{seen[1]}; its socket: {held[1]}", worse[2]
+    return worse[0], f"{seen[1]}; its socket: {held[1]}", worse[2], worse[3]
 
 
-def _state_of(change, state) -> tuple[str, str, str | None]:
-    """The supervisor's state of a written unit as a row's state, detail and fix:
+#: launchd's `detail` of a unit whose plist is there and whose label is not loaded.
+NOT_LOADED = "not loaded"
+
+
+def _state_of(change, state) -> tuple[str, str, str, dict]:
+    """The supervisor's state of a written unit as a row's state, detail, problem and fix:
     `active` ok, `failed` fail, `inactive` warn (ok for a unit declared `enabled = false`),
-    `missing` warn with the install line, `unknown` warn. A timer's state is its schedule
+    `missing` warn with the install line, `unknown` warn. On launchd an `inactive` unit
+    whose label is not loaded (`NOT_LOADED`) is fixed by the units-only install, which
+    loads a current plist launchd has not loaded (`moxi.units.write_fix`); one listed
+    disabled, and every other `inactive`, gives its log. A timer's state is its schedule
     on every backend, so a timer whose last run failed is `active` here; that run shows
     only in its run-line row. A systemd socket's `failed` and `inactive` name the units
     that are so, from its `detail`, and `failed` gives its `journalctl` line."""
     what = state.state
-    if state.kind == "socket" and what in ("failed", "inactive") and state.detail:
-        if what == "failed":
-            return "fail", state.detail, state.log
-        if not change.enabled:
-            return "ok", f"inactive: declared enabled = false ({state.detail})", None
-        detail = f"inactive ({state.detail})" + (
-            ", not enabled" if state.enabled is False else "")
-        return "warn", detail, state.log
     if what == "active":
         detail = "active"
         if state.since:
@@ -524,20 +595,40 @@ def _state_of(change, state) -> tuple[str, str, str | None]:
             detail += " since " + times.moment(state.since)
         if state.pid and change.kind == "daemon":
             detail += f", pid {state.pid}"
-        return "ok", detail, None
+        return "ok", detail, "", {}
+    kind = "service" if state.kind == "daemon" else state.kind
+    subject = f"The {change.module} {change.name} {kind}"
+    if state.kind == "socket" and what in ("failed", "inactive") and state.detail:
+        if what == "failed":
+            return "fail", state.detail, f"{subject} failed", {"fix": state.log}
+        if not change.enabled:
+            return "ok", f"inactive: declared enabled = false ({state.detail})", "", {}
+        detail = f"inactive ({state.detail})" + (
+            ", not enabled" if state.enabled is False else "")
+        return "warn", detail, f"{subject} is not listening", {"fix": state.log}
     if what == "failed":
-        return "fail", "failed" + (f" ({state.detail})" if state.detail else ""), state.log
+        detail = "failed" + (f" ({state.detail})" if state.detail else "")
+        return "fail", detail, f"{subject} failed", {"fix": state.log}
     if what == "inactive":
         if not change.enabled:
-            return "ok", "inactive: declared enabled = false", None
+            return "ok", "inactive: declared enabled = false", "", {}
+        if (state.backend == "launchd" and state.detail == NOT_LOADED
+                and state.enabled is not False):
+            from .. import units
+
+            return ("warn", f"inactive ({NOT_LOADED})", f"{subject} is not loaded",
+                    {"fix_words": f"Load the background jobs for {change.module} again",
+                     "fix_command": units.write_fix(change.module).split()})
         detail = "inactive" + (", not enabled" if state.enabled is False else "")
-        return "warn", detail, state.log
+        return "warn", detail, f"{subject} is inactive", {"fix": state.log}
     if what == "missing":
         return ("warn", "written, and the supervisor has not loaded it",
-                f"moxi install {change.module}")
+                f"The system has not loaded the {change.module} {change.name} {kind}",
+                {"fix_words": f"Run the installation for {change.module} to load its background jobs",
+                 "fix_command": ["moxi", "install", change.module]})
     if what == "unknown":
-        return "warn", f"its state is unknown: {state.detail}", None
-    return "off", state.detail or what, None
+        return "warn", f"its state is unknown: {state.detail}", f"Moxi could not tell whether the {change.module} {change.name} {kind} is active", {}
+    return "off", state.detail or what, "", {}
 
 
 def _fix_in(reason: str) -> str | None:
@@ -546,33 +637,33 @@ def _fix_in(reason: str) -> str | None:
     return fix.strip() or None if sep else None
 
 
-def _stale(change) -> str:
-    """"stale", or the PATH-only or written-port change that makes the unit stale."""
+def _stale(change) -> tuple[str, str]:
+    """The detail and the fault for a unit whose installed definition needs updating."""
     from ..units import _path
 
     changed = _path.path_change(change)
     if changed is not None:
         old, new = changed
         if old is not None and new is not None:
-            return "PATH written from an older terminal record"
+            return "PATH written from an older terminal record", "uses an older copy of your terminal's PATH"
         if new is not None:
-            return "PATH not written yet"
+            return "PATH not written yet", "does not yet use the PATH from your terminal"
         if old is not None:
-            return f"PATH written, no longer wanted: {_path_case()}"
+            return f"PATH written, no longer wanted: {_path_case()}", "still sets a PATH it no longer needs"
     socket = change.entry.get("socket") if change.entry else None
     if not socket:
-        return "stale"
+        return "stale", "needs to be updated"
     try:
         from .. import config, modules
 
         found = modules.load(change.module)
         port = config.load(change.module, config.schema_for(found))[socket["setting"]]
     except Exception:  # noqa: BLE001 - the plain word is still true
-        return "stale"
+        return "stale", "needs to be updated"
     written = _written_port(change, port)
     if written is None or written == str(port):
-        return "stale"
-    return f"port {written} written, setting says {port}"
+        return "stale", "needs to be updated"
+    return f"port {written} written, setting says {port}", "is still set to use the old port"
 
 
 def _path_case() -> str:
@@ -617,14 +708,41 @@ def _switch_row(found, label: str, switch: str) -> Row:
         on = bool(config.load(module, schema)[switch]) if schema is not None else None
     except (config.ConfigError, KeyError) as exc:
         return Row(module, f"{label} switch", "fail",
-                   f"its switch {switch} cannot be read: {_describe(exc)}")
+                   f"its switch {switch} cannot be read: {_describe(exc)}",
+                   problem=f"Moxi could not read the setting that turns this {module} job on")
     if on is None:
         return Row(module, f"{label} switch", "fail",
-                   f"its switch {switch} names a setting, and {module} has no settings")
+                   f"its switch {switch} names a setting, and {module} has no settings",
+                   problem=f"This {module} job has no setting to turn it on or off")
     if on:
         return Row(module, f"{label} switch", "ok", f"{switch} is on")
     return Row(module, f"{label} switch", "off", f"{switch} is off, so its runs do nothing",
                turn_on)
+
+
+def _pause_rows(module: str, name: str, label: str, state) -> list[Row]:
+    """A timer's (or a wrap's) pause, as `status` read it, or from its record when no
+    state was read: one row while an entry stands or the record can't be read, else
+    none. A timed pause is `off`, a kept one `warn`, an unreadable record `fail`."""
+    from .. import units
+
+    if state is not None:
+        pause = state.pause
+    else:
+        try:
+            pause = units.pause_of(module, name)
+        except ValueError:
+            return []
+    if pause is None:
+        return []
+    if pause.level == "fail":
+        problem = f"Moxi could not read the pause record for this {module} job"
+        words = f"Fix or remove {pause.file}"
+    else:
+        problem = f"This {module} job is paused until you resume it"
+        words = None
+    return [Row(module, f"{label} pause", pause.level, pause.text, problem=problem,
+                fix_words=words)]
 
 
 def _run_line(state, module: str, name: str) -> dict | None:
@@ -655,21 +773,35 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
 
         at = times.moment(at)
     result, code = line.get("result"), line.get("exit")
+    job = f"The {module} {label.removeprefix('timer ')} timer" if label.startswith("timer ") else f"The timer managed by {module}"
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
         took = f" in {seconds} s" if isinstance(seconds, (int, float)) else ""
         return Row(module, name, "ok", f"ran at {at}, exit 0{took}")  # noqa: MX7 -- at is shared-formatter output
     if result == "ran":
-        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
+        return Row(module, name, "warn", f"ran at {at}, exit {code}", log,  # noqa: MX7 -- at is shared-formatter output
+                   problem=f"{job} ran and returned an error")
     if result == "off":
         return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "paused":
+        return Row(module, name, "ok", f"at {at}: paused, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "unreadable" and line.get("pause_file"):
+        pause_file = line["pause_file"]
+        return Row(module, name, "fail",
+                   f"at {at}: its pause record {pause_file} could not be read, so it did "  # noqa: MX7 -- at is shared-formatter output
+                   "not run", problem=f"{job} could not run because its pause record was unreadable",
+                   fix_words=f"Fix or remove {pause_file}")
     if result == "unreadable":
         return Row(module, name, "fail",
                    f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
-                   f"moxi config {module} check")
+                   problem=f"{job} could not run because its settings were unreadable",
+                   fix_words=f"Check the settings for {module}",
+                   fix_command=["moxi", "config", module, "check"])
     if result == "not-started":
-        return Row(module, name, "fail", f"at {at}: the command did not start", log)  # noqa: MX7 -- at is shared-formatter output
-    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
+        return Row(module, name, "fail", f"at {at}: the command did not start", log,  # noqa: MX7 -- at is shared-formatter output
+                   problem=f"{job} could not start its command")
+    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log,  # noqa: MX7 -- at is shared-formatter output
+               problem=f"Moxi could not tell what happened in the last run of the {job.removeprefix('The ')}")
 
 
 def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
@@ -678,23 +810,29 @@ def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
     from .. import modules
 
     label = f"wrap {ref}"
+    timer = f"The system timer managed by {module}"
     if state is None:
-        rows = [Row(module, label, "warn", "its state was not read")]
+        rows = [Row(module, label, "warn", "its state was not read",
+                    problem=f"Moxi could not read the status of the system timer managed by {module}")]
     elif state.state == "active":
         rows = [Row(module, label, "ok", f"wraps {ref} as {module}/{wrapped.name}; "
                                          "the timer is active")]
     elif state.state == "failed":
-        rows = [Row(module, label, "fail", f"{ref} failed", state.log)]
+        rows = [Row(module, label, "fail", f"{ref} failed", state.log,
+                    problem=f"{timer} failed")]
     elif state.state == "missing":
         rows = [Row(module, label, "warn",
                     f"{ref} is not loaded; its drop-in is still there",
-                    "load the timer again, or remove the wrap with moxi.units.unwrap")]
+                    problem=f"{timer} is no longer loaded but still has Moxi's changes",
+                    fix_words="Load the timer again, or remove the wrap with moxi.units.unwrap")]
     elif state.state == "inactive":
         rows = [Row(module, label, "warn", f"{ref} is inactive, so nothing runs it",
-                    state.log)]
+                    state.log, problem=f"{timer} is inactive, so nothing will run it")]
     else:
-        rows = [Row(module, label, "warn", f"{ref}: {state.state} ({state.detail})")]
+        rows = [Row(module, label, "warn", f"{ref}: {state.state} ({state.detail})",
+                    problem=f"Moxi could not confirm that the system timer managed by {module} is active")]
     rows.append(_switch_row(modules.load(module), label, wrapped.key))
+    rows += _pause_rows(module, wrapped.name, label, state)
     line = None
     if state is not None and state.last is not None:
         line = {k: v for k, v in state.last.items() if k != "supervisor"} or None
@@ -740,8 +878,9 @@ def _health_row(module: str, daemon: str, target: str | None) -> Row:
 
     outcome, value = _call(check, HEALTH_SECONDS, f"health {module}/{daemon}")
     if outcome != "ok":
-        return Row(module, label, "fail", _failure(target, outcome, value, HEALTH_SECONDS))
-    return Row(module, label, value.state, value.detail, value.fix, needs=value.needs)
+        return Row(module, label, "fail", _failure(target, outcome, value, HEALTH_SECONDS),
+                   problem=f"The health check for the {module} {daemon} service {_check_fault(outcome, value)}")
+    return value._replace(module=module, name=label)
 
 
 # -- 5. stores ---------------------------------------------------------------------------------
@@ -798,31 +937,38 @@ def _size_bytes(size: str) -> int | None:
 
 def _store_row(module: str, label: str, path: Path, *, kind: str, private: bool,
                lazy: bool, cap: int | None) -> Row:
-    import shlex
     import stat
 
     from .. import cli
 
+    store = f"{label.removeprefix('store ')} store for {module}"
     try:
         st = os.stat(path)
     except FileNotFoundError:
         if lazy:
             return Row(module, label, "ok", f"{path}: not created yet")
-        return Row(module, label, "warn", f"{path} is missing")
+        return Row(module, label, "warn", f"{path} is missing",
+                   problem=f"The {store} is missing")
     except OSError as exc:
-        return Row(module, label, "warn", f"{path} cannot be read: {exc}")
+        return Row(module, label, "warn", f"{path} cannot be read: {exc}",
+                   problem=f"Moxi could not check the {store}")
     size = st.st_size
     if kind == "dir" and stat.S_ISDIR(st.st_mode):
         size = _tree_size(path)
-    problems, fix = [], None
+    problems, faults, words, command = [], [], None, None
     mode = stat.S_IMODE(st.st_mode)
     if private and os.name == "posix" and mode & 0o077:
         problems.append(f"others can read it (mode {mode:04o})")
-        fix = f"chmod {700 if stat.S_ISDIR(st.st_mode) else 600} {shlex.quote(str(path))}"
+        faults.append("grants access to other users")
+        words = "Limit access to your account"
+        command = ["chmod", "700" if stat.S_ISDIR(st.st_mode) else "600", str(path)]
     if cap is not None and size > cap:
         problems.append(f"{cli._size_text(size)} is past its cap of {cli._size_text(cap)}")
+        faults.append("is over its size limit")
     if problems:
-        return Row(module, label, "warn", f"{path}: " + "; ".join(problems), fix)
+        return Row(module, label, "warn", f"{path}: " + "; ".join(problems),
+                   problem=f"The {store} " + " and ".join(faults),
+                   fix_words=words, fix_command=command)
     return Row(module, label, "ok", f"{path}: {cli._size_text(size)}")
 
 
@@ -851,11 +997,16 @@ def _check_home(ctx: _Context) -> list[Row]:
             if where == new:
                 continue
             # The move refuses a link to a relative path, so its fix is the link's own.
-            fix = (home.link_fix(found.name, where, new) if home.relative_link(where)
-                   else f"moxi install {found.name}")
+            if home.relative_link(where):
+                fix = home.link_fix(found.name, where, new)
+                remedy = {"fix_words": fix[:1].upper() + fix[1:]}
+            else:
+                remedy = {"fix_words": f"Run the installation for {found.name} to move its {kind}",
+                          "fix_command": ["moxi", "install", found.name]}
             rows.append(Row(found.name, f"home {kind}", "warn",
                             f"its {kind} is read in place under a host folder: {where}",
-                            fix))
+                            problem=f"The {found.name} {kind} folder still uses the old location",
+                            **remedy))
     return rows
 
 
@@ -865,7 +1016,9 @@ def _check_strays(ctx: _Context) -> list[Row]:
     return [Row(stray.module, "stray", "warn",
                 f"{stray.distribution} {stray.version} is installed outside this moxi "
                 f"({stray.place()}), where moxi can't see it",
-                f"moxi install {stray.module}, then: {stray.remove_command()}")
+                problem=f"Moxi cannot see the copy of {stray.module} installed elsewhere",
+                fix_words=f"Install {stray.module} here, then remove the other copy with {stray.remove_command()}",
+                fix_command=["moxi", "install", stray.module])
             for stray in strays.find()]
 
 
@@ -886,9 +1039,11 @@ def _check_setup(ctx: _Context) -> list[Row]:
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
-        return [Row("moxi", "setup versions", "warn", f"{path} cannot be read: {exc}")]
+        return [Row("moxi", "setup versions", "warn", f"{path} cannot be read: {exc}",
+                    problem="Moxi could not read its record of completed setup runs")]
     if not isinstance(held, dict):
-        return [Row("moxi", "setup versions", "warn", f"{path} is not a JSON object")]
+        return [Row("moxi", "setup versions", "warn", f"{path} is not a JSON object",
+                    problem="The setup record has the wrong format")]
     rows = []
     for found in ctx.present:
         if not found.setup:
@@ -899,7 +1054,9 @@ def _check_setup(ctx: _Context) -> list[Row]:
             continue
         rows.append(Row(found.name, "setup version", "warn",
                         f"{found.version} is installed, and its setup last ran at {ran}",
-                        setup_command(found.name)))
+                        problem=f"The setup for {found.name} last ran on another version",
+                        fix_words=f"Run setup for the installed version of {found.name}",
+                        fix_command=setup_command(found.name).split()))
     return rows
 
 
@@ -925,7 +1082,8 @@ def source_row(now: float | None = None) -> Row | None:
     try:
         record = source.read()
     except source.SourceError as exc:
-        return Row(names.HARNESS, "install source", "fail", str(exc))
+        return Row(names.HARNESS, "install source", "fail", str(exc),
+                   problem="Moxi could not read the record of where it was installed from")
     if record is None:
         return None
     fix = record["update"]
@@ -936,29 +1094,35 @@ def source_row(now: float | None = None) -> Row | None:
                 or now - started >= source.UPDATE_STALE_S:
             return Row(names.HARNESS, "install source", "fail",
                        f"an update started at {times.moment(since)} and didn't finish; "
-                       "it may hold mixed code", fix)
+                       "it may hold mixed code", fix,
+                       problem="The Moxi update did not finish and may have left mixed versions")
         return Row(names.HARNESS, "install source", "warn",
-                   f"an update has run since {times.moment(since)}")
+                   f"an update has run since {times.moment(since)}",
+                   problem="A Moxi update is still in progress")
     worst = None
     for held in record["sources"]:
         try:
             far = source.behind_of(held)
         except source.GitError as exc:
-            found = (3, f"can't read {held['repo']}: {exc}", None)
+            found = (3, f"can't read {held['repo']}: {exc}",
+                     "Moxi could not check for updates in the source repository", None)
         else:
             if far.count:
                 age = times.duration(now - far.oldest_at)
                 commits = "commit that changes" if far.count == 1 else "commits that change"
                 found = (2, f"behind {held['branch']} by {far.count} {commits} its "
-                            f"packages, the oldest {age} old", fix)
+                            f"packages, the oldest {age} old",
+                         "The source branch has updates for this Moxi installation", fix)
             elif held["dirty"]:
-                found = (1, f"built from uncommitted changes in {held['root']}", None)
+                found = (1, f"built from uncommitted changes in {held['root']}",
+                         "This Moxi installation includes uncommitted changes", None)
             else:
                 continue
         if worst is None or found[0] > worst[0]:
             worst = found
     if worst is not None:
-        return Row(names.HARNESS, "install source", "warn", worst[1], worst[2])
+        return Row(names.HARNESS, "install source", "warn", worst[1], worst[3],
+                   problem=worst[2])
     level = "; ".join(f"level with {held['branch']} at {held['commit'][:9]}"
                       for held in record["sources"]) or "no sources"
     return Row(names.HARNESS, "install source", "ok",
@@ -994,15 +1158,15 @@ def _check_records(ctx: _Context) -> list[Row]:
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as exc:
-            rows.append(Row(module, "records", "warn", f"{path} cannot be read: {exc}"))
+            rows.append(Row(module, "records", "warn", f"{path} cannot be read: {exc}",
+                            problem=f"Moxi could not read the recorded problems for {module}"))
             continue
         if not isinstance(held, dict):
-            rows.append(Row(module, "records", "warn", f"{path} is not a JSON object"))
+            rows.append(Row(module, "records", "warn", f"{path} is not a JSON object",
+                            problem=f"The file of recorded problems for {module} has the wrong format"))
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {_command_word(key)}"
-            fix = record.get("fix")
             at = record.get("at")
             if at:
                 from .. import times
@@ -1010,8 +1174,83 @@ def _check_records(ctx: _Context) -> list[Row]:
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
                str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
-                            f"{fix}, then: {clear}" if fix else clear))
+                            problem=_stored_text(record.get("problem"))
+                            or f"A recorded problem for {module} is still open",
+                            **_record_fix(module, key, record)))
     return rows
+
+
+def _record_fix(module: str, key: str, record: Mapping) -> dict:
+    """A record's fix as the doctor's row gives it, ending with the command that clears
+    the record. A stored value of the wrong kind is read as
+    not given. A ready-made `fix` (one that is not the record's words) stays, the clear
+    command after it in `_command_word`'s quoting; a fix in parts keeps its command as the
+    row's `fix_command` and names the clear command in its words."""
+    from ..terminal import pasted_line
+
+    words = _stored_text(record.get("fix_words"))
+    command = record.get("fix_command")
+    if not (isinstance(command, list) and command
+            and all(isinstance(word, str) for word in command)):
+        command = None
+    fix = record.get("fix")
+    clear = ["moxi", "doctor", "--clear", module, key]
+    if command is None and fix and fix != words:
+        clear_line = f"moxi doctor --clear {module} {_command_word(key)}"
+        return {"fix": f"{fix}, then: {clear_line}", "fix_words": words}
+    if command is None and words is None:
+        return {"fix_command": clear}
+    clear_line = pasted_line(clear)
+    if words is None:
+        words = f"Clear this record afterwards: {clear_line}"
+    else:
+        words = f"{words}, then clear this record: {clear_line}"
+    return {"fix_words": words, "fix_command": command}
+
+
+def _stored_text(value: object) -> str | None:
+    """A record's stored text, or None when it is not a non-empty string."""
+    return value if isinstance(value, str) and value else None
+
+
+def _check_refusals(ctx: _Context) -> list[Row]:
+    return [row for row in refusal_rows() if ctx.wanted(row.module)]
+
+
+def refusal_rows(now: float | None = None) -> list[Row]:
+    """One `fail` row per refused store upgrade that `moxi._store_claim.kept_notes` keeps:
+    the refusal's own words and when it last happened, and the refused command to run
+    again with the answer set."""
+    from .. import _store_claim, names, times
+
+    rows = []
+    for entry in _store_claim.kept_notes(now):
+        module = entry.get("module")
+        if not isinstance(module, str) or not names.is_module_name(module):
+            module = names.HARNESS
+        detail = f"{entry['text']} (last refused {times.moment(entry['at'])})"
+        rows.append(Row(module, f"store refused {entry['path']}", "fail", detail,
+                        _refusal_fix(entry),
+                        problem=f"Moxi blocked an upgrade to the {module} store because it needed your approval"))
+    return rows
+
+
+def _refusal_fix(entry: Mapping) -> str:
+    """The refused command, from the folder it ran in, with the answer set for it alone."""
+    from .. import CHECKOUT_STORE_UPGRADE_ENV
+
+    command = entry.get("command")
+    cwd = entry.get("cwd")
+    if (not isinstance(command, list) or not command
+            or not all(isinstance(word, str) for word in command)):
+        return f"run the refused command again with {CHECKOUT_STORE_UPGRADE_ENV}=1 set"
+    words = " ".join(_command_word(word) for word in command)
+    if _WINDOWS:  # PowerShell, which cmd.exe's quoting suits too
+        line = (f"$env:{CHECKOUT_STORE_UPGRADE_ENV}='1'; & {words}; "
+                f"Remove-Item Env:{CHECKOUT_STORE_UPGRADE_ENV}")
+        return f"cd {_command_word(cwd)}; {line}" if isinstance(cwd, str) else line
+    line = f"{CHECKOUT_STORE_UPGRADE_ENV}=1 {words}"
+    return f"cd {_command_word(cwd)} && {line}" if isinstance(cwd, str) else line
 
 
 # -- 12. placements -------------------------------------------------------------------------------
@@ -1040,25 +1279,31 @@ def _account_rows() -> list[Row]:
     except config.ConfigError as exc:
         return [Row(names.HARNESS, "accounts", "warn",
                     f"the accounts setting is not read: {exc.problem}",
-                    f"{exc.fix} in {where}")]
+                    problem="Moxi could not load the configured accounts",
+                    fix_words=f"{exc.fix[:1].upper()}{exc.fix[1:]} in {where}")]
     rows = []
     for account in listed:
         name = f"account {account.id}"
-        fix = (f"make {account.home_dir} again, or edit or remove that row of accounts "
+        fix = (f"Recreate {account.home_dir}, or edit or remove that row of accounts "
                f"in {where}")
         if account.home_dir is None:
             rows.append(Row(names.HARNESS, name, "warn",
                             f"account {account.id}'s home {account.home} can't be placed: "
                             "nothing places the home folder",
-                            f"edit that row of accounts in {where}"))
+                            problem=f"Moxi could not find where to look for the {account.name} account",
+                            fix_words=f"Edit that row of accounts in {where}"))
         elif not os.path.exists(account.home_dir):
             rows.append(Row(names.HARNESS, name, "warn",
                             f"account {account.id}'s folder {account.home_dir} is gone, "
-                            "so it is skipped", fix))
+                            "so it is skipped",
+                            problem=f"The {account.name} account's home folder is missing",
+                            fix_words=fix))
         elif not os.path.isdir(account.home_dir):
             rows.append(Row(names.HARNESS, name, "warn",
                             f"account {account.id}'s folder {account.home_dir} is not a "
-                            "folder, so it is skipped", fix))
+                            "folder, so it is skipped",
+                            problem=f"The {account.name} account has a home path that does not lead to a folder",
+                            fix_words=fix))
         else:
             try:
                 with os.scandir(account.home_dir) as entries:
@@ -1067,7 +1312,8 @@ def _account_rows() -> list[Row]:
                 rows.append(Row(names.HARNESS, name, "warn",
                                 f"account {account.id}'s folder {account.home_dir} can't be "
                                 f"read ({exc.strerror or exc}), so it is skipped",
-                                f"give this account read access to {account.home_dir}, or "
+                                problem=f"Moxi could not read the home folder for the {account.name} account",
+                                fix_words=f"Give this account read access to {account.home_dir}, or "
                                 f"edit or remove that row of accounts in {where}"))
     return rows
 
@@ -1080,8 +1326,6 @@ def _harness_rows() -> list[Row]:
     here would read as that harness's), and each name in `skills.harnesses` that has no
     row; then one `ok` row listing the harnesses the table knows. A core config that
     can't be read is row 2's."""
-    import shlex
-
     from .. import config, harnesses, names, place
 
     try:
@@ -1092,26 +1336,39 @@ def _harness_rows() -> list[Row]:
     except config.ConfigError:
         return []
     where = settings.file
-    edit = (f"edit or remove that row of harnesses in {where}" if where is not None
-            else "edit or remove that row of harnesses: moxi config moxi")
-    rows = [Row(names.HARNESS, "harnesses", "warn", line, edit)
-            for line in (*skipped, *unread)]
+    edit = (f"Edit or remove that row of harnesses in {where}" if where is not None
+            else "Show the Moxi settings to find the agent entry, then edit or remove it")
+    command = ["moxi", "config", "moxi"] if where is None else None
+    rows = [Row(names.HARNESS, "harnesses", "warn", line,
+                problem="Moxi skipped a row of the agent settings",
+                fix_words=edit, fix_command=command)
+            for line in skipped]
+    rows.extend(Row(names.HARNESS, "harnesses", "warn", line,
+                    problem="Moxi skipped part of the agent settings",
+                    fix_words=edit, fix_command=command)
+                for line in unread)
     for facts in known.values():
         if not facts.built_in and not facts.programs and not facts.tool_marks:
             rows.append(Row(names.HARNESS, "harnesses", "warn",
                             f"harnesses row {facts.name} gives no program and no tool mark, "
                             "so the agent test never names it",
-                            f"give that row of harnesses programs or tool_marks in "
-                            f"{where if where is not None else 'moxi config moxi'}"))
+                            problem=f"Moxi has no program name or tool marker to recognize {facts.display_name}",
+                            fix_words=("Show the Moxi settings to find the agent entry, "
+                                       "then give it a program name or tool marker"
+                                       if where is None else
+                                       f"Set programs or tool_marks for that agent in {where}"),
+                            fix_command=command))
     rows.extend(_lock_out_rows(known, harnesses.built_in(), where))
     # chosen() says one line per name with no row, in the setting's order.
     missing = [name for name in settings["skills.harnesses"] if name not in rows_by_name]
     for name, line in zip(missing, unnamed):
-        quoted = shlex.quote(str(name))
         rows.append(Row(names.HARNESS, f"skills.harnesses {name}", "warn", line,
-                        f"moxi config set moxi skills.harnesses --remove {quoted}, or add "
-                        f"its row: moxi config set moxi harnesses --add "
-                        f"'{{name = \"{name}\", skills = \"...\", agents = \"...\"}}'"))
+                        problem=f"Moxi cannot place skills for {name} without its agent settings",
+                        fix_words=f"Remove {name} from the list of agents that get skills, "
+                        f"or add its row with moxi config set moxi harnesses --add "
+                        f"'{{name = \"{name}\", skills = \"...\", agents = \"...\"}}'",
+                        fix_command=["moxi", "config", "set", "moxi", "skills.harnesses",
+                                     "--remove", str(name)]))
     shipped = ", ".join(facts.display_name for facts in known.values() if facts.built_in)
     yours = ", ".join(facts.display_name for facts in known.values() if not facts.built_in)
     rows.append(Row(names.HARNESS, "harness table", "ok",
@@ -1144,16 +1401,20 @@ def _lock_out_rows(known, shipped, where) -> list[Row]:
     file = where if where is not None else "moxi config moxi"
     rows = []
     for name, (facts, programs, marks) in added.items():
-        found = ([f"program {p} is in this terminal's process tree" for p in programs
+        found = ([(f"program {p} is in this terminal's process tree",
+                   f"Moxi treats every command in this terminal as coming from {facts.display_name}")
+                  for p in programs
                   if p in held]
-                 + [f"tool mark {m} is in this command's environment" for m in marks
+                 + [(f"tool mark {m} is in this command's environment",
+                     f"A tool marker makes Moxi treat every command here as coming from {facts.display_name}")
+                    for m in marks
                     if m in in_start])
-        for why in found:
+        for why, problem in found:
             rows.append(Row(names.HARNESS, "harnesses", "warn",
                             f"harnesses row {name}: every command run here reads as "
                             f"{facts.display_name}'s ({why})",
-                            f"if this terminal isn't {facts.display_name}'s, edit that row "
-                            f"in {file}"))
+                            problem=problem,
+                            fix_words=f"If this terminal does not belong to {facts.display_name}, edit that row in {file}"))
     return rows
 
 
@@ -1170,12 +1431,14 @@ def _placement_rows(ctx: _Context) -> list[Row]:
     except ValueError as exc:
         # The placer's text up to its advice, which the fix line gives in full.
         return [Row(names.HARNESS, "placements", "fail", str(exc).partition("; ")[0],
-                    f"move {path} aside, then run moxi install <module> --replace for each "
+                    problem="Moxi cannot manage skills because their placement record has the wrong format",
+                    fix_words=f"Move {path} aside, then run moxi install <module> --replace for each "
                     f"module whose skills are links: a link the placer made reads as "
                     f"unmarked without its ledger entry (a copied folder is known by its "
                     f"mark)")]
     except OSError as exc:
-        return [Row(names.HARNESS, "placements", "fail", f"{path} cannot be read: {exc}")]
+        return [Row(names.HARNESS, "placements", "fail", f"{path} cannot be read: {exc}",
+                    problem="Moxi could not read the record of where it placed skills")]
     rows = []
     for owner in sorted(ledger):
         entries = ledger[owner].get("placed", {})
@@ -1200,33 +1463,42 @@ def _placement_row(placed, entry: Mapping, found, *, present: bool) -> Row:
     manager placing a project's skills, say) manages the rest."""
     source = str(entry.get("source", ""))
     path = placed.path
+    subject = f"The installed {placed.name} {placed.kind}"
     if placed.state == "missing":
         detail = f"{path} is gone"
+        problem = f"{subject} is missing"
     elif placed.state == "stale" and not os.path.exists(source):
         detail = f"source missing: {source} (placed at {path})"
+        problem = f"{subject} no longer has a source"
     elif placed.state == "stale":
         detail = (f"{path} is stale: its source {source} changed after it was copied"
                   if placed.form == "copy"
                   else f"{path} is stale: it no longer resolves to its source {source}")
+        problem = (f"{subject} is out of date because its source changed"
+                   if placed.form == "copy" else f"The link for {placed.name} no longer reaches its source")
     elif placed.form == "copy":
         detail = f"{path} was edited after it was copied"
+        problem = f"{subject} was edited after installation"
     else:
         detail = f"{path} no longer points at its source {source}"
+        problem = f"The link for {placed.name} now points somewhere else"
     from .. import place
 
-    fix = None
+    words, command = None, None
     if present and place.from_package(found, source):
-        fix = f"moxi install {placed.owner}"
+        words = f"Run the installation for {placed.owner} to restore this {placed.kind}"
+        command = ["moxi", "install", placed.owner]
         if placed.state == "modified":
             from .. import paths
 
-            fix += (" --replace, which moves it to "
-                    f"{paths.core().data_dir() / 'displaced'}")
+            command.append("--replace")
+            words = (f"Replace this {placed.kind}, moving the edited copy to "
+                     f"{paths.core().data_dir() / 'displaced'}")
     return Row(placed.owner, f"placement {placed.harness} {placed.name}", "warn", detail,
-               fix)
+               problem=problem, fix_words=words, fix_command=command)
 
 
-# -- 17. moxi.doctor entries, 18. DOCTOR ----------------------------------------------------------
+# -- 18. moxi.doctor entries, 19. DOCTOR ----------------------------------------------------------
 
 def _check_entries(ctx: _Context) -> list[Row]:
     from .. import modules
@@ -1254,48 +1526,82 @@ def doctor_rows(found) -> list[Row]:
 def _rows_of(target: str, load: Callable[[], Callable], module: str,
              label: str) -> list[Row]:
     """The rows a `DOCTOR` target or a `moxi.doctor` entry returns, or one `fail` row
-    naming it."""
+    naming it. One that overruns keeps the rows it gave in time, with the `fail` row after
+    them; a row it gives later is dropped."""
+    given: list[Row] = []
+    given_lock = threading.Lock()
+    deadline = time.monotonic() + DOCTOR_SECONDS
+
     def check():
         value = load()()
         if (isinstance(value, (Row, str, bytes, Mapping))
                 or not isinstance(value, Iterable)):
             raise _WrongType(f"returned {type(value).__name__}, not an iterable of "
                              "moxi.doctor.Row")
-        out = list(value)
-        for item in out:
+        for item in value:
             if not isinstance(item, Row):
                 raise _WrongType(f"returned a {type(item).__name__} among its rows, not a "
                                  "moxi.doctor.Row")
-        return out
+            with given_lock:
+                if time.monotonic() <= deadline:
+                    given.append(item)
 
-    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}")
-    if outcome != "ok":
-        return [Row(module, label, "fail", _failure(target, outcome, value,
-                                                     DOCTOR_SECONDS))]
-    return value
+    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}", deadline=deadline)
+    if outcome == "ok":
+        return given
+    kept = []
+    failure = _failure(target, outcome, value, DOCTOR_SECONDS)
+    if outcome == "overran":
+        with given_lock:
+            kept = list(given)
+        failure += _came(len(kept))
+    return [*kept, Row(module, label, "fail", failure,
+                       problem=f"The doctor check for {module} {_check_fault(outcome, value)}")]
+
+
+def _came(count: int) -> str:
+    """What a check that overran had given, as the end of its `fail` row's detail."""
+    if count == 0:
+        return "; no row came in that time, so nothing it checks is shown"
+    rows = "1 row" if count == 1 else f"{count} rows"
+    return f"; {rows} came in that time, and the rest was not looked at"
 
 
 class _WrongType(Exception):
     """A target that returned something other than what the doctor reads."""
 
 
-def _call(fn: Callable[[], object], seconds: float, label: str) -> tuple[str, object]:
+def _call(fn: Callable[[], object], seconds: float, label: str,
+          *, deadline: float | None = None) -> tuple[str, object]:
     """`fn()` in a daemon worker thread, waited on for `seconds`: `("ok", value)`,
-    `("raised", exc)` or `("overran", None)`."""
-    box: list = []
+    `("raised", exc)` or `("overran", None)`. A `deadline` bounds the wait and the
+    worker's result by the same clock as the rows it gives, so one that overran has a
+    clock past the `deadline`, and every row it gives from then on is late."""
+    box: list[tuple[str, object]] = []
+    result_lock = threading.Lock()
 
     def work():
         try:
-            box.append(("ok", fn()))
+            result = ("ok", fn())
         except BaseException as exc:  # the thread's whole outcome goes back to the caller
-            box.append(("raised", exc))
+            result = ("raised", exc)
+        with result_lock:
+            if deadline is None or time.monotonic() <= deadline:
+                box.append(result)
 
     thread = threading.Thread(target=work, name=f"moxi-doctor {label}", daemon=True)
     thread.start()
-    thread.join(seconds)
-    if not box:
-        return "overran", None
-    return box[0]
+    if deadline is None:
+        thread.join(seconds)
+    else:
+        # A wait can end while the clock, which moves in steps of about 16 ms on Windows,
+        # still reads the deadline or just before it: wait on until it is past.
+        while thread.is_alive() and (left := deadline - time.monotonic()) >= 0:
+            thread.join(max(left, 0.001))
+    with result_lock:
+        if not box:
+            return "overran", None
+        return box[0]
 
 
 def _failure(target: str, outcome: str, value, seconds: float) -> str:
@@ -1304,6 +1610,14 @@ def _failure(target: str, outcome: str, value, seconds: float) -> str:
     if isinstance(value, _WrongType):
         return f"{target} {value}"
     return f"{target} raised {_describe(value)}"
+
+
+def _check_fault(outcome: str, value) -> str:
+    if outcome == "overran":
+        return "did not finish in time"
+    if isinstance(value, _WrongType):
+        return "returned a result the doctor cannot use"
+    return "stopped with an error"
 
 
 def _load(target: str) -> Callable:
@@ -1322,7 +1636,7 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
 
 
-# -- 19. costs ---------------------------------------------------------------------------------
+# -- 20. costs ---------------------------------------------------------------------------------
 
 _floor: list[float] = []
 
@@ -1406,7 +1720,8 @@ def _module_costs(found, active: list, samples: list[dict], now: float,
         got = measure(state)
         if isinstance(got, str):
             rows.append(Row(module, f"cost {state.name}", "warn",
-                            f"daemon {state.name} could not be measured: {got}"))
+                            f"daemon {state.name} could not be measured: {got}",
+                            problem=f"Moxi could not measure the resources used by the {module} {state.name} service"))
             rated = False
             continue
         since = state.since or got.started
@@ -1448,7 +1763,10 @@ def _module_costs(found, active: list, samples: list[dict], now: float,
 def _budget_row(module: str, key: str, *, over: bool, measured: str, budget) -> Row:
     shown = f"budget {budget}" if budget is not None else "no budget"
     if over:
-        return Row(module, f"cost {key}", "warn", f"{measured}, over its {shown}")
+        resource = {"idle_cpu": "processor time while idle", "rss": "memory and swap",
+                    "fds": "open files"}[key]
+        return Row(module, f"cost {key}", "warn", f"{measured}, over its {shown}",
+                   problem=f"The {module} services exceed their budget for {resource}")
     return Row(module, f"cost {key}", "ok", f"{measured} ({shown})")
 
 
@@ -1620,27 +1938,51 @@ def time_row() -> Row:
         clock = f"{shown.clock}, from {shown.clock_note}"
     detail = f"{zone}; {clock}"
     if shown.problem:
+        problem = ("The configured time zone is unknown"
+                   if shown.problem.startswith(f"{times.ZONE_KEY} = ")
+                   else "Moxi could not read its time settings")
         return Row(names.HARNESS, "time", "fail", f"{detail}: {shown.problem}",
-                   shown.fix)
-    warnings, fixes = [], []
+                   shown.fix, problem=problem)
+    warnings, faults, fixes = [], [], []
+    command = None
     if shown.zone_source == times.FALLBACK:
         warnings.append("a fixed offset has no daylight saving, so a time can read an hour "
                         "off for half the year")
-        fixes.append(f"moxi config set moxi {times.ZONE_KEY} <name> ({times.ZONE_FIX})")
+        faults.append("the time zone lacks daylight saving rules")
+        fixes.append(f"Set a named time zone with moxi config set moxi {times.ZONE_KEY} "
+                     f"<name> ({times.ZONE_FIX})")
     if shown.ignored_tz is not None:
         warnings.append(f"TZ={shown.ignored_tz} in this command's environment is not a zone "
                         "the zone database knows, so the settings hold")
-        fixes.append("give TZ an IANA name such as America/Chicago, or unset it")
+        faults.append("TZ names an unknown time zone")
+        fixes.append("Give TZ an IANA name such as America/Chicago, or unset it")
     if shown.clock_source == times.FALLBACK:
         warnings.append("the machine names no clock, so 24-hour")
-        fixes.append(f"moxi config set moxi {times.CLOCK_KEY} 12-hour (or 24-hour)")
+        faults.append("the system gives no clock format")
+        command = ["moxi", "config", "set", "moxi", times.CLOCK_KEY, "12-hour"]
+        step = "Switch Moxi to 12-hour time"
+        if fixes or shown.forced is not None:
+            step += " with " + " ".join(command)
+        fixes.append(f"{step}, or keep 24-hour time with moxi config set moxi {times.CLOCK_KEY} 24-hour")
     if shown.forced is not None:
         forced, of_locale = shown.forced
         warnings.append(f"the system forces {forced} while its locale prefers {of_locale}")
-        fixes.append(f"moxi config set moxi {times.CLOCK_KEY} {forced}, to say so here too")
+        faults.append("the system overrides its clock format")
+        command = ["moxi", "config", "set", "moxi", times.CLOCK_KEY, forced]
+        step = f"Set Moxi to use the system's {forced} clock"
+        if fixes:
+            step += " with " + " ".join(command)
+        fixes.append(step)
     if warnings:
+        if len(faults) > 2:
+            problem = "Moxi could not confirm the time zone or clock format for this command"
+        else:
+            problem = " and ".join(faults)
         return Row(names.HARNESS, "time", "warn", f"{detail}; " + "; ".join(warnings),
-                   "; ".join(fixes))
+                   problem=problem[:1].upper() + problem[1:],
+                   fix_words=", then ".join(fix[:1].lower() + fix[1:] if i else fix
+                                           for i, fix in enumerate(fixes)),
+                   fix_command=command if len(fixes) == 1 else None)
     return Row(names.HARNESS, "time", "ok", detail)
 
 
@@ -1651,6 +1993,98 @@ def _check_memory_cap(ctx: _Context) -> list[Row]:
         return []
     present = [found for found in ctx.scan if ctx.is_present(found.name)]
     return [*_cap.doctor_rows(fix=ctx.fix), *memgate.doctor_rows(present)]
+
+
+# -- 17. the disk ------------------------------------------------------------------------------
+
+#: The setting the disk row reads: the room, in GiB, a disk must keep.
+DISK_KEY = "disk.min_free_gib"
+#: The core's roots the disk row reads after the home folder, in the order it names one
+#: when several are on one disk. The runtime root is left out: it is a small disk in
+#: memory on most systems, and nothing kept is saved there.
+DISK_ROOTS = ("data", "state", "cache", "config")
+_GIB = 1024 ** 3
+
+
+def _check_disk(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    return [disk_row()] if ctx.wanted(names.HARNESS) else []
+
+
+def disk_row(*, env: Mapping[str, str] | None = None,
+             usage: Callable[[str], tuple] | None = None,
+             device: Callable[[str], object] | None = None) -> Row:
+    """The doctor's disk row: the room left on the disk that holds the home folder
+    ("81.0 GiB of 641 GiB free on the disk of your home folder; no limit is set
+    (disk.min_free_gib)"), or on the one with the least room when the core's data, state,
+    cache or config root is on another. It fails once that room is under
+    `disk.min_free_gib`, which is no limit while it is 0, and on a figure below 0; it
+    warns when a disk can't be read and no disk it could read is under the limit.
+
+    A folder that does not exist yet is read at its nearest existing parent. `usage`
+    gives a path's `(total, used, free)` in bytes, as `shutil.disk_usage` does, and
+    `device` what tells its disk from another, as `os.stat`'s `st_dev` does; tests pass
+    their own."""
+    import shutil
+
+    from .. import config, names, paths
+
+    usage = usage or shutil.disk_usage
+    device = device or (lambda path: os.stat(path).st_dev)
+    try:
+        settings = config.load(names.HARNESS, config._core_schema(), env=env)
+        limit = settings[DISK_KEY]
+        if limit < 0:
+            raise config.ConfigError(settings.file, DISK_KEY, f"is {limit:g}, below 0",
+                                     "set it to 0 or more GiB")
+    except config.ConfigError as exc:
+        return Row(names.HARNESS, "disk", "fail", exc.problem if exc.key else str(exc),
+                   exc.fix, problem="Moxi could not use its setting for the room a disk must keep")
+    layout = paths.core()
+    places: list[tuple[str, Callable[[], Path]]] = [
+        ("your home folder", lambda: paths.home(env))]
+    for kind in DISK_ROOTS:
+        places.append((f"Moxi's {kind} folder",
+                       lambda kind=kind: getattr(layout, f"{kind}_root")(env)))
+    disks: dict[object, tuple[int, int, str]] = {}
+    unread = []
+    for label, place in places:
+        try:
+            at = _existing(place())
+            key = device(str(at))
+            if key not in disks:
+                read = usage(str(at))
+                disks[key] = (int(read[2]), int(read[0]), label)
+        except (OSError, LookupError) as exc:
+            unread.append(f"{label} ({_describe(exc)})")
+    problem = "Moxi could not read how much room a disk has, so it can't tell when that disk runs low"
+    if not disks:
+        return Row(names.HARNESS, "disk", "warn",
+                   "can't read the disk of " + "; of ".join(unread), problem=problem)
+    free, total, label = min(disks.values(), key=lambda disk: disk[0])
+    detail = (f"{free / _GIB:.1f} GiB of {total / _GIB:.0f} GiB free on the disk of "
+              f"{label}")
+    if limit > 0 and free < limit * _GIB:
+        return Row(names.HARNESS, "disk", "fail",
+                   f"{detail}, under your limit of {limit:g} GiB",
+                   problem="The disk is running out of room. When it is full, Moxi can't "
+                           "save messages, records or work",
+                   fix_words=f"Free some space on it, or lower {DISK_KEY}")
+    detail += f"; the limit is {limit:g} GiB" if limit > 0 else f"; no limit is set ({DISK_KEY})"
+    if unread:
+        return Row(names.HARNESS, "disk", "warn",
+                   f"{detail}; can't read the disk of " + "; of ".join(unread),
+                   problem=problem)
+    return Row(names.HARNESS, "disk", "ok", detail)
+
+
+def _existing(path: Path) -> Path:
+    """`path`, or its nearest parent that exists."""
+    for one in (path, *path.parents):
+        if one.exists():
+            return one
+    return path
 
 
 def _check_terminal(ctx: _Context) -> list[Row]:
@@ -1689,7 +2123,8 @@ def units_path_row() -> Row | None:
             "moxi", "units PATH", "warn",
             f"{source.problem}; units keep the PATH line they have, and a unit written "
             "new gets none, until Moxi can read it",
-            f"make {source.file} readable",
+            problem="Moxi could not read the system settings that supply PATH to background jobs",
+            fix_words=f"Make {source.file} readable",
         )
     taken = units.recorded_path()
     if taken.value is not None:
@@ -1704,15 +2139,21 @@ def units_path_row() -> Row | None:
                else "the user manager's PATH")
     each = f"{units.write_fix('<module>')} for each module that has units"
     fixes = {
-        "record": f"type {RECORD_COMMAND} in your own terminal, then {each}",
-        "unreadable": ("fix the record's permissions or remove it, then type "
+        "record": f"Record your PATH from your own terminal, then run {each}",
+        "unreadable": ("Fix the record's permissions or remove it, then type "
                        f"{RECORD_COMMAND} in your own terminal"),
-        "path": ("give your terminal a PATH of full folder paths, then type "
+        "path": ("Give your terminal a PATH of full folder paths, then type "
                  f"{RECORD_COMMAND} there, then {each}"),
+    }
+    problems = {
+        "record": "Background jobs use the system's PATH because there is no usable terminal record",
+        "unreadable": "Background jobs use the system's PATH because the terminal record is unreadable",
+        "path": "Background jobs use the system's PATH because the terminal record has no usable PATH",
     }
     return Row("moxi", "units PATH", "warn",
                f"no PATH is written into units, so they start with {default}: {taken.problem}",
-               fixes[taken.case])
+               problem=problems[taken.case], fix_words=fixes[taken.case],
+               fix_command=RECORD_COMMAND.split() if taken.case == "record" else None)
 
 
 def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:
@@ -1732,45 +2173,67 @@ def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:
 
     name = "terminal record"
 
-    def worded(state: str, words: tuple[str, str]) -> Row:
-        return Row("moxi", name, state, words[0], words[1])
+    def worded(problem: str, detail: str, step: str) -> Row:
+        return Row("moxi", name, "warn", detail, problem=problem,
+                   fix_words=step[:1].upper() + step[1:])
 
-    def stopped(state: str, outcome) -> Row:
+    def stopped(state: str, outcome, *, problem: str) -> Row:
         # The record step's own words, "<cause>; <step>", shared with its stderr line.
         cause, _, step = _record.row(outcome).rpartition("; ")
-        return Row("moxi", name, state, cause, step)
+        return Row("moxi", name, state, cause, problem=problem,
+                   fix_words=step[:1].upper() + step[1:])
 
     try:
         record = paths.terminal_record()
     except paths.NoAnchor as exc:
-        return stopped("warn", _record.Outcome(_record.NO_PLACE, None, error=exc))
+        return stopped("warn", _record.Outcome(_record.NO_PLACE, None, error=exc),
+                       problem="Moxi could not find where to keep the terminal record")
     if terminal.anchor_set(os.environ):
-        return worded("warn", _lines.row_anchor_set(str(record)))
+        return worded("A test setting redirects the terminal record to another location",
+                      *_lines.row_anchor_set(str(record)))
     if not (_record.keyboard() if keyboard is None else keyboard):
-        return worded("warn", _lines.NO_KEYBOARD)
+        return worded("Moxi could not record this terminal because its input is not a terminal",
+                      _lines.NO_KEYBOARD[0],
+                      f"Type {terminal.RECORD_COMMAND} in your own terminal without redirecting its input")
     found = _walk.walk(view, run)
     if isinstance(found, _walk.Evidence):
-        return worded("warn", _lines.found_words(found))
+        problem = ("A command run by an agent cannot update the terminal record"
+                   if found.kind == "E2" else "A terminal started by Moxi cannot update the terminal record")
+        detail, _ = _lines.found_words(found)
+        return worded(problem, detail, f"Type {terminal.RECORD_COMMAND} in your own terminal")
     if found is not None:
-        return stopped("warn", _record.Outcome(_record.UNDECIDED, record, found))
+        if found.kind == _walk.N2:
+            problem = "Moxi could not tell whether it started this tmux session"
+        elif found.reason == _walk.CUT:
+            problem = "The program that started this command ended, so Moxi cannot tell if a person typed it"
+        elif found.reason == _walk.ENDED:
+            problem = "Moxi could not check the terminal because a parent process ended"
+        else:
+            problem = "Moxi could not tell whether it started this terminal"
+        return stopped("warn", _record.Outcome(_record.UNDECIDED, record, found),
+                       problem=problem)
     held = _record.read(record)
     if isinstance(held, _record.Unreadable):
         return Row("moxi", name, "fail",
                    f"the record at {record} can't be read ({_record._reason(held.error)})",
-                   f"fix its permissions or remove it, then type {terminal.RECORD_COMMAND} "
+                   problem="Moxi could not read the terminal record",
+                   fix_words=f"Fix its permissions or remove it, then type {terminal.RECORD_COMMAND} "
                    "here")
     if isinstance(held, _record.Record) and held.env == _record.of():
         return Row("moxi", name, "ok", f"the record at {record} holds this terminal's "
                    "environment, so a page compares with it")
     last = terminal.last
     if last is not None and last.kind == _record.FAILED:
-        return stopped("fail", last)
+        return stopped("fail", last, problem="Moxi could not write the terminal record")
     if last is None and (error := _unwritable(record)) is not None:
-        return stopped("fail", _record.Outcome(_record.FAILED, record, error=error))
+        return stopped("fail", _record.Outcome(_record.FAILED, record, error=error),
+                       problem="Moxi cannot write the terminal record")
     return Row("moxi", name, "warn",
                f"the record at {record} doesn't hold this terminal's environment, and "
                "this run made none: it wasn't started as the moxi command",
-               f"type {terminal.RECORD_COMMAND} in this terminal")
+               problem="This terminal's settings are missing from the terminal record",
+               fix_words="Record your settings by typing the command in this terminal",
+               fix_command=terminal.RECORD_COMMAND.split())
 
 
 def _unwritable(record: Path) -> OSError | None:
@@ -1837,16 +2300,21 @@ def main(argv: list[str]) -> int:
 
 
 def as_json(row: Row) -> dict:
-    """One row as `moxi doctor --json` prints it: `needs` only on a row that carries it."""
+    """One row as `moxi doctor --json` prints it: `needs`, `problem`, `fix_words` and
+    `fix_command` only on a row that carries them; `fix` always, null when there is
+    none."""
     out = row._asdict()
-    if out["needs"] is None:
-        del out["needs"]
+    for name in ("needs", "problem", "fix_words", "fix_command"):
+        if out[name] is None:
+            del out[name]
     return out
 
 
 def line(row: Row) -> str:
-    """One row as `moxi doctor` prints it: state, module, name, detail, then the fix."""
-    text = f"{row.state:<4}  {row.module}  {row.name}  {row.detail}"
+    """One row as `moxi doctor` prints it: state, module, name, the problem when there is
+    one that is not the detail itself, the detail, then the fix."""
+    problem = f"  {row.problem}" if row.problem and row.problem != row.detail else ""
+    text = f"{row.state:<4}  {row.module}  {row.name}{problem}  {row.detail}"
     return text + (f"  fix: {row.fix}" if row.fix else "")
 
 

@@ -158,6 +158,75 @@ def test_a_name_held_by_another_session_is_not_this_launch_bind(conn, monkeypatc
     assert "held by claude session someone-else" in got.line
 
 
+def acp_row(conn, *, session_id=None):
+    """A launch on the `acp` target, alive as this process; `session_id` is the session a
+    resume of it resumes (a new launch's row has none until its session is ready)."""
+    store.insert(conn, request_id="r1", by="ann", harness="antigravity", target="acp",
+                 cwd="/work", values={}, argv=["moxi", "comms", "acp"], env={},
+                 posture="", identity="coder", scope="moxi", session_id=session_id)
+    me = proc.identity(os.getpid())
+    store.set_state(conn, "r1", "started", pid=me.pid, pid_started=me.started)
+
+
+class HostTurns:
+    """turns as the bind wait reads it: `find` names a session once it has been asked
+    `after` times, never when `after` is None."""
+
+    def __init__(self, after=None):
+        self.after, self.looked = after, []
+
+    def find(self, **where):
+        self.looked.append(where)
+        if self.after is None or len(self.looked) <= self.after:
+            return None
+        return SimpleNamespace(session_id="ses-1")
+
+
+def test_an_acp_hold_with_no_ids_is_this_launchs_once_turns_finds_its_host(
+        conn, monkeypatch):
+    acp_row(conn)
+    turns = HostTurns(after=2)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: turns)
+    fake_comms = comms(state("held", holder=Holder(None)), ends=CLAUDE_ONLY,
+                       bind_wait=15.0)
+    got = settle(conn, fake_comms, monkeypatch, wait_s=10, clock=ticking())
+    assert got is None and row(conn).state == "started"
+    # Held at every ask; the third look finds the host, by the launch's own process.
+    assert len(fake_comms.asked) == 3
+    assert turns.looked == [first.host_where(os.getpid())] * 3
+
+
+def test_an_acp_hold_no_host_of_this_launch_shows_is_another_sessions(conn, monkeypatch):
+    acp_row(conn)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: HostTurns())
+    fake_comms = comms(state("held", holder=Holder(None)), ends=CLAUDE_ONLY,
+                       bind_wait=15.0)
+    got = settle(conn, fake_comms, monkeypatch, wait_s=3, clock=ticking())
+    # comms' ACP wrapper never runs its host without the name: alive past the wait, with
+    # the name another session's, it is no bind.
+    assert (got.state, got.reason, got.exit_code) == ("failed", targets.COMMS_FAILED,
+                                                      exits.ERROR)
+
+
+def test_a_resumed_acp_launch_is_bound_by_its_own_sessions_hold(conn, monkeypatch):
+    """A resume's row and its holder both name the session it resumes, from the bind on:
+    the hold is told by id, with no look for the host."""
+    acp_row(conn, session_id=SID)
+    turns = HostTurns(after=0)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: turns)
+    got = settle(conn, comms(state("held", holder=Holder(SID))), monkeypatch)
+    assert got is None and turns.looked == []
+
+
+def test_a_resumed_acp_launch_is_not_bound_by_another_sessions_hold(conn, monkeypatch):
+    acp_row(conn, session_id=SID)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: HostTurns(after=0))
+    got = settle(conn, comms(state("held", holder=Holder("someone-else")),
+                             ends=CLAUDE_ONLY, bind_wait=15.0),
+                 monkeypatch, wait_s=3, clock=ticking())
+    assert (got.state, got.reason) == ("failed", targets.COMMS_FAILED)
+
+
 def test_a_ready_session_ends_the_wait(conn, monkeypatch):
     launch_row(conn)
     store.set_state(conn, "r1", "ready")
@@ -468,9 +537,9 @@ def test_a_headless_launch_with_an_identity_starts_the_deliverer_on_the_wrapper(
 def test_a_headless_launch_without_an_identity_runs_the_host_and_its_deliverer(
         tmp_path, monkeypatch):
     # The host takes no brief on its argv: the deliverer sends the first turn, and ends
-    # the host once that turn ends. The host needs Unix sockets, which Windows' Python
-    # lacks; this row reads the launch where it has them.
-    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+    # the host once that turn ends. Beside a turns that gives no reason, Python's Unix
+    # sockets don't count.
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
     started = []
     got, spawned = headless_launch(
         tmp_path, monkeypatch, identity="",
@@ -607,6 +676,85 @@ def test_a_slot_whose_wrapper_bound_the_name_is_started(tmp_path, monkeypatch, r
     rig.plan(placed=4, pane_pid=os.getpid(), exec="started")
     got = slot_launch(tmp_path, monkeypatch, comms(state("held", holder=Holder(SID))))
     assert got.state == "started" and got.reason == targets.READY_UNKNOWN
+
+
+# -- a named Grok or Muse launch behind comms' terminal wrapper ----------------------------
+
+
+def terminal_wrapper_comms(*answers, **kw):
+    """`comms(*answers, **kw)` that offers its terminal wrapper (`TERMINAL_WRAPPER`)."""
+    api_ = comms(*answers, **kw)
+    api_.TERMINAL_WRAPPER = True
+    return api_
+
+
+def named_terminal_launch(tmp_path, monkeypatch, harness, target, ask):
+    """Launch a named `harness` (Grok or Muse) on `target` through `api.launch`, behind
+    comms' terminal wrapper, with `ask` as the comms the bind is judged by, and the tool's
+    version, turns' terminal host and the system stood in for."""
+    from moxi_launcher import named_terminal
+
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    monkeypatch.setattr(api, "_comms_api", lambda: comms("free"))
+    monkeypatch.setattr(presets, "comms_api", lambda: ask)
+    monkeypatch.setattr(targets, "_comms", lambda: ask)
+    monkeypatch.setattr(targets, "find", lambda command, env: command)
+    monkeypatch.setattr(named_terminal, "run_version", lambda argv, env: (0, "9.9.9"))
+    monkeypatch.setattr(named_terminal, "turns_reason", lambda: None)
+    monkeypatch.setattr(named_terminal.sys, "platform", "linux")
+    return api.launch(LaunchRequest(typed={"identity": "coder", "scope": "moxi",
+                                           "target": target, "harness": harness},
+                                    cwd=str(tmp_path), request_id="r1", actor="ann"))
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: comms' wrapper forks its adapter, so no wrapped launch "
+                           "runs there and the terminal starts no deliverer for one")
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_terminal_launch_watches_the_wrappers_bind(
+        tmp_path, monkeypatch, conn, harness):
+    # The terminal execs into the wrapper and starts the deliverer on its pid, which
+    # settles the bind: here the wrapper ended while comms' daemon is down.
+    execs, settled = [], []
+    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: execs.append(argv))
+    gone = ended_pid()
+    out = SimpleNamespace(write=lambda text: None, flush=lambda: None)
+    monkeypatch.setattr(first, "send", lambda *a, **k: pytest.fail("sent"))
+    monkeypatch.setattr(first, "start_deliverer", lambda rid, pid=None, env=None: (
+        settled.append((rid, pid, first.deliver(rid, pid=gone, out=out))) or 1))
+    got = named_terminal_launch(tmp_path, monkeypatch, harness, "terminal",
+                                terminal_wrapper_comms(state("offline")))
+    assert got.state == "started" and execs and tuple(execs[0][1:3]) == (
+        "comms", "terminal")
+    assert settled == [("r1", os.getpid(), exits.TEMPFAIL)]
+    assert row(conn).reason == targets.COMMS_OFFLINE
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_slot_whose_wrapper_had_no_answer_fails_no_answer(
+        tmp_path, monkeypatch, rig, harness):
+    # comms doesn't list the tool, but its terminal wrapper always ends on an unanswered
+    # bind, so a 75 while comms answers is no answer, not an offline daemon.
+    rig.plan(placed=4, pane_pid=ended_pid(), exec="started", dead_status=75)
+    got = named_terminal_launch(
+        tmp_path, monkeypatch, harness, "slot",
+        terminal_wrapper_comms("free", ends=frozenset({"codex"}), bind_wait=15.0))
+    assert (got.reason, got.exit_code) == (targets.COMMS_NO_ANSWER, exits.TEMPFAIL)
+    assert f"{harness} did not start (exit 75)" in got.line and got.slot == "4"
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_slot_whose_wrapper_refused_the_name_fails_identity_taken(
+        tmp_path, monkeypatch, rig, harness):
+    rig.plan(placed=4, pane_pid=ended_pid(), exec="started", dead_status=3)
+    got = named_terminal_launch(
+        tmp_path, monkeypatch, harness, "slot",
+        terminal_wrapper_comms(state("held", holder=Holder("other"))))
+    assert (got.state, got.reason) == ("failed", targets.IDENTITY_TAKEN)
+    assert "on slot 4's pane" in got.line
 
 
 # -- the composed line against comms' wrapper as built --------------------------------------

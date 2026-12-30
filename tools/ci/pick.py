@@ -24,9 +24,10 @@ program calls it and never copies its rules.
 The log names the pick: `picked: <JSON list>`, then a `picked for <pattern>: <JSON
 list>` line for each per-package job's name pattern (`PATTERNS`), `[]` included, so a
 reader of the run tells a job the change didn't reach from one that never started. The
-Linux `browser` and `scoped` jobs get the packages; every other pattern the names of
-the jobs it schedules. The output file gets `whole`, `base`, and each job's matrix
-rows as a JSON list (`OUTPUTS`).
+`scoped` jobs get the packages; every other pattern the names of the jobs it schedules,
+the Linux browser jobs' each part of a split package (`BROWSER_PARTS`) and
+`EVERY_PART`. The output file gets `whole`, `base`, `scoped` and each job's matrix rows
+as a JSON list (`OUTPUTS`).
 
 `TABLE`'s constants map packages to jobs. A whole pick through them gives every job of
 a whole run but `pick`, `linux` and `web`, which the release gate's `full-jobs` lists.
@@ -49,27 +50,46 @@ from pathlib import Path
 #: The systems the Windows and macOS legs run on, in the jobs' order.
 SYSTEMS = ("windows-latest", "macos-latest")
 
-#: The package groups of the `other` job, one leg per system and group, each group's
-#: packages in the workspace's order. Every workspace package but rounds is in exactly
-#: one group; rounds runs in legs of its own (`ROUNDS`).
+#: The package groups of the `other` job, one leg per system and group (`group_legs`), each
+#: group's packages in the workspace's order. Every workspace package but rounds is in
+#: exactly one group; rounds runs in legs of its own (`ROUNDS`).
 GROUPS = {
     "group-1": ("moxi", "sessions", "cache", "comms", "connector", "statusline"),
     "group-2": ("turns", "launcher", "repo", "slots", "services", "ui", "notes"),
     "group-3": ("usage", "moxi-dev", "secrets", "projects", "loadout", "tunnel",
                 "publishing", "memory", "directories", "fleet", "cloud", "machines",
-                "remote"),
+                "remote", "browsers", "tracker"),
+}
+
+#: The groups a system splits: each new group, after the table's own, takes the packages
+#: named here out of the group it names, on that system alone. On a slow Windows runner
+#: group-2 took 68 minutes and group-3 was cut at the job's 75 inside cloud; by that
+#: run's package times each of the four legs is about 45 minutes or less with its setup.
+#: macOS runs each group whole: its legs fit, and its runners are the scarcer, so a leg
+#: more waits there longer than it saves.
+SPLITS: dict[str, dict[str, tuple[str, tuple[str, ...]]]] = {
+    "windows-latest": {
+        "group-4": ("group-2", ("turns", "services", "ui", "notes")),
+        "group-5": ("group-3", ("publishing", "memory", "directories", "fleet", "cloud",
+                                "machines", "remote", "browsers", "tracker")),
+    },
 }
 
 #: A group leg's suite bound in seconds, where it isn't the check's default: keyed
 #: `(None, group)` for the group on every system, or `(system, group)` for one leg.
 GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
     (None, "group-1"): 1800,
+    # The launcher's suite needs about 1,400 s of its own there.
+    ("windows-latest", "group-2"): 1800,
 }
 
-#: The package that runs in its own jobs, one per system, each in the legs named here.
+#: The package that runs in its own jobs, one per system, each in the legs named here
+#: for its system. Windows runs a leg more: on its slow runners `rest` outgrew its job's
+#: two hours, while macOS's fits, on the scarcer runners.
 ROUNDS = "rounds"
 ROUNDS_JOBS = {"windows-latest": "rounds-windows", "macos-latest": "rounds-macos"}
-ROUNDS_LEGS = ("first", "second", "rest")
+ROUNDS_LEGS = {"windows-latest": ("first", "second", "third", "rest"),
+               "macos-latest": ("first", "second", "rest")}
 
 #: The packages `every-os` runs alone, with only the package and what it needs
 #: installed, on each of `SYSTEMS`.
@@ -79,6 +99,23 @@ EVERY_OS = ("moxi", "cache", "comms")
 BROWSER = ("ui", "cache", "comms", "launcher", "usage", "loadout", "projects", "sessions",
            "turns", "services", "connector", "rounds", "repo", "statusline")
 BROWSER_ENGINES = ("chromium", "firefox")
+
+#: How many parts a package's Linux browser tests run in, side by side, each part a job
+#: of its own: keyed `(package, None)` for both engines, or `(package, engine)` for one.
+#: A part keeps every nth of the tests `-m browser` selects (moxi-dev's
+#: `MOXI_TEST_PART`). A package not named here runs in one job, named
+#: `browser (<package>, <engine>)`; a part's job is `browser (<package>, <engine>, k of
+#: n)`.
+BROWSER_PARTS: dict[tuple[str, str | None], int] = {
+    ("launcher", None): 3,
+    ("sessions", "firefox"): 2,
+    ("ui", "firefox"): 2,
+}
+
+#: The job that counts the browser jobs a run holds against the rows the pick gave
+#: (`tools/ci/every_part.py`). Its name matches `browser (*)`, so whatever reads that
+#: pattern reads it with the parts.
+EVERY_PART = "browser (every part)"
 
 #: The `browser-other` jobs: (package, system, engine).
 BROWSER_OTHER = (
@@ -118,7 +155,7 @@ PATTERNS = ("browser (*)", "scoped (*)", "other (*)", "rounds-windows (*)",
 #: The outputs that hold a job's matrix rows, each with the job that reads it. secrets'
 #: is one row or none, and its job reads it only to run or be skipped: a matrix there
 #: would add the row's value to the name GitHub shows.
-OUTPUTS = {"other": "other", "rounds_windows": "rounds-windows",
+OUTPUTS = {"browser": "browser", "other": "other", "rounds_windows": "rounds-windows",
            "rounds_macos": "rounds-macos", "every_os": "every-os",
            "browser_other": "browser-other", "secrets": "secrets-windows"}
 
@@ -147,7 +184,7 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
     chosen = set(picked)
     other = []
     for system in SYSTEMS:
-        for group, members in GROUPS.items():
+        for group, members in group_legs(system).items():
             packages = [name for name in members if name in chosen]
             if not packages:
                 continue
@@ -156,10 +193,11 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
             if bound is not None:
                 row["bound"] = bound
             other.append(row)
-    legs = [{"leg": leg} for leg in ROUNDS_LEGS] if ROUNDS in chosen else []
-    found: dict[str, list[dict[str, object]]] = {"other": other}
+    found: dict[str, list[dict[str, object]]] = {"browser": browser_rows(picked),
+                                                  "other": other}
     for system, job in ROUNDS_JOBS.items():
-        found[_output_of(job)] = list(legs)
+        found[_output_of(job)] = ([{"leg": leg} for leg in ROUNDS_LEGS[system]]
+                                  if ROUNDS in chosen else [])
     found["every_os"] = [{"os": system, "part": part} for system in SYSTEMS
                          for part in EVERY_OS if part in chosen]
     found["browser_other"] = [{"package": package, "os": system, "engine": engine,
@@ -170,12 +208,54 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
     return found
 
 
+def group_legs(system: str) -> dict[str, tuple[str, ...]]:
+    """The `other` job's groups on `system`, each with its packages, in the job's order:
+    the table's groups less what `SPLITS` takes out of them there, then its own."""
+    split = SPLITS.get(system, {})
+    found = {}
+    for group, members in GROUPS.items():
+        taken = {name for source, moved in split.values() if source == group
+                 for name in moved}
+        found[group] = tuple(name for name in members if name not in taken)
+    found.update((group, moved) for group, (_source, moved) in split.items())
+    return found
+
+
+def browser_parts(package: str, engine: str) -> int:
+    """How many parts `package`'s browser tests run in on `engine` (`BROWSER_PARTS`)."""
+    return BROWSER_PARTS.get((package, engine), BROWSER_PARTS.get((package, None), 1))
+
+
+def browser_rows(picked: Sequence[str]) -> list[dict[str, object]]:
+    """The Linux `browser` job's rows for the packages `picked`: one per picked package,
+    engine and part, in `BROWSER`'s order. Each holds the job's name, the part as
+    `MOXI_TEST_PART` takes it (empty for a package in one part) and the name of its
+    traces' artifact, which differs per part."""
+    found: list[dict[str, object]] = []
+    for package in browser(picked):
+        for engine in BROWSER_ENGINES:
+            parts = browser_parts(package, engine)
+            for part in range(1, parts + 1):
+                split = parts > 1
+                found.append({
+                    "package": package, "engine": engine,
+                    "name": (f"browser ({package}, {engine}, {part} of {parts})" if split
+                             else f"browser ({package}, {engine})"),
+                    "part": f"{part}/{parts}" if split else "",
+                    "traces": (f"ui-traces-{package}-{engine}-{part}-of-{parts}" if split
+                               else f"ui-traces-{package}-{engine}"),
+                })
+    return found
+
+
 def _output_of(job: str) -> str:
     return next(output for output, one in OUTPUTS.items() if one == job)
 
 
 def job_name(job: str, row: Mapping[str, object]) -> str:
     """The name GitHub gives job `job`'s run of the matrix row `row`."""
+    if job == "browser":
+        return str(row["name"])
     if job == "other":
         return f"other ({row['os']}, {row['group']})"
     if job in ROUNDS_JOBS.values():
@@ -202,23 +282,26 @@ def scoped(picked: Sequence[str]) -> list[str]:
 
 
 def picked_for(picked: Sequence[str]) -> dict[str, list[str]]:
-    """What the pick hands each pattern of `PATTERNS`: the packages for the Linux
-    `browser` and `scoped` jobs, the scheduled jobs' names for the others."""
-    found = {"browser (*)": browser(picked), "scoped (*)": scoped(picked)}
+    """What the pick hands each pattern of `PATTERNS`: the packages for the `scoped`
+    jobs, the scheduled jobs' names for the others, `EVERY_PART` among the browser
+    jobs' when there are any."""
+    found = {"scoped (*)": scoped(picked)}
     by_output = rows(picked)
     for output, job in OUTPUTS.items():
         pattern = job if job == "secrets-windows" else f"{job} (*)"
         found[pattern] = [job_name(job, row) for row in by_output[output]]
+    if found["browser (*)"]:
+        found["browser (*)"].append(EVERY_PART)
     return {pattern: found[pattern] for pattern in PATTERNS}
 
 
 def whole_jobs(packages: Sequence[str]) -> list[str]:
-    """Every job name a whole pick of `packages` schedules: the Linux browser jobs, then
-    each Windows and macOS job; `pick`, `linux` and `web` aren't picked."""
-    names = [f"browser ({name}, {engine})" for name in browser(packages)
-             for engine in BROWSER_ENGINES]
+    """Every job name a whole pick of `packages` schedules: the Linux browser jobs and
+    `EVERY_PART`, then each Windows and macOS job; `pick`, `linux` and `web` aren't
+    picked."""
+    names: list[str] = []
     for pattern, listed in picked_for(packages).items():
-        if pattern not in ("browser (*)", "scoped (*)"):
+        if pattern != "scoped (*)":
             names += listed
     return names
 
@@ -342,7 +425,7 @@ def main() -> int:
     for pattern, listed in picked_for(picked).items():
         print(f"picked for {pattern}: {json.dumps(listed)}", flush=True)
     written = {"whole": "true" if whole else "false", "base": base or "",
-               "browser": json.dumps(browser(picked)), "scoped": json.dumps(scoped(picked))}
+               "scoped": json.dumps(scoped(picked))}
     written.update((name, json.dumps(found)) for name, found in rows(picked).items())
     with open(output, "a", encoding="utf-8") as out:
         for name, value in written.items():

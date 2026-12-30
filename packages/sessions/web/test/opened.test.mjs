@@ -5,9 +5,9 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
-  boxResumeRoute, COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
+  boxResumeRoute, COPY, COPY_ID, OPEN_IN_CLAUDE, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
   RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
@@ -65,8 +65,24 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
     transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
     box: null,
+    cloud: null,
     copyId: { text: COPY_ID, id: ID },
   });
+});
+
+test("a stored cloud copy's opened row links Open in Claude in place of Resume, and shows no command", () => {
+  const link = "https://claude.ai/code/session_0123456789abcdef";
+  const cloud = { folder: null, held_in: "cloud", is_cloud: true, link };
+  const view = openedView(row(cloud), read(answer({ ...cloud, resume: null })),
+                          { today: TODAY, times: UTC, resumable: true });
+  assert.deepEqual(view.cloud, { text: OPEN_IN_CLAUDE, href: link });
+  assert.equal(view.box, null);
+  assert.equal(view.resume, null);
+  // Before its answer comes the row's own link stands.
+  const waiting = openedView(row(cloud), { ...read(null), loading: true }, { today: TODAY, times: UTC });
+  assert.deepEqual(waiting.cloud, { text: OPEN_IN_CLAUDE, href: link });
+  // A live row has none.
+  assert.equal(openedView(row(), read(answer()), { today: TODAY, times: UTC }).cloud, null);
 });
 
 test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {
@@ -82,7 +98,7 @@ test("where launcher can resume it an opened row links Home's box to this sessio
   const slash = "a/b c";
   const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
                              { today: TODAY, times: UTC, resumable: true });
-  assert.equal(encoded.box.route, boxRoute("resume", slash));
+  assert.deepEqual(boxAddress(`/m/ui/${encoded.box.route}`), { state: "resume", id: slash });
   const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, times: UTC, resumable: true });
   assert.equal(waiting.box.route, boxRoute("resume", ID));
   assert.equal(draw(answer()).box, null);
@@ -90,7 +106,7 @@ test("where launcher can resume it an opened row links Home's box to this sessio
 
 test("each piece is absent when the answer does not carry its fact", () => {
   const bare = draw(answer({ prompt: null, reply: null, subagents: null, more: null, resume: null, model: null,
-                             started: null, changed: null }));
+                             started: null, changed: null }), { rowOver: { prompt: null } });
   assert.equal(bare.prompt, null);
   assert.equal(bare.reply, null);
   assert.equal(bare.subagents, null);
@@ -98,12 +114,13 @@ test("each piece is absent when the answer does not carry its fact", () => {
   assert.deepEqual(bare.session, { label: "Session", lead: "claude", rest: null });
   assert.notEqual(bare.transcript, null);
 
-  assert.equal(draw(answer({ prompt: null })).prompt, null);
-  assert.notEqual(draw(answer({ prompt: null })).reply, null);
+  const unsaid = { rowOver: { prompt: null } };
+  assert.equal(draw(answer({ prompt: null }), unsaid).prompt, null);
+  assert.notEqual(draw(answer({ prompt: null }), unsaid).reply, null);
   assert.equal(draw(answer({ reply: null })).reply, null);
   assert.equal(draw(answer({ subagents: [] })).subagents, null);
   assert.equal(draw(answer({ resume: null })).resume, null);
-  assert.equal(draw(answer({ prompt: { at: null, text: "   ", truncated: false } })).prompt, null);
+  assert.equal(draw(answer({ prompt: { at: null, text: "   ", truncated: false } }), unsaid).prompt, null);
   assert.equal(draw(answer({ reply: { at: null, text: null, truncated: false } })).reply, null);
 });
 
@@ -119,14 +136,58 @@ test("a message with no time has none, and a time of another day says its day", 
 });
 
 test("a session a program started shows no typed message, and still its reply", () => {
-  const view = draw(answer({ by_program: true }));
+  const view = draw(answer({ by_program: true }), { rowOver: { by_program: true } });
   assert.equal(view.prompt, null);
   assert.equal(view.reply.text, "Found it: the warmer starts first.");
+  // Before its answer, a stored session a program started has no message of its own to show.
+  const waiting = openedView(row({ by_program: true }), null, { today: TODAY, times: UTC });
+  assert.deepEqual([waiting.prompt, waiting.reply], [null, null]);
 });
 
-test("a row with one line when closed shows what its answer carries", () => {
+test("the row's own message stands until the read answers, when it fails, and when the answer has none", () => {
+  const own = { label: "You", time: "07:40", text: "Find out why the deploy failed." };
+  const before = openedView(row(), null, { today: TODAY, times: UTC });
+  assert.deepEqual([before.status.state, before.prompt, before.reply], ["waiting", own, null]);
+  const failed = openedView(row(), { ...read(null), failure: { status: 500, why: "sessions' page server answered 500" } },
+                            { today: TODAY, times: UTC });
+  assert.deepEqual([failed.status.state, failed.prompt], ["failed", own]);
+  assert.deepEqual(draw(answer({ prompt: null })).prompt, own);
+  // The answer's own prompt replaces it.
+  const newer = draw(answer({ prompt: { at: at("2026-11-08 08:50"), text: "And the warmer?", truncated: false } }));
+  assert.deepEqual(newer.prompt, { label: "You", time: "08:50", text: "And the warmer?" });
+  // The whole text stands, not the row's cut one.
+  const long = "word ".repeat(80).trim();
+  assert.equal(openedView(row({ prompt: { at: null, text: long, truncated: false } }), null, { today: TODAY, times: UTC }).prompt.text,
+               long);
+});
+
+test("a running row's message that is the agent's stands as the reply until the answer gives one", () => {
+  const running = { ...row({ prompt: null }), said: { you: false, text: "Steps 1 and 2 match the plan.", at: at("2026-11-08 08:30") } };
+  const before = openedView(running, null, { today: TODAY, times: UTC });
+  assert.deepEqual([before.prompt, before.reply], [null, { label: "Reply", time: "08:30", text: "Steps 1 and 2 match the plan." }]);
+  const answered = openedView(running, read(answer({ prompt: null, by_program: true })), { today: TODAY, times: UTC });
+  assert.deepEqual([answered.prompt, answered.reply.text], [null, "Found it: the warmer starts first."]);
+  const silent = openedView(running, read(answer({ prompt: null, reply: null, by_program: true })), { today: TODAY, times: UTC });
+  assert.equal(silent.reply.text, "Steps 1 and 2 match the plan.");
+});
+
+test("a running launch's opened row names its model, from the answer, else the launch, also when the read fails", () => {
+  const launch = { ...row(), model: "claude-opus-5-5" };
+  const failed = { ...read(null), failure: { status: 502, why: "sessions' page server answered 502" } };
+  for (const feed of [null, failed]) {
+    const view = openedView(launch, feed, { today: TODAY, times: UTC });
+    assert.deepEqual(view.session, { label: "Session", lead: "claude · claude-opus-5-5", rest: null });
+  }
+  const unnamed = openedView(launch, read(answer({ model: null })), { today: TODAY, times: UTC });
+  assert.deepEqual(unnamed.session, { label: "Session", lead: "claude · claude-opus-5-5", rest: "today 07:40 to 08:55" });
+  assert.equal(openedView(launch, read(answer()), { today: TODAY, times: UTC }).session.lead, "claude · model-1");
+  // A stored row has no model of a launch, and with no answer no Session line.
+  assert.equal(openedView(row(), failed, { today: TODAY, times: UTC }).session, null);
+});
+
+test("a row with no message of its own shows what its answer carries", () => {
   const one = rowView(listRow({ prompt: null, subagents: 0 }), TODAY, TODAY, true, UTC);
-  assert.equal(one.lines, 1);
+  assert.equal(one.said, null);
   const view = openedView(one, read(answer({ prompt: null, subagents: [], more: 0 })), { today: TODAY, times: UTC });
   assert.equal(view.prompt, null);
   assert.equal(view.subagents, null);
@@ -225,7 +286,7 @@ test("an opened row waits, fails and is refused in words, with its foot there th
   assert.equal(waiting.session, null);
   assert.deepEqual(waiting.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
   assert.deepEqual(waiting.copyId, { text: COPY_ID, id: ID });
-  assert.deepEqual(openedView(row(), null, { today: TODAY }).status, { state: "waiting", line: OPENED_WAITING });
+  assert.deepEqual(openedView(row(), null, { today: TODAY, times: UTC }).status, { state: "waiting", line: OPENED_WAITING });
 
   const failed = { ...read(null), failure: { status: 500, why: "sessions' page server answered 500" } };
   assert.deepEqual(openedStatus(failed),

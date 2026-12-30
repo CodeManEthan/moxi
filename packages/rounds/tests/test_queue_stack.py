@@ -337,7 +337,10 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
     assert queue().batch(upper.id).why == batching.MOVED_WHY
-    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+    # Sure to end, the red stack ended during the lower batch's check, and its member
+    # was built again on the lower batch's merge.
+    again = queue().batch(queue().member(OTHER, "B1").batch)
+    assert again.id != upper.id and again.main == repo.rev("main")
     assert queue().waiting_on is None
     assert not any(one.get("kind") == batching.CARRY for one in queue().batch(upper.id).runs)
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
@@ -531,7 +534,8 @@ def test_a_stack_beside_a_hunt_waits_for_the_hunt_and_follows_the_beside_batchs_
     assert not queue().batch(beside.id).ended and not queue().batch(stacked.id).ended
     for name, _stage, _tip in second.members:
         joining.leave(name, "B1", by="coder")
-    run_until(lander_pass, now + 2 * STEP_S, lambda: queue().batch(stacked.id).ended,
+    run_until(lander_pass, now + 2 * STEP_S,
+              lambda: queue().batch(stacked.id).ended and queue().batch(beside.id).ended,
               most=8)
     landed = queue().batch(beside.id)
     assert landed.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
@@ -547,7 +551,8 @@ def test_a_stack_beside_a_hunt_waits_for_the_hunt_and_follows_the_beside_batchs_
                     if one.get("event") == queue_file.LANDED]
         assert landings.index(fifth) < landings.index(urgent)
     else:
-        assert ended.why == batching.MOVED_WHY and state_of(urgent) == queue_file.QUEUED
+        # Sure to end, the red stack ended during the beside batch's check.
+        assert ended.why == batching.MOVED_WHY and state_of(urgent) != queue_file.LANDED
         assert not any(run.get("kind") == batching.CARRY for run in ended.runs)
         assert repo.rev("main") == carry["commit"]
         assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
@@ -692,3 +697,69 @@ def test_the_beside_line_says_whether_urgent_members_stack_on_the_beside_tree():
         "members wait at batches_at_once, the others until it ends")
     assert queue_view.beside_line(full, batches_at_once=3).endswith(
         "2/3 batches running; urgent members stack on it, the others wait until it ends")
+
+
+# -- the critical hold -------------------------------------------------------------------
+
+ALONE_SET = {"runs": "alone", "lands_while_paused": True, "side": "before"}
+
+
+def raised(name: str) -> dict:
+    return {"event": queue_file.LEVEL, write.ROUND: name, "stage": "B1",
+            "level": "critical", "as_set": ALONE_SET, "rank": 0}
+
+
+@pytest.mark.parametrize("alone", [False, True], ids=["batched", "alone"])
+def test_a_stack_never_stands_on_a_batch_built_alone(repo, fake, alone):
+    found = queue_file.fold("proj-a", [_built(1, alone=alone, target="main"),
+                                       _run(1, batching.PUSHED)])
+    assert pass_obj(fake).stackable(found.batch("b-1")) is not alone
+
+
+def test_nothing_stacks_on_a_running_alone_batch(repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    fake.word = ci.PENDING
+    ready()
+    queue_file.append("proj-a", raised(ROUND))
+    lander_pass()
+    (alone,) = queue().running_batches()
+    assert alone.alone
+    ready(OTHER, branch="other", file="other.txt")
+    lander_pass()
+    lander_pass()
+    assert [one.id for one in queue().running_batches()] == [alone.id]
+    assert stacked_on(alone.id) == []
+    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+
+
+def test_nothing_stacks_on_a_batch_let_finish_under_the_critical_hold(
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    for index in range(5):
+        for event in (
+                {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": f"old-{index}",
+                 "n": 0, "main": "0" * 40, "branch": f"queue-old-{index}",
+                 "candidate": "0" * 40, "target": "main", "members": []},
+                {"event": queue_file.RUN, "batch": f"old-{index}",
+                 "kind": batching.PUSHED, "pushed_s": 0.0},
+                {"event": queue_file.RUN, "batch": f"old-{index}", "kind": batching.READ,
+                 "reading": ci.GREEN, "at_s": 60.0},
+                {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": f"old-{index}",
+                 "why": batching.LANDED_WHY, "keeps_members": True}):
+            queue_file.append("proj-a", event)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    lower = queue().running()
+    assert not lower.alone and [one[0] for one in lower.members] == [ROUND]
+    ready(OTHER, branch="other", file="other.txt")
+    queue_file.append("proj-a", raised(OTHER))
+    ready(THIRD, branch="third", file="third.txt")
+    lander_pass()
+    (record,) = [one for one in queue().batch(lower.id).runs
+                 if one.get("kind") == batching.DECIDED]
+    assert record["decision"] == "finish"
+    lander_pass()
+    assert [one.id for one in queue().running_batches()] == [lower.id]
+    assert stacked_on(lower.id) == []
+    assert queue().member(THIRD, "B1").state == queue_file.QUEUED

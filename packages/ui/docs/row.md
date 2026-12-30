@@ -34,6 +34,7 @@ alone is one line, and a row with nothing set and nothing slotted takes no room.
 | `where` | one | Dim text after the name. |
 | `fact` | one | Dim text at the line's right end. |
 | `fact-heavy` | one | Flag. The fact is in the text colour at weight 600. |
+| `fact-strong` | one | Flag. The fact is in the text colour at normal weight. `fact-heavy` wins over it. |
 | `lead` | two | The phrase that leads the line, dim. |
 | `lead-heavy` | two | Flag. The lead is in the text colour at weight 600. |
 | `lead-more` | two | A second leading phrase, dim. |
@@ -45,6 +46,7 @@ alone is one line, and a row with nothing set and nothing slotted takes no room.
 | `note` | three | A dim third line. |
 | `open` | | Flag. The default slot's content shows under the lines. |
 | `toggles` | | Flag. The row's lines can be clicked and line one takes the focus; see below. |
+| `layout` | | `table` makes it a row of a table, which reads only `name`, `note`, `toggles` and `open`; see the README's "A table whose rows open". Any other value, or none, is the two lines. |
 
 A flag is on when the attribute is present, whatever its value. Text is drawn as text: a
 `<` in a value is a `<` on the page.

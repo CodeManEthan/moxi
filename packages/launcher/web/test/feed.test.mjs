@@ -15,6 +15,7 @@ const entry = (extra) => ({
   relaunch: { state: "failed", run: RUN, made_by: null, notices_refused: [], note_not_taken: false },
   recycle: { on_expiry: "off", at_limit: "off", last: null, told_at: null, mark: null },
   keep_warm: { on: false, holds: [], nudges: 0, last: null, window: null },
+  handoff_before_expiry: { on: false, prompted_at: null },
   red: false, since: null, why: null, word: null, run_id: null, unreadable: null, ...extra });
 const UP = { state: "up", detail: null, sessions: [entry()], refused: null };
 const LAUNCH = { request_id: "q1", created_at: "2026-10-31T09:00:00.000000Z",

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from moxi import config
 
-from moxi_launcher import catalog, compose, presets, startup, store, targets
+from moxi_launcher import (api, catalog, compose, doctor, own_key, presets, startup, store,
+                           targets)
 from moxi_launcher.compose import Context, common, plain
 from moxi_launcher.presets import Request
 
+from test_grok import refused, words_of
 from test_presets import NONE, write
 
 
@@ -432,3 +436,117 @@ def test_the_doctor_reads_the_safety_flags_of_both_helps(monkeypatch):
     for help_ in diff.helps:
         assert help_.version == "1.4.25"
         assert help_.removed == help_.added == help_.gone == ()
+
+
+# -- the person's own Meta API key -------------------------------------------------------
+
+KEYED = {"META_API_KEY": "k-value", "PATH": "/bin"}
+
+
+def use_key(*, is_on: bool = True) -> None:
+    config.set_value("launcher", own_key.SETTING, value=is_on, by="test")
+
+
+def built(work, target: str, env: dict[str, str]):
+    """One Muse launch composed from `env` through the launch's own context."""
+    values = {"harness": "muse", "cwd": str(work), "target": target, "brief": "hi"}
+    return compose.compose(values, compose.context(
+        values, request_id="r1", env=env, by="ann", modules=frozenset()))
+
+
+@pytest.fixture
+def acp_muse(monkeypatch):
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env: ("/bin/muse",))
+    monkeypatch.setattr(presets, "acp_host", lambda: "/bin/moxi-turns-acp-host")
+
+
+EVERY_TARGET = pytest.mark.parametrize("target", ["terminal", "slot", "headless", "acp"])
+
+
+@EVERY_TARGET
+def test_with_the_setting_off_the_key_is_taken_out(work, acp_muse, target):
+    got = built(work, target, KEYED)
+    assert got.unset_env == ("META_API_KEY",)
+    assert own_key.LINE not in got.warnings and own_key.RECORD not in got.values
+    assert "META_API_KEY" not in common.child_env(KEYED, got, is_windows=False)
+
+
+@EVERY_TARGET
+def test_with_the_setting_on_the_run_keeps_the_key_and_says_it_bills_it(
+        work, acp_muse, target):
+    use_key()
+    got = built(work, target, KEYED)
+    assert got.unset_env == ()
+    assert common.child_env(KEYED, got, is_windows=False)["META_API_KEY"] == "k-value"
+    assert got.warnings.count(own_key.LINE) == 1
+    assert own_key.LINE.startswith("this run bills your Meta API key")
+    assert got.values["own_key"] == {"name": "META_API_KEY", "line": own_key.LINE}
+    assert "k-value" not in repr(got)
+
+
+@EVERY_TARGET
+@pytest.mark.parametrize("env", [{"PATH": "/bin"}, {"PATH": "/bin", "META_API_KEY": " "}],
+                         ids=["unset", "blank"])
+def test_with_the_setting_on_and_no_key_the_run_uses_the_account(
+        work, acp_muse, target, env):
+    use_key()
+    got = built(work, target, env)
+    assert got.unset_env == ("META_API_KEY",)
+    assert own_key.LINE not in got.warnings and own_key.RECORD not in got.values
+
+
+def test_the_key_is_for_muse_alone_and_found_case_blind_on_windows():
+    use_key()
+    assert own_key.kept("codex", KEYED) is None
+    assert own_key.kept("muse", {"meta_api_key": "k"}, is_windows=True) == "META_API_KEY"
+    assert own_key.kept("muse", {"meta_api_key": "k"}, is_windows=False) is None
+
+
+@pytest.mark.parametrize("passed", [[], ["META_API_KEY"]], ids=["not-listed", "listed"])
+def test_a_replay_gets_the_key_only_by_its_listed_name(passed):
+    use_key()
+    config.set_value("launcher", "relaunch.pass_env", value=passed, by="test")
+    request = SimpleNamespace(replay=True, fork_of=None, resume_of=None, director=False,
+                              row=SimpleNamespace(base_env=common.base_env(KEYED),
+                                                  target="acp"))
+    child, base = api._child_base(request, KEYED)
+    assert own_key.kept("muse", child) == ("META_API_KEY" if passed else None)
+    # The key was there at launch: a resume that nothing passed it to says so.
+    assert base == ("row" if passed else "no-credentials")
+    # The old run's record is worked out again, never copied.
+    assert own_key.RECORD in api._NOT_REPLAYED
+
+
+def test_the_doctor_says_who_pays_while_the_setting_is_on_or_a_key_is_set():
+    assert doctor.own_key_row({}) is None
+    off = doctor.own_key_row(KEYED)
+    assert (off.name, off.state) == ("muse.api-key", "warn")
+    assert "signed in to an account" in off.detail
+    assert off.problem == ("A Meta API key is set here, but Muse launches don't get it and "
+                           "use the signed-in account")
+    assert off.fix_words == "Only if Muse runs should bill the key, turn that on"
+    assert off.fix_command == f"moxi config set launcher {own_key.SETTING} true"
+    use_key()
+    with_key, without = doctor.own_key_row(KEYED), doctor.own_key_row({})
+    assert with_key.state == without.state == "ok"
+    assert "bills your Meta API key" in with_key.detail
+    assert with_key.detail.endswith("is set here")
+    assert without.detail.endswith("is not set here")
+    assert "k-value" not in repr((off, with_key, without))
+
+
+# -- a named Muse launch in its own terminal ------------------------------------------
+
+
+def test_each_muse_refusal_comes_in_its_own_words():
+    assert refused("muse") is None
+    assert words_of(lambda: refused("muse", platform="win32")) == (
+        "Muse has no session messages on Windows, so a named Muse session can't run in "
+        "its own terminal there. Leave the name out, or start it with --target acp.")
+    assert words_of(lambda: refused("muse", platform="darwin")) == (
+        "A named Muse session in its own terminal hasn't been tried on macOS, so Moxi "
+        "doesn't start one there. Leave the name out, or start it with --target acp.")
+    assert words_of(lambda: refused("muse", run=lambda argv, env: (0, "muse 1.5.0"))) == (
+        "Muse 1.5.0 can't take agents' messages in its terminal: 1.5.1 or newer is "
+        "needed. Update Muse, or leave the name out, or start it with --target acp.")
+    assert refused("muse", {"sandbox_profile": "x"}) is None

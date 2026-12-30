@@ -11,10 +11,41 @@ from moxi import cli, config
 
 from moxi_rounds import settings
 
+#: The shipped urgency levels and kinds of build.
+SHIPPED_LEVELS = {
+    "critical": {"order": 1, "runs": "alone", "lands_while_paused": True, "asks": True,
+                 "unanswered": "below",
+                 "doc": "runs through CI by itself, first; every other batch waits"},
+    "priority": {"order": 2, "runs": "batched",
+                 "doc": "first in the builder queue, the check line and the lander, "
+                        "batched as usual"},
+    "normal": {"order": 3, "runs": "batched", "plain": True, "doc": "the back of the line"},
+    "low": {"order": 4, "runs": "batched",
+            "doc": "behind every normal build, even ones added later"},
+    "parked": {"order": 5, "runs": "never",
+               "doc": "sits in every line; never builds, lands or launches until released"},
+}
+SHIPPED_KINDS = {
+    "red-main": {"level": "critical", "doc": "a fix to a red target",
+                 "needs_target_red": True},
+    "lander": {"level": "critical", "doc": "a fix to the lander or the merge queue"},
+    "ruled": {"level": "priority",
+              "doc": "work in a round the operator ruled a priority round",
+              "needs_ruling": True},
+    "unblocks": {"level": "priority", "doc": "work that unblocks urgent work",
+                 "names_unblocked": True, "unblocks_level": "priority"},
+    "work": {"level": "normal", "doc": "anything else"},
+    "low": {"level": "low", "doc": "work that can wait behind every normal build"},
+    "backlog": {"level": "parked",
+                "doc": "backlog and design-only work; it never builds until released"},
+}
+
 #: Every key with the value it reads when the config file sets none.
 DEFAULTS = {
     "flows": {},
-    "tiers": ["fix", "small", "full"],
+    "levels": SHIPPED_LEVELS,
+    "kinds": SHIPPED_KINDS,
+    "tiers": ["track", "fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
     "defaults.flow": "full",
@@ -29,6 +60,7 @@ DEFAULTS = {
     "defaults.render.max_pages": 6,
     "defaults.render.timeout_s": 900,
     "defaults.trace": False,
+    "defaults.exists_check": True,
     "defaults.check_on": "merged",
     "defaults.director": "",
     "defaults.landed_to": [],
@@ -36,21 +68,45 @@ DEFAULTS = {
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
     "defaults.stall_notice_minutes": 60,
+    "defaults.ready_notice_days": 7,
     "defaults.sitting_at": 10,
+    "defaults.small_fixes": "any",
+    "defaults.small_fixes_days": 7,
+    "defaults.small_fixes_files": 15,
+    "defaults.small_fixes_least": 3,
+    "defaults.small_fixes_most": 10,
+    "defaults.later_again_days": 7,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
+    "defaults.start_kind": "work",
+    "defaults.drive": False,
+    "defaults.drive_fix_passes": 2,
+    "defaults.drive_load_line": "",
+    "defaults.drive_rounds": [],
+    "defaults.hurry_words": ["urgent", "urgently", "asap", "right away", "immediately",
+                             "hurry", "rush", "top priority"],
+    "defaults.land_command": [],
+    "defaults.widening_words": ["standing", "always", "never", "every time", "each time",
+                                "from now on", "without asking", "on its own",
+                                "permanently", "for good"],
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
     "defaults.ci_server_error_minutes": 15,
+    "defaults.let_finish_minutes": 10,
     "defaults.brief": [],
     "defaults.role_brief": {},
-    "sweep.armed": False,
-    "sweep.at_start": False,
+    "sweep.armed": True,
+    "sweep.at_start": True,
     "sweep.grace_hours": 2,
+    "sweep.refs_armed": False,
+    "start_lines.max": 8,
+    "start_lines.rounds": 5,
     "notices.timer": False,
     "notices.tell_stalls": True,
+    "drive.per_tick": 4,
+    "drive.sweep_minutes": 30,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "check_lock.stall_notice_minutes": 120,
@@ -63,34 +119,61 @@ DEFAULTS = {
     "check_lock.by_memory": False,
     "check_lock.workers_max": 0,
     "check_lock.disk_need_mib": 0,
+    "check_lock.start_spacing_s": {},
+    "check_lock.load_wait_max_s": 0,
+    "check_lock.start_free_mib": 0,
+    "check_lock.hold_spacing_max_s": 0,
+    "check_lock.between_checks_s": 0,
+    "check_lock.pass": True,
+    "check_lock.pass_max_s": 0,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
 }
 
 TYPES = {
-    "flows": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
+    "flows": "table", "levels": "table", "kinds": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
     "defaults.flow": "string", "defaults.dir": "string", "defaults.ratify": "enum",
     "defaults.render.enabled": "bool", "defaults.render.paths": "list",
     "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
     "defaults.render.pages": "list", "defaults.render.max_pages": "int",
     "defaults.render.timeout_s": "int",
-    "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
+    "defaults.trace": "bool", "defaults.exists_check": "bool",
+    "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.landed_to": "list",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
     "defaults.stall_notice_minutes": "int",
+    "defaults.ready_notice_days": "int",
     "defaults.sitting_at": "int",
+    "defaults.small_fixes": "enum",
+    "defaults.small_fixes_days": "int",
+    "defaults.small_fixes_files": "int",
+    "defaults.small_fixes_least": "int",
+    "defaults.small_fixes_most": "int",
+    "defaults.later_again_days": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
+    "defaults.start_kind": "string",
+    "defaults.drive": "bool",
+    "defaults.drive_fix_passes": "int",
+    "defaults.drive_load_line": "string",
+    "defaults.drive_rounds": "list",
+    "defaults.hurry_words": "list",
+    "defaults.land_command": "list",
+    "defaults.widening_words": "list",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
+    "defaults.let_finish_minutes": "int",
     "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
-    "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
+    "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.refs_armed": "bool",
+    "start_lines.max": "int", "start_lines.rounds": "int", "notices.timer": "bool",
     "notices.tell_stalls": "bool",
+    "drive.per_tick": "int", "drive.sweep_minutes": "int",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
     "check_lock.stall_notice_minutes": "int",
     "check_lock.reserve_growth": "bool",
@@ -99,6 +182,12 @@ TYPES = {
     "check_lock.peak_min_runs": "int",
     "check_lock.by_memory": "bool", "check_lock.workers_max": "int",
     "check_lock.disk_need_mib": "int",
+    "check_lock.start_spacing_s": "table", "check_lock.load_wait_max_s": "int",
+    "check_lock.start_free_mib": "int",
+    "check_lock.hold_spacing_max_s": "int",
+    "check_lock.between_checks_s": "int",
+    "check_lock.pass": "bool",
+    "check_lock.pass_max_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -172,12 +261,13 @@ def test_moxi_config_prints_one_line_per_key(config_file):
     text = _run(["config", "rounds"])
     assert text.splitlines()[0] == (f"# {config_file}  (no file: every key at its "
                                     "default)")
-    for line in ('tiers = ["fix", "small", "full"]    [default]',
+    for line in ('tiers = ["track", "fix", "small", "full"]    [default]',
                  "worktree_dir = (none)    [default]",
                  'defaults.flow = "full"    [default]',
                  'defaults.dir = "rounds"    [default]',
                  'defaults.ratify = "majors"    [default]',
                  "defaults.trace = false    [default]",
+                 "defaults.exists_check = true    [default]",
                  'defaults.check_on = "merged"    [default]',
                  'defaults.director = ""    [default]',
                  "defaults.landed_to = []    [default]",
@@ -185,7 +275,9 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
                  "defaults.stall_notice_minutes = 60    [default]",
+                 "defaults.ready_notice_days = 7    [default]",
                  "defaults.sitting_at = 10    [default]",
+                 "defaults.later_again_days = 7    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
         assert line in text.splitlines(), line
@@ -214,14 +306,26 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.ready_notice_days": "days",
+        "defaults.later_again_days": "days",
         "defaults.sitting_at": "open questions",
+        "defaults.small_fixes_days": "days",
+        "defaults.small_fixes_files": "files",
+        "defaults.small_fixes_least": "fixes",
+        "defaults.small_fixes_most": "fixes",
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
+        "defaults.drive_fix_passes": "passes",
+        "drive.per_tick": "rounds", "drive.sweep_minutes": "minutes",
         "defaults.render.max_pages": "pages", "defaults.render.timeout_s": "seconds",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
         "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
         "check_lock.stall_notice_minutes": "minutes",
-        "check_lock.workers_max": "test workers", "check_lock.disk_need_mib": "MiB"}
+        "check_lock.workers_max": "test workers", "check_lock.disk_need_mib": "MiB",
+        "check_lock.load_wait_max_s": "seconds", "check_lock.start_free_mib": "MiB",
+        "check_lock.hold_spacing_max_s": "seconds",
+        "check_lock.between_checks_s": "seconds",
+        "check_lock.pass_max_s": "seconds"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]
@@ -342,6 +446,19 @@ def test_the_schema_refuses_a_value_of_the_wrong_shape(write_config, text, key, 
 
 # -- the module's own check --------------------------------------------------------------
 
+@pytest.mark.parametrize("days", [0, 7, 90])
+def test_the_ready_notice_days_take_each_whole_number_from_0_through_90(days):
+    assert settings.check_text(f"[defaults]\nready_notice_days = {days}\n") is None
+
+
+@pytest.mark.parametrize("value", ["-1", "91", "true", '"7"'])
+def test_the_ready_notice_days_refuse_any_other_value(value):
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(f"[defaults]\nready_notice_days = {value}\n")
+    assert caught.value.key == "defaults.ready_notice_days"
+    if value.lstrip("-").isdigit():
+        assert "from 0 through 90" in caught.value.problem
+
 def test_the_modules_check_accepts_a_valid_config():
     import textwrap
 
@@ -393,7 +510,8 @@ SHIPPED_RENDER = {
     "enabled": True,
     "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
     "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None}
+    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None,
+    "memory_mib": None, "workers": None}
 
 
 def test_an_empty_config_gives_a_project_the_shipped_render_settings_and_no_command():
@@ -474,6 +592,18 @@ def test_the_render_settings_are_a_copy(write_config):
      "not a boolean"),
     ("[projects.proj-a.render]\nbrief = [1]\n", "projects.proj-a.render.brief",
      "not a list of strings"),
+    ("[projects.proj-a.render]\nmemory_mib = 63\n", "projects.proj-a.render.memory_mib",
+     "is 63, not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = \"2G\"\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = true\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nworkers = 0\n", "projects.proj-a.render.workers",
+     "is 0, not a whole number of at least 1"),
+    ("[projects.proj-a.render]\nworkers = 1.5\n", "projects.proj-a.render.workers",
+     "not a whole number of at least 1"),
+    ("[defaults.render]\nmemory_mib = 512\n", "defaults.render.memory_mib",
+     "is not a setting of this module"),
 ])
 def test_the_check_refuses_a_render_value_it_cannot_read(text, key, words):
     with pytest.raises(config.ConfigError) as caught:
@@ -491,6 +621,15 @@ def test_a_projects_render_command_is_read_as_its_argv(write_config):
         "./shoot", "--out", "{shots}"]
     assert settings.has_render_command(read, "proj-a") is True
     assert settings.has_render_command(read, "proj-b") is False
+
+
+def test_a_projects_render_table_declares_its_memory_and_workers(write_config):
+    text = "[projects.proj-a.render]\nmemory_mib = 64\nworkers = 1\n"
+    settings.check_text(text)
+    write_config(text)
+
+    found = settings.render_settings(settings.load(), "proj-a")
+    assert (settings.memory_mib(found), settings.workers(found)) == (64, 1)
 
 
 #: What the config check says of a project whose UI builds no agent looks at.
@@ -543,3 +682,212 @@ def test_a_page_is_a_module_and_an_optional_route(page):
                                   "-rounds", "rounds:a\tb", 3, None])
 def test_a_page_of_another_form_is_refused(page):
     assert settings.page_problem(page)
+
+
+# -- the urgency levels and the kinds of build -------------------------------------------
+
+def _tables(**tables) -> str:
+    """`tables`, each a table of named tables, as TOML text."""
+    lines = []
+    for top, entries in tables.items():
+        for name, entry in entries.items():
+            bare = name.replace("-", "").replace("_", "").isalnum()
+            lines.append(f"[{top}.{name if bare else json.dumps(name)}]")
+            lines += [f"{key} = {json.dumps(value)}" for key, value in entry.items()]
+    return "\n".join(lines) + "\n"
+
+
+def _levels(**changes) -> dict:
+    """The shipped levels with `changes`: a level's name to its new table, or None to
+    drop it."""
+    levels = {name: dict(entry) for name, entry in SHIPPED_LEVELS.items()}
+    for name, entry in changes.items():
+        if entry is None:
+            levels.pop(name)
+        else:
+            levels[name] = entry
+    return levels
+
+
+def _refused(text: str) -> config.ConfigError:
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(text)
+    return caught.value
+
+
+def test_the_shipped_levels_and_kinds_pass_the_check():
+    assert settings.check_text("") is None
+    assert settings.check_text(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS)) is None
+    assert SHIPPED_LEVELS["critical"]["unanswered"] == "below"
+
+
+def test_a_levels_or_kinds_table_in_the_file_replaces_the_whole_default(write_config):
+    write_config(_tables(
+        levels={"urgent": {"order": 1, "runs": "batched"},
+                "plain": {"order": 2, "runs": "batched", "plain": True},
+                "shelf": {"order": 3, "runs": "never"}},
+        kinds={"any": {"level": "plain"}}))
+    read = settings.load()
+    assert list(read["levels"]) == ["urgent", "plain", "shelf"]
+    assert read["kinds"] == {"any": {"level": "plain"}}
+
+
+def test_config_rounds_init_writes_both_tables(config_file, capsys):
+    assert cli.main(["config", "rounds", "init"]) == 0
+    text = config_file.read_text(encoding="utf-8")
+    assert "levels = " in text and "kinds = " in text
+    assert "critical" in text and "red-main" in text
+
+
+@pytest.mark.parametrize(("levels", "key", "says"), [
+    ({}, "levels", "is empty"),
+    (_levels(Bad_Name=dict(SHIPPED_LEVELS["low"], order=6)), "levels.Bad_Name",
+     "not a level's name"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], weight=1)), "levels.low.weight",
+     "not a key of a level"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=0)), "levels.low.order",
+     "not a whole number of at least 1"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=2.5)), "levels.low.order",
+     "not a whole number of at least 1"),
+    (_levels(low={"runs": "batched"}), "levels.low.order", "is missing"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=3)), "levels.low.order",
+     "the order of [levels.normal] too"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], runs="sometimes")), "levels.low.runs",
+     "not one of alone, batched, never"),
+    (_levels(low={"order": 4}), "levels.low.runs", "is missing"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], asks="yes")), "levels.low.asks",
+     "not a boolean"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], doc="two\nlines")), "levels.low.doc",
+     "not one line"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], plain=False)), "levels",
+     "exactly one level is plain"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], plain=True)), "levels",
+     "exactly one level is plain"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], plain=False),
+             critical=dict(SHIPPED_LEVELS["critical"], plain=True)),
+     "levels.critical.plain", "the plain level is batched"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], asks=True)), "levels.normal.asks",
+     "the plain level never asks"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], asks=True)), "levels.parked.asks",
+     "a level that never runs"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], lands_while_paused=True)),
+     "levels.parked.lands_while_paused", "a level that never runs"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], unanswered="below")),
+     "levels.low.unanswered", "a level that doesn't ask"),
+    (_levels(critical=dict(SHIPPED_LEVELS["critical"], unanswered="later")),
+     "levels.critical.unanswered", "not one of below, target-red, reason, wait"),
+    (_levels(parked=None), "levels", "exactly one level runs never"),
+    (_levels(shelf={"order": 6, "runs": "never"}), "levels",
+     "exactly one level runs never"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], order=2),
+             priority=dict(SHIPPED_LEVELS["priority"], order=5)),
+     "levels.normal.order", "the levels read alone, then batched, then never, by order"),
+    (_levels(critical=dict(SHIPPED_LEVELS["critical"], order=6)),
+     "levels.critical.order", "the levels read alone, then batched, then never, by order"),
+])
+def test_the_check_refuses_a_levels_table_that_breaks_a_rule(levels, key, says):
+    refused = _refused(_tables(levels=levels) if levels else "levels = {}\n")
+    assert refused.key == key
+    assert says in refused.problem
+
+
+def test_a_level_may_be_named_and_ordered_freely_within_the_rule():
+    assert settings.check_text(_tables(levels={
+        "-now--first-of-every-level-in-each-line-of-the-queue": {"order": 10,
+                                                                 "runs": "alone"},
+        "soon": {"order": 20, "runs": "batched", "asks": True},
+        "usual": {"order": 30, "runs": "batched", "plain": True},
+        "shelf": {"order": 40, "runs": "never"}}, kinds={"any": {"level": "soon"}})) is None
+
+
+def _kinds(**changes) -> dict:
+    kinds = {name: dict(entry) for name, entry in SHIPPED_KINDS.items()}
+    kinds.update(changes)
+    return kinds
+
+
+@pytest.mark.parametrize(("kinds", "key", "says"), [
+    ({}, "kinds", "is empty"),
+    (_kinds(**{"Red Main": {"level": "critical"}}), "kinds.Red Main", "not a kind's name"),
+    (_kinds(work={"level": "normal", "urgent": True}), "kinds.work.urgent",
+     "not a key of a kind"),
+    (_kinds(work={"doc": "anything else"}), "kinds.work.level", "is missing"),
+    (_kinds(work={"level": "hotfix"}), "kinds.work.level", "names no configured level"),
+    (_kinds(unblocks={"level": "priority", "names_unblocked": True,
+                      "unblocks_level": "hotfix"}),
+     "kinds.unblocks.unblocks_level", "names no configured level"),
+    (_kinds(unblocks={"level": "priority", "unblocks_level": "priority"}),
+     "kinds.unblocks.unblocks_level", "doesn't name what it unblocks"),
+    (_kinds(work={"level": "normal", "rank": 100}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "rank": -100}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "rank": True}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "needs_ruling": 1}), "kinds.work.needs_ruling",
+     "not a boolean"),
+])
+def test_the_check_refuses_a_kinds_table_that_breaks_a_rule(kinds, key, says):
+    refused = _refused(_tables(kinds=kinds) if kinds else "kinds = {}\n")
+    assert refused.key == key
+    assert says in refused.problem
+
+
+def test_a_kinds_rank_is_0_when_left_out_and_takes_the_ends_of_its_range():
+    assert all("rank" not in kind for kind in SHIPPED_KINDS.values())
+    assert settings.check_text(_tables(kinds=_kinds(
+        work={"level": "normal", "rank": 99}, low={"level": "low", "rank": -99}))) is None
+
+
+def test_a_kind_is_checked_against_the_levels_the_file_sets():
+    levels = {"plain": {"order": 1, "runs": "batched", "plain": True},
+              "shelf": {"order": 2, "runs": "never"}}
+    refused = _refused(_tables(levels=levels))
+    assert refused.key == "kinds.red-main.level"
+    assert "plain, shelf" in refused.fix
+    assert settings.check_text(_tables(levels=levels,
+                                       kinds={"any": {"level": "plain"}})) is None
+
+
+@pytest.mark.parametrize(("change", "rule"), [
+    ({"parked": dict(SHIPPED_LEVELS["parked"], order=2),
+      "priority": dict(SHIPPED_LEVELS["priority"], order=5)},
+     "the levels read alone, then batched, then never, by order"),
+    ({"parked": None}, "exactly one level runs never"),
+])
+def test_moxi_config_rounds_check_names_the_rule_a_levels_table_breaks(
+        write_config, capsys, change, rule):
+    write_config(_tables(levels=_levels(**change), kinds={"any": {"level": "normal"}}))
+    assert cli.main(["config", "rounds", "check"]) != 0
+    assert rule in capsys.readouterr().err
+    write_config(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS))
+    assert cli.main(["config", "rounds", "check"]) == 0
+
+
+def test_the_hurry_words_ship_as_a_list_a_project_may_replace(write_config, capsys):
+    write_config("""
+        [defaults]
+        hurry_words = []
+
+        [projects.proj-b]
+        hurry_words = ["pronto"]
+        """)
+    read = settings.load()
+    assert settings.round_setting(read, "proj-a", "hurry_words") == []
+    assert settings.round_setting(read, "proj-b", "hurry_words") == ["pronto"]
+    write_config("[defaults]\nhurry_words = \"asap\"\n")
+    assert cli.main(["config", "rounds", "check"]) != 0
+    assert "hurry_words" in capsys.readouterr().err
+
+
+def test_the_widening_words_ship_as_a_list_a_project_may_replace(write_config):
+    write_config("""
+        [defaults]
+        widening_words = []
+
+        [projects.proj-b]
+        widening_words = ["for ever"]
+        """)
+    read = settings.load()
+    assert settings.round_setting(read, "proj-a", "widening_words") == []
+    assert settings.round_setting(read, "proj-b", "widening_words") == ["for ever"]

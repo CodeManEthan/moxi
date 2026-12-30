@@ -2,8 +2,77 @@
 
 ## Unreleased
 
-- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one and None for one with no row.
+- An OpenCode 2 session has a clock: cache reads it from OpenCode 2's store through
+  sessions, its last request the newest assistant message's (not a compaction's or a
+  child session's), counted from that message's creation. Rows that are neither a user
+  nor an assistant message are passed over. `api.STORES` names the stores whose clock
+  cache reads, `opencode-2` among them; a caller looks for the name, and no interface
+  number marks it.
+- The Watcher's doctor sentence now matches how many sessions or accounts it names:
+  two long-running sessions are two, not several, and one uncovered session is one.
+- The doctor now says what is wrong with the Watcher in one plain sentence, and gives
+  the remedy in words with a command to copy where one command runs on its own. Cache
+  has its short line on the Modules page, and the Watcher has a name, a purpose and what
+  stops without it.
+- A Watcher that is stopped or not reading, with no session to list, stands alone on the
+  Cache page: no `Sessions` heading over an empty box.
+- The Cache page takes the kit's look: a title over a line of counts, the sessions as one
+  boxed table grouped warm and cold with a status mark before each state and a chevron
+  that opens a row in place, the empty state inside the sessions' section, and the
+  Watcher in a box of its own.
+
+## 0.1.9 (2026-12-24)
+
+- A Codex session with memories off reads its clock: the `memory_mode` key on its line 1
+  no longer makes it `unknown`, `not-whole`.
+- A Claude clock's `response_s` runs from the newest stamped input before the clock
+  request, so a prompt typed while a tool ran no longer stretches it by the whole wait:
+  that prompt's line stands after the tool result but carries the older typing time.
+- A change of `timer.subscriber`, the programs the watcher starts for you, is now the
+  operator's (`CONFIG_FENCE`): `moxi config set` (`--add` and `--remove` included) and
+  `unset` from a run that isn't theirs ask their approval and write nothing, and
+  `--request ID` after a yes makes that change once.
+- A new Codex 0.172.0 thread that has made no request yet reads `fresh`, its
+  `additional_tools` line among those a new thread writes.
+- The watcher keeps a clock record for each Codex session turns' Codex host runs, on Linux
+  and macOS, with the host's pid and `account` null, from turns' list alone. It finds the
+  rollout under the sessions folder the host reports and reads the clock with a read-only
+  drift store when the session is new, the rollout, the folder or the drift record
+  changes, or the last read was `unknown`; a session the host reports no folder for has a
+  record with no clock. Each record leaves only by its own harness's live list. The new
+  `api.TIMED_HEADLESS_HARNESSES`, `("codex",)`, names it for a launcher that offers cache
+  settings only where it refuses them in a window; `api.TIMED_HARNESSES` is unchanged.
+  `api.last_requests("codex", thread, cache_source=...)` gives the main thread's newest
+  request and each subagent thread's, at any depth. The watcher's doctor row leaves out a
+  Codex record that reads `unknown`, and its not-reading fix names Codex launches too.
+- A Claude session whose newest requests up to the read's bound are all synthetic reads
+  `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
+  finish names the line it couldn't parse.
+- The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
+  `claude agents --json` once per account with that account's environment, reads each
+  account's sessions folder, and finds a session's transcript under its account's projects
+  root first, then across every root sessions reads. Each clock record carries `account`,
+  its account's id. One account whose list can't be read leaves the others' records
+  written and its own kept as they stood; the reading's new `unread` names it with why,
+  the timer holds what it keeps of that account's sessions (`Timer.tick`'s `held`), and
+  `moxi cache doctor` and the watcher's doctor row name it. With no
+  `accounts` rows the watcher reads its own folder, as before. The watcher's
+  `claude_binary` and `install_place` are gone: it finds `claude` through the core
+  (`moxi.harnesses.binary`). `Watcher` takes `accounts` and no longer takes
+  `projects_root` or `session_files_dir`.
+- The watcher names each live Claude session turns lists that has no clock and that no
+  watched account holds, with the Claude folder the session uses, in its reading's new
+  `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
+  longer count as sessions without a clock, so the row doesn't fail for them.
+  Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)`
+  give the fix and folder words cache's own row uses, so another module's row says the
+  same.
+- cache's page names each account whose live list the watcher could not read: the
+  Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
+  `unread`, those accounts' names. Why is left out, since it may hold a path.
+- Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
+  table counts for a model, 0 for a free one and None for one with no row.
 
 ## 0.1.8 (2026-12-18)
 

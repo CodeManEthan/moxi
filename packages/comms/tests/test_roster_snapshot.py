@@ -1,21 +1,17 @@
-"""The launch roster snapshot: `moxi-comms-shim-roster` and its SessionStart wiring.
-
-The injection is the
-`moxi comms agents` verb's output VERBATIM inside a labeled envelope; comms-offline at
-launch degrades to one honest line; launch is never blocked (the hook always exits 0).
-The own-binding race is stated, never dressed up as an outage.
-"""
+"""How comms gives a session the names it can write to at startup."""
 
 import ast
 import json
+import os
 from pathlib import Path
 
 import pytest
-from conftest import queued, wait_until
+from conftest import turns_plugin_words, wait_until
 
 import moxi_turns
-from moxi_comms import listener, paths, roster_view, scoping
+from moxi_comms import claimfile, listener, paths, scoping
 from moxi_comms.adapters import claude_shim, session, shim_roster
+from moxi_comms.name_holders import BY_HAND, LOG_UNREAD, NOT_LOGGED, NO_LAUNCH
 from moxi_comms.paths import daemon_socket
 
 
@@ -39,61 +35,76 @@ def waiting_for(q) -> bool:
     return q in (info.get("waiting") or {}) or bool((info.get("pending") or {}).get(q))
 
 
-def test_the_snapshot_body_is_the_verb_output_verbatim(rig):
-    """One rendering exists: snapshot body == `moxi comms agents` for the same daemon
-    state -- 'verbatim' held by construction. Mail waiting for a name is in neither
-    (the default view is the names an agent can message)."""
-    rig.shim(name="planner", scope="proj-a")
-    rig.shim()
+def test_the_snapshot_lists_only_other_live_names(rig):
+    own = rig.shim(name="planner", scope="proj-a")
+    rig.shim(name="planner", scope="proj-b")
+    rig.shim(name="builder", scope="proj-a")
     code, out = rig.cli(["send", "--posture", "none", "--new-name", "curator@proj-a",
                          "waiting"], name="planner", scope="proj-a")
     assert code == 0, out
-    assert wait_until(lambda: waiting_for("curator@proj-a")), "the mail waits for curator"
-
-    code, out = rig.cli(["agents"])
-    assert code == 0
-    envelope, online = shim_roster.snapshot(daemon_socket(), env={})
+    assert wait_until(lambda: waiting_for("curator@proj-a"))
+    env = dict(session_env(name="planner"))
+    assert own.identity == "planner@proj-a"
+    envelope, online = shim_roster.snapshot(daemon_socket(), env=env)
     assert online
-    # The block leads, then the line naming which comms to run; the snapshot follows.
-    body = envelope.split("\n\n", 2)[2]
-    assert body.splitlines()[0] == shim_roster.LABEL
-    assert "`moxi comms agents`" in shim_roster.LABEL, "truth in labeling names the cure"
-    assert body == shim_roster.LABEL + "\n" + out.rstrip("\n")
-    assert "curator@proj-a" not in envelope and "message(s)" not in envelope, \
-        "waiting mail is the --seats view's"
+    assert envelope.split("\n\n", 2)[2] == "You can write to: builder@proj-a, planner@proj-b"
+    assert listener.answer(event("start", env=env)) == envelope
 
 
-def test_the_snapshot_injects_no_seat_context(rig, capsys):
-    """Agents get NO slot/seat context in anything
-    injected. The snapshot is the DEFAULT rendering -- it never asks for `--seats` --
-    so the guarantee holds through the one renderer, not through a second filter."""
-    rig.shim(name="planner", scope="proj-a")
-    rig.shim()
-    rig.cli(["send", "--posture", "none", "--new-name", "curator@proj-a", "waiting"],
-            name="planner", scope="proj-a")
-    wait_until(lambda: queued(rig.daemon, "curator@proj-a"))
+@pytest.mark.parametrize("reason, note", [
+    (BY_HAND, "it was started by hand, not by its own launch, so relaunch it"),
+    (NO_LAUNCH, "it wasn't started by its own launch, so relaunch it"),
+    (NOT_LOGGED, "its launch isn't on record, so relaunch it"),
+    (LOG_UNREAD, None),
+])
+def test_the_start_and_join_notes_say_when_to_relaunch(monkeypatch, tmp_path, reason, note):
+    info = {"bindings": [{"qualified": "planner@proj-a", "tier": "chosen", "adapter": "codex",
+                         "seat_mark": {"seat": "planner", "reason": reason}}]}
+    monkeypatch.setattr(shim_roster, "fetch", lambda *a, **kw: info)
+    note_line = f"\nplanner@proj-a: {note}" if note else ""
 
-    envelope, online = shim_roster.snapshot(daemon_socket(), env={})
+    text, online = shim_roster.render_snapshot(info, env={})
     assert online
-    roster = envelope.split(shim_roster.LABEL + "\n", 1)[1]
-    assert "slot" not in roster and "seat" not in roster
-    assert "planner@proj-a" in roster and "chosen" in roster, "names and tiers stay"
-    assert "adapter claude-shim" in roster
+    assert text.split("\n\n", 2)[2] == "You can write to: planner@proj-a" + note_line
 
-    # ...and the same holds of the text the listener hands turns for the session.
-    injected = listener.answer(event("start", env=session_env(name="x")))
-    roster = injected.split(shim_roster.LABEL + "\n", 1)[1]
-    assert "planner@proj-a" in roster
-    assert "slot" not in roster and "seat" not in roster
+    state = tmp_path / "roster.json"
+    assert shim_roster.write_state(state, {})
+    delta, online = shim_roster.delta(None, state, env={})
+    assert online
+    assert delta == ("(comms roster update: planner@proj-a is now reachable — "
+                     "`moxi comms agents` is always current.)" + note_line)
+    assert shim_roster.delta(None, state, env={}) == (None, True)
 
 
-def test_the_verb_output_is_unchanged_by_the_extraction(rig):
-    """`test_agents_lists_the_names_you_can_message` in `test_cli.py` pins the shape;
-    this pins the empty roster's exact line, which the race note keys on."""
-    code, out = rig.cli(["agents"])
-    assert code == 0
-    assert out == f"{roster_view.NO_BINDINGS}\n"
-    assert roster_view.NO_BINDINGS == "no live bindings — nothing is addressable right now."
+def test_the_start_and_delta_use_the_sessions_current_claim(monkeypatch, tmp_path):
+    env = session_env(name="old", sid="new-name")
+    claimfile.write("new-name", {
+        "socket": env["MOXI_COMMS_CLAIM_SOCKET"],
+        "state": claimfile.BOUND,
+        "claim": {"name": "current", "qualified": "current@proj-a"},
+    })
+    info = {"bindings": [
+        {"qualified": name, "tier": "chosen"} for name in ("current@proj-a", "old@proj-a")
+    ]}
+    monkeypatch.setattr(shim_roster, "fetch", lambda *a, **kw: info)
+    text, online = shim_roster.render_snapshot(info, env=env)
+    assert online
+    assert text.split("\n\n", 2)[2] == "You can write to: old@proj-a"
+
+    state = tmp_path / "roster.json"
+    assert shim_roster.write_state(state, {})
+    text, online = shim_roster.delta(None, state, env=env)
+    assert online
+    assert "old@proj-a is now reachable" in text
+    assert "current@proj-a" not in text
+
+
+def test_a_busy_terminal_with_no_mail_gets_no_note():
+    info = {"bindings": [{"qualified": "planner", "tier": "chosen", "adapter": "terminal",
+                         "asks": True, "unsent_reason": "the terminal is busy"}], "waiting": {}}
+    text, online = shim_roster.render_snapshot(info, env={})
+    assert online
+    assert text.split("\n\n", 2)[2] == "You can write to: planner"
 
 
 def test_offline_is_the_single_honest_line(rig, capsys):
@@ -108,26 +119,13 @@ def test_offline_is_the_single_honest_line(rig, capsys):
     assert "comms roster:" in capsys.readouterr().err, "diagnostics go to stderr"
 
 
-def test_the_race_line_appears_only_when_stamped_and_empty(rig):
-    """The hook may beat the shim's own registration by milliseconds. An empty
-    roster in an identity-stamped session gets ONE honest line about its own binding
-    -- never a claim that partners are unreachable."""
+@pytest.mark.parametrize("own_bound", [False, True])
+def test_no_other_name_has_one_line(rig, own_bound):
+    if own_bound:
+        rig.shim(name="rev", global_=True)
     envelope, online = shim_roster.snapshot(daemon_socket(), env={"MOXI_COMMS_NAME": "rev"})
     assert online
-    lines = envelope.split("\n\n", 2)[2].splitlines()
-    assert lines[1] == "no live bindings — nothing is addressable right now."
-    assert len(lines) == 3 and "rev" in lines[2]
-    assert "may not have completed registration" in lines[2]
-    assert "unreachable" not in lines[2]
-
-    envelope, _ = shim_roster.snapshot(daemon_socket(), env={})
-    assert len(envelope.split("\n\n", 2)[2].splitlines()) == 2, \
-        "no identity stamp, no race line"
-
-    rig.shim(name="planner", scope="proj-a")
-    envelope, _ = shim_roster.snapshot(daemon_socket(), env={"MOXI_COMMS_NAME": "planner"})
-    assert "may not have completed registration" not in envelope, \
-        "a non-empty roster needs no caveat -- the staleness label carries it"
+    assert envelope.split("\n\n", 2)[2] == "Nobody else can be written to right now."
 
 
 # ------------------------------------------------------------------- the listener
@@ -226,8 +224,11 @@ def test_comms_registers_the_listener_by_entry_point_and_the_target_is_stdlib_on
     from moxi_comms import listeners
     (ep,) = [e for e in entry_points(group="moxi.turns.listeners") if e.name == "comms"]
     assert ep.value == "moxi_comms.listeners"
-    assert listeners.LISTENERS == ((("start", "prompt"), "moxi_comms.listener:answer"),)
-    tree = ast.parse(Path(listeners.__file__).read_text())
+    assert listeners.LISTENERS == (
+        (("start", "prompt"), "moxi_comms.listener:answer"),
+        (("interaction",), "moxi_comms.listener:on_interaction"),
+    )
+    tree = ast.parse(Path(listeners.__file__).read_text(encoding="utf-8"))
     assert not [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
 
 
@@ -273,8 +274,7 @@ def test_everything_after_the_double_dash_reaches_claude_unchanged(capsys, turns
                          "--model", "opus", "--", "-n", "z"]) == 0
     out = capsys.readouterr().out
     launch = next(line for line in out.splitlines() if line.startswith("  launch"))
-    plugins = (f"--plugin-dir {turns_plugins / 'moxi-turns'} "
-               f"--plugin-dir {turns_plugins / 'moxi-turns-gate'}")
+    plugins = turns_plugin_words(os.getcwd())
     assert launch.endswith(f"claude --session-id {sid} {plugins} --model opus -- -n z "
                            "-n rev"), "the named id goes ahead of claude's own --"
     # The checkout's own path can hold the word (a branch named for git hooks), so
@@ -290,9 +290,8 @@ def test_moxi_comms_claude_is_the_wrapper(capsys, turns_plugins):
                     prog="moxi comms") == 0
     out = capsys.readouterr().out
     assert out.startswith(f"session {sid}")
-    assert (f"  launch     claude --session-id {sid} --plugin-dir "
-            f"{turns_plugins / 'moxi-turns'} --plugin-dir "
-            f"{turns_plugins / 'moxi-turns-gate'} -n rev") in out
+    assert (f"  launch     claude --session-id {sid} {turns_plugin_words(os.getcwd())} "
+            "-n rev") in out
     assert cli.main(["claude", "--name", "bad name"], prog="moxi comms") == 2
     assert capsys.readouterr().err.startswith("moxi comms claude: --name ")
 
@@ -418,7 +417,7 @@ def test_nothing_parses_a_native_label_back_into_an_identity():
         """CODE as text: docstrings dropped, comments never in the AST at all, so prose
         ABOUT the separator ("tolerate-at-launch") is not mistaken for a use of it. The
         idiom is test_cards.code_text's, next door."""
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,

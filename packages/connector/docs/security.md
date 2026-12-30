@@ -128,8 +128,11 @@ Mint a new key with moxi connector key and give it to the app."
 `moxi connector revoke <id>` revokes one grant, a key included, and `moxi connector
 revoke --all` revokes every grant and key and forgets every client; either works with the
 process up or down, and takes effect on the next call. `moxi connector disable` revokes every grant before it turns the
-switch off, and the process does the same when it stops with the switch off, so no grant
-outlives the door it was made for.
+switch off, and the process does the same when it stops with the switch read as off, so no grant
+outlives the door it was made for. A stop that can't read the config file (a syntax error,
+an unknown key, a wrong type, a file it may not open) can't tell whether the switch is off,
+so it revokes nothing and logs why in one line; the next start refuses until the file
+reads, so the grants it kept stay behind a door that stays closed.
 
 ### Gemini's refresh tokens
 
@@ -192,11 +195,17 @@ secrets' redaction and other scanners catch a key pasted anywhere.
 
 ## What a caller without a token can do
 
-It can't take anything, and it can't push out state you are using: every open route keeps
-bounded state and refuses when full. At most 64 clients that never finished a sign-in
-exist, each dropped after 24 hours; at most 8 sign-ins are in progress, and a ninth is
-refused while the eight stay; codes are minted only through the gate. Per minute, the
-connector takes 10 registrations, 20 loads and 20 posts of the sign-in page, and 60 token
+It can't take anything, and it can't push out state you are using: every open route
+keeps bounded state and refuses when full. At most 64 clients that never finished a
+sign-in exist, each dropped after 24 hours. A client keeps only the fields the connector
+or the MCP library reads again (its name, callbacks, sign-in method, grant and response
+types, scope, and when its secret expires), each text at most 2,048 characters, at most
+8 callbacks, and at most 8 KiB in all as the grants file writes it, where a character
+outside ASCII takes 6 or 12 bytes; a registration past that is refused. So those 64
+clients add at most about 530 KB to the grants file, which the connector reads and
+writes whole in milliseconds. At most 8 sign-ins are in progress, and a ninth is refused
+while the eight stay; codes are minted only through the gate. Per minute, the connector
+takes 10 registrations, 20 loads and 20 posts of the sign-in page, and 60 token
 requests; past a cap it answers 429.
 
 It can still deny service:
@@ -214,7 +223,8 @@ It can still deny service:
   its own, its wrong codes count toward the burn at 20, which drops every live code,
   yours included, and writes a `code-burned` row.
 
-Each lasts only while the caller keeps going. `moxi connector disable` closes the door.
+Each lasts only while the caller keeps going, the client slots up to 24 hours longer.
+`moxi connector disable` closes the door.
 
 ## What crosses the door
 
@@ -228,7 +238,8 @@ notes, your agents' transcripts and memory's index of them, and usage's figures:
 windows, reset times and today's estimated cost, with the redacted names and folders of
 the day's dearest sessions. With memory's `recall`
 (below), it means the words and context the chat sends in, and the redacted pieces local
-agents found in those same places.
+agents wrote. Those agents are told to look in the same places, but they may read any file
+your account can (below).
 
 Before any answer goes out, the connector removes control characters (all but newline and
 tab), DEL, the C1 range and every Unicode format character (bidi controls, zero-width
@@ -321,6 +332,15 @@ the same grant can request any valid identifier it knows; Moxi keeps no app-to-i
 map and does not enumerate identifiers. A missing identifier returns no instructions,
 handoff or ordinary context.
 
+Where comms lists several names (`[connector] identities`), the identifier also picks
+the comms name a chat acts for: comms' tools read only the mail of the name the
+identifier picks and send as that name, and `startup` shows that name's mail line and
+records the chat's session as that name's chat address. That choice is the same selector,
+not an authorization boundary: the connector can't tell one chat under a grant from
+another, so any signed-in chat that passes a listed name's identifier reads that name's
+mail and sends as it. No door, route or sign-in is added for a name; each is reached
+through the existing one.
+
 Layered instructions are off by default and ship with no body. When enabled, the global
 file and selected identifier file, each where it exists, must be a stable, bounded UTF-8
 snapshot whose credentials, broad-secret and personal-data scan returns it unchanged. A
@@ -356,13 +376,16 @@ Alongside the identifier, `startup` may take the calling chat's Claude Code sess
 connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
 most 200 characters), stores nothing itself, and hands an id that passes to each module
 that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
-there. `startup` then says, in a fixed line, what comms' file already shows of that id:
+there. Where sessions' copying of cloud sessions is on (`cloud.enabled`), sessions also
+records the id and copies that session's transcript to your machine, and, when a newer
+chat's `startup` gives another id, copies the transcript of the chat before it at once.
+`startup` then says, in a fixed line, what comms' file already shows of that id:
 that it works, was refused before, can't be rung without the `claude` command or isn't
 tested yet. It starts no turn to find out. The
 id never reaches the call log, the answer or any page. The tool stays marked
 read-only: a tool the app asks about before every call can't start a session that runs
-unattended, and the write is the caller's own address, the same id writing the same
-address. "What a chat can write, and what reaches later chats unasked" below names the write and what
+unattended, and the writes are the caller's own address and, with sessions' copying on,
+its own transcript, the same id writing the same address. "What a chat can write, and what reaches later chats unasked" below names the write and what
 it sets off.
 
 ### handoff
@@ -435,24 +458,41 @@ session without that session asking, each with what bounds it:
   unless you set a remote.
 - **Call-log rows.** `startup` logs versions and counts, while `handoff` logs counts and
   the filed path. Neither logs instruction, handoff or provider text.
-- **The chat's address.** `startup` is marked read-only and records one thing, the calling
-  chat's own address (its session id), through comms, into one file in comms' state
-  folder. The newest call wins, and the id is never shown: the `comms chat address` row
-  of `moxi connector status` says only whether an address is recorded, when, when it last
-  changed and whether it is stale.
+- **The chat's address.** `startup` is marked read-only and records the calling chat's
+  own address (its session id), through comms, into one file in comms' state folder. The
+  newest call wins, and the id is never shown: the `comms chat address` row of `moxi
+  connector status` says only whether an address is recorded, when, when it last changed
+  and whether it is stale. Where sessions' copying of cloud sessions is on, sessions also
+  records the id in its list of cloud sessions and copies that session's transcript to
+  this machine, and when a later `startup` gives another id, it copies the transcript of
+  the session before at once. `moxi sessions cloud list` shows the list; `moxi sessions
+  cloud remove` takes a session and its copy away.
 - **A steered chat can move the address.** `startup` records whatever well-formed id a
   chat passes. A chat steered by text it read could pass another session's id from the
-  same account, and rings would then go there as that session's user turns. Bounds: only
-  sessions the machine's claude.ai sign-in can reach, the same framed and capped text,
-  and the next `startup` with the right id takes the address back. `moxi connector
-  status` shows when the address last changed.
+  same account, and rings would then go there as that session's user turns. With
+  sessions' copying on, that session is copied too, onto your own machine, like the
+  chat's own. Bounds: only sessions the machine's claude.ai sign-in can reach, the same
+  framed and capped text, and the next `startup` with the right id takes the address
+  back; a copy stays on your machine, never leaves it through `startup`, and `moxi
+  sessions cloud remove` removes it. `moxi connector status` shows when the address last
+  changed.
 - **Facilitate mode.** `facilitate` turns facilitate mode on or off for the calling
   sign-in, and it stays that way in every later chat under that sign-in until a chat
-  switches it back or the sign-in is revoked. While it is on, every tool reply under the
-  sign-in carries the fixed reminder. The app calls `facilitate` only when you ask, but
-  the connector can't tell an ask from a call a steered chat makes, so a steered chat can
-  turn it on or off. Bounds: the reminder is fixed text that no chat or agent writes;
-  its file, `STATE/connector/facilitate/facilitate.json`, holds grant ids only; `moxi
+  switches it back. A sign-in with a label also turns it on or off for its label, app,
+  identity and kind: a later sign-in that matches all four, which only a code you mint at
+  your terminal can make, starts with it as the label last had it, and a revoke leaves the
+  label's switch as it was. So a chat that holds a token can change the switch of every
+  sign-in that shares its label, and nothing else: not its label, not the reminder. While
+  it is on, every tool reply under the sign-in carries the reminder. The app calls
+  `facilitate` only when you ask, but the connector can't tell an ask from a call a steered
+  chat makes, so a steered chat can turn it on or off. Bounds: the reminder is the shipped
+  text, or the words of the setting `facilitate.reminder`, one text for every sign-in. No
+  connector tool writes that setting; it lives in your config file, so whoever can change
+  that file can change it, an agent on the machine as well as you. It holds at most 800
+  characters after the scrub and rides twice on each reply, in the text and in the
+  structured value, so at most 1,600 characters a reply; a change reaches the next reply
+  with no restart. The switch's file, `STATE/connector/facilitate/facilitate.json`, holds
+  grant ids and labels, no token, 0600 in a 0700 directory; `moxi
   connector status` names the sign-ins it is on for; and the call log marks each saved
   switch and each reminded answer. To take the write away, withhold `facilitate` with
   `tools.withheld`; while it is withheld, facilitate mode is off for every sign-in.
@@ -514,10 +554,15 @@ memory's `connector` extra also serves `recall`, a chat's recall, which is not a
 read tool. While memory's `recall.chat.enabled` is on (it is off by default), each
 call with words starts an agent on your machine that spends tokens on your account: the
 launcher's `chat-recall` child preset, which memory ships, launched headless through the
-launcher with the chat's words and context as its context. It reads your notes folders
-and searches memory's index and past sessions for those words. Its tool list, its run
-limits, its hold cap and how many run at once are memory's and the preset's settings,
-not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
+launcher with the chat's words and context as its context. Its brief tells it to read
+your notes folders and search memory's index and past sessions for those words, but that
+is the brief, not a limit: its tool list names tools, not folders, so its `read` and
+`search` reach any file your account can read, not only those places, and the read
+tools' own limits above don't apply to it. What does hold is the tool list itself (no
+tool but those, so no edit and no other command) and the redaction on the way out,
+below, which hides known kinds of keys, not ordinary text. Weigh that before you turn it
+on. Its tool list, its run limits, its hold cap and how many run at once are memory's and
+the preset's settings, not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
 `moxi launcher presets show child.chat-recall` shows the preset as it resolves on your
 machine. turns enforces the tool list and the run limits inside the agent's
 session, and checks its report before the tool hands any of it back. What it hands back
@@ -593,6 +638,9 @@ mail from other sessions, which memory doesn't store; a row memory stored before
 recorded writers is never returned until `moxi memory reindex` writes it again, and the
 rows of a Codex rollout that Codex compressed, which sessions can't read, are never
 returned at all.
+
+Sessions read from Claude Desktop's Cowork folders and sessions uploaded with `moxi
+sessions upload` are served like every session, by the same rules.
 
 No full local path leaves through the transcript tools' session fields: `list_sessions`
 and `read_session` give a session's folder as its last segment only. `read_session` also
@@ -755,12 +803,17 @@ note's path, so you can see afterwards which notes a chat opened; `handoff` adds
 of the handoff it filed, so you can see each one a chat filed; a saved `facilitate` call
 adds `facilitate`, `on` or `off`, and a row whose answer carried the facilitate reminder
 adds `reminded: true`, neither with the reminder's text; no row holds the words
-searched for, the text read or a session id. No row holds a token, a code, an
+searched for, the text read or a session id. A tool call whose answer was a refusal has
+the answer's code as `refusal` on its row, whichever tool gave it. A call whose token was
+refused, though it belongs to a sign-in or key the grants file still holds, has that
+grant's id as `refused_grant` and the cause as `refused_why` (`revoked`, `ended`, `stale`
+or `expired`, the first that holds), and its `grant` stays empty: nobody was let in. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is
 collapsed: past 10 a minute of one route and status (every request without a valid grant,
 metadata fetches and page loads among them) and past 10 registrations a minute, the rest
-of the minute is one row with a count, so a flood can't fill the disk.
+of the minute is one row with a count, so a flood can't fill the disk. Calls refused
+under a known grant are counted apart from a stranger's, one count for each cause.
 
 ## Processes of your own user
 

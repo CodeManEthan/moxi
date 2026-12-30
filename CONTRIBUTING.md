@@ -34,6 +34,12 @@
    remove its row, or, when the edit shows no new time, to rewrite its row to the new
    text. A new line that shows a time calls the formatter. A scoped check compares each
    list with the merge base, and no list may grow.
+8. A helper Python that shipped code starts carries `-P` (or `-I`) right after the
+   interpreter, `[sys.executable, "-P", "-m", ...]`, so it runs the same from every
+   folder; shipped code makes no process pool. `moxi-dev check`'s starts step reads every
+   `.py` file under a package's `src/`, vendored code left out, and refuses a start
+   without the option; `-m pytest` passes. A rightful exception carries
+   `noqa: MX8 -- <why>` on the line of the `-m`, the `-c` or the import.
 
 ### Names anyone can see: config keys, flags, verbs, scripts, parameters, tools and output
 
@@ -102,6 +108,15 @@
    question (`is_open`, `has_page`), never a bare noun (`page`, `notes`, `timer`,
    `flag`, `value`).
 
+### Install questions
+
+Use `moxi.choices.ask_own` when a yes would change, replace, move or run something
+that was the person's before Moxi, such as a file, a harness setting or a program.
+That includes a folder that is already a git repo. If nobody answers, leave it alone.
+Declare Moxi's own switches in `QUESTIONS` so the install settles and lists them.
+To supply your own line for a switch in the install list, return a `CHOICES` entry
+with that switch's key.
+
 ### Marking an exception
 
 A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
@@ -109,8 +124,9 @@ A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `A`, `FBT`, and `F821` for an undefined name, marked only where the name is defined in a
 way ruff can't see) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
 one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; the
-machine-text step's `MX6`; and the shown-time step's `MX7`. A Markdown or TypeScript
-line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The check refuses a bare `# noqa`,
+machine-text step's `MX6`; the shown-time step's `MX7`; and the starts step's `MX8`. A
+Markdown or TypeScript line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The
+check refuses a bare `# noqa`,
 and a mark for one of these codes without its `-- <why>`. A console script's name is
 held by contract check 7, which takes no mark.
 
@@ -144,3 +160,19 @@ A package with marked lists carries `tests/test_keep_sorted.py`, which asserts
 `moxi_dev.keep_sorted.check` of the package finds nothing. The check also refuses a
 heading in that package's README that starts with a number, outside code blocks, and
 names any package that has a marked list and no such test.
+
+### Versions and the CHANGELOG
+
+A change to a package says what it changes in that package's `CHANGELOG.md`, and leaves
+version numbers to the release.
+
+1. Add your entry as a new bullet at the top of the `## Unreleased` section, right after
+   the heading's blank line. A bullet may wrap. Change no line you didn't add.
+2. Never add a version heading, or a second `## Unreleased`.
+3. Never change a package's `version`, or the floor (`>=`) of its requirement on another
+   package in this repository, in its dependencies or an extra.
+4. The release sets both, and dates the section's lines under the new version
+   (`moxi publishing bump`).
+
+`moxi-dev check` refuses a version heading no release dated, a changed version and a
+raised floor, and names the fix.

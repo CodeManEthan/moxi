@@ -516,7 +516,7 @@ def test_migrate_accepts_a_last_statement_without_a_semicolon(tmp_path):
     conn = store.connect(tmp_path / "s.db")
     store.migrate(conn, ["CREATE TABLE a (x); CREATE TABLE b (y)"])
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-    assert names == {"a", "b"}
+    assert names - {"_moxi_store_owner"} == {"a", "b"}
     conn.close()
 
 
@@ -527,7 +527,7 @@ def test_a_failing_step_keeps_the_steps_before_it_and_none_of_itself(tmp_path):
         store.migrate(conn, steps)
     assert pragma(conn, "user_version") == 1
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-    assert names == {"a"}
+    assert names - {"_moxi_store_owner"} == {"a"}
     assert not conn.in_transaction
     conn.close()
 

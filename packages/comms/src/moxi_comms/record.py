@@ -15,9 +15,10 @@ The interface, in full:
                  channel_name(channel_id) -> name | None
     principals   register_principal(name) -> principal_id
                  deny_send(principal, channel_id) / can_send(principal, channel_id)
-    posting      post_as_user(user_id, channel_id, content, *, token=None)
+    posting      post_as_user(user_id, channel_id, content, *, token=None, person=False)
                                                            -- operator lane; the local
                                                               backend checks the token
+                                                              and keeps the person mark
                  post_as_identity(qualified, channel_id, content)
                                                            -- daemon-stamped agent post
                  post_as_reserved(name, channel_id, content)
@@ -34,6 +35,9 @@ The interface, in full:
                                                            -- that invocation id, or
                                                               None when the message
                                                               has none
+                 person_of(message_id) -> bool
+                                                           -- whether the message
+                                                              carries the person mark
                  report_kind_of(message_id) -> str | None
                                                            -- `report` or `finding`, or
                                                               None when the message has
@@ -107,17 +111,6 @@ MAX_CONTENT_LENGTH = 16_000
 
 class RecordError(Exception):
     pass
-
-
-class RateLimited(RecordError):
-    """429. `retry_after` is seconds, surfaced, never swallowed here --
-    the send verb owns the retry policy."""
-
-    def __init__(self, retry_after: float, *, scope: str = "unknown", global_: bool = False):
-        super().__init__(f"429 rate limited, retry after {retry_after}s")
-        self.retry_after = retry_after
-        self.scope = scope
-        self.global_ = global_
 
 
 class Forbidden(RecordError):
@@ -308,7 +301,7 @@ def open_record(explicit: str | None = None, *, role: str = "reader", env=None,
 
 
 __all__ = ["AUTHOR_IDENTITY", "AUTHOR_OPERATOR", "AUTHOR_RESERVED", "AUTHOR_OPERATOR_OLD",
-           "MAX_CONTENT_LENGTH", "RecordError", "RateLimited", "Forbidden", "Fatal",
+           "MAX_CONTENT_LENGTH", "RecordError", "Forbidden", "Fatal",
            "Message", "Subscription", "MOCK", "LOCAL", "BACKENDS",
            "BackendChoice", "SOURCE_FLAG", "SOURCE_ENV", "SOURCE_CONFIG", "SOURCE_DEFAULT",
            "backend_choice", "backend_name", "default_backend", "open_record"]

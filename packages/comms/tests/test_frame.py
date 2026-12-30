@@ -18,8 +18,9 @@ from conftest import wait_for_queue
 
 from moxi_comms.adapters import shim_roster
 from moxi_comms.context import CONTEXT_BLOCK, MOXI_COMMS_PATH_LINE
-from moxi_comms.adapters.claude_shim import (digest_header, digest_senders, frame_line,
-                                             humanize_age, parse_timestamp, render_digest)
+from moxi_comms.adapters.claude_shim import (SENT_AGAIN_MARK, digest_header,
+                                             digest_senders, frame_line, humanize_age,
+                                             parse_timestamp, render_digest)
 from moxi_comms.paths import daemon_socket
 
 HOUR = 3600.0
@@ -39,7 +40,7 @@ def author(name="planner@proj-a", tier="chosen", attribution="verified") -> dict
 
 def payload(*, message_id="101", room="#names", text="body", backlog=False,
             timestamp=None, **extra):
-    """The shape the daemon delivers -- `daemon._deliver` builds exactly these keys,
+    """The shape the daemon delivers -- `daemon._payload` builds exactly these keys,
     and `test_the_synthetic_payload_really_is_the_delivered_shape` proves it."""
     return {"message_id": message_id, "channel_id": "c1", "room": room,
             "author": author(),
@@ -51,7 +52,7 @@ def payload(*, message_id="101", room="#names", text="body", backlog=False,
 
 
 def test_the_synthetic_payload_really_is_the_delivered_shape(rig):
-    """The fixture above CLAIMS to mirror `daemon._deliver`; nothing pinned it, so a key
+    """The fixture above CLAIMS to mirror `daemon._payload`; nothing pinned it, so a key
     added or renamed there would leave every rendering test in this file exercising a
     shape the daemon no longer sends. One real delivery, key sets compared -- the author
     sub-dict included, because that is where the marks are read from."""
@@ -61,7 +62,7 @@ def test_the_synthetic_payload_really_is_the_delivered_shape(rig):
     assert code == 0
     wait_for_queue(reviewer, 1)
     real = reviewer.queue[0]
-    assert set(real) == set(payload()), "daemon._deliver and the fixture must agree"
+    assert set(real) == set(payload()), "daemon._payload and the fixture must agree"
     assert set(real["author"]) == set(payload()["author"])
 
 
@@ -161,6 +162,25 @@ def test_the_bits_keep_their_order_when_a_frame_carries_all_of_them():
 
 # ---------------------------------------------- the audience mark
 
+def test_a_message_sent_again_says_so_after_its_held_mark():
+    assert SENT_AGAIN_MARK == ("sent again: it may be in this conversation or an earlier "
+                               "one already")
+    line = frame_line(payload(held=True, sent_again=True), now=T0 + 60)
+    bits = line.split(" · ")
+    held = next(i for i, bit in enumerate(bits) if bit.startswith("[held]"))
+    assert bits[held + 1] == SENT_AGAIN_MARK
+    assert frame_line(payload(sent_again=True)) == (
+        "[comms] from planner@proj-a · msg 101 · " + SENT_AGAIN_MARK)
+
+
+@pytest.mark.parametrize("extra", [{}, {"sent_again": False}, {"sent_again": None}])
+def test_a_payload_not_sent_again_renders_the_same_bytes(extra):
+    for base in ({}, {"held": True}, {"reply_to": "99", "posture": "once"}):
+        assert frame_line(payload(**base, **extra), now=T0 + 60) == frame_line(
+            payload(**base), now=T0 + 60)
+    assert frame_line(payload(**extra)) == "[comms] from planner@proj-a · msg 101"
+
+
 def test_no_audience_renders_nothing():
     """Silent by default: a message with no audience frames exactly as before the mark."""
     assert frame_line(payload()) == "[comms] from planner@proj-a · msg 101"
@@ -199,16 +219,17 @@ def test_the_mark_reaches_the_digest():
     assert "· audience: operator" in digest
 
 
-def test_interrupt_mail_says_so_only_when_it_was_steered_into_a_turn():
-    """`[interrupt]` tells the reader why mail came mid-turn: it is on a steered
-    digest's interrupt mail, and on nothing that came at a boundary."""
+def test_mail_sent_to_steer_says_so_only_when_it_was_steered_into_a_turn():
+    """`[steered]` tells the reader why mail came mid-turn: it is on a steered digest's
+    mail sent to steer, and on nothing that came at a boundary."""
     mail = payload(interrupt=True)
     assert frame_line(mail, steered=True) == \
-        "[comms] from planner@proj-a · msg 101 · [interrupt]"
+        "[comms] from planner@proj-a · msg 101 · [steered]"
     assert frame_line(mail) == "[comms] from planner@proj-a · msg 101"
     assert frame_line(payload(), steered=True) == "[comms] from planner@proj-a · msg 101"
-    assert "· [interrupt]" in render_digest([mail], steered=True)
-    assert "[interrupt]" not in render_digest([mail])
+    assert "· [steered]" in render_digest([mail], steered=True)
+    assert "[steered]" not in render_digest([mail])
+    assert "[interrupt]" not in render_digest([mail], steered=True)
 
 
 # --------------------------------------------- the rarer marks, in a REAL digest
@@ -702,7 +723,7 @@ def test_layer_one_leads_with_the_context_block_from_the_one_constant(rig):
     assert online
     assert envelope.startswith(CONTEXT_BLOCK + "\n\n")
     assert shim_roster.BLOCK is CONTEXT_BLOCK, "imported, never a hand copy"
-    assert envelope.index(CONTEXT_BLOCK) < envelope.index(shim_roster.LABEL), \
+    assert envelope.index(CONTEXT_BLOCK) < envelope.index(shim_roster.NAMES_PREFIX), \
         "the block first: the roster under it is what the verbs address"
     assert "planner@proj-a" in envelope
 
@@ -713,7 +734,7 @@ def test_layer_one_is_the_block_the_comms_line_and_the_roster_and_nothing_else(r
     block, line, roster = envelope.split("\n\n", 2)
     assert block == CONTEXT_BLOCK
     assert line == MOXI_COMMS_PATH_LINE.format(comms=shim_roster.comms_command({}))
-    assert roster.startswith(shim_roster.LABEL + "\n")
+    assert roster == "You can write to: planner@proj-a"
     assert "Comms primer" not in envelope
     for retired in ("`(standing)` is a durable", "is verified: the daemon tied",
                     "replayed history"):
@@ -749,7 +770,7 @@ def test_the_block_reaches_the_session_in_the_listeners_answer(rig):
     rig.shim(name="planner", scope="proj-a")
     injected = _start(_launched_env())
     assert injected.startswith(CONTEXT_BLOCK)
-    assert shim_roster.LABEL in injected
+    assert shim_roster.NAMES_PREFIX in injected
     assert "comms reply <message-id>" in injected, "the half no seat was ever told"
 
 

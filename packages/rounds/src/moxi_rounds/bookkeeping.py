@@ -103,11 +103,12 @@ def of_side(git: Git, paths: Iterable[str], base: str, head: str, *,
 def is_version_only(git: Git, path: str, base: str, head: str) -> bool:
     """Whether the diff of `path` between `base` and `head` adds or removes at least one
     line and every line it adds or removes is a `version = "<text>"` line. A diff git
-    gives no lines for (a binary file, a mode change) or can't give at all is not."""
+    gives no lines for (a binary file, a mode change) or can't give at all is not, nor is
+    one that is not UTF-8."""
     try:
         said = git._run("diff-tree", "-p", "-U0", "--no-renames", "--no-textconv",
                         base, head, "--", path)[1]
-    except GitError:
+    except (GitError, UnicodeDecodeError):
         return False
     changed = 0
     in_hunk = False

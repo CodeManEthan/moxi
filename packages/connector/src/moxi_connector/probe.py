@@ -16,6 +16,9 @@ The check's side, `run(origin, ...)`, in the verb's process, in order:
 3. an unauthenticated `POST O/mcp`, which must answer 401 with a `resource_metadata`
    challenge.
 
+Each step that got an HTTP answer keeps its status (`Step.status`), so the verb's `check`
+row says what the call without a sign-in got, whether the step passed or not.
+
 Nothing here runs unless the user types the verb. The HTTP call is an argument, so a test
 drives the steps against a door on loopback.
 """
@@ -126,11 +129,14 @@ def fetch(method: str, url: str, headers: dict[str, str], body: bytes | None) ->
 
 @dataclass
 class Step:
-    """One step of the check: its name, whether it passed, and what it shows."""
+    """One step of the check: its name, whether it passed, what it shows, and the HTTP
+    status its request got (None for a step that makes no request, and for a request
+    that got no answer)."""
 
     name: str
     passed: bool
     text: str
+    status: int | None = None
 
 
 def run(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
@@ -155,20 +161,20 @@ def run(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
     seen = isinstance(seen, dict) and seen.get("seen") is True
     resource = _resource(got.body)
     if got.status == 200 and resource == origin.resource and seen:
-        steps.append(Step("reach", passed=True,
+        steps.append(Step("reach", passed=True, status=got.status,
                           text=f"GET {url} as {USER_AGENT} reached this connector and answered "
                                "its metadata: the edge lets Claude's user agent through"))
     elif not seen:
-        steps.append(Step("reach", passed=False,
+        steps.append(Step("reach", passed=False, status=got.status,
                           text=f"GET {url} answered {got.status}, but the request never reached "
                                f"this connector: something on the way answered it (an edge page, "
                                f"a bot rule, another server on the port)"))
     elif got.status != 200:
-        steps.append(Step("reach", passed=False,
+        steps.append(Step("reach", passed=False, status=got.status,
                           text=f"GET {url} reached this connector and answered "
                                f"{got.status}, not 200"))
     else:
-        steps.append(Step("reach", passed=False,
+        steps.append(Step("reach", passed=False, status=got.status,
                           text=f"GET {url} reached this connector, but its metadata names "
                                f"the resource {resource!r}, not {origin.resource!r}"))
 
@@ -182,11 +188,11 @@ def run(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
     else:
         challenge = got.headers.get("www-authenticate", "")
         if got.status == 401 and "resource_metadata=" in challenge:
-            steps.append(Step("unsigned", passed=True,
+            steps.append(Step("unsigned", passed=True, status=got.status,
                               text=f"POST {mcp} without a token answered 401 pointing at "
                                    "the metadata, as the apps need"))
         else:
-            steps.append(Step("unsigned", passed=False,
+            steps.append(Step("unsigned", passed=False, status=got.status,
                               text=f"POST {mcp} without a token answered {got.status}"
                                    + ("" if got.status != 401 else " with no resource_metadata")
                                    + ", not 401 with resource_metadata"))
@@ -211,5 +217,43 @@ def passed(steps: list[Step]) -> bool:
     return bool(steps) and all(s.passed for s in steps)
 
 
-__all__ = ["Fetch", "HEADER", "KEEP", "LIFE", "Probes", "Reply", "STEP_WAIT", "Step",
-           "USER_AGENT", "fetch", "passed", "run"]
+@dataclass(frozen=True)
+class Checked:
+    """One check run and recorded: its `url`, `steps`, whether it `passed` (the note
+    aside), the first step that `failed`, what the call without a sign-in got
+    (`unsigned_status`), and `row_error`, the exception that kept its `check` row out of
+    the call log, else None."""
+
+    url: str
+    steps: list[Step]
+    passed: bool
+    failed: str | None
+    unsigned_status: int | None
+    row_error: Exception | None = None
+
+
+def check(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
+          provider: str | None = None) -> Checked:
+    """`run` against `origin`, then its `check` row in the call log: what `moxi connector
+    check` and the connector's page both do. Raises what `run` raises (`moxi.ipc.IpcError`
+    when the control socket stops answering); the row's own failure is returned."""
+    from . import calllog
+
+    steps = run(origin, ask=ask, fetch=fetch, provider=provider)
+    counted = [s for s in steps if s.name != "note"]
+    ok = passed(counted)
+    failed = next((s.name for s in steps if not s.passed), None)
+    unsigned = next((s.status for s in steps if s.name == "unsigned"), None)
+    try:
+        calllog.CallLog().write({"at": calllog.now(), "kind": "check", "url": origin.url,
+                                 "passed": ok, "failed": failed,
+                                 "steps": {s.name: s.passed for s in counted},
+                                 "unsigned_status": unsigned},
+                                durable=True, collapse=None)
+    except Exception as exc:  # noqa: BLE001 - the check's answer stands without its row
+        return Checked(origin.url, steps, ok, failed, unsigned, exc)
+    return Checked(origin.url, steps, ok, failed, unsigned)
+
+
+__all__ = ["Checked", "Fetch", "HEADER", "KEEP", "LIFE", "Probes", "Reply", "STEP_WAIT", "Step",
+           "USER_AGENT", "check", "fetch", "passed", "run"]

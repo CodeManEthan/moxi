@@ -32,30 +32,30 @@ package, and each installed module's segment), since a render can't write it.
 
 ### Claude Code's setting
 
-After the install, statusline looks at the `statusLine` setting in Claude Code's user
-`settings.json` (in `$CLAUDE_CONFIG_DIR`, else `~/.claude`):
+On install, statusline reads the `statusLine` setting in Claude Code's user
+`settings.json` (in `$CLAUDE_CONFIG_DIR`, else `~/.claude`). If neither the file nor
+its directory exists, setup leaves them alone.
 
-- Moxi's line already: it points the setting at this environment's render, and asks
-  nothing.
-- No status line: it asks "Use Moxi's status line in Claude Code? [Y/n]". Yes sets Moxi's
-  line, with the items you saved, or the default items when you saved none.
-- Your own line: it offers to run that line once with test input, to see what it shows
-  (your script may store what it is given, so it asks first). Then it says what it
-  found and offers two things:
+- If Claude Code already uses Moxi's line, setup points it at this environment's render.
+- If Claude Code has no line, the first install sets Moxi's line without asking, even
+  when nobody is at the keyboard. It uses your saved items or the defaults.
+- If Claude Code uses your own line, the first install can ask you two questions. It
+  first asks permission to run your line once with test input. Your script may store
+  that input. Enter allows the preview. Setup then asks whether to switch to Moxi's line.
+  Enter keeps yours.
   1. Switch to Moxi's line, set up to show the same pieces in the same order and rows,
      plus the installed modules' segments yours lacked at the end of the first row.
-     Pieces Moxi has that yours didn't show stay off. When your line shows Claude's 5h
-     and 7d limits and usage isn't installed, it says `moxi install usage`. Your line is
-     kept for `restore`.
-  2. Keep your line. Nothing is written; it prints one command per piece of Moxi's line
-     (cache's timer first) to call from your script, with what each costs, measured just
-     then. `moxi statusline pieces` prints the same list later.
+     Pieces Moxi has that yours didn't show stay off. If your line shows Claude's 5h
+     and 7d limits, Moxi keeps their place in the layout. Run `moxi install usage` if
+     you need the module that renders them. Your line is kept for `restore`.
+  2. Keep your line. If an installed module adds a piece, setup prints its command and
+     measures what it costs. Cache's timer comes first. `moxi statusline pieces` prints
+     the same list later.
 
-It asks once and records the answer, so a later install asks nothing; `moxi statusline
-use` asks again. With nobody at the keyboard it asks nothing, runs nothing and records
-nothing: with no line it says how to switch, and over your own line it prints both
-offers' commands. An install never edits your own command: it replaces the setting whole
-or leaves it alone.
+If either question goes unanswered, setup leaves your setting in place and saves no
+answer. An update preserves your choice, including an empty setting. The install list
+shows whose line Claude Code uses and how to change it. To make the choice yourself,
+run `moxi statusline use`.
 
 The test run is your command as Claude Code runs it (see "The shell" below), with
 made-up input on stdin: each piece of it (the folder, branch, model, effort, context, limits, session,
@@ -183,9 +183,15 @@ against the module's budget (three times the start of `python -I -c pass`), and 
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), statusline has a page in the shell
 where you pick the line's items, put them in order and see the line before Claude Code
-does: `moxi install statusline --with ui`.
+does: `moxi install statusline --with ui`. It stands in ui's kit: the title `Status line`,
+under it a summary line of the counts (`5 items on the line · 4 off`) and what the page is
+for, then four sections, each a heading over one box, in this order: Preview, The line,
+Options and Claude Code's status line. What Save, Discard or an act answered stands under
+the header, and a problem (a config that can't be read, a draft that can't be saved, a
+preview that failed, Claude Code's settings) is a failure notice where it applies.
 
-- **The line.** Three lists: Row 1, Row 2 and Off. Each item on the line has a switch
+- **The line.** One box with three lists under their heading rows, Row 1, Row 2 and Off,
+  each with its count; an item is one line. Each item on the line has a switch
   that turns it off and up and down buttons that move it one place. Moving the last item
   of row 1 down puts it at the start of row 2, starting row 2 when there is none, and
   moving the first item of row 2 up puts it at the end of row 1. An item switched on
@@ -203,8 +209,8 @@ does: `moxi install statusline --with ui`.
   the render fails or runs past 2 seconds, the preview says why.
 - **Save and Discard.** Every change goes into a draft, and the preview shows it at
   once. Claude Code's line changes only when you press Save, which writes the draft to
-  the config in one checked write; Discard drops it. Both show while the draft differs
-  from the saved config, with how many settings it changes ("2 settings changed"): all
+  the config in one checked write; Discard drops it. Both stand at the header's right
+  while the draft differs from the saved config, with how many settings it changes ("2 settings changed"): all
   the moves and switches in the line are one setting, `show`. A draft the config's
   check refuses shows why in place of the preview, and Save stays off until you fix it.
   When the config file changed since the page read it, the page reads the new file,
@@ -227,4 +233,4 @@ browser UI shell.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-statusline-v0.1.2/packages/statusline/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-statusline-v0.1.3/packages/statusline/LICENSE).

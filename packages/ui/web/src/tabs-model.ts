@@ -2,7 +2,7 @@
 // events the strip sends, where an arrow key or Home or End moves the focus, which tab
 // holds the strip's tab stop, where the focus goes once a closed tab is gone, which tabs
 // draw the gap before them, a close button's name, how far the strip scrolls to show a
-// tab, and which of its edges fade.
+// tab, which of its edges fade, and whether a press a tab moved away from still counts.
 
 /** The attributes of `<moxi-ui-tab>` that carry text. One that is unset or blank draws nothing. */
 export const TAB_TEXT_ATTRIBUTES = ["key", "label"] as const;
@@ -126,4 +126,23 @@ export const EDGE_SLACK_PX = 2;
  */
 export function fadedEdges(scroll: number, view: number, content: number): { before: boolean; after: boolean } {
   return { before: scroll > EDGE_SLACK_PX, after: content - scroll - view > EDGE_SLACK_PX };
+}
+
+/** A box on the screen in CSS pixels, as `getBoundingClientRect` gives it. */
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Whether a press that went down on a tab, or on its close button, and came up at (`x`,
+ * `y`) off it still counts as a click on it: the pointer came up inside `down`, the box the
+ * tab or button had when the press went down. Then the pointer stayed where it was and the
+ * tab moved from under it, as when a line drawn above the strip arrives during the press;
+ * a pointer dragged off the box before it came up counts for nothing.
+ */
+export function pressHeld(down: Box, x: number, y: number): boolean {
+  return x >= down.left && x <= down.right && y >= down.top && y <= down.bottom;
 }

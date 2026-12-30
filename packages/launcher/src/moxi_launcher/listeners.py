@@ -11,14 +11,19 @@ ACP recorder (`listen_acp`) observes `ready` and `interaction` for a launch on t
 Codex seat listener, the handoff pointer and the line for each child that starts only
 when asked answer `start`, the event whose answers turns adds to start context; turns
 asks them only when the launcher is on its `start.order`, and joins their answers in the
-order below. The child rows (`listen_children`) fire a launch's
+order below. The handoff prompt listener records new work on `prompt` to lift the
+session's handoff prompt mark. The child rows (`listen_children`) fire a launch's
 children at its prompts, with the `prompt` row's own bound (`wait_ms`), and end them at a
 child's `turn`, a parent's `invocation` and a parent's `gone`; the reminder row
 (`remind_after_tool`) adds a child's `parent_reminder` to the parent's tool calls, its
 floor keeping turns from asking it on a launch with no such child. The status row
 (`listen_status`) answers `after-tool` with one line for each child that sets `status`
 and each of that child's own children, while the child's firing is open; its floor keeps
-turns from asking it on the main loop of a launch with no such child.
+turns from asking it on the main loop of a launch with no such child. The hold
+(`listen_handoff.hold`) answers `stop`: a build job's marked run that stops past its stop
+mark with no state in its hand-off file is held once, with a line naming that file. The
+row beside it (`listen_handoff.describe`) hears each `ready` and `load`, and looks at a
+`turn` and a `gone` for a handoff the session wrote.
 
 **A launch belongs to the one session process the launcher started for it.** Each launch
 stamps `MOXI_LAUNCHER_REQUEST` into its session's environment, and every process the session
@@ -54,7 +59,10 @@ LISTENERS = (
     (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
+    (("stop",), "moxi_launcher.listen_handoff:hold"),
+    (("ready", "load", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
     (("start",), "moxi_launcher.listen_children:start"),
+    (("prompt",), "moxi_launcher.handoff_prompt:on_prompt"),
     (("prompt",), "moxi_launcher.listen_children:prompt",
      {"wait_ms": "moxi_launcher.listen_children:wait_ms",
       "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
@@ -69,6 +77,7 @@ LISTENERS = (
      {"floor": "moxi_launcher.listen_status:floor"}),
     (("gone",), "moxi_launcher.listen_children:gone"),
     (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
+    (("ready",), "moxi_launcher.writing_rules:on_ready"),
 )
 
 #: The launch's stamp: the request id of the launch that started the session.

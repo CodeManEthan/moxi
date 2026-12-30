@@ -24,7 +24,7 @@ import pytest
 from conftest import wait_until
 
 from moxi import modules
-from moxi_comms import api, kinds, page, pagehandlers
+from moxi_comms import api, kinds, machine_line, page, pagehandlers
 from moxi_dev.testing import PROC_WAIT_S
 
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
@@ -199,8 +199,8 @@ def test_the_page_declares_its_reads_and_acts():
     assert not any(r["confirmed"] for r in routes.values())
     assert not routes["/api/mail"]["query"] and not routes["/api/mail"]["stream"]
     assert routes["/api/events"]["stream"] and list(routes["/api/events"]["topics"]) == ["roster"]
-    assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "project-facts.js",
-                                  "roster.js", "send.js"]
+    assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "panel-feed.js", "project-facts.js",
+                                  "roster.js", "send.js", "session-facts.js"]
     assert exported["budget"] == {"rss": "120M", "fds": 64}
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
@@ -220,10 +220,12 @@ def test_no_route_but_the_mail_is_the_gateways():
 
 
 def test_a_row_is_the_reads_fields_and_no_shape_carries_a_path_or_a_token():
-    # Every field of `api.RosterRow`, and `harness`, which the page server adds.
+    # Every field of `api.RosterRow` but who may steer it, which the page doesn't show,
+    # and `harness`, which the page server adds.
     assert "harness" not in api.RosterRow.__dataclass_fields__
-    assert [key for key in page.ROW.items if key != "harness"] == list(
-        api.RosterRow.__dataclass_fields__)
+    assert [key for key in page.ROW.items if key != "harness"] == [
+        key for key in api.RosterRow.__dataclass_fields__
+        if key not in ("steered_by", "lead", "takes_steer")]
     keys = set(page.ROW.items) | set(page.ROSTER)
     assert not keys & {"cache_source", "cache_kind", "path", "socket", "token", "pid"}
 
@@ -341,6 +343,24 @@ def test_the_mail_leaves_out_a_bound_name_and_keeps_an_unbound_one(monkeypatch):
     assert status == 200
     assert body == {"state": "up", "detail": None, "waiting": [
         {"qualified": "curator@proj-a", "name": "curator", "count": 2, "since": 200.0}]}
+
+
+def test_the_mail_leaves_out_the_operators_names(monkeypatch, rig):
+    from moxi.store import transaction
+    from moxi_comms import store
+
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.execute("UPDATE operators SET name = ?", ("the-desk",))
+    finally:
+        conn.close()
+    stub_roster(monkeypatch, waiting=[("operator", 2, 100.0), ("the-desk", 1, 150.0),
+                                      ("curator@proj-a", 1, 200.0)])
+    status, body = run(get(served(), "/api/mail"))
+    assert status == 200
+    assert body == {"state": "up", "detail": None, "waiting": [
+        {"qualified": "curator@proj-a", "name": "curator", "count": 1, "since": 200.0}]}
 
 
 def test_the_mail_puts_the_newest_since_last():
@@ -482,12 +502,12 @@ def test_comms_words_for_the_connectors_binding_reach_the_page(monkeypatch):
     binding, null on every other row."""
     app = api.RosterRow(qualified="claude-app", name="claude-app", scope="global",
                         live=True, kind="agent", module=None, tier="chosen",
-                        adapter="connector", via="Claude's apps, through the connector")
+                        adapter="connector", via="a chat app, through the connector")
     stub_rows(monkeypatch, (app, LEAD_ROW))
     status, body = run(get(served(), "/api/roster"))
     assert (status, body["state"]) == (200, "up")
     assert {r["qualified"]: r["via"] for r in body["rows"]} == {
-        "claude-app": "Claude's apps, through the connector", "lead": None}
+        "claude-app": "a chat app, through the connector", "lead": None}
 
 
 @pytest.mark.parametrize("bad", [{"directors": (1,)}, {"directors": ({},)},
@@ -635,6 +655,27 @@ def test_two_gathers_with_no_change_publish_once(monkeypatch):
 
     run(go())
     assert len(calls) >= 3
+
+
+@pytest.mark.parametrize("backend", ["local"], indirect=True)
+def test_new_mail_publishes_even_when_roster_rows_stay_the_same(rig, monkeypatch):
+    monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
+    stub_rows(monkeypatch)
+
+    async def go():
+        stream = Stream(served())
+        try:
+            assert await stream.next(PROC_WAIT_S) == ("roster", up(()))
+            posted = rig.record.post_as_identity(
+                "planner@proj-a", rig.names_channel,
+                machine_line.compose(["operator"], "Which release?", posture="once"),
+            )
+            assert await stream.next(PROC_WAIT_S) == (
+                "roster", {**up(()), "last_message_id": str(posted.id)})
+        finally:
+            await stream.close()
+
+    run(go())
 
 
 def test_two_gathers_a_second_apart_publish_a_warm_cache_once(monkeypatch):
@@ -825,7 +866,8 @@ def test_the_announcement_names_the_page_and_its_components():
     assert module.PAGE == "moxi_comms.page:PAGE"
     assert module.OPTIONAL["ui"] == ("The comms panel, its roster of agents and its row "
                                      "on Home, in the browser UI shell.")
-    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send"}
+    assert set(module.COMPONENTS) == {"page", "roster", "mail", "panel-feed", "project-facts", "send",
+                                      "session-facts"}
     assert module.COMPONENTS["roster"] == {
         "script": "roster.js", "title": "Agents", "contract": 1, "place": "block",
         "home": True, "doc": "Names held by live sessions, and standing names"}
@@ -833,7 +875,8 @@ def test_the_announcement_names_the_page_and_its_components():
     modules.reset()
     found = modules.load("comms", interface=2)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "roster", "mail", "project-facts", "send"}
+    assert set(found.components) == {"page", "roster", "mail", "panel-feed", "project-facts", "send",
+                                     "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}
     assert all(spec["type"] == "string" for spec in facts["attributes"].values())
@@ -858,10 +901,39 @@ def test_the_mail_row_is_a_link_row_on_home_at_order_200():
     assert module.COMPONENTS["mail"] == {
         "script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
         "home": True, "home_as": "row", "order": 200,
-        "doc": "Mail waiting for names no session runs, on one line"}
+        "doc": "Mail waiting for names no session runs, and the asks to you it counts"}
     assert "opens" not in module.COMPONENTS["mail"], "the row is a link to the page"
     built = ROOT / "src" / "moxi_comms" / "web" / "mail.js"
     assert '"moxi-comms-mail"' in built.read_text()
+
+
+def test_the_panel_feed_fills_home_s_right_side_with_an_icon_of_its_own():
+    from moxi_comms import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    assert module.COMPONENTS["panel-feed"] == {
+        "script": "panel-feed.js", "title": "Comms", "contract": 1, "place": "block",
+        "panel": "right", "order": 200, "icon": "mail",
+        "doc": "Asks to you, for the feed on Home's right side"}
+    assets = sorted(one.name for one in (ROOT / "src" / "moxi_comms" / "web").iterdir()
+                    if one.name.endswith(".js"))
+    placed, refused = snapshot.check_components("comms", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "panel-feed"]
+    assert (found["element"], found["panel"], found["icon"]) == (
+        "moxi-comms-panel-feed", "right", "mail")
+
+
+def test_the_session_facts_are_facts_about_sessions_on_home():
+    from moxi_comms import module
+
+    assert module.COMPONENTS["session-facts"] == {
+        "script": "session-facts.js", "title": "Comms", "contract": 1, "place": "block",
+        "home": True, "home_as": "facts", "about": "session", "order": 300,
+        "doc": "Which names wait on your reply, for the sessions on Home"}
+    built = ROOT / "src" / "moxi_comms" / "web" / "session-facts.js"
+    assert '"moxi-comms-session-facts"' in built.read_text()
 
 
 def test_the_page_states_its_group_and_order_among_the_pages():

@@ -1,5 +1,6 @@
-"""memory's optional links, comms, the launcher, notes and repo, each reached through
-`moxi.modules.load` at the moment it is needed.
+"""memory's optional links, comms, the launcher, notes, projects and repo, each reached through
+`moxi.modules.load` at the moment it is needed. `session_names` is the one that comes
+another way: comms offers it in an extension group that memory owns.
 
 A link is in one of three states:
 
@@ -8,8 +9,10 @@ A link is in one of three states:
 - `NONE`: the module is not installed, or is installed without that interface. memory
   runs as it does without it: no identities without comms, no launch kinds without the
   launcher, no fork's own turns in an export without a launcher that says where each
-  fork began, a recall that reads past sessions only without notes, and an export that
-  writes its files and leaves the commit and push to the user without repo.
+  fork began, a recall that reads past sessions only without notes, and, without repo,
+  an export that writes its files and leaves the commit and push to the user (an
+  address of the project's own repo is still refused), and a
+  snapshot that freezes no repo.
 - `FAILING`: the module is installed and offers the interface, but loading it failed.
   A caller treats it as a link it can't ask this time, not as a missing one.
 
@@ -28,9 +31,13 @@ FAILING = "failing"
 #: How a `NONE` link's reason says the module is installed without the interface.
 NO_INTERFACE = "doesn't offer interface"
 
-#: The comms interface memory speaks: `caller_identity`.
+#: The comms interface memory speaks: `caller_identity` and `session_of`.
 COMMS = "comms"
 COMMS_INTERFACE = 2
+#: The extension group comms offers its session names in: the entry named `comms` loads an
+#: object with `caller_identity` and `session_of`, as comms' API has them, and little else
+#: of comms with it.
+SESSION_NAMES_GROUP = "moxi.memory.session_names"
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
@@ -43,6 +50,10 @@ LAUNCHER_FORK_INTERFACE = 6
 #: The notes interface memory speaks: `notes_dir`, `root` and `NOTES_DIR_ENV`.
 NOTES = "notes"
 NOTES_INTERFACE = 1
+#: The projects interface the connector's `Recent sessions` section speaks: `get` and
+#: `list_projects`, the project an identifier names.
+PROJECTS = "projects"
+PROJECTS_INTERFACE = 1
 #: The repo interface memory's export speaks: the committer (`Spec`, `commit`).
 REPO = "repo"
 REPO_INTERFACE = 1
@@ -88,6 +99,23 @@ def comms() -> Link:
     return load(COMMS, COMMS_INTERFACE)
 
 
+def session_names() -> Link:
+    """The link to comms for the caller's name and the session behind a name alone, for a
+    command that a person waits for: comms' entry in `SESSION_NAMES_GROUP`, or `comms()`
+    where the installed comms offers none or not the interface memory speaks."""
+    from moxi import modules
+
+    found = modules.announced(COMMS)
+    if found.state == modules.PRESENT and COMMS_INTERFACE in found.interfaces:
+        for entry in modules.extensions(SESSION_NAMES_GROUP, module=COMMS):
+            if entry.name == COMMS:
+                try:
+                    return Link(READY, entry.load())
+                except modules.ExtensionError as exc:
+                    return Link(FAILING, reason=exc.reason)
+    return comms()
+
+
 def launcher() -> Link:
     """The link to the launcher, for a session's launch kind."""
     return load(LAUNCHER, LAUNCHER_INTERFACE)
@@ -104,8 +132,13 @@ def launcher_forks() -> Link:
     return load(LAUNCHER, LAUNCHER_FORK_INTERFACE)
 
 
+def projects() -> Link:
+    """The link to projects, for the project a chat's identifier names."""
+    return load(PROJECTS, PROJECTS_INTERFACE)
+
+
 def repo() -> Link:
-    """The link to repo, for the commit and push of an export."""
+    """The link to repo, for the commit and push of an export and a snapshot's repo clones."""
     return load(REPO, REPO_INTERFACE)
 
 
@@ -128,15 +161,20 @@ __all__ = [
     "NOTES",
     "NOTES_INTERFACE",
     "NO_INTERFACE",
+    "PROJECTS",
+    "PROJECTS_INTERFACE",
     "READY",
     "REPO",
     "REPO_INTERFACE",
+    "SESSION_NAMES_GROUP",
     "comms",
     "launcher",
     "launcher_child",
     "launcher_forks",
     "load",
     "notes",
+    "projects",
     "repo",
+    "session_names",
     # keep-sorted end
 ]

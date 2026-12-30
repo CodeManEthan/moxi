@@ -11,7 +11,6 @@ provisioner talk only to these methods and never learn which one they hold:
 
 Fidelity the tests depend on:
   * monotonic message ids (string, comparable as ints);
-  * 429s with Retry-After, injectable;
   * MESSAGE_CREATE events over a subscription, with a real RESUME-vs-fresh-IDENTIFY
     distinction (a non-RESUME reconnect loses the gap -- the daemon must rescan);
   * an optional JSON store so separate PROCESSES (the `comms` CLI, the daemon) share
@@ -41,7 +40,6 @@ from .record import (
     Forbidden,
     RecordError,
     Message,
-    RateLimited,
     Subscription,
     _State,
 )
@@ -85,7 +83,6 @@ class MockRecord:
         self._depth = 0
         self._subs: list[Subscription] = []
         self._connected = True
-        self._rate_limits: list[float] = []
         self._pump: threading.Thread | None = None
         self._stop = threading.Event()
         if self.store_path:
@@ -177,13 +174,8 @@ class MockRecord:
             return channel_id not in st.denied.get(principal, [])
 
     # ------------------------------------------------------------------ posting
-    def inject_rate_limit(self, count: int = 1, retry_after: float = 0.01) -> None:
-        """Queue `count` 429s for the next executes (test hook)."""
-        with self._lock:
-            self._rate_limits.extend([retry_after] * count)
-
     def post_as_user(self, user_id: str, channel_id: str, content: str, *,
-                     token: str | None = None) -> Message:
+                     token: str | None = None, person: bool = False) -> Message:
         """The operator is a first-class sender in every lane (types the machine line,
         `re:` token and all -- there is no native-reply back door here either).
 
@@ -196,10 +188,9 @@ class MockRecord:
 
         The one-message cap applies HERE TOO. It is a property of a message, not of
         the posting route.
+
+        `person` is kept with the message, as the local backend keeps it.
         """
-        with self._lock:
-            if self._rate_limits:
-                raise RateLimited(self._rate_limits.pop(0))
         if len(content) > self.max_content_length:
             raise RecordError(
                 f"content is {len(content)} characters, "
@@ -212,7 +203,10 @@ class MockRecord:
                 author_kind=AUTHOR_OPERATOR, author_display=st.users.get(user_id, "operator"),
                 content=content, timestamp=self._now(),
             )
-            st.messages.append(msg.to_dict())
+            row = msg.to_dict()
+            if person is True:
+                row["person"] = True
+            st.messages.append(row)
         self._fanout()
         return msg
 
@@ -253,6 +247,12 @@ class MockRecord:
         with self._txn() as st:
             value = st.grant_posts.get(str(message_id))
             return value[0] if isinstance(value, (list, tuple)) else value
+
+    def person_of(self, message_id) -> bool:
+        """Whether `message_id` carries the person mark."""
+        with self._txn() as st:
+            return any(str(m.get("id")) == str(message_id) and m.get("person") is True
+                       for m in st.messages)
 
     def report_kind_of(self, message_id) -> str | None:
         """The granted post kind stored with `message_id`, or None when it has none."""
@@ -303,7 +303,7 @@ class MockRecord:
         if before is not None:
             out = [m for m in out if int(m.id) < int(before)]
         if limit is not None:
-            out = out[len(out) - limit:] if limit > 0 else []
+            out = out[-limit:] if limit > 0 else []
         return out
 
     def meta_get(self, key: str) -> str | None:
@@ -416,4 +416,4 @@ class MockRecord:
 
 
 __all__ = ["MockRecord", "Message", "Subscription",
-           "RecordError", "RateLimited", "Forbidden", "Fatal"]
+           "RecordError", "Forbidden", "Fatal"]

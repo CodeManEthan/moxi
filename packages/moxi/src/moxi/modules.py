@@ -17,6 +17,12 @@ is checked. A failed check makes the module `broken`, with the reason.
     API             dotted name of the module other modules call, or None
     CLI             "package.module:function" that `moxi <module>` runs, or None
     SUMMARY         one line, for `moxi modules`
+    SHORT_SUMMARY   one line of a few words that reads on from the module's name, such as
+                    "git hooks and one shared committer"; the docs ask at most 48
+                    characters and no full stop, and nothing here holds its length
+    START_LINE      one line of up to 300 characters that tells an agent when to reach for
+                    the package, without the package's name in front. Use `row` when the
+                    package's `start` row in turns supplies the line.
     OPTIONAL        {extra: one sentence saying what installing it enables}
     GATED           {console script: the extra it needs}
     INTERNAL_ENV    {variable: why the module reads it}; a name ending in `_` is a prefix
@@ -37,6 +43,10 @@ is checked. A failed check makes the module `broken`, with the reason.
     BUDGETS         {key: limit}: what the module may cost at idle
     SKILLS          a folder in the announcement's package, one subfolder per skill
     PAGE            "package.module:NAME": the module's page value, checked as syntax only
+    SHOWN_ON        {module: words}: for a module with no page of its own, the pages its
+                    work shows on, each keyed by that module's name, such as
+                    {"repo": "its snapshot shows"}, read before the page's title; whether
+                    the named module is installed, or known, is the reader's to ask
     COMPONENTS      {name: table}: components the module offers
     RESERVED_NAMES  [str]: send-only names the module needs reserved
     TEARDOWN        target: SETUP's reverse, run before an uninstall removes anything
@@ -49,12 +59,36 @@ is checked. A failed check makes the module `broken`, with the reason.
                     lower-case name and the "package.module:NAME" of its hook, which
                     `moxi config` shows and changes as keys `<table>.<row>` (see
                     `moxi.config`); imported only there
-    QUESTIONS       {settings key: one line}: install questions
-    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
+    CONFIG_FENCE    target, `fn(now, after) -> str | None`: given the module's `Settings`
+                    as they stand and as a change would leave them, what the change does
+                    that only the person at the keyboard may, in words, or None; asked by
+                    `moxi config set` and `unset` run inside an agent's session (see
+                    `moxi.config.person_only`)
+    QUESTIONS       {settings key: one line}: the switches `moxi install` settles, asking
+                    nothing
+    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys a new install turns on
+    CHOICES         target, `fn(env) -> list[moxi.choices.Choice]`: the module's own lines
+                    in the list an install ends with and `moxi modules --choices` shows
+
+An older core ignores `SHORT_SUMMARY`, `START_LINE` and `SHOWN_ON` if it does not know
+them, so a module of any schema may give them.
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
 with a raised `ANNOUNCES`, so a typo is never read as "not set".
+
+A `DAEMONS` or `TIMERS` entry may carry the words a person reads about the unit, each one
+line of text and each optional (schema 6):
+
+    title           the unit's name for a person, such as "Slots server"; at most 40
+                    characters
+    purpose         one sentence: what the unit is for; at most 160 characters
+    needed_by       a daemon's only, one sentence: what stops working while it is not
+                    running; at most 160 characters
+
+They are read for a page and written nowhere else: no unit file and no declaration digest
+holds them, so adding or changing one rewrites no unit and ends no approval. `doc` is the
+unit's own line, which its unit file carries.
 
 `installed`, `present` and `scan` read every distribution's entry-point metadata through
 `importlib.metadata`. `load` reads only the distribution `moxi-<name>`, imports the
@@ -73,16 +107,21 @@ cheap import check) or `load` where it needs it, and is off when the answer is n
 `present`.
 
 `extensions(group)` reads the behaviour one module offers another, an entry-point group
-named `moxi.<module>` or `moxi.<module>.<part>`. `session_env()` collects every present
-module's `SESSION_ENV`. `setup_ran(module)` says whether the core records that the
-module's `SETUP` has run in this home. A `TEARDOWN` raises `Refused` to stop an uninstall.
+named `moxi.<module>` or `moxi.<module>.<part>`, from every distribution;
+`extensions(group, module=name)` reads it from the distribution `moxi-<name>` alone, found
+as `load` finds it. `session_env()` collects every present module's `SESSION_ENV`;
+`scrub_claude(env)` removes the other half of a session's stamps, every `CLAUDE*` name but
+the user's own Claude Code configuration and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`.
+`setup_ran(module)` says whether the core records that the module's `SETUP` has run in this
+home. A `TEARDOWN` raises `Refused` to stop an uninstall.
 
-A hook may import this module and call `available`, `announced` and `load`: neither they
-nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
-`json` (beyond what the announcement's own package imports). So the record types are plain
-frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
-functions off that path. The patterns that check an announcement's names compile on their
-first match, not at import, so a hook that loads an absent module compiles none of them.
+A hook may import this module and call `available`, `announced`, `load` and, for one
+module, `extensions(group, module=name)`: neither they nor the import load
+`importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or `json` (beyond what
+the announcement's own package imports). So the record types are plain frozen classes, not
+dataclasses, and `importlib.metadata` is imported only inside the functions off that path.
+The patterns that check an announcement's names compile on their first match, not at
+import, so a hook that loads an absent module compiles none of them.
 """
 
 from __future__ import annotations
@@ -105,8 +144,9 @@ BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
 #: socket daemon's `start`; schema 3 adds a timer's `stop`; schema 4 adds a daemon's
-#: `slice`; schema 5 adds a daemon's Windows `stop_command`.
-ANNOUNCES = 5
+#: `slice`; schema 5 adds a daemon's Windows `stop_command`; schema 6 adds a unit's
+#: `title` and `purpose` and a daemon's `needed_by`.
+ANNOUNCES = 6
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -117,6 +157,8 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "API": None,
     "CLI": None,
     "SUMMARY": "",
+    "SHORT_SUMMARY": "",
+    "START_LINE": "",
     "OPTIONAL": _EMPTY,
     "GATED": _EMPTY,
     "INTERNAL_ENV": _EMPTY,
@@ -132,15 +174,21 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "BUDGETS": _EMPTY,
     "SKILLS": None,
     "PAGE": None,
+    "SHOWN_ON": _EMPTY,
     "COMPONENTS": _EMPTY,
     "RESERVED_NAMES": (),
     "TEARDOWN": None,
     "SESSION_ENV": _EMPTY,
     "CONFIG_CHECK": None,
     "CONFIG_TABLES": _EMPTY,
+    "CONFIG_FENCE": None,
     "QUESTIONS": _EMPTY,
     "QUESTIONS_YES": (),
+    "CHOICES": None,
 })
+
+#: The core's own `SHORT_SUMMARY`, which `moxi modules --json` gives at its top level.
+CORE_SHORT_SUMMARY = "the core every module builds on"
 
 #: The `Found` field each announcement name is read into.
 _FIELD = {name: name.lower() for name in KNOWN}
@@ -189,16 +237,30 @@ _DAEMON_KEYS = frozenset({
     "doc",
     "memory_high",
     "memory_swap_max",
+    "needed_by",
     "platforms",
+    "purpose",
     "slice",
     "socket",
     "stop",
     "stop_command",
     "switch",
+    "title",
     "upgrade",
 })
-_TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
-                         "platforms", "stop"})
+_TIMER_KEYS = frozenset({
+    "args",
+    "at",
+    "command",
+    "days",
+    "doc",
+    "every",
+    "platforms",
+    "purpose",
+    "stop",
+    "switch",
+    "title",
+})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
 #: connection (the default), or a login as for any daemon, with the sockets still held.
 #: `start` may also be `{"login": "<key>"}`, naming a bool setting of the module: `login`
@@ -213,6 +275,11 @@ _TIMER_STOP_SCHEMA = 3
 _DAEMON_SLICE_SCHEMA = 4
 #: The schema that brought a daemon's Windows `stop_command`.
 _DAEMON_STOP_COMMAND_SCHEMA = 5
+#: The schema that brought a unit's words for a person: `title`, `purpose`, `needed_by`.
+_WORDS_SCHEMA = 6
+#: Each of those words' keys, in the order they are checked, and the most characters it
+#: holds. `needed_by` is a daemon's only.
+_WORDS_CHARS = (("title", 40), ("purpose", 160), ("needed_by", 160))
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -325,11 +392,12 @@ class Found(_Frozen):
 
     __slots__ = _fields = (
         "name", "state", "reason", "distribution", "version", "target", "package",
-        "announces", "interfaces", "api_name", "api", "cli", "summary", "optional", "gated",
-        "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
-        "health", "doctor", "stores", "budgets", "skills", "page", "components",
+        "announces", "interfaces", "api_name", "api", "cli", "summary", "short_summary",
+        "optional", "gated", "internal_env", "settings", "setup", "segment", "daemons",
+        "timers", "units_from", "health", "doctor", "stores", "budgets", "skills", "page",
+        "shown_on", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "questions", "questions_yes")
+        "config_fence", "questions", "questions_yes", "choices", "start_line")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -352,6 +420,7 @@ class Found(_Frozen):
     api: ModuleType | None
     cli: str | None
     summary: str
+    short_summary: str
     optional: Mapping[str, str]
     gated: Mapping[str, str]
     internal_env: Mapping[str, str]
@@ -368,6 +437,9 @@ class Found(_Frozen):
     skills: str | None
     #: The raw `"package.module:NAME"`; never imported here.
     page: str | None
+    #: `SHOWN_ON`: each module whose page shows this module's work, and the words read
+    #: before that page's title.
+    shown_on: Mapping[str, str]
     components: Mapping[str, Mapping]
     reserved_names: tuple[str, ...]
     teardown: str | None
@@ -377,9 +449,14 @@ class Found(_Frozen):
     #: `CONFIG_TABLES`: each table's name and its hook's target; imported only by
     #: `moxi.config`.
     config_tables: Mapping[str, str]
+    #: The `CONFIG_FENCE` target; imported only by `moxi.config`.
+    config_fence: str | None
     questions: Mapping[str, str]
-    #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
+    #: The `QUESTIONS` keys a new install turns on.
     questions_yes: tuple[str, ...]
+    #: The `CHOICES` target; imported only by `moxi.choices`.
+    choices: str | None
+    start_line: str
 
     @property
     def ok(self) -> bool:
@@ -553,8 +630,13 @@ def scan() -> list[Found]:
     return out
 
 
-def extensions(group: str) -> list[Extension]:
+def extensions(group: str, *, module: str | None = None) -> list[Extension]:
     """The entries of extension group `group`, sorted by name. Imports none of them.
+
+    With `module`, only the entries that module's own distribution, `moxi-<module>`,
+    declares: it is found as `load` finds it and no other distribution is read, so a
+    caller that wants one module's entry doesn't pay for the whole environment. A module
+    `load` finds no distribution for has none.
 
     A group is named `moxi.<module>` or `moxi.<module>.<part>`, owned by its second
     segment; any other name has no entries. Never raises: a metadata read that fails
@@ -564,6 +646,23 @@ def extensions(group: str) -> list[Extension]:
         _debug(f"{group!r} is not an extension group name: moxi.<module> or "
                "moxi.<module>.<part>")
         return []
+    if module is not None:
+        return _module_extensions(group, module)
+    try:
+        from importlib.metadata import entry_points
+
+        # The one read that names no distribution but those with an entry in the group.
+        out = [Extension(module=ep.name.split(".")[0], name=ep.name, target=ep.value,
+                         distribution=_dist_name(getattr(ep, "dist", None)))
+               for ep in entry_points(group=group)]
+    except Exception:  # noqa: BLE001 - read one by one, up to the one that fails
+        out = _read_one_by_one(group)
+    return sorted(out, key=lambda e: (e.name, e.distribution))
+
+
+def _read_one_by_one(group: str) -> list[Extension]:
+    """`extensions`' entries, unsorted, read a distribution at a time: those before the
+    first whose metadata doesn't read."""
     out: list[Extension] = []
     try:
         from importlib.metadata import distributions
@@ -580,7 +679,77 @@ def extensions(group: str) -> list[Extension]:
                                      target=ep.value, distribution=dist_name))
     except Exception as exc:  # noqa: BLE001 - extensions never raises
         _debug(f"reading the extension group {group} failed: {_describe(exc)}")
-    return sorted(out, key=lambda e: (e.name, e.distribution))
+    return out
+
+
+def _module_extensions(group: str, module: str) -> list[Extension]:
+    """The entries of `group` in the distribution `moxi-<module>`, sorted by name."""
+    try:
+        dist = _DistInfo.find(module) if names.is_module_name(module) else None
+        if dist is None:
+            return []
+        out = [Extension(module=name.split(".")[0], name=name, target=value,
+                         distribution=dist.name) for name, value in dist.entries(group)]
+    except Exception as exc:  # noqa: BLE001 - extensions never raises
+        _debug(f"reading the extension group {group} of {module} failed: {_describe(exc)}")
+        return []
+    return sorted(out, key=lambda e: e.name)
+
+
+#: The `CLAUDE*` names `scrub_claude` keeps: the user's own Claude Code configuration and
+#: sign-in, as Claude Code's environment variable reference documents them. A session
+#: never sets these in what it starts; without them a Claude Code process started from
+#: one would read another configuration folder, sign in another way or not at all, or
+#: lose a security choice the user made.
+CLAUDE_KEEP = frozenset({
+    # Where the configuration lives.
+    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
+    "CLAUDE_CODE_TMPDIR",
+    # Sign-in and the model provider.
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", "CLAUDE_CODE_SKIP_AWS_CRED_CACHE",
+    "CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+    # How it connects: client certificates, trusted CAs, the proxy.
+    "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE",
+    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+    # Security and traffic choices, and the wrappers its commands run under.
+    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SCRIPT_CAPS",
+    "CLAUDE_CODE_MCP_ALLOWLIST_ENV", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_PROCESS_WRAPPER",
+    # The shell it runs.
+    "CLAUDE_CODE_SHELL", "CLAUDE_CODE_GIT_BASH_PATH",
+})
+
+#: What `scrub_claude` removes: every name with this prefix but those in `CLAUDE_KEEP`,
+#: and these names. A Claude Code session sets `CLAUDE*` names in what it starts, and new
+#: ones come with new versions, so the scrub drops the prefix and keeps only a named list.
+SCRUB_PREFIXES = ("CLAUDE",)
+SCRUB_NAMES = ("AI_AGENT",)
+
+
+def scrub_claude(env: Mapping[str, str], *,
+                 is_windows: bool = os.name == "nt") -> dict[str, str]:
+    """A copy of `env` without a Claude Code session's stamps: every `CLAUDE*` name but
+    the user's own configuration and sign-in (`CLAUDE_KEEP`) is removed, and `AI_AGENT`.
+    On Windows names compare without regard to case. The modules' own stamps
+    (`session_env()`) are the caller's to remove."""
+    norm = str.upper if is_windows else (lambda name: name)
+    prefixes = tuple(norm(p) for p in SCRUB_PREFIXES)
+    keep = {norm(n) for n in CLAUDE_KEEP}
+    names = {norm(n) for n in SCRUB_NAMES}
+
+    def scrubbed(name: str) -> bool:
+        name = norm(name)
+        return name in names or (name.startswith(prefixes) and name not in keep)
+
+    return {name: value for name, value in env.items() if not scrubbed(name)}
 
 
 def session_env() -> frozenset[str]:
@@ -819,6 +988,11 @@ class _DistInfo:
 
     def entry(self, name: str) -> str | None:
         """The value of this distribution's `moxi.modules` entry point `name`, or None."""
+        return next((value for key, value in self.entries(GROUP) if key == name), None)
+
+    def entries(self, group: str) -> list[tuple[str, str]]:
+        """This distribution's entry points in `group`, `(name, value)` in file order."""
+        found = []
         text = _read_text(self.path, "entry_points.txt") or ""
         section = None
         for line in text.splitlines():
@@ -829,9 +1003,9 @@ class _DistInfo:
                 section = line.strip("[]")
                 continue
             key, sep, value = line.partition("=")
-            if section == GROUP and sep and key.strip() == name:
-                return value.strip()
-        return None
+            if section == group and sep:
+                found.append((key.strip(), value.strip()))
+        return found
 
 
 def _highest(infos: list[tuple[str, str, str]]) -> tuple[str, str, str]:
@@ -977,11 +1151,14 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
         problem = (start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
                    or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
                    or daemon_stop_command_schema_problem(
-                       f"DAEMONS[{name!r}]", entry, announces))
+                       f"DAEMONS[{name!r}]", entry, announces)
+                   or words_schema_problem(f"DAEMONS[{name!r}]", "daemon", entry,
+                                           announces))
         if problem:
             problems.append(problem)
     for name, entry in timers.items():
-        problem = timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
+        problem = (timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
+                   or words_schema_problem(f"TIMERS[{name!r}]", "timer", entry, announces))
         if problem:
             problems.append(problem)
     # With UNITS_FROM, a HEALTH key may name a daemon declared only at run time; those
@@ -1026,6 +1203,20 @@ def _summary(value, name):
     if not _one_line(value):
         raise _shape(name, value, "one non-empty line")
     return value
+
+
+def _start_line(value, name):
+    if not isinstance(value, str) or not value.strip() or value.splitlines() != [value]:
+        raise _shape(name, value, "one non-empty line")
+    return value
+
+
+def _shown_on(value, name):
+    if not isinstance(value, Mapping) or not all(
+            isinstance(k, str) and names.is_module_name(k) and _one_line(v)
+            for k, v in value.items()):
+        raise _shape(name, value, "a table of module names to one non-empty line each")
+    return MappingProxyType(dict(value))
 
 
 def _pattern(pattern: _Deferred | None, what: str):
@@ -1151,6 +1342,8 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
     if is_runtime:
         known = known | _RUNTIME_KEYS
     for key in entry:
+        if key == "needed_by" and kind == "timer":
+            raise _Bad(f"has {where} key 'needed_by', a daemon's key; a timer has none")
         if key not in known:
             raise _Bad(f"has {where} key {key!r}, which this moxi does not know; a new key "
                        "comes with a raised ANNOUNCES")
@@ -1173,6 +1366,11 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
         raise _Bad(f"has {where} args = {get('args')!r}; it must be a list of strings")
     if "doc" in entry and not _one_line(get("doc")):
         raise _Bad(f"has {where} doc = {get('doc')!r}; it must be one non-empty line")
+    for key, chars in _WORDS_CHARS:
+        if key in entry:
+            problem = _words_problem(get(key), chars)
+            if problem:
+                raise _Bad(f"has {where} {key} = {get(key)!r}; {problem}")
     if "platforms" in entry and not (_str_list(get("platforms"))
                                      and set(get("platforms")) <= set(_PLATFORMS)):
         raise _Bad(f"has {where} platforms = {get('platforms')!r}; it must be a list drawn "
@@ -1184,6 +1382,19 @@ def _unit(kind: str, name: object, entry: object, *, is_runtime: bool = False,
         _daemon(where, entry)
     else:
         _timer(where, entry, is_runtime=is_runtime)
+
+
+def _words_problem(value: object, chars: int) -> str | None:
+    """Why `value` is not a unit's words of at most `chars` characters, or None."""
+    if not isinstance(value, str):
+        return f"it must be text, one line of at most {chars} characters"
+    if not value.strip():
+        return "it must not be empty"
+    if value.splitlines() != [value]:
+        return "it must be one line"
+    if len(value) > chars:
+        return f"it has {len(value)} characters; it must have at most {chars}"
+    return None
 
 
 def _daemon(where: str, entry: Mapping) -> None:
@@ -1306,6 +1517,24 @@ def daemon_stop_command_schema_problem(where: str, entry: object,
             f"{announces!r}")
 
 
+def words_schema_problem(where: str, kind: str, entry: object,
+                         announces: object) -> str | None:
+    """Why a unit entry's words for a person (`title`, `purpose`, `needed_by`) are refused
+    under schema `announces`: they came with schema 6, so a module that announces less
+    can't mean them. `kind` is "daemon" or "timer". None when the entry has none of them
+    or the schema reads them; else the first of them, in `_WORDS_CHARS` order."""
+    if not isinstance(entry, Mapping):
+        return None
+    key = next((key for key, _ in _WORDS_CHARS if key in entry), None)
+    if key is None:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _WORDS_SCHEMA:
+        return None
+    return (f"has {where} {key} = {entry[key]!r}, a {kind} key that comes with "
+            f"ANNOUNCES = {_WORDS_SCHEMA}; the module announces {announces!r}")
+
+
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:
     """The pairs of units whose systemd files would share a name, as `(daemon, kind,
     other)`: a daemon with a `socket` of n addresses writes a socket unit per address,
@@ -1425,6 +1654,8 @@ _CHECKS = {
     "API": _pattern(_DOTTED, "a dotted module name"),
     "CLI": _target,
     "SUMMARY": _summary,
+    "SHORT_SUMMARY": _summary,
+    "START_LINE": _start_line,
     "OPTIONAL": _strings,
     "GATED": _strings,
     "INTERNAL_ENV": _strings,
@@ -1440,14 +1671,17 @@ _CHECKS = {
     "BUDGETS": _budgets,
     "SKILLS": _skills,
     "PAGE": _pattern(_TARGET, '"package.module:NAME"'),
+    "SHOWN_ON": _shown_on,
     "COMPONENTS": _components,
     "RESERVED_NAMES": _reserved,
     "TEARDOWN": _target,
     "SESSION_ENV": _session_env,
     "CONFIG_CHECK": _target,
     "CONFIG_TABLES": _config_tables,
+    "CONFIG_FENCE": _target,
     "QUESTIONS": _questions,
     "QUESTIONS_YES": _questions_yes,
+    "CHOICES": _target,
 }
 
 
@@ -1557,6 +1791,8 @@ def _debug(line: str) -> None:
     logging.getLogger(__name__).debug("%s", line)
 
 
-__all__ = ["GROUP", "PRESENT", "ABSENT", "BROKEN", "ANNOUNCES", "KNOWN", "Entry", "Found",
+__all__ = ["GROUP", "PRESENT", "ABSENT", "BROKEN", "ANNOUNCES", "KNOWN", "CORE_SHORT_SUMMARY",
+           "Entry", "Found",
            "Refused", "Extension", "ExtensionError", "installed", "present", "available",
-           "load", "scan", "extensions", "session_env", "setup_ran", "reset"]
+           "load", "scan", "extensions", "session_env", "setup_ran", "reset", "CLAUDE_KEEP",
+           "SCRUB_NAMES", "SCRUB_PREFIXES", "scrub_claude"]

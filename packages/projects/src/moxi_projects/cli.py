@@ -1,9 +1,10 @@
 """`moxi projects`: the list of named places, from the command line.
 
     moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME]
-                          [--notes-root DIR]
+                          [--notes-root DIR] [--dir NAME=PATH]...
     moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME | --no-lead]
                           [--notes-root DIR | --no-notes-root]
+                          [--dir NAME=PATH]... [--no-dir NAME]...
     moxi projects remove KEY
     moxi projects promote SLUG KEY [--kind KIND] [--root DIR] [--create]
     moxi projects list [--kind KIND]
@@ -16,15 +17,25 @@
 A write prints the project as it now stands (remove prints it as it was). `promote` makes
 notes' inbox one-off SLUG project KEY, a topic by default, and moves its folder to the
 project's notes folder; it needs notes installed. `find` prints the key of the project
-PATH (default: the working directory) is in, or nothing. Every verb takes `--json`, which
-prints the read API's field names instead; `find --json` prints the project or `null`.
+PATH (default: the working directory) is in, or nothing. `show` also prints `github`, the
+GitHub repo (`owner/name`) the `origin` remote of the root's own git repository names,
+asked of git each time (`none` when it names none). Every verb takes `--json`, which
+prints the read API's field names instead; `find --json` prints the project or `null`,
+and `show --json` carries `github` too, a string or `null`.
 
-Paths on the command line are made absolute: `~` expanded, relative ones against the
-working directory; an empty `--root` or `--notes-root` is a usage error. Notes that
+`--root` and `--notes-root` paths on the command line are made absolute: `~` expanded,
+relative ones against the working directory; an empty path is a usage error. `--dir
+NAME=PATH` takes an absolute path (`~` expanded), stored as given. Notes that
 refuse nothing (a root that doesn't exist yet, what `--create` made, what `promote`
 moved) go to stderr. So does a warning: an `add` or `promote` goes ahead past a
 contribution that won't load, unless the kind may be its own, and says on one line which
 it skipped and the fix; with `--json` the project also carries it, as `warnings`.
+
+`remove` also takes the project's entry out of projects' setting `packages.left_out_by_project` and
+tells the modules that keep something under the project's key. Where one of them can't
+let go, the project is removed all the same, and a `warning:` line on stderr names what
+stays and the command that clears it; with `--json` the project carries those lines as
+`warnings`.
 
 Once the row is written, `add` puts the questions other modules offer about the new
 project (publishing, say, offers to keep a git repository's history publishable). Run
@@ -46,14 +57,15 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from moxi import exit as codes
 from moxi import times
 
-from . import acts, api
+from . import acts, api, origin
 from .api import DEFAULT_KIND, Kinds, Project, ProjectsError, Question
-from .rules import absolutize
+from .errors import Usage
+from .rules import absolutize, check_dir_name, expand_dir_path
 
 _PARSERS: dict[str, argparse.ArgumentParser] = {}
 
@@ -62,6 +74,25 @@ def _dir_text(text: str) -> str:
     """A directory as typed; empty is a usage error, not the working directory."""
     if not text:
         raise argparse.ArgumentTypeError("is empty; name a directory")
+    return text
+
+
+def _dir_pair(text: str) -> tuple[str, str]:
+    """A `NAME=PATH` pair as typed; missing `=`, empty name or empty path is usage."""
+    if "=" not in text:
+        raise argparse.ArgumentTypeError("must be NAME=PATH")
+    name, path = text.split("=", 1)
+    if not name:
+        raise argparse.ArgumentTypeError("is missing the name before '='; write NAME=PATH")
+    if not path:
+        raise argparse.ArgumentTypeError("is empty after '='; name a directory")
+    return name, path
+
+
+def _dir_name_text(text: str) -> str:
+    """A directory entry name as typed; empty is a usage error."""
+    if not text:
+        raise argparse.ArgumentTypeError("is empty; give a directory name")
     return text
 
 
@@ -91,6 +122,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--lead", metavar="NAME", help="its lead agent")
     p.add_argument("--notes-root", metavar="DIR", type=_dir_text,
                    help="its notes directory (only while notes is installed)")
+    p.add_argument("--dir", action="append", metavar="NAME=PATH", type=_dir_pair,
+                   help="a named directory for this project (repeatable; PATH is absolute)")
 
     p = verb("set", "change a project's fields")
     p.add_argument("key", metavar="KEY")
@@ -103,6 +136,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     notes.add_argument("--notes-root", metavar="DIR", type=_dir_text,
                        help="a new notes directory (only while notes is installed)")
     notes.add_argument("--no-notes-root", action="store_true", help="clear the notes root")
+    p.add_argument("--dir", action="append", metavar="NAME=PATH", type=_dir_pair,
+                   help="set a named directory (repeatable; PATH is absolute)")
+    p.add_argument("--no-dir", action="append", metavar="NAME", type=_dir_name_text,
+                   help="clear a named directory (repeatable)")
 
     p = verb("remove", "remove a project")
     p.add_argument("key", metavar="KEY")
@@ -158,7 +195,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi projects") -> i
     except ProjectsError as exc:
         name = f"{prog} {args.verb}" + (f" {args.action}" if args.verb == "agents" else "")
         print(f"{name}: {exc.reason}", file=sys.stderr)
-        if exc.fix:
+        if exc.fix and exc.fix != exc.reason:
             print(f"  fix: {exc.fix}", file=sys.stderr)
         return exc.exit_code
 
@@ -169,13 +206,39 @@ def _path(text: str | None) -> str | None:
     return None if text is None else absolutize(text)
 
 
+def _parse_dirs(pairs: Sequence[tuple[str, str]] | None,
+                cleared: Sequence[str] | None = None) -> dict[str, str | None] | None:
+    """Turn `--dir NAME=PATH` pairs and `--no-dir NAME` names into a `dirs` mapping,
+    checking each name and requiring each PATH to be absolute (`~` expanded)."""
+    out: dict[str, str | None] = {}
+    for raw_name, raw_path in pairs or ():
+        name = check_dir_name(raw_name)
+        if name in out:
+            raise Usage(f"--dir {name} was given twice",
+                        f"pass --dir {name}=PATH once")
+        out[name] = expand_dir_path(raw_path, name)
+    for raw_name in cleared or ():
+        name = check_dir_name(raw_name)
+        if name in out and out[name] is not None:
+            raise Usage(f"--dir {name} and --no-dir {name} cannot both be given",
+                        f"pass either --dir {name}=PATH or --no-dir {name}")
+        out[name] = None
+    return out or None
+
+
 def _add(args, out) -> int:
-    asks = not args.json and _is_terminal(sys.stdin) and _is_terminal(out)
+    dirs = _parse_dirs(args.dir)
     added = acts.add(args.key, root=_path(args.root), kind=args.kind, lead=args.lead,
-                     notes_root=_path(args.notes_root), create=args.create,
-                     ask=_Asker(sys.stdin, out) if asks else None)
-    _print_added(added, as_json=args.json, out=out)
+                     notes_root=_path(args.notes_root), dirs=dirs, create=args.create,
+                     ask=_terminal_asker(out, as_json=args.json))
+    _print_written(added, as_json=args.json, out=out)
     return codes.OK
+
+
+def _terminal_asker(out, *, as_json: bool) -> _Asker | None:
+    if not as_json and _is_terminal(sys.stdin) and _is_terminal(out):
+        return _Asker(sys.stdin, out)
+    return None
 
 
 def _is_terminal(stream) -> bool:
@@ -223,7 +286,7 @@ class _Asker:
 
 
 def _set(args, out) -> int:
-    changes: dict[str, str | None] = {}
+    changes: dict[str, object] = {}
     if args.root is not None:
         changes["root"] = _path(args.root)
     if args.kind is not None:
@@ -236,19 +299,22 @@ def _set(args, out) -> int:
         changes["notes_root"] = _path(args.notes_root)
     elif args.no_notes_root:
         changes["notes_root"] = None
-    project = acts.set_fields(args.key, **changes)
-    if "root" in changes:
-        note = acts.root_note(project.root)
-        if note:
-            print(f"note: {note}", file=sys.stderr)
-    _print(project, as_json=args.json, out=out)
+    dirs = _parse_dirs(args.dir, args.no_dir)
+    if dirs is not None:
+        changes["dirs"] = dirs
+    written = acts.set_fields(args.key, ask=_terminal_asker(out, as_json=args.json), **changes)
+    _print_written(written, as_json=args.json, out=out)
     return codes.OK
 
 
 def _remove(args, out) -> int:
-    project = acts.remove(args.key)
+    warnings: list[str] = []
+    project = acts.remove(args.key, say=warnings.append)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.json:
-        print(json.dumps(project.as_dict(), indent=2), file=out)
+        extra = {"warnings": warnings} if warnings else {}
+        print(json.dumps({**project.as_dict(), **extra}, indent=2), file=out)
     else:
         print(f"removed project {project.key} (root {project.root})", file=out)
     return codes.OK
@@ -257,7 +323,7 @@ def _remove(args, out) -> int:
 def _promote(args, out) -> int:
     added = acts.promote(args.slug, args.key, kind=args.kind, root=_path(args.root),
                          create=args.create)
-    _print_added(added, as_json=args.json, out=out)
+    _print_written(added, as_json=args.json, out=out)
     return codes.OK
 
 
@@ -280,7 +346,9 @@ def _list(args, out) -> int:
 
 
 def _show(args, out) -> int:
-    _print(api.get(args.key), as_json=args.json, out=out)
+    project = api.get(args.key)
+    _print(project, as_json=args.json, out=out,
+           extra={"github": origin.github_of(project.root)})
     return codes.OK
 
 
@@ -330,38 +398,46 @@ def _kinds_dict(found: Kinds) -> dict:
                        for module, reason in found.broken]}
 
 
-def _print_added(added: acts.Added, *, as_json: bool, out) -> None:
-    """An add's notes, warnings and questions not asked on stderr, then the project; with
+def _print_written(written: acts.Written, *, as_json: bool, out) -> None:
+    """The notes, warnings and questions not asked on stderr, then the project. With
     `as_json`, the project's JSON also carries `warnings`, `asked` and `answered`, each
     present only when there is one."""
-    for note in added.notes:
+    for note in written.notes:
         print(f"note: {note}", file=sys.stderr)
-    for warning in added.warnings:
+    for warning in written.warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    for line in added.asked:
+    for line in written.asked:
         print(f"not asked: {line}", file=sys.stderr)
     if as_json:
-        extra = {name: value for name, value in (("warnings", added.warnings),
-                                                 ("asked", added.asked),
-                                                 ("answered", added.answered)) if value}
-        print(json.dumps({**added.project.as_dict(), **extra}, indent=2), file=out)
+        extra = {name: value for name, value in (("warnings", written.warnings),
+                                                 ("asked", written.asked),
+                                                 ("answered", written.answered)) if value}
+        print(json.dumps({**written.project.as_dict(), **extra}, indent=2), file=out)
         return
-    _print(added.project, as_json=as_json, out=out)
+    _print(written.project, as_json=as_json, out=out)
 
 
-def _print(project: Project, *, as_json: bool, out) -> None:
+def _print(project: Project, *, as_json: bool, out,
+           extra: Mapping[str, str | None] | None = None) -> None:
+    """The project's rows, or with `as_json` its read API dict; `extra`'s fields, worked
+    out apart from the store (`show`'s `github`), follow `kind`, `none` for a None."""
+    extra = extra or {}
     if as_json:
-        print(json.dumps(project.as_dict(), indent=2), file=out)
+        print(json.dumps({**project.as_dict(), **extra}, indent=2), file=out)
         return
     lines = [("root", project.root), ("kind", project.kind),
+             *((label, value or "none") for label, value in extra.items()),
              ("lead", project.lead or "none"),
              ("associated", " ".join(project.associated) or "none")]
     if project.notes_root is not None:
         lines.append(("notes root", project.notes_root))
+    for name, dir_path in project.dirs.items():
+        lines.append((f"dir {name}", dir_path))
     lines.append(("created", times.moment(project.created)))
+    width = max(11, *(len(label) for label, _value in lines))
     print(project.key, file=out)
     for label, value in lines:
-        print(f"  {label:<11} {value}", file=out)
+        print(f"  {label:<{width}} {value}", file=out)
 
 
 __all__ = ["main"]

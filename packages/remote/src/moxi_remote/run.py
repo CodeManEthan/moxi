@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -13,22 +14,25 @@ import tarfile
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO
 
-from moxi import config
+from moxi import config, git
 from moxi_machines import api as machines
 
 from . import far, settings
 
 KEEPALIVE = ("ServerAliveInterval=15", "ServerAliveCountMax=4")
+#: The seconds one read of git may take. Listing the files of a very large tree can take
+#: minutes, so only a git that hangs reaches it.
+GIT_TIMEOUT_S = 300.0
 PREPARE_SILENCE_S = 120
 REMOVE_TIMEOUT_S = 90
 HEARTBEAT_S = 10
 END_GRACE_S = 60
-_SAFE_JOB = re.compile(r"[^A-Za-z0-9._-]")
 _EXIT_CODE = re.compile(rb"\s*(-?\d+)\s*")
+_LOW_SPACE = re.compile(re.escape(far.LOW_SPACE) + r" free=(\d+) needed=(\d+)")
 
 
 class RemoteError(Exception):
@@ -89,18 +93,23 @@ def _machine(name: str):
     return found
 
 
-def _git(args: list[str], *, cwd: Path) -> bytes:
-    try:
-        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
-                              check=False)
-    except OSError as exc:
-        raise RemoteError(f"git could not start ({exc})", "install git, or use --no-tree") from None
-    if done.returncode:
-        said = done.stderr.decode(errors="replace").strip()
-        raise RemoteError(f"{cwd} is not in a git worktree" + (f": {said}" if said else ""),
-                          "give --from DIR in a git worktree, or use --no-tree",
-                          exit_code=125)
-    return done.stdout
+def _git(cwd: Path, *args: str) -> git.Answer:
+    """What git answers in `cwd`, or a refusal that says why it gave no such answer. Only a
+    folder git finds no repository for is said to be outside a git worktree."""
+    answer = git.run(cwd, *args, timeout_s=GIT_TIMEOUT_S, tell_no_repo=True)
+    if answer.ok:
+        return answer
+    if answer.state == git.NO_REPO:
+        reason = f"{cwd} is not in a git worktree"
+        fix = "give --from DIR in a git worktree, or use --no-tree"
+    else:
+        # Without git's words, `said` is only how the call ended; they follow in full.
+        reason = f"git could not read {cwd}: {replace(answer, err=b'').said}"
+        fix = ("install git, or use --no-tree" if answer.state == git.NOT_RUN else
+               "correct what git reports, give --from DIR in another git worktree, or use "
+               "--no-tree" if answer.answered else "try the run again, or use --no-tree")
+    words = answer.err.decode("utf-8", "replace").strip()
+    raise RemoteError(reason + (f": {words}" if words else ""), fix, exit_code=125)
 
 
 def _tree(request: Request, os_name: str) -> Tree:
@@ -111,7 +120,7 @@ def _tree(request: Request, os_name: str) -> Tree:
         raise RemoteError(f"--from directory does not exist: {start}",
                           "give a directory in a git worktree, or use --no-tree",
                           exit_code=125)
-    root = Path(_git(["rev-parse", "--show-toplevel"], cwd=start).decode().strip()).resolve()
+    root = Path(_git(start, "rev-parse", "--show-toplevel").line).resolve()
     source = start if request.from_dir else root
     try:
         prefix = source.relative_to(root)
@@ -119,8 +128,8 @@ def _tree(request: Request, os_name: str) -> Tree:
         raise RemoteError(f"{source} is outside its git worktree {root}",
                           "give a directory inside the worktree", exit_code=125) from None
     pathspec = "." if prefix == Path(".") else prefix.as_posix()
-    names = _git(["ls-files", "-z", "--cached", "--others", "--exclude-standard",
-                  "--full-name", "--", pathspec], cwd=root).split(b"\0")
+    names = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                 "--full-name", "--", pathspec).out.split(b"\0")
     shipped: dict[str, Path] = {}
     for raw in names:
         if not raw:
@@ -154,11 +163,12 @@ def _tree(request: Request, os_name: str) -> Tree:
 
 
 def _job(request: Request, tree: Tree) -> str:
+    """The full label, escaped for a single marker line."""
     raw = request.job
     if raw is None:
         raw = tree.source_dir.name if tree.source_dir is not None else "run"
-    safe = _SAFE_JOB.sub("_", raw)
-    return safe or "run"
+    label = json.dumps(raw or "run", ensure_ascii=False)[1:-1]
+    return label.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def _argv(machine) -> list[str]:
@@ -213,7 +223,7 @@ def _send(child: subprocess.Popen, head: bytes, archive_fh: BinaryIO,
             pass
 
 
-def _prepare(machine, machine_settings: settings.MachineSettings, request: Request,
+def _prepare(machine, machine_settings: settings.MachineSettings, job: str,
              tree: Tree) -> str:
     """Ship the tree and return the far run directory.
 
@@ -221,12 +231,15 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
     `PREPARE_SILENCE_S` with no chunk sent and no line received, never at a fixed time.
     """
     names = {"names": tree.names} if tree.names else {}
+    run_name = "r" + secrets.token_hex(4)
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
-                         job=_job(request, tree), from_name=socket.gethostname(),
-                         age_hours=machine_settings.age_hours, tar_bytes=tree.size, **names)
+                         job=job, run_name=run_name, from_name=socket.gethostname(),
+                         age_hours=machine_settings.age_hours, tar_bytes=tree.size,
+                         min_free_bytes=machine_settings.min_free_bytes, **names)
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=dict(os.environ))
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
     progress = _Progress()
@@ -266,13 +279,36 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
         raise _unreached(machine, b"".join(said_lines))
     if child.returncode:
         said = b"".join(said_lines).decode(errors="replace").strip()
+        if low := _LOW_SPACE.search(said):
+            raise _low_space(machine, machine_settings, int(low[1]), int(low[2]))
         raise RemoteError(said or f"prepare failed with exit {child.returncode}",
                           "correct the work directory or command", exit_code=125)
     lines = b"".join(stdout).decode("utf-8", errors="replace").splitlines()
     if not lines or not lines[-1].strip():
         raise RemoteError("prepare returned no work directory", machines.unreached(machine).fix,
                           exit_code=125)
-    return lines[-1].strip()
+    run_dir = lines[-1].strip()
+    if re.split(r"[\\/]", run_dir)[-1] != run_name:
+        raise RemoteError(f"prepare returned a folder named for another run: {run_dir}",
+                          f"run it again; the sweep removes that folder after "
+                          f"{machine_settings.age_hours} h", exit_code=125)
+    return run_dir
+
+
+def _gib(count: int) -> str:
+    return f"{count / settings.GIB:.2f} GiB"
+
+
+def _low_space(machine, machine_settings: settings.MachineSettings, free: int,
+               needed: int) -> RemoteError:
+    floor = machine_settings.min_free_bytes
+    return RemoteError(
+        f"{machine.name} has {_gib(free)} free on the disk of {machine_settings.work_dir}, "
+        f"and this run needs {_gib(needed)}: {_gib(needed - floor)} for its shipped tree "
+        f"and the floor {settings.MIN_FREE_GIB}, {_gib(floor)}",
+        f"free room there: moxi remote sweep {machine.name} removes stale work; or lower "
+        f"{settings.MIN_FREE_GIB} in the file moxi config remote path prints (0 turns the "
+        "look off)", exit_code=125)
 
 
 def _run_payload(machine, machine_settings, request: Request, tree: Tree,
@@ -379,7 +415,7 @@ def _session(machine, payload: bytes, timeout_s: float, nonce: str) -> int:
     """Run the far session; its code is the far exit line's, or 255 without one."""
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
+                                 stderr=subprocess.PIPE, env=dict(os.environ))
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
     exit_filter = _ExitFilter(nonce, _stderr_out())
@@ -437,7 +473,8 @@ def _remove(machine, work_dir: str, run_dir: str) -> tuple[bool, str]:
     payload = far.script(machine.os, "remove", work_dir=work_dir, run_dir=run_dir)
     try:
         done = subprocess.run(_argv(machine), input=far.packet(payload),
-                              capture_output=True, timeout=REMOVE_TIMEOUT_S, check=False)
+                              capture_output=True, timeout=REMOVE_TIMEOUT_S, check=False,
+                              env=dict(os.environ))
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     if done.returncode == 0:
@@ -475,10 +512,11 @@ def _run(request: Request) -> int:
                           exit_code=125) from None
     tree = _tree(request, machine.os)
     try:
-        run_dir = _prepare(machine, machine_settings, request, tree)
+        job = _job(request, tree)
+        run_dir = _prepare(machine, machine_settings, job, tree)
     finally:
         tree.archive_fh.close()
-    print(f"moxi remote run: {run_dir}", file=sys.stderr)
+    print(f"moxi remote run: {run_dir} (job={job})", file=sys.stderr)
     code = 255
     removed = False
     why = "the run session ended without a result"

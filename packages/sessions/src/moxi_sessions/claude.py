@@ -6,10 +6,9 @@ This module owns four facts for every Moxi module, and no other module owns any 
   `MALFORMED`). Every reader walks the same decoder; Codex's rollout reader in `codex`
   decodes through it too. A line that will not decode is yielded as a `MALFORMED` entry
   carrying its raw text, never dropped, so a reader can see that a file is not complete.
-* **Where a session's transcript lives** (`probe_root`, `find_for_session`,
-  `search_roots`). Claude Code keys a transcript's directory on the session's launch
-  directory, which nothing can derive afterwards, so finding one is a search over a root's
-  project directories, never a derivation. Each root is asked once and what asking said is
+* **Where a session's transcript lives** (`probe_root`, `search_roots`). Claude Code keys
+  a transcript's directory on the session's launch directory, which nothing can derive
+  afterwards, so finding one is a search over a root's project directories, never a derivation. Each root is asked once and what asking said is
   recorded: a hit, a miss, a root that could not be read, or an id the search refuses.
 * **The projects root** (`projects_root`): `${CLAUDE_CONFIG_DIR:-~/.claude}/projects` in
   the environment it is handed, which is the session's own when the session reports it.
@@ -28,6 +27,7 @@ to `session_id`, since a key that was ever written stays readable.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -175,9 +175,6 @@ class RootProbe:
     def hit(self) -> bool:
         return self.outcome == HIT
 
-    def path_or_none(self) -> Path | None:
-        return Path(self.path) if self.path else None
-
     def as_dict(self) -> dict:
         return {"root": self.root, "outcome": self.outcome, "path": self.path}
 
@@ -207,8 +204,11 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
 
     Never raises: every OSError is a recorded outcome. When the id is in more than one
     project directory, the newest by modification time is the hit. A hit is kept for the
-    process (see `_found`) and returned again while it is still a file.
+    process (see `_found`) and returned again while it is still a file. A pull's copy of a
+    cloud session (`cloud.is_pull_copy`) is no session: it is never a hit, kept or not.
     """
+    from . import cloud
+
     root = Path(root)
     label = str(root)
     if not isinstance(session_id, str) or not SAFE_ID_RE.match(session_id):
@@ -221,9 +221,10 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
     try:
         with _found_lock:
             kept = _found.get(key)
-        if kept is not None and kept.is_file():
+        if kept is not None and kept.is_file() and not cloud.is_pull_copy(kept):
             return RootProbe(label, HIT, str(kept))
-        matches = [p for p in root.glob(f"*/{session_id}.jsonl") if p.is_file()]
+        matches = [p for p in root.glob(f"*/{session_id}.jsonl")
+                   if p.is_file() and not cloud.is_pull_copy(p)]
         if not matches:
             with _found_lock:
                 _found.pop(key, None)
@@ -236,29 +237,17 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
     return RootProbe(label, HIT, str(path))
 
 
-def find_for_session(projects_root: str | Path, session_id: str) -> Path | None:
-    """The session's transcript under one projects root, or None.
-
-    None covers a miss, a root that could not be read and a refused id alike. A caller
-    that decides anything from a transcript's absence asks `probe_root`, whose outcome
-    tells the three apart.
-    """
-    return probe_root(projects_root, session_id).path_or_none()
-
-
-def search_roots(*, live: str | Path, archives: Iterable[str | Path] | None = None,
+def search_roots(*, live: str | Path,
                  extra: Iterable[str | Path] | None = None) -> list[Path]:
-    """The ordered roots to probe: `live` first, then `archives`, then `extra`.
+    """The ordered roots to probe: `live` first, then `extra`.
 
     `live` is required: the caller knows its live root (`projects_root` gives the usual
-    one) and a default here would reach past a caller's redirect. Live comes first because
-    a session in both places is a stale copy in the archive; `extra` (a command's
+    one) and a default here would reach past a caller's redirect. `extra` (a command's
     `--root`) appends, so the default order holds whatever is added. `~` is expanded on
-    `archives` and `extra`; a root named twice is probed once.
+    `extra`; a root named twice is probed once.
     """
     roots: list[Path] = [Path(live)]
-    for group in (archives or (), extra or ()):
-        roots.extend(Path(item).expanduser() for item in group)
+    roots.extend(Path(item).expanduser() for item in extra or ())
     seen: set[str] = set()
     ordered: list[Path] = []
     for root in roots:
@@ -304,6 +293,9 @@ def projects_root(env: Mapping[str, str] | None = None) -> Path:
 # |                                           | message each; tool_use: a tool_call each |
 # | `user`                                    | its text: a message; tool_result blocks: |
 # |                                           | a tool_result each                       |
+# | `attachment` `queued_command` whose own   | a user message, its writer `person`      |
+# | `origin` says `human` (a prompt typed     |                                          |
+# | while the agent worked)                   |                                          |
 # | `system` `compact_boundary`               | marker `compaction`                      |
 # | `system` `turn_duration`                  | marker `turn_end`                        |
 # | `custom-title`, `ai-title`                | marker `title`                           |
@@ -315,7 +307,20 @@ def projects_root(env: Mapping[str, str] | None = None) -> Path:
 # | a line that is not an object              | malformed                                |
 #
 # A `progress` line's nested message is never read: counting it would count a subagent's
-# requests twice.
+# requests twice. A `queued_command` of another origin, a task's notification among them,
+# or of none, is `other`.
+#
+# When a user message was sent (`Message.sent`), by the line's `promptSource`:
+#
+# | line                                      | `sent`                                   |
+# |-------------------------------------------|------------------------------------------|
+# | `user`, `promptSource` `typed`            | the line's `timestamp`                   |
+# | `user`, `promptSource` `queued` (it       | `sentAtMs`, written when it was typed;   |
+# | waited for the turn's end)                | the `timestamp` is when it joined        |
+# | `attachment` `queued_command` (it waited  | the attachment's own `timestamp`, when   |
+# | and joined mid-turn)                      | it was typed                             |
+# | any other user line, one with no          | None                                     |
+# | `promptSource` included                   |                                          |
 
 #: The line kinds Claude Code 2.1.314 writes, the ones mapped above included. A kind off
 #: this list is `other` with `recognised` false: a format change to look at.
@@ -348,6 +353,16 @@ DENY = "deny"
 #: What a tool result's text opens with when a hook refused the call before it ran:
 #: `<Event>:<Tool> hook error: <the refusal>`. Read only on a result marked as an error.
 HOOK_ERROR = re.compile(r"\A([A-Z][A-Za-z]*):(\S+) hook error(?:: |\Z)")
+
+#: The attachment Claude Code writes, where the turn takes it in, for a prompt that waited
+#: while the agent worked and joined the turn mid-way: `prompt` is its text, a string or
+#: blocks, `origin` who sent it and `timestamp` when it was typed. A task's notification
+#: is written this way too, with its own origin.
+QUEUED_COMMAND = "queued_command"
+#: A user line's `promptSource`: a prompt sent as typed, and one that waited for the turn
+#: to end. Only these two say when the prompt was sent.
+TYPED_PROMPT = "typed"
+QUEUED_PROMPT = "queued"
 
 #: The model a request Claude Code made up itself names (an error turn, an interrupt).
 SYNTHETIC_MODEL = "<synthetic>"
@@ -657,13 +672,63 @@ def _injected(entry: dict, role: str, text: str, *, synthetic: bool) -> Any:
     return UNKNOWN
 
 
+def _sent(entry: dict, stamp: Any) -> float | None:
+    """When the person sent a user line's message (`Message.sent`): the line's time for a
+    prompt sent as typed, its `sentAtMs` for one that waited for the turn's end, else
+    None. `stamp` is the line's time."""
+    source = entry.get("promptSource")
+    if source == TYPED_PROMPT:
+        return stamp if isinstance(stamp, float) else None
+    if source == QUEUED_PROMPT:
+        millis = entry.get("sentAtMs")
+        if isinstance(millis, (int, float)) and not isinstance(millis, bool) \
+                and math.isfinite(millis):
+            return millis / 1000
+    return None
+
+
+def queued_records(entry: dict, common: dict) -> list[Record] | None:
+    """A `queued_command` attachment's message, or None when the line is no prompt that
+    a person typed while the agent worked: another attachment, or one whose own `origin`
+    names another kind (a task's notification) or none.
+
+    The message is the user's, its text the attachment's `prompt` (a string, or blocks
+    whose texts are joined), `injected` false and `origin_kind` `human`, so `writer` says
+    `person`. Its `sent` is the attachment's own `timestamp`, when it was typed; the
+    line's `time` stays the line's."""
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != QUEUED_COMMAND:
+        return None
+    origin = attachment.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if not isinstance(kind, str) or ORIGIN_KINDS.get(kind) is not False:
+        return None
+    prompt = attachment.get("prompt")
+    if isinstance(prompt, str):
+        texts, kinds = [prompt], ("text",)
+    elif isinstance(prompt, list):
+        blocks = [block for block in prompt if isinstance(block, dict)]
+        kinds = tuple(block["type"] if isinstance(block.get("type"), str) else "?"
+                      for block in blocks)
+        texts = [block["text"] for block in blocks
+                 if block.get("type") == "text" and isinstance(block.get("text"), str)]
+    else:
+        return None
+    flags = {key: value for key, value in entry.items()
+             if isinstance(value, bool) and key != "isSidechain"}
+    composed = any(entry.get(flag) is True for flag in COMPOSED_FLAGS)
+    return [Message(**common, role="user", text="\n".join(texts), content_kinds=kinds,
+                    flags=flags, origin=kind, origin_kind=kind, synthetic=False,
+                    injected=composed, sent=parse_timestamp(attachment.get("timestamp")))]
+
+
 def may_be_typed(raw: bytes) -> bool:
     """Whether a raw line can hold a message the record marks as typed by the person at
     the prompt (`Message.injected` is false on a user message), told from its bytes with
     no decode. False means it holds none; true means only that the decode has to say.
 
-    A typed message's line has an `origin` whose kind `ORIGIN_KINDS` gives false for.
-    Written as Claude Code writes it, the line holds that key and that kind as plain
+    A typed message's line has an `origin` whose kind `ORIGIN_KINDS` gives false for:
+    the line's own, or a `queued_command` attachment's. Written as Claude Code writes it, the line holds that key and that kind as plain
     bytes. JSON allows two other writings the decode reads the same: a character of the
     key or the kind as a `\\uXXXX` escape, and a line in UTF-16 or UTF-32. A line that
     holds such an escape or a zero byte is left to the decode, so the answer is false
@@ -684,6 +749,7 @@ def _content_records(entry: dict, message: dict, role: str, common: dict,
              if isinstance(value, bool) and key != "isSidechain"}
     origin = _origin(entry)
     origin_kind = _origin_kind(entry)
+    sent = _sent(entry, common["time"]) if role == "user" else UNKNOWN
     out: list[Record] = []
     texts: list[str] = []
     kinds: list[str] = []
@@ -722,7 +788,7 @@ def _content_records(entry: dict, message: dict, role: str, common: dict,
                                    text=thought if isinstance(thought, str) else "",
                                    content_kinds=(btype,), flags=flags, origin=origin,
                                    origin_kind=origin_kind,
-                                   synthetic=synthetic,
+                                   synthetic=synthetic, sent=sent,
                                    injected=_injected(entry, role, "", synthetic=synthetic)))
             else:
                 if slot is None:
@@ -735,7 +801,7 @@ def _content_records(entry: dict, message: dict, role: str, common: dict,
         out.insert(slot, Message(**common, role=role, text=text,
                                  content_kinds=tuple(kinds), flags=flags, origin=origin,
                                  origin_kind=origin_kind,
-                                 synthetic=synthetic,
+                                 synthetic=synthetic, sent=sent,
                                  injected=_injected(entry, role, text, synthetic=synthetic)))
     return out
 
@@ -898,7 +964,8 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
             lazy = (position, session_id, agent_id, prompt_id, keep_raw)
             return ((entry, message, usage, lazy, request_key(entry, position.get("line"))), [],
                     prompt_id, False)
-    elif not others and kind != "assistant" and kind != "user":
+    elif not others and kind != "assistant" and kind != "user" \
+            and not (content and kind == "attachment"):
         return None, [], prompt_id, ends
 
     common = _common(entry, kind, raw_kind, position, session_id, agent_id, prompt_id, keep_raw=keep_raw)
@@ -940,9 +1007,13 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
         return None, [Marker(**common, marker="title", fields={
             "title": _said(entry, "aiTitle"), "source": "ai"})], prompt_id, ends
     if kind == "attachment":
-        hooks = hook_records(entry, common)
-        if hooks is not None:
-            return None, hooks, prompt_id, ends
+        found = hook_records(entry, common)
+        if found is None:
+            found = queued_records(entry, common)
+        if found is not None:
+            return None, found, prompt_id, ends
+        if not others:
+            return None, [], prompt_id, ends
     if kind == "system":
         recognised = subtype in KNOWN_SYSTEM_SUBTYPES
     else:

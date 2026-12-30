@@ -6,7 +6,8 @@ An internal entry, spawned and never typed: comms' Claude wrapper execs it once 
 bound its name and forked its adapter. The host serves a turns endpoint whose harness is
 `claude` and whose pid is the host's own, so `turns.find(pid=<host>)` finds it. It
 offers `deliver`, `only-if-idle`, `steer`, `stop-handler`, `exit`, `agents`,
-`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`.
+`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`. Its `session` answer
+gives `window` false and no `guards`.
 
 The run. A delivered turn runs in a `claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages` run on the session, in
@@ -143,6 +144,7 @@ from moxi import files
 
 from . import protocol
 from .harness import CommandRequest, Delivery, Harness
+from .host_life import _Life, _Stopped
 from .results import Agent, Agents, Ran, StopFacts
 
 PROG = "moxi-turns-claude-host"
@@ -648,6 +650,11 @@ class ClaudeHostHarness(Harness):
     def tool_points() -> dict[str, bool]:
         """Claude Code's PostToolUse command hook; no pre-tool point of the host's."""
         return {"pre": False, "after": True}
+
+    def has_window(self) -> bool:
+        """False: the host's runs are `claude -p` runs, with nobody at a prompt. Its
+        `guards` stay unknown, since each run's guards-only endpoint loads its own table."""
+        return False
 
     def __init__(self, plan: Plan, *, env=None, ping=None, extra_words=(),
                  clock=time.monotonic, hold_s: float = HOLD_S, tick_s: float = TICK_S,
@@ -1470,37 +1477,6 @@ class ClaudeHostHarness(Harness):
 
 # -- the process ---------------------------------------------------------------------------
 
-class _Stopped(BaseException):
-    """A signal, the lifeline, turns' `exit` or a fatal run asked the host to end."""
-
-
-class _Life:
-    def __init__(self):
-        self.reason: str | None = None
-        self.armed = True
-
-    def install(self) -> None:
-        for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
-            number = getattr(signal, name, None)
-            if number is not None:
-                signal.signal(number, self._on_signal)
-
-    def _on_signal(self, signum, _frame) -> None:
-        if self.reason is None:
-            self.reason = signal.Signals(signum).name
-        if self.armed:
-            self.armed = False
-            raise _Stopped(self.reason)
-
-    def ask(self, reason: str) -> None:
-        """End the host from any thread."""
-        import _thread
-
-        if self.reason is None:
-            self.reason = reason
-        _thread.interrupt_main(signal.SIGTERM)
-
-
 def _assistant_text(message: object) -> str:
     """The visible text of an assistant stream message, its text blocks joined."""
     if not isinstance(message, dict):
@@ -1536,11 +1512,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{PROG}: {WINDOWS_LINE}", file=sys.stderr, flush=True)
         return moxi_exit.ERROR
     life = _Life()
-    life.install()
-    if moxi_proc.lifeline_kind() == "fd":
-        moxi_proc.lifeline(on_close=lambda: life.ask("its lifeline closed"))
     endpoint = None
     try:
+        life.install()
+        if moxi_proc.lifeline_kind() == "fd":
+            moxi_proc.lifeline(on_close=life.on_lifeline)
         check_claude(plan, os.environ)
         extra = guard_check(plan)
         harness = ClaudeHostHarness(plan, extra_words=extra,
@@ -1556,7 +1532,7 @@ def main(argv: list[str] | None = None) -> int:
         while not endpoint.wait_closed(0.5):
             pass
     except _Stopped:
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             # A turn in flight reads aborted before the endpoint's end settles the rest.
             endpoint.harness.end_run("the host is ending", aborted=True)
@@ -1566,12 +1542,12 @@ def main(argv: list[str] | None = None) -> int:
             return moxi_exit.ERROR
         return moxi_exit.OK
     except (StartError, codex_hooks.CommandFormError, OSError) as exc:
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the Claude host failed: {exc}")
         print(f"{PROG}: {exc}", file=sys.stderr, flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     return moxi_exit.OK
 
 

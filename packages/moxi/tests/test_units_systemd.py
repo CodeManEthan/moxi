@@ -4,9 +4,11 @@ the real user manager or writes under the real unit directory."""
 
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -322,10 +324,81 @@ def test_a_cwd_that_cannot_be_written_is_refused(unit_root):
     assert caught.value.cause == "declaration"
 
 
-@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+#: Whether this run is on one of GitHub's Linux runners, where the systemd-analyze tests
+#: are known to run: there they never skip, so a runner that can't run them fails them.
+#: Read at import, since the test fence takes `GITHUB_ACTIONS` out of the environment a
+#: test sees.
+ON_GITHUB_LINUX = (sys.platform.startswith("linux")
+                   and os.environ.get("GITHUB_ACTIONS") == "true")
+
+
+def _verify(tmp_path: Path, *paths: str) -> subprocess.CompletedProcess[str]:
+    """`systemd-analyze --user verify` on `paths`, offline: its own runtime directory in
+    tmp, never the user manager."""
+    # The program the skip looked at, by its full path: `env`'s PATH is the units' own.
+    program = shutil.which("systemd-analyze") or "systemd-analyze"
+    # A short runtime directory: the system's own user sockets put paths under it, and a
+    # socket path has a short limit.
+    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
+    try:
+        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
+               "SYSTEMD_LOG_LEVEL": "notice"}
+        return subprocess.run([program, "--user", "verify", *paths], env=env,
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        shutil.rmtree(runtime, ignore_errors=True)
+
+
+def _trial(trial_dir: Path, what: str, **units: str) -> None:
+    """Skips the test where `systemd-analyze --user verify` fails or prints anything on
+    `units`, each a unit file's suffix and text. They are written here and not by the
+    backend, so a fault in the backend never skips a test. `what` names them in the skip."""
+    paths = []
+    for suffix, text in units.items():
+        path = trial_dir / f"moxi-trial.{suffix}"
+        path.write_text(text)
+        paths.append(str(path))
+    try:
+        done = _verify(trial_dir, *paths)
+    except (OSError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"systemd-analyze --user verify doesn't run here: {exc}")
+    if (done.returncode, done.stdout, done.stderr) != (0, "", ""):
+        said = (done.stdout + done.stderr).strip() or "nothing"
+        pytest.skip(f"systemd-analyze --user verify doesn't work here: on {what} it "
+                    f"exited {done.returncode} and printed: {said}")
+
+
+PLAIN_SERVICE = "[Unit]\nDescription=A plain unit\n\n[Service]\nExecStart=/bin/sh -c true\n"
+
+
+@pytest.fixture
+def systemd_analyze(tmp_path_factory):
+    """Skips the test where `systemd-analyze --user verify` doesn't work: where it isn't
+    there, or fails or prints anything on one small plain unit."""
+    if ON_GITHUB_LINUX:
+        return
+    if shutil.which("systemd-analyze") is None:
+        pytest.skip("no systemd-analyze")
+    _trial(tmp_path_factory.mktemp("systemd-analyze-trial"), "a plain unit",
+           service=PLAIN_SERVICE)
+
+
+@pytest.fixture
+def systemd_analyze_ipv6(systemd_analyze, tmp_path_factory):
+    """Skips the test as `systemd_analyze` does, and where the tool fails or prints
+    anything on one small socket unit that names `[::1]`, as it does under a kernel
+    without IPv6. A machine that can't bind `::1` may still pass."""
+    if ON_GITHUB_LINUX:
+        return
+    _trial(tmp_path_factory.mktemp("systemd-analyze-ipv6-trial"), "a socket unit naming [::1]",
+           socket="[Unit]\nDescription=A plain socket\n\n[Socket]\nListenStream=[::1]:47999\n",
+           service=PLAIN_SERVICE)
+
+
+@pytest.mark.usefixtures("systemd_analyze_ipv6")
 def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_dir):
-    """`systemd-analyze --user verify` on each kind of unit the backend writes, offline:
-    its own runtime directory in tmp, never the user manager."""
+    """`systemd-analyze --user verify` on each kind of unit the backend writes."""
     tool = _script(bin_dir / "moxi-demo-relay")
     backend = SystemdBackend()
     groups = backend.render(spec(module="demo", name="relay", command=(str(tool), "a b",
@@ -345,22 +418,12 @@ def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_
         for path, text in group.files:
             path.write_text(text)
             paths.append(str(path))
-    # A short runtime directory: the system's own user sockets put paths under it, and a
-    # socket path has a short limit.
-    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
-    try:
-        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
-               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
-               "SYSTEMD_LOG_LEVEL": "notice"}
-        done = subprocess.run(["systemd-analyze", "--user", "verify", *paths], env=env,
-                              capture_output=True, text=True, timeout=60)
-    finally:
-        shutil.rmtree(runtime, ignore_errors=True)
+    done = _verify(tmp_path, *paths)
     assert len(paths) == 7
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
-@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+@pytest.mark.usefixtures("systemd_analyze")
 def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
     tool = _script(bin_dir / "moxi-demo-path")
     value = ":".join(("/a b/bin", "/a$b", "/50%/bin", "/a\\b", '/a"b',
@@ -370,15 +433,7 @@ def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
                                              env=(("PATH", value),)))
     [(path, text)] = group.files
     path.write_text(text)
-    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
-    try:
-        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
-               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
-               "SYSTEMD_LOG_LEVEL": "notice"}
-        done = subprocess.run(["systemd-analyze", "--user", "verify", str(path)], env=env,
-                              capture_output=True, text=True, timeout=60)
-    finally:
-        shutil.rmtree(runtime, ignore_errors=True)
+    done = _verify(tmp_path, str(path))
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
@@ -515,6 +570,40 @@ def test_a_declared_slice_reaches_the_planned_unit_and_none_plans_as_before(w):
         "RestartSec=2\n", "RestartSec=2\nSlice=moxi-sessions.slice\n")
 
 
+def _with_words(table: str, **words) -> str:
+    """`table`, a `DAEMONS` or `TIMERS` value as source, with `words` in each entry."""
+    entries = ast.literal_eval(table)
+    return repr({name: {**entry, **words} for name, entry in entries.items()})
+
+
+def test_a_units_words_for_a_person_change_no_unit_file_and_no_digest(w):
+    """A unit's `title`, `purpose` and `needed_by`, given or changed, leave each planned
+    text and digest as it was, and an applied unit's files are byte for byte the same."""
+    w.script("moxi-demo-relay")
+    w.script("moxi-demo-snap")
+
+    def planned():
+        return [(c.name, c.kind, c.action, c.paths, c.texts, c.digest)
+                for c in units.plan("demo")]
+
+    w.module(DAEMONS=DAEMON, TIMERS=TIMER)
+    baseline = units.plan("demo")
+    [timer] = [change for change in baseline if change.kind == "timer"]
+    units._state.record("demo", timer.name, timer.digest)
+    w.apply(baseline)
+    before = planned()
+    written = {path: path.read_bytes() for path in sorted(w.root.rglob('*')) if path.is_file()}
+    assert timer.paths and all(path in written for path in timer.paths)
+    for purpose in ("Carries the messages agents send.", "Carries every message."):
+        w.module(ANNOUNCES="6",
+                 DAEMONS=_with_words(DAEMON, title="Relay", purpose=purpose,
+                                     needed_by="Messages wait until it runs again."),
+                 TIMERS=_with_words(TIMER, title="Snapshots", purpose=purpose))
+        assert planned() == before
+        w.apply(units.plan("demo"))
+        assert {path: path.read_bytes() for path in sorted(w.root.rglob('*')) if path.is_file()} == written
+
+
 def test_a_service_is_byte_identical_with_no_record_when_environment_d_sets_path(  # noqa: MX3 -- pinned test name
         w, path_dirs, path_anchor):
     w.script("moxi-demo-relay")
@@ -600,8 +689,10 @@ def test_the_linux_write_case_end_to_end(w, path_dirs, path_anchor):
     terminal.write({"PATH": second})
     [change] = units.plan("demo")
     assert change.action == "change"
-    assert _run._unit_row(change, None).detail.startswith(
-        "PATH written from an older terminal record")
+    row = _run._unit_row(change, None)
+    assert row.detail.startswith("PATH written from an older terminal record")
+    assert row.problem == "The demo queue timer uses an older copy of your terminal's PATH"
+    assert row.fix_command == "moxi install demo --units-only"
 
     env_d_dir = w.tmp / "cfg" / "environment.d"
     env_d_dir.mkdir()
@@ -1800,16 +1891,20 @@ def _shown(*blocks) -> str:
     return "\n".join(blocks)
 
 
+def _stamp(at: float) -> str:
+    """A wall time as `systemctl show` prints it under `TZ=UTC`."""
+    return time.strftime("%a %Y-%m-%d %H:%M:%S UTC", time.gmtime(at))
+
+
 DAEMON_ACTIVE = _block(
     Id="moxi-demo-relay.service", LoadState="loaded", ActiveState="active",
-    SubState="running", MainPID="4242", ActiveEnterTimestampMonotonic="{mono}",
+    SubState="running", MainPID="4242", ActiveEnterTimestamp="{at}",
     Result="success", ExecMainStatus="0", NRestarts="2",
     ControlGroup="/user.slice/x", UnitFileState="enabled", Triggers="", DropInPaths="")
 
 
 def test_status_reads_a_daemon_from_recorded_show_output(unit_root):
-    mono = int((time.monotonic() - 30) * 1e6)
-    run = Recorder(show=DAEMON_ACTIVE.format(mono=mono))
+    run = Recorder(show=DAEMON_ACTIVE.format(at=_stamp(time.time() - 30)))
     unit = UnitRef("demo", "relay", "daemon", ("moxi-demo-relay.service",))
     [state] = SystemdBackend().status([unit], Fence("systemd", run))
     assert run.calls == [("show", f"--property={_systemd.STATUS_PROPERTIES}",
@@ -1858,7 +1953,7 @@ def test_status_of_a_marked_timer_reads_its_service_result(unit_root):
                UnitFileState="static", Triggers=""),
         _block(Id="moxi-a-snap.timer", LoadState="loaded", ActiveState="active",
                SubState="waiting", UnitFileState="enabled",
-               Triggers="moxi-a-snap.service", ActiveEnterTimestampMonotonic="0"))
+               Triggers="moxi-a-snap.service", ActiveEnterTimestamp=""))
     run = Recorder(show=show)
     unit = UnitRef("a", "snap", "timer", ("moxi-a-snap.timer", "moxi-a-snap.service"))
     [read] = SystemdBackend().status([unit], Fence("systemd", run))
@@ -1941,9 +2036,9 @@ def test_status_reads_wrapped_from_the_drop_in_paths(unit_root):
     assert len(run.calls) == 1
 
 
-def _socket_block(unit, active="active", file="enabled", invocation="", mono="0"):
+def _socket_block(unit, active="active", file="enabled", invocation="", at=""):
     return _block(Id=unit, LoadState="loaded", ActiveState=active, SubState="listening",
-                  MainPID="0", ActiveEnterTimestampMonotonic=mono, Result="success",
+                  MainPID="0", ActiveEnterTimestamp=at, Result="success",
                   ExecMainStatus="0", NRestarts="0", ControlGroup="", UnitFileState=file,
                   Triggers=SERVICE, DropInPaths="", InvocationID=invocation)
 
@@ -1960,9 +2055,9 @@ def test_the_status_read_asks_for_each_units_invocation_id(unit_root):
 
 
 def test_a_set_whose_units_are_all_active_reads_active_with_its_epoch(unit_root):
-    old, new = int((time.monotonic() - 60) * 1e6), int((time.monotonic() - 10) * 1e6)
-    run = Recorder(show=_shown(_socket_block(SOCK, invocation="3f0c", mono=str(old)),
-                               _socket_block(SOCK_1, invocation="9a41", mono=str(new))))
+    old, new = _stamp(time.time() - 60), _stamp(time.time() - 10)
+    run = Recorder(show=_shown(_socket_block(SOCK, invocation="3f0c", at=old),
+                               _socket_block(SOCK_1, invocation="9a41", at=new)))
     [state] = SystemdBackend().status([SOCKETS], Fence("systemd", run))
     assert (state.kind, state.state, state.pid, state.enabled) == ("socket", "active",
                                                                     None, True)
@@ -2345,3 +2440,222 @@ def test_the_marked_units_never_include_a_drop_in(unit_root, bin_dir):
     (unit_root / "moxi-services-x.service.d" / "50-moxi-services.conf").write_text(
         "# moxi wrap: services/x\n# moxi: timer = x.timer, if = services.x.enabled\n")
     assert SystemdBackend().marked("services") == ()
+
+
+# -- when a daemon ended, its exit, a timer's next run and its schedule -----------------------
+
+ENDED = 1_798_272_996.0
+
+
+def _daemon(**fields):
+    shown = dict(Id="moxi-a-b.service", LoadState="loaded", ActiveState="failed",
+                 SubState="failed", MainPID="0", UnitFileState="enabled",
+                 InactiveEnterTimestamp=_stamp(ENDED))
+    shown.update(fields)
+    run = Recorder(show=_block(**shown))
+    [read] = SystemdBackend().status([UnitRef("a", "b", "daemon", ("moxi-a-b.service",))],
+                                     Fence("systemd", run))
+    return read
+
+
+@pytest.mark.parametrize("how, status, ended, code", [
+    ("1", "1", ENDED, 1),
+    ("1", "0", ENDED, 0),
+    ("2", "9", ENDED, 137),  # killed by a signal: 128 + it, as a run line's exit
+    ("3", "11", ENDED, 139),  # dumped core
+    ("0", "0", None, None),  # nothing ran: a condition skipped it
+    ("", "", None, None),  # never started
+    ("1", "203", ENDED, None),  # systemd's own: the program could not be run
+    ("1", "200", ENDED, None),
+    ("1", "245", ENDED, None),
+    ("1", "246", ENDED, None),
+    ("1", "247", ENDED, None),
+    ("1", "199", ENDED, 199),  # below systemd's own codes: the program's
+    ("1", "223", ENDED, 223),  # a gap the manual doesn't list
+])
+def test_a_daemon_that_is_not_running_gives_when_it_ended_and_its_exit(unit_root, how,
+                                                                      status, ended, code):
+    read = _daemon(ExecMainCode=how, ExecMainStatus=status)
+    assert (read.state, read.ended, read.exit, read.next_run) == ("failed", ended, code, None)
+
+
+def test_a_daemon_with_no_inactive_time_has_no_end_but_keeps_its_exit(unit_root):
+    read = _daemon(ExecMainCode="1", ExecMainStatus="1", InactiveEnterTimestamp="")
+    assert (read.ended, read.exit) == (None, 1)
+
+
+def test_an_active_daemon_has_no_end_and_no_exit(unit_root):
+    read = _daemon(ActiveState="active", SubState="running", ExecMainCode="1",
+                   ExecMainStatus="1", ActiveEnterTimestamp=_stamp(ENDED))
+    assert (read.state, read.since, read.ended, read.exit) == ("active", ENDED, None, None)
+
+
+def test_a_time_in_another_zone_or_form_reads_as_none():
+    assert _systemd._wall("Sat 2026-12-26 02:16:36 CST") is None
+    assert _systemd._wall("n/a") is None and _systemd._wall("") is None
+    assert _systemd._wall("Sat 2026-12-26 08:16:36 UTC") == ENDED
+    assert _systemd._wall("2026-12-26 08:16:36.5 UTC") == ENDED + 0.5
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("1w 4d 1h 23min 2.959879s", 604_800 + 4 * 86_400 + 3_600 + 23 * 60 + 2.959879),
+    ("5min", 300.0),
+    ("2month 1y", 2 * 2_629_800 + 31_557_600),
+    ("300ms 20us", 0.30002),
+    ("0", None),
+    ("infinity", None),
+    ("", None),
+    ("3fortnight", None),
+])
+def test_a_length_systemd_prints(text, seconds):
+    found = _systemd._timespan(text)
+    assert found == seconds if seconds is None else abs(found - seconds) < 1e-6
+
+
+def _timer(**fields):
+    shown = _shown(
+        _block(Id="moxi-a-snap.service", LoadState="loaded", ActiveState="inactive",
+               SubState="dead", MainPID="0", Result="success", ExecMainCode="1",
+               ExecMainStatus="1", InactiveEnterTimestamp=_stamp(ENDED),
+               UnitFileState="static", Triggers=""),
+        _block(**{"Id": "moxi-a-snap.timer", "LoadState": "loaded", "ActiveState": "active",
+                  "SubState": "waiting", "UnitFileState": "enabled",
+                  "Triggers": "moxi-a-snap.service", **fields}))
+    unit = UnitRef("a", "snap", "timer", ("moxi-a-snap.timer", "moxi-a-snap.service"))
+    [read] = SystemdBackend().status([unit], Fence("systemd", Recorder(show=shown)))
+    return read
+
+
+def test_an_armed_timer_gives_its_next_realtime_run_and_no_end(unit_root):
+    read = _timer(NextElapseUSecRealtime=_stamp(ENDED + 600), NextElapseUSecMonotonic="0")
+    assert (read.next_run, read.ended, read.exit) == (ENDED + 600, None, None)
+
+
+def test_a_monotonic_next_run_counts_from_now(unit_root):
+    left = time.monotonic() + 90
+    days, rest = divmod(left, 86_400)
+    read = _timer(NextElapseUSecRealtime="",
+                  NextElapseUSecMonotonic=f"{int(days)}d {rest:.6f}s")
+    assert abs(read.next_run - (time.time() + 90)) < 2
+
+
+def test_the_earlier_of_the_two_next_runs_is_given(unit_root):
+    soon = time.time() + 60
+    left = time.monotonic() + 3_600
+    read = _timer(NextElapseUSecRealtime=_stamp(soon),
+                  NextElapseUSecMonotonic=f"{left:.6f}s")
+    assert read.next_run == float(int(soon))
+
+
+@pytest.mark.parametrize("fields", [
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "infinity"},
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "0"},
+    {"NextElapseUSecRealtime": "", "NextElapseUSecMonotonic": "4fortnight"},
+    {"ActiveState": "inactive", "NextElapseUSecRealtime": _stamp(ENDED)},
+])
+def test_a_timer_with_no_next_run_gives_none(unit_root, fields):
+    assert _timer(**fields).next_run is None
+
+
+def test_a_static_timer_that_is_active_fires_though_it_is_not_enabled(unit_root):
+    read = _timer(UnitFileState="static", NextElapseUSecRealtime=_stamp(ENDED))
+    assert (read.enabled, read.next_run) == (None, ENDED)
+
+
+def test_the_status_show_runs_in_utc():
+    seen = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        seen.append(env)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    Fence("systemd", runner).run("show", "--property=Id", "a.service")
+    Fence("systemd", runner).run("start", "a.service")
+    assert seen == [{"TZ": "UTC"}, None]
+
+
+def _schedule(*values, loaded="loaded", ok=True):
+    def show(args):
+        return "Id=a.timer\nLoadState=" + loaded + "\n" + "".join(f"{v}\n" for v in values)
+
+    run = Recorder(show=show) if ok else Recorder(answers={})
+    return SystemdBackend().schedule("a.timer", Fence("systemd", run)), run
+
+
+@pytest.mark.parametrize("values, every, at, days, text", [
+    (["TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=Sat 2026-12-26 03:15:00 UTC }"],
+     None, ("03:15",), (), None),
+    (["TimersCalendar={ OnCalendar=Mon..Wed,Fri *-*-* 08:00:00 ; next_elapse=n/a }",
+      "TimersCalendar={ OnCalendar=Mon..Wed,Fri *-*-* 18:30:00 ; next_elapse=n/a }"],
+     None, ("08:00", "18:30"), ("mon", "tue", "wed", "fri"), None),
+    (["TimersMonotonic={ OnActiveUSec=15min ; next_elapse=1w 4d }",
+      "TimersMonotonic={ OnUnitActiveUSec=15min ; next_elapse=1w 4d }"],
+     "15m", (), (), None),
+    (["TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     None, (), (), "OnUnitActiveUSec=2h"),
+    (["TimersMonotonic={ OnActiveUSec=2h ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=2h ; next_elapse=0 }"],
+     "2h", (), (), None),
+    (["TimersMonotonic={ OnActiveUSec=1h 30min ; next_elapse=0 }",
+      "TimersMonotonic={ OnUnitActiveUSec=1h 30min ; next_elapse=0 }"],
+     "90m", (), (), None),
+    (["TimersCalendar={ OnCalendar=*-*-* 08..11:00:00 ; next_elapse=n/a }"],
+     None, (), (), "*-*-* 08..11:00:00"),
+    (["TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=0 }",
+      "TimersMonotonic={ OnActiveUSec=1min ; next_elapse=0 }"],
+     None, (), (), "OnUnitActiveUSec=5min, OnActiveUSec=1min"),
+    (["TimersMonotonic={ OnBootUSec=2min ; next_elapse=0 }"],
+     None, (), (), "OnBootUSec=2min"),
+    (["TimersCalendar={ OnCalendar=Mon *-*-* 08:00:00 ; next_elapse=n/a }",
+      "TimersCalendar={ OnCalendar=Tue *-*-* 09:00:00 ; next_elapse=n/a }"],
+     None, (), (), "Mon *-*-* 08:00:00, Tue *-*-* 09:00:00"),
+    ([], None, (), (), None),
+])
+def test_a_timers_schedule_in_a_declarations_form_or_systemds_words(values, every, at, days,
+                                                                     text):
+    read, run = _schedule(*values)
+    assert (read.every, read.at, read.days, read.text, read.problem) == (
+        every, at, days, text, None)
+    assert len(run.calls) == 1 and run.calls[0][0] == "show"
+
+
+@pytest.mark.parametrize("option", [
+    "AccuracyUSec=1min",
+    "DeferReactivation=yes",
+    "OnClockChange=yes",
+    "OnTimezoneChange=yes",
+    "Persistent=yes",
+    "RandomizedDelayUSec=30min",
+    "RandomizedOffsetUSec=10min",
+    "WakeSystem=yes",
+])
+def test_a_calendar_with_different_timing_keeps_the_native_schedule(option):
+    read, run = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                          option)
+    assert (read.every, read.at, read.days, read.text) == (
+        None, (), (), f"*-*-* 03:15:00, {option}")
+    assert option.split("=")[0] in run.calls[0][1].removeprefix("--property=").split(",")
+
+
+def test_a_clock_or_zone_trigger_does_not_need_a_calendar_or_interval():
+    read, _ = _schedule("TimersCalendar=", "TimersMonotonic=", "OnClockChange=yes",
+                        "OnTimezoneChange=yes", "FixedRandomDelay=yes",
+                        "RandomizedDelayUSec=30min", "Persistent=no", "WakeSystem=no")
+    assert (read.every, read.at, read.text) == (
+        None, (), "OnClockChange=yes, OnTimezoneChange=yes, "
+        "FixedRandomDelay=yes, RandomizedDelayUSec=30min")
+
+
+def test_a_plain_calendar_with_declaration_defaults_stays_structured():
+    read, _ = _schedule("TimersCalendar={ OnCalendar=*-*-* 03:15:00 ; next_elapse=n/a }",
+                        "AccuracyUSec=1s", "DeferReactivation=no", "OnClockChange=no",
+                        "OnTimezoneChange=no", "Persistent=no", "RandomizedDelayUSec=0",
+                        "RandomizedOffsetUSec=0", "FixedRandomDelay=no", "WakeSystem=no")
+    assert (read.at, read.text) == (("03:15",), None)
+
+
+def test_a_schedule_that_cant_be_read_says_why():
+    read, _ = _schedule(loaded="not-found")
+    assert read.problem == "a.timer is not loaded (not-found)" and read.text is None
+    assert SystemdBackend().schedule("a.service", Fence("systemd", Recorder())).problem == (
+        "a.service is not a .timer")

@@ -46,7 +46,12 @@ entry, or a Claude Code fault can hold an admitted window that long; nothing is 
 a caller that will not wait that long frees itself with its own `wait_*` timeout.
 
 The endpoint's life, a rule: it ends on its own SIGTERM, an EPIPE on its stdout, or
-a change of parent, and never on a `session.end` hook. It takes its session id from the
+a change of parent, and never on a `session.end` hook. On Windows, where none of those
+comes, it ends when the Claude Code process `--claude-pid` names ends (with no live one
+named, its own parent), watched through `moxi.proc.Handle`, and when a blank line it
+writes each `BLANK_LINE_S` fails: nobody reads its stdout any more. There a session-end
+hook's `/report/session-end` settles a report the session holds, and the endpoint goes
+on; it sweeps turns' runtime directory once after it starts. It takes its session id from the
 runner on every load, and opens its caller socket (answers `hello`) once it has the id.
 The first id it learns raises the `load` listener event, once per endpoint process: at
 the runner's `session` line, or, when that line carries no id, just before the next
@@ -74,6 +79,13 @@ a `ready`'s start context. Each table handed over also writes the record of the 
 reads to refuse what those guards could refuse before a table comes; a record that can't
 be written costs one log line, never the line.
 
+Window: each `ready` carries Claude Code's `isInteractive` as the runner got it
+(`is_interactive`), and the `session` answer's `window` is that value when it is true or
+false; any other value, or none, leaves `window` out, and so does an endpoint that has had
+no `ready` yet. It is never taken from `--headless`. The answer's `guards` names the ids
+of the table last written to the runner (`held_guards`), never a table loaded for the
+answer.
+
 Headless: in a session nobody attends (Claude Code's `isInteractive` false), the runner
 runs the endpoint with `--headless`. It is the full endpoint, with its caller socket, its
 listeners, its Stop and a reporting child's check, whose guards run nobody watching
@@ -93,8 +105,9 @@ host's run starts in turn is not the host's child, so its endpoint is the full o
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
-at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
-ran, naming the rows the floors let through on the main loop (every row for an agent's
+at 0, and omits it once they are taken; while the old-code line is owed it names
+`OLD_CODE_FLOOR_ROW` at 0, and omits it once the line is given. The runner asks
+`/ask/after-tool` after a call ran, naming the rows the floors let through on the main loop (every row for an agent's
 call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
 `record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
@@ -188,6 +201,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import logging
 import os
 import secrets
@@ -200,9 +214,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from moxi import paths
+from moxi import modules, paths
 
 from . import claude_leg as leg
 from . import claude_stale
@@ -214,6 +228,9 @@ from .guards.run import GuardRunner, prompts_of
 from .harness import CommandRequest, Delivery, Harness, Live
 from .results import (Agent, Agents, BOX_STATES, COMMAND_REFUSALS, LOST_DENIED, LOST_GONE, LOST_UNTIED, OUTCOMES, SHELL_UNLISTED, Failed,
                       LeftShell, Passed, Ran, Refused, Shells, StopFacts)
+
+if TYPE_CHECKING:
+    from .endpoint import AnswerLoan
 
 log = logging.getLogger("moxi.turns.claude")
 
@@ -231,6 +248,11 @@ CARRY_TICK_S = 1.0
 LIVE_WAIT_S = 1.0
 #: How often the endpoint looks at its parent when no pidfd can watch it.
 PARENT_POLL_S = 0.5
+#: On Windows, how often the endpoint writes a blank line to learn that its reader is gone.
+BLANK_LINE_S = 1.0
+#: The longest `/report/session-end` waits for a report's settling: under Claude Code's
+#: 30 second cap on one mod HTTP request.
+SESSION_END_WAIT_S = 20.0
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
 #: How many ordered report answers are replayed when the runner lost an HTTP response.
@@ -289,8 +311,9 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
-    #: Wake items the prompt answer took, until the runner accepts or abandons it.
-    loan: list[tuple[str, str, str]] | None = None
+    #: What the prompt answer took (wake items, the old-code line), until the runner
+    #: fetches it or abandons it.
+    loan: AnswerLoan | None = None
 
 
 class ClaudeHarness(Harness):
@@ -299,7 +322,7 @@ class ClaudeHarness(Harness):
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
-                     "reply-text",
+                     "reply-text", "interactions",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
     stop_ceiling_s = STOP_CEILING_S
@@ -339,6 +362,9 @@ class ClaudeHarness(Harness):
         self._pending: list[Delivery] = []
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        #: The open permission prompts and questions, by the runner's ask id, as the
+        #: endpoint recorded them (the asks, `_take_asks`).
+        self._open_asks: dict[str, dict[str, Any]] = {}
         self._asks = itertools.count(1)
         self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
@@ -365,6 +391,15 @@ class ClaudeHarness(Harness):
         self._closing = threading.Event()
         #: Set once this process raised `load`.
         self._loaded = False
+        #: What the last `ready` said of a person at the prompt (`has_window`): its
+        #: `is_interactive` when that is true or false, else None.
+        self._interactive: bool | None = None
+        #: Set once a `ready` that is not late was asked: only the first is bounded by
+        #: `first_ready_wait_s` (the first line's `first_ready_wait_ms`).
+        self._first_ready_asked = False
+        #: The ids of the table last handed to the runner (`held_guards`), from the first
+        #: line or a `guards` line, whichever went out later; None before any did.
+        self._handed: tuple[str, ...] | None = None
         self.server: leg.LegServer | None = None
 
     # -- the leg ------------------------------------------------------------------------
@@ -392,18 +427,27 @@ class ClaudeHarness(Harness):
     def first_line(self) -> bool:
         ep = self.endpoint
         table, health = load_table(self.guards)
-        return self._lines.write({
+        try:
+            moxi_command = str(paths.script("moxi")) if modules.present("launcher") else None
+        except FileNotFoundError:
+            moxi_command = None
+        written = self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
+            "first_ready_wait_ms": int(ep.first_ready_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
-            "endpoint_version": ep.version, "pid": os.getpid(),
+            "endpoint_version": ep.version, "pid": os.getpid(), "moxi_command": moxi_command,
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
             "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
+        if written:
+            self._handed = table_ids(table)
+        return written
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
                 leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
@@ -438,7 +482,16 @@ class ClaudeHarness(Harness):
             run_limit_refused(body, session_id=self.endpoint.ledger.session_id,
                               env=self.endpoint.env)
             return {}
+        if path == leg.PATH_SESSION_END:
+            why = _opt_str(body, "reason") or "unknown"
+            return {"settled": self.endpoint.settle_report(
+                f"Claude Code's session ended ({why})", timeout_s=SESSION_END_WAIT_S)}
+        if path == leg.PATH_PREVIOUS:
+            return previous_programs()
         raise leg.BadRequest(f"no such path {path!r}")
+
+    def blank_line(self) -> bool:
+        return self._lines.write_blank()
 
     def close(self) -> None:
         self._closing.set()
@@ -455,6 +508,17 @@ class ClaudeHarness(Harness):
                 os.unlink(self.server.path)
 
     # -- the core calls these -----------------------------------------------------------
+
+    def has_window(self) -> bool | None:
+        """Whether a person is at the prompt, as Claude Code said at the session's start
+        and the runner passed on at the last `ready`: True or False, else None (no
+        `ready` yet, or one that carried no boolean). Never read from `--headless`."""
+        return self._interactive
+
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the table the runner holds: the one this endpoint last wrote to it.
+        Nothing is loaded or read for this."""
+        return self._handed
 
     def live(self) -> Live:
         answer = self._ask_runner(leg.LINE_LIVE, "the live facts")
@@ -713,7 +777,7 @@ class ClaudeHarness(Harness):
 
     def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
-        if kind not in leg.REPORTS:
+        if kind not in leg.REPORTS and kind != leg.R_RELAUNCH_ASKED:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
         seq = body.get("seq")
         with self._lock:
@@ -724,6 +788,9 @@ class ClaudeHarness(Harness):
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
+                if seq > self._last_seq + 1:
+                    # A lost `asks` may have changed the set; the runner sends it again.
+                    self._take_asks([])
                 self._last_seq = seq
             answer = self._apply(kind, body) or {}
             if isinstance(seq, int) and not isinstance(seq, bool):
@@ -816,6 +883,47 @@ class ClaudeHarness(Harness):
         elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
                       leg.R_FORK_LOST):
             return self._fork_report(kind, body)
+        elif kind == leg.R_ASKS:
+            asks = body.get("asks")
+            if not isinstance(asks, list):
+                raise leg.BadRequest("an asks report needs its list of asks")
+            self._take_asks(asks)
+        elif kind == leg.R_RELAUNCH_ASKED:
+            session_id = _opt_str(body, "session_id")
+            asked_at = _epoch_seconds(body.get("asked_at"))
+            expires_at = _epoch_seconds(body.get("expires_at"))
+            prompt_agent = body.get("prompt_agent")
+            if (not session_id or asked_at is None or expires_at is None
+                    or not isinstance(prompt_agent, bool) or body.get("origin") != "composer"):
+                raise leg.BadRequest("a relaunch request needs a terminal origin, session id, "
+                                     "times and prompt choice")
+            if not asked_at <= time.time() < expires_at:
+                return {"taken": False, "reason": "the command's wait ran out"}
+            reason = ep.request_relaunch(session_id, asked_at=asked_at,
+                                         prompt_agent=prompt_agent)
+            return {"taken": reason is None, "reason": reason}
+
+    def _take_asks(self, asks: list[Any]) -> None:
+        """Under the lock: the runner's whole set of open asks. Each new id opens an
+        interaction and each one gone closes, `how` `closed` and `by` null, since Claude
+        Code doesn't say who answered. No listener is told of either: an ask here is
+        answered in its own window. A record has no options and no schema, so Moxi can't
+        answer it."""
+        ep = self.endpoint
+        now: dict[str, dict[str, Any]] = {}
+        for one in asks:
+            record = ask_record(one, ep.ledger.session_id)
+            if record is not None and record["interaction"] not in now:
+                now[record["interaction"]] = record
+        for interaction, record in list(self._open_asks.items()):
+            if interaction not in now:
+                del self._open_asks[interaction]
+                ep.interaction_closed({**record, "closed_at": time.time(), "how": "closed",
+                                       "by": None}, tell=False)
+        for interaction, record in now.items():
+            if interaction not in self._open_asks:
+                self._open_asks[interaction] = record
+                ep.interaction_opened(record)
 
     def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
@@ -896,7 +1004,9 @@ class ClaudeHarness(Harness):
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
             return
-        self.endpoint.learn_session(session_id)
+        if self.endpoint.learn_session(session_id):
+            with self._lock:
+                self._take_asks([])     # the old id's asks are no longer anyone's
         self.session_known.set()
         with self._lock:
             first, self._loaded = not self._loaded, True
@@ -916,6 +1026,8 @@ class ClaudeHarness(Harness):
         event = body.get("event")
         session_id = _opt_str(body, "session_id")
         if event == "ready":
+            interactive = body.get("is_interactive")
+            self._interactive = interactive if isinstance(interactive, bool) else None
             source = _opt_str(body, "source")
             record_path = _opt_str(body, "transcript_path")
             if record_path is not None:
@@ -923,10 +1035,18 @@ class ClaudeHarness(Harness):
             self._learn(session_id)
             # The new table reaches the runner before the session's first call can.
             table, health = load_table(self.guards)
-            self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health})
+            if self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health}):
+                self._handed = table_ids(table)
             if source == "clear":
                 self._clear_ran(session_id)
-            context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
+            late = body.get("late") is True
+            with self._lock:
+                first = not late and not self._first_ready_asked
+                if first:
+                    self._first_ready_asked = True
+            context = self.endpoint.ready(
+                source, session_id, late=late,
+                wait_s=self.endpoint.first_ready_wait_s if first else None)
             notes = self.guards.take_notes()
             if notes:
                 context = turns_listeners.JOIN.join([*([context] if context else []),
@@ -938,7 +1058,10 @@ class ClaudeHarness(Harness):
             opens = body.get("opens")
             return self.endpoint.prompt(text if isinstance(text, str) else None, origin,
                                         delivery_id=self._prompt_delivery(origin),
-                                        opens=opens if isinstance(opens, bool) else None)
+                                        opens=opens if isinstance(opens, bool) else None,
+                                        answer_loan=True,
+                                        submitted_at=_epoch_seconds(body.get("submitted_at")),
+                                        submitted_session_id=session_id)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1026,6 +1149,7 @@ class ClaudeHarness(Harness):
         if task.error is not None:
             self.endpoint.restore_wake_loan(loan)
             raise task.error
+        self.endpoint.accept_wake_loan(loan)
         return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
@@ -1190,6 +1314,11 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
     return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
 
 
+def table_ids(table: list[dict[str, Any]]) -> tuple[str, ...]:
+    """The ids of a table in the leg's form, in its order."""
+    return tuple(entry["id"] for entry in table if isinstance(entry.get("id"), str))
+
+
 def run_limit_refused(body: dict[str, Any], *, session_id: str | None,
                       env: Mapping[str, str] | None) -> None:
     """A `/run-limit/refused` from the runner: mark the session (`session_id`, else the
@@ -1330,6 +1459,45 @@ def agents_from_runner(entries: Any, at: float) -> Agents:
     return Agents(tuple(out), complete, at)
 
 
+#: The kinds of an ask the runner reports.
+ASK_KINDS = ("permission", "question")
+#: The longest an ask's title or input text runs, in characters, as the runner cuts them.
+ASK_TEXT_MAX_CHARS = 8000
+
+
+def ask_record(one: Any, session_id: str | None) -> dict[str, Any] | None:
+    """The interaction record of one ask of an `asks` report, or None for one that isn't
+    one. The shape is an ACP interaction's, with no options and no schema."""
+    if not isinstance(one, dict):
+        return None
+    interaction, kind, title = one.get("ask"), one.get("kind"), one.get("title")
+    if not isinstance(interaction, str) or not interaction or kind not in ASK_KINDS:
+        return None
+    detail = one.get("detail") if isinstance(one.get("detail"), dict) else {}
+    raw = detail.get("rawInput")
+    if isinstance(raw, str):
+        raw = raw[:ASK_TEXT_MAX_CHARS]
+    elif raw is not None and len(json.dumps(raw, default=str)) > ASK_TEXT_MAX_CHARS:
+        raw = json.dumps(raw, default=str)[:ASK_TEXT_MAX_CHARS]
+    opened_at = one.get("opened_at")
+    return {
+        "interaction": f"claude:{interaction}",
+        "session_id": session_id,
+        "agent_id": _opt_str(one, "agent_id"),
+        "kind": kind,
+        "title": title[:ASK_TEXT_MAX_CHARS] if isinstance(title, str) and title else str(kind),
+        "detail": {"kind": _opt_str(detail, "kind"), "rawInput": raw},
+        "options": [],
+        "schema": None,
+        "turn_id": None,
+        "opened_at": float(opened_at) if isinstance(opened_at, (int, float))
+        and not isinstance(opened_at, bool) else time.time(),
+        "closed_at": None,
+        "how": None,
+        "by": None,
+    }
+
+
 def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[Path]:
     """Every file `<Claude Code's folder>/projects/<folder>/<session_id>.jsonl`, the folder
     `moxi.paths.claude_home` places from `env`. Empty when the folder can't be placed or
@@ -1363,6 +1531,22 @@ def _mtime(path: str | None) -> float | None:
         return None
 
 
+#: The modules `/previous` reads through, as `/ask/previous` names them.
+PREVIOUS_MODULES = ("launcher", "memory", "sessions")
+
+
+def previous_programs() -> dict[str, Any]:
+    """`/ask/previous`'s answer: the absolute Moxi command when the sessions module is
+    installed, else None, and whether each of `PREVIOUS_MODULES` is installed. It runs
+    nothing."""
+    answer: dict[str, Any] = {name: modules.present(name) for name in PREVIOUS_MODULES}
+    try:
+        answer["moxi_command"] = str(paths.script("moxi")) if answer["sessions"] else None
+    except FileNotFoundError:
+        answer["moxi_command"] = None
+    return answer
+
+
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
@@ -1371,6 +1555,12 @@ def _opt_str(body: dict[str, Any], key: str) -> str | None:
 def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
     value = body.get(key)
     return value if isinstance(value, bool) else None
+
+
+def _epoch_seconds(value: object) -> float | None:
+    if type(value) in (int, float) and 0 < value < float("inf"):
+        return float(value)
+    return None
 
 
 def _outcome(body: dict[str, Any]) -> str:
@@ -1461,11 +1651,15 @@ class GuardsOnly:
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
+        #: On Windows, the hold on the directory's `protocol.life_lock`, from `make_dir`
+        #: until `close` has removed the directory.
+        self._life: contextlib.ExitStack | None = None
         self._lines = leg.LineWriter(out, on_broken=on_end)
 
     def make_dir(self) -> Path:
         """Make a directory of its own (0700) under version 2's root, named as an
-        endpoint's: it holds no `hello.json`, so no caller finds it."""
+        endpoint's: it holds no `hello.json`, so no caller finds it. On Windows both are
+        made as `Endpoint.prepare` makes them, its life lock held first."""
         from moxi.paths import Layout
 
         from . import config as turns_config
@@ -1473,10 +1667,20 @@ class GuardsOnly:
 
         root = protocol.v2_root(Layout(turns_config.MODULE).runtime_dir(self.env,
                                                                         create=True))
+        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
+        if sys.platform == "win32":
+            from moxi import files
+
+            protocol.private_real_dir(root)
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(endpoint_dir), timeout_s=0))
+            self._life = life
+            files.private_dir(endpoint_dir)
+            self.endpoint_dir = endpoint_dir
+            return endpoint_dir
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
-        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
         endpoint_dir.mkdir(mode=0o700)
         os.chmod(endpoint_dir, 0o700)
         self.endpoint_dir = endpoint_dir
@@ -1519,7 +1723,12 @@ class GuardsOnly:
             return {"reason": None}
         if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             return {}
+        if path == leg.PATH_SESSION_END:
+            return {"settled": True}
         raise leg.BadRequest(f"{path} is not served by a host's run's endpoint")
+
+    def blank_line(self) -> bool:
+        return self._lines.write_blank()
 
     def _report(self, body: dict[str, Any]) -> None:
         kind = body.get("kind")
@@ -1550,17 +1759,23 @@ class GuardsOnly:
                 self.server.close()
             with contextlib.suppress(OSError):
                 os.unlink(self.server.path)
-        if self.endpoint_dir is not None:
-            from . import protocol
+        from . import protocol
 
+        if self.endpoint_dir is not None:
             protocol.remove_endpoint_dir(self.endpoint_dir)
+        life, self._life = self._life, None
+        if life is not None:
+            life.close()
+            if self.endpoint_dir is not None and not os.path.lexists(self.endpoint_dir):
+                protocol.remove_free_lock(str(protocol.life_lock(self.endpoint_dir)))
 
 
 # -- the process ------------------------------------------------------------------------
 
 
 class Life:
-    """What ends the endpoint: its SIGTERM, an EPIPE on its stdout, a change of parent."""
+    """What ends the endpoint: its SIGTERM, an EPIPE on its stdout, a change of parent;
+    on Windows, the end of the Claude Code process and a blank line nobody reads."""
 
     def __init__(self):
         self.ended = threading.Event()
@@ -1611,6 +1826,88 @@ class Life:
                 os.close(fd)
 
 
+    def watch_process(self, handle) -> threading.Thread:
+        """End when the process `handle` (a `moxi.proc.Handle`) holds ends."""
+        thread = threading.Thread(target=self._watch_process, args=(handle,), daemon=True,
+                                  name="turns-claude-process")
+        thread.start()
+        return thread
+
+    def _watch_process(self, handle) -> None:
+        try:
+            while not self.ended.is_set():
+                if handle.wait(PARENT_POLL_S):
+                    self.end(f"Claude Code's process {handle.pid} ended")
+                    return
+        finally:
+            handle.close()
+
+    def write_blanks(self, harness) -> threading.Thread:
+        """Write a blank line through `harness` each `BLANK_LINE_S` until the end; one
+        that fails ends the endpoint, through the writer's `on_broken`."""
+        def beat() -> None:
+            while not self.ended.wait(BLANK_LINE_S):
+                if not harness.blank_line():
+                    return
+
+        thread = threading.Thread(target=beat, daemon=True, name="turns-claude-blank")
+        thread.start()
+        return thread
+
+
+def session_process(claude_pid: int | None) -> tuple[int, Any]:
+    """The session's process: Claude Code's, `claude_pid`, while a process of that pid
+    runs, else the endpoint's parent, logged. On Windows also a `moxi.proc.Handle` on it,
+    taken with its start time so a reused pid never stands in (None where none can be
+    taken); elsewhere None, since the parent watch reads a change of parent."""
+    from moxi import proc as moxi_proc
+
+    windows = sys.platform == "win32"
+    for pid in (claude_pid, os.getppid()):
+        if pid is None:
+            if windows:
+                log.info("no --claude-pid: the endpoint's parent stands for Claude Code")
+            continue
+        if not windows:
+            return pid, None
+        try:
+            found = moxi_proc.identity(pid)
+            if found is None:
+                raise ProcessLookupError(f"no process {pid}")
+            return pid, moxi_proc.Handle.open(pid, found)
+        except OSError as exc:
+            log.warning("cannot watch process %s (%s)%s", pid, exc,
+                        "; the endpoint's parent stands for Claude Code"
+                        if pid == claude_pid else "")
+    return os.getppid(), None
+
+
+def _sweep_once() -> None:
+    """Sweep turns' runtime directory once, as a finder does, off the main thread:
+    `/exit` on Windows leaves a directory every time, and a user may run no finder."""
+    def sweep() -> None:
+        from . import client
+
+        try:
+            for found in client.sessions():
+                found.close()
+        except Exception:  # noqa: BLE001 - a sweep that fails never stops the endpoint
+            log.exception("the endpoint's sweep at its start failed")
+
+    threading.Thread(target=sweep, daemon=True, name="turns-claude-sweep").start()
+
+
+def _watch(life: Life, harness, ppid: int, handle) -> None:
+    """Start what ends the endpoint besides its signal: the parent watch, and on Windows
+    the session process's handle and the blank lines."""
+    if sys.platform != "win32":
+        life.watch_parent(ppid)
+        return
+    if handle is not None:
+        life.watch_process(handle)
+    life.write_blanks(harness)
+
+
 def mod_sock_path(ep) -> str:
     """Where endpoint `ep` listens for its runner: `mod.sock` in its directory, or, when
     that path is too long for a socket address (a long `MOXI_HOME` or runtime directory),
@@ -1621,11 +1918,23 @@ def mod_sock_path(ep) -> str:
     return protocol.endpoint_socket(ep.dir, protocol.MOD_SOCK)
 
 
+def serve_private(harness, sock: str) -> None:
+    """Have `harness` listen on `mod.sock` at `sock`. On Windows the socket's own access
+    list is then read back (`moxi.files.is_private`): one that grants anyone but this
+    user raises `PermissionError`, and the harness's close ends the server."""
+    from moxi import files
+
+    harness.serve(sock)
+    if sys.platform == "win32" and not files.is_private(sock):
+        raise PermissionError(f"{sock} grants access to others than this user")
+
+
 def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
     as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
-    by Pi's extension."""
+    by Pi's extension. `--plugin-file` names the runner or extension file the harness
+    loaded, which the held-code reading compares."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1635,11 +1944,13 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
+    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
+    parser.add_argument("--claude-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless)
+        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1657,35 +1968,46 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()
-    if args.headless and hosted(os.environ, ppid):
-        return _guards_only(leg_out, life, ppid)
-    harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end, watched=not args.headless)
+    pid, handle = session_process(args.claude_pid)
+    if args.headless and hosted(os.environ, pid):
+        return _guards_only(leg_out, life, ppid, handle)
+    harness = ClaudeHarness(leg_out, pid=pid, on_end=life.end, watched=not args.headless)
 
     from moxi.config import ConfigError
 
-    from . import protocol
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=args.plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
                                        "error": str(exc)})
         return 2
-    ep.prepare()
+    from moxi import files
+
+    try:
+        ep.prepare()
+    except (OSError, files.LockTimeout) as exc:
+        log.error("cannot make the endpoint's directory %s: %s", ep.dir, exc)
+        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
+                                       "error": f"the endpoint's directory: {exc}"})
+        ep.stop(f"the endpoint's directory: {exc}")
+        return 2
     sock: str | None = None
     try:
         sock = mod_sock_path(ep)
-        harness.serve(sock)
+        serve_private(harness, sock)
     except OSError as exc:
         log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
                                        "error": f"mod.sock: {exc}"})
         ep.stop(f"mod.sock: {exc}")
         return 2
-    life.watch_parent(ppid)
+    _watch(life, harness, ppid, handle)
     harness.first_line()
+    if sys.platform == "win32":
+        _sweep_once()
     # Callers find the endpoint only once it has its session id.
     life.wait(harness.session_known)
     if not life.ended.is_set():
@@ -1698,23 +2020,27 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
+def _guards_only(leg_out: BinaryIO, life: Life, ppid: int, handle) -> int:
     """A host's run's endpoint's life: its first line, `/ask/guard`, then its end."""
+    from moxi import files
+
     harness = GuardsOnly(leg_out, on_end=life.end)
     sock: str | None = None
     try:
         from . import protocol
 
         sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
-        harness.serve(sock)
-    except OSError as exc:
+        serve_private(harness, sock)
+    except (OSError, files.LockTimeout) as exc:
         log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
                                        "error": f"mod.sock: {exc}"})
         harness.close()
         return 2
-    life.watch_parent(ppid)
+    _watch(life, harness, ppid, handle)
     harness.first_line()
+    if sys.platform == "win32":
+        _sweep_once()
     life.wait()
     harness.close()
     log.info("a host's run's endpoint ended: %s", life.reason or "the endpoint ended")

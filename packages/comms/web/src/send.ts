@@ -2,14 +2,17 @@
 // Any page places it with `to`; the Comms page draws its opened row's box with it too. From
 // top to bottom: the message it answers, quoted and cut at four lines with `Show all`; the
 // text; one line of controls, `From operator`, `Reply wanted` and, with cache installed,
-// `Deliver`, each a menu, and `Send` at the right, the only piece in the accent; then the
-// line under it, the last check's (`If sent`, or why it wouldn't send, with `Check again`)
-// or Send's receipt. Every word comes from the box's model (`box-model.ts`).
+// `Deliver`, each a menu, and `Send` at the right, the only piece in the accent, with
+// `Steer` in an outline directly left of it while the last check says the address can be
+// steered (no button and no gap otherwise); then the line under it, the last check's (`If
+// sent`, or why it wouldn't send, with `Check again`) or the receipt of Send or Steer.
+// Every word comes from the box's model (`box-model.ts`).
 //
 // Placed with `to` alone, it keeps its own box written to `to`: it checks how a message
 // would go when it is connected and when its posture or `Deliver` changes, sends once, and
-// after Send's answer reads `to`'s queue (`/api/queue`) once, so a held message's receipt
-// says how many now wait. It offers no `Take back`, so its receipt doesn't say a message can
+// after the answer of Send or Steer reads `to`'s queue (`/api/queue`) until it lists the message sent, a
+// few times at most (`readQueueAfterSend`), so a held message's receipt says how many now
+// wait. It offers no `Take back`, so its receipt doesn't say a message can
 // be taken back; the Comms page, which offers it on the queue, says so. With `session`, the
 // session id that holds `to`, and turns installed, each check reads turns' `/api/sessions`
 // too, so the line says when that session is working. A host that keeps the box itself (the Comms page) sets `box`, `view`
@@ -21,10 +24,12 @@
 import { css, html, LitElement, nothing } from "lit";
 import { api, gateway, installed, times } from "/m/ui/client.js";
 
-import { CHECK_AGAIN, DELIVER, FROM, OPERATOR, REPLY_WANTED, SEND, SendBox, TEXT_MAX_CHARS } from "./box-model.ts";
+import {
+  CHECK_AGAIN, DELIVER, FROM, OPERATOR, readQueueAfterSend, REPLY_WANTED, SEND, SendBox, STEER, STEER_SAYS,
+  TEXT_MAX_CHARS,
+} from "./box-model.ts";
 import type { BoxView, Choice } from "./box-model.ts";
 import { SHOW_ALL } from "./opened-model.ts";
-import { parseQueue } from "./messages-model.ts";
 import type { Queue } from "./messages-model.ts";
 import { openTurns, TURNS_PATH } from "./turns-model.ts";
 import { whenWords } from "./words.ts";
@@ -42,8 +47,9 @@ export const SAID_STYLES = css`
   .dry .t { min-width: 0; overflow-wrap: anywhere; }
 `;
 
-// The text, then one line of controls with Send at its right, the only piece in the accent;
-// the line under it says how the message would go or went.
+// The text, then one line of controls with Send at its right, the only piece in the accent,
+// and Steer beside it in an outline, the two kept together on one line; the line under it
+// says how the message would go or went.
 const STYLES = css`
   :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 13px;
           line-height: 18px; }
@@ -73,6 +79,10 @@ const STYLES = css`
               font: 600 13px/1 var(--moxi-font-sans); }
   .send .go.off { background: none; color: var(--moxi-text-dim); box-shadow: inset 0 0 0 1px var(--moxi-border);
                   cursor: default; }
+  .send .acts { flex: none; display: flex; gap: 8px; margin-left: auto; white-space: nowrap; }
+  .send .steer { flex: none; padding: 8px 16px; border-radius: 7px; background: none; color: var(--moxi-text);
+                 box-shadow: inset 0 0 0 1px var(--moxi-border); font: 600 13px/1 var(--moxi-font-sans); }
+  .send .steer.off { color: var(--moxi-text-dim); cursor: default; }
   .menu { position: absolute; z-index: 2; left: 0; bottom: calc(100% + 6px); width: min(430px, 100%); padding: 6px 0;
           background: var(--moxi-bg-raised); border: 1px solid var(--moxi-border); border-radius: 10px;
           color: var(--moxi-text); font-size: 14px; line-height: 20px; }
@@ -161,11 +171,13 @@ export class CommsSend extends LitElement {
     return this.#own;
   }
 
+  /** Reads `box.to`'s queue after its send; a box closed or replaced meanwhile takes no
+   * answer. */
   async #readQueue(box: SendBox): Promise<void> {
-    const result = await api("comms", `api/queue?name=${encodeURIComponent(box.to)}`);
-    if (this.#own !== box) return;
-    this.#queue = result.status === 200 ? parseQueue(result.data) : null;
-    this.requestUpdate();
+    await readQueueAfterSend(
+      () => api("comms", `api/queue?name=${encodeURIComponent(box.to)}`), box.sent?.answer ?? null,
+      (queue) => { this.#queue = queue; this.requestUpdate(); },
+      () => this.#own !== box || box.closed);
   }
 
   async #readTurns(): Promise<void> {
@@ -192,6 +204,8 @@ export class CommsSend extends LitElement {
     const quote = view.quote;
     const quoteId = box.reply?.message_id ?? "";
     const deliver = view.deliver;
+    const steer = view.steer;
+    const queue = (): Queue | null => (this.box !== null ? this.queue : this.#queue);
     return html`<div class="send" data-part="box" data-to=${box.to}>
         ${quote !== null ? html`<div class="quote" data-line="quote"><p class="ql">${quote.lead}</p><p
           class=${this.#whole.has(quoteId) ? "msg" : "msg cut"} data-message=${quoteId}>${quote.text}</p>${
@@ -206,8 +220,11 @@ export class CommsSend extends LitElement {
             view.posture.menu, (value) => box.setPosture(value))}${deliver !== null ? html`<span class="sep">·</span><span
           class="k">${DELIVER}</span>${deliver.menu !== null ? this.#pick("deliver", deliver.word, deliver.menu,
             (value) => box.setHeld(value)) : html`<span class="is" data-line="deliver">${deliver.word}</span>`}` : nothing}</span>
-          <button type="button" class=${view.ready ? "go" : "go off"} data-action="send" ?disabled=${!view.ready}
-            @click=${() => void box.send(this.box !== null ? this.queue : this.#queue)}>${SEND}</button></div>
+          <span class="acts">${steer !== null ? html`<button type="button" class=${steer.ready ? "steer" : "steer off"}
+            data-action="steer" aria-label=${STEER_SAYS} title=${STEER_SAYS} ?disabled=${!steer.ready}
+            @click=${() => void box.steer(queue())}>${STEER}</button>` : nothing}<button type="button"
+            class=${view.ready ? "go" : "go off"} data-action="send" ?disabled=${!view.ready}
+            @click=${() => void box.send(queue())}>${SEND}</button></span></div>
       </div>
       ${saidLine(view.line, "dry", () => void box.check())}`;
   }

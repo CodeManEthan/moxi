@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 __all__ = ["ADDRESS", "BACKLOG", "LISTENERS", "NOT_HOLDING", "PROBE_WAIT", "RETRY",
            "RETRY_FOR", "Taken", "UNIT_READ_WAIT", "Unusable", "answers", "bind",
-           "holder_uid", "inherited", "socket_unit_state", "take"]
+           "holder_uid", "inherited", "server_unit_state", "socket_unit_state", "take"]
 
 #: The one address the door listens on.
 ADDRESS = "127.0.0.1"
@@ -170,6 +170,18 @@ def socket_unit_state(wait: float = UNIT_READ_WAIT, *, status=None) -> str:
     `status` stands in for `moxi.units.status` in tests.
 
     The row says whether the unit is up, never which port it holds."""
+    return _unit_state("socket", wait, status)
+
+
+def server_unit_state(wait: float = UNIT_READ_WAIT, *, status=None) -> str:
+    """The state of the connector's daemon's own row, its process's, as the core's
+    `moxi.units.status` reads it (`active` while it runs), or `unknown` when the read
+    raises, takes longer than `wait` seconds, or gives no such row. Only reads; `status`
+    stands in for `moxi.units.status` in tests."""
+    return _unit_state("daemon", wait, status)
+
+
+def _unit_state(kind: str, wait: float, status) -> str:
     found: list[str] = []
 
     def read() -> None:
@@ -180,7 +192,7 @@ def socket_unit_state(wait: float = UNIT_READ_WAIT, *, status=None) -> str:
 
                 read_status = units.status
             for row in read_status(_MODULE):
-                if row.name == _DAEMON and row.kind == "socket":
+                if row.name == _DAEMON and row.kind == kind:
                     found.append(row.state)
                     return
         except Exception:                                        # noqa: BLE001

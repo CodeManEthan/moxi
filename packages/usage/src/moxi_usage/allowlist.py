@@ -4,18 +4,24 @@ r"""What a session past its limit may still do: hand off, commit, return.
 `(True, "")` for a call that wraps the work up and `(False, reason)` for anything else,
 the reason short and naming the rule that refused it. It reaches turns at use, for its
 shell reader, and runs no subprocess and reads or writes no file; its only contact with
-the filesystem is `os.path.realpath` on the paths it judges. The ceiling (`moxi_usage.ceiling`) asks it for
-every call of an agent whose hard marker has latched, after its own return-tool check,
-so the return tools are not handled here; the stop (`moxi_usage.stop`) asks it for every
-call of a main session whose stop has latched.
+the filesystem is on the paths it judges: `os.path.realpath`, and for a new words file
+whether it or a link is there. The ceiling (`moxi_usage.ceiling`) asks it for every call
+of an agent whose hard marker has latched, after its own return-tool check, so the return
+tools are not handled here; the stop (`moxi_usage.stop`) asks it for every call of a main
+session whose stop has latched.
 
 Allowed:
 
 * `Write` and `Edit` of a `.md` file under one of `handoff_roots`;
+* with `words_files`, `Write` of a `.json` file under one of `handoff_roots`, the words
+  file `moxi comms send --message-file` reads (no `Edit` of one, and no other type), and
+  of a new one directly in the folder the caller's `words_dir` answers;
 * `Read` of the same paths, with `limit` a whole number from 1 to 200 and `offset`
   absent or a whole number of at least 0;
 * `apply_patch` (Codex's file tool) whose patch text, in `command`, adds or updates only
-  `.md` files under one of `handoff_roots`, and deletes and moves nothing;
+  `.md` files under one of `handoff_roots`, and deletes and moves nothing; with
+  `words_files` it may also add a new `.json` file there or directly in `words_dir`'s
+  folder;
 * `Bash` running one of git's wrap-up forms as `git [-C <dir>] <form>` or
   `cd <dir> && git <form>`: the fixed status, diff and read forms in `GIT_FORMS`;
   `add -A`, `add -u` or `add [--] <path>...`; and a non-rewriting `commit` with
@@ -58,6 +64,32 @@ relative path joins `cwd`, the session's folder, as OpenCode resolves it. Every 
 OpenCode tool is refused by its own name, one spelled as a tool above (`Bash`, say: a
 plugin's or a server's) as `OpenCode's <name>`.
 
+**What Antigravity's calls carry** (read from turns' Antigravity profile). `view` reads
+`run_command` as `Bash`, by the `command` turns adds or else Antigravity's own
+`CommandLine`, and `write_file` and `edit_file` as `Write` and `Edit`, by the `file_path`
+turns adds or else Antigravity's own `Path`; a call whose two fields differ is refused. No
+field of `run_command` that names a working folder is known, so its command is judged
+against `cwd` alone. `read_file` is not read as `Read`, so past a mark it is refused.
+Every other Antigravity tool is refused by its own name, one spelled as a tool above
+(`Bash`, `Write`, `Edit`, `Read`, `apply_patch`) as `Antigravity's <name>`.
+
+**What Muse Code's and Grok Build's calls carry** (read from turns' profiles). `view`
+reads Muse's `bash` as `Bash`, by its `command` and `workdir` (held to the directory rule
+as Codex's would be), and `write_file` and `edit_file` as `Write` and `Edit`, by their
+`path`. It reads Grok's `run_terminal_command` and `Shell` as `Bash`, by their `command`,
+judged against `cwd` alone, and `write` and `search_replace` as `Write` and `Edit`, by
+their `file_path`. Neither has a read here: Muse's `read_file` is refused, as
+Antigravity's is. Muse's `powershell` is refused too, since the shell reader reads `sh`.
+Every other tool of theirs is refused by its own name, one spelled as a tool above as
+`Muse's <name>` or `Grok's <name>`.
+
+**What GitHub Copilot CLI's calls carry** (read from turns' Copilot profile). Copilot's
+hooks name its tools as Claude Code's are named, with the file in `path`. `view` reads
+`Bash` by its `command`, judged against `cwd` alone, and `Write`, `Edit` and `Read` by
+their `path` as `file_path`, a `Read` with the `limit` and `offset` it gives; an input
+with no `path` gives no `file_path` and is refused. Every other Copilot tool is refused
+by its own name.
+
 **The patch.** Codex's patch grammar: `*** Begin Patch`, then file sections, then
 `*** End Patch`. A section is `*** Add File: <path>` followed by `+` lines, or
 `*** Update File: <path>` followed by change lines (`@@`, ` `, `+`, `-`, or empty) and an
@@ -68,16 +100,21 @@ as Codex resolves them for its `apply_patch` tool, which has no `workdir`. Where
 reading and Codex's own parser differ, this one refuses or Codex's fails, so every file
 Codex would touch is one judged here.
 
-**The path rule.** Every path accepted (a hand-off file, a `<dir>`, an `add` path or a
-commit path) joins its base as typed and with `..` removed lexically. The real path of
-both readings must lie under the real path of one root. Thus a root and a path may use
-different aliases for the same place, while a link that lands outside still refuses the
-call. `cd` and git's pathspecs read `..` lexically, while `git -C` and the file tools
-follow links, so both readings are required. On Windows comparison ignores case and a
-leading extended-length prefix (`\\?\` or `\\?\UNC\`), and a `<dir>`, git path or
-`<handoff>` path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it
-names (`C:/Users/...`). A backslash outside quotes is still refused by the lexer, whose
-reason says to quote the path or write it with `/`.
+**The path rule.** Every path accepted but a words file in `words_dir`'s folder (a
+hand-off file, a `<dir>`, an `add` path or a commit path) joins its base as typed and with
+`..` removed lexically. The real path of both readings must lie under the real path of one
+root. Thus a root and a path may use different aliases for the same place, while a link
+that lands outside still refuses the call. `cd` and git's pathspecs read `..` lexically,
+while `git -C` and the file tools follow links, so both readings are required. On Windows
+comparison ignores case and a leading extended-length prefix (`\\?\` or `\\?\UNC\`), and a
+`<dir>`, git path or `<handoff>` path in Git Bash's drive form (`/c/Users/...`) is read as
+the drive path it names (`C:/Users/...`). A backslash outside quotes is still refused by
+the lexer, whose reason says to quote the path or write it with `/`.
+
+**A words file in `words_dir`'s folder** (`_directly_in`) must be new and lie directly in
+that folder: the folder of both readings, resolved, is that folder resolved. A link in the
+folder, a link in place of the folder, a file that is there, one in a folder below and, on
+Windows, a file stream are refused.
 
 **The lexer.** The shell text is read by turns' shell reader (`read_shell`), and `lex`
 refuses every control operator but the one `&&` after `cd <dir>`, every redirection, `$`
@@ -97,6 +134,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 #: The suffix a hand-off file must have.
 HANDOFF_SUFFIX = ".md"
+#: The suffix of a words file, which a caller that allows them lets be written beside a
+#: hand-off.
+WORDS_SUFFIX = ".json"
 #: The most lines one hand-off `Read` may ask for.
 READ_LIMIT_MAX = 200
 
@@ -158,19 +198,27 @@ class Refused(Exception):
 
 def allowed(tool: object, tool_input: object, cwd: object, *,
             handoff_roots: Iterable[str] | str = (), work_roots: Iterable[str] | str = (),
-            commands: Iterable[Sequence[str]] = (), home: str | None = None
-            ) -> tuple[bool, str]:
+            commands: Iterable[Sequence[str]] = (), home: str | None = None,
+            words_files: bool = False, words_dir: Callable[[], str | None] | None = None,
+            recorded: bool = False) -> tuple[bool, str]:
     """Is this call a wrap-up operation? `(True, "")`, or `(False, reason)`.
 
     `handoff_roots` and `work_roots` are absolute directories (a relative one is
     ignored); `commands` are the allowed commands' word lists; `home` is what a leading `~/`
-    expands to, the process's home when None. A malformed argument never allows a call.
+    expands to, the process's home when None; `words_files` lets a `.json` words file be
+    written under a hand-off root. `words_dir`, with it, answers one more folder a new
+    words file may go directly in, an absolute path, or None; it is called only for a
+    `.json` write outside the hand-off roots. `recorded` says the call was made already,
+    so its words file is not looked for on disk. A malformed argument never allows a call.
     """
     try:
         if not isinstance(tool_input, Mapping):
             raise Refused("the tool's input is not an object")
-        if tool in ("Write", "Edit"):
-            _handoff_path(tool_input, cwd, handoff_roots)
+        if tool == "Write" and words_files and _is_words_file(tool_input.get("file_path")):
+            _words_file(tool_input.get("file_path"), cwd, handoff_roots, words_dir,
+                        recorded=recorded)
+        elif tool in ("Write", "Edit"):
+            _handoff_path(tool_input, cwd, handoff_roots, words_files=words_files)
         elif tool == "Read":
             _handoff_path(tool_input, cwd, handoff_roots)
             _read_bounds(tool_input)
@@ -178,7 +226,8 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
             if "workdir" in tool_input:
                 raise Refused("apply_patch with a workdir: its paths would not resolve "
                               "against cwd")
-            _patch(tool_input.get("command"), cwd, handoff_roots)
+            _patch(tool_input.get("command"), cwd, handoff_roots, words_files=words_files,
+                   words_dir=words_dir, recorded=recorded)
         elif tool == "Bash":
             _bash(tool_input.get("command"), cwd, work_roots, commands, home,
                   start=_workdir(tool_input, cwd, work_roots), handoff_roots=handoff_roots)
@@ -197,12 +246,42 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
 OPENCODE_FILE_TOOLS = {"edit": "Edit", "read": "Read", "write": "Write"}
 #: The two names OpenCode's file tools give the file: the older tools' and the newer's.
 OPENCODE_PATH_FIELDS = ("filePath", "path")
+#: Antigravity's shell and file tools, by Antigravity's names, as the allowlist's.
+ANTIGRAVITY_TOOLS = {"edit_file": "Edit", "run_command": "Bash", "write_file": "Write"}
+#: The two names an Antigravity call gives its command, and its file: the one turns adds
+#: and Antigravity's own.
+ANTIGRAVITY_COMMAND_FIELDS = ("command", "CommandLine")
+ANTIGRAVITY_PATH_FIELDS = ("file_path", "Path")
+#: The allowlist's own tool names, which no Antigravity, Muse or Grok tool carries.
+_ALLOWLIST_TOOLS = frozenset({"Bash", "Edit", "Read", "Write", "apply_patch"})
+#: Muse Code's shell and file tools, by Muse's names, as the allowlist's: `bash` by its
+#: `command` and `workdir`, the file tools by their `path`.
+MUSE_TOOLS = {"bash": "Bash", "edit_file": "Edit", "write_file": "Write"}
+#: Grok Build's shell and file tools, by Grok's names, as the allowlist's: the shell tools
+#: by their `command`, the file tools by their `file_path`.
+GROK_TOOLS = {"Shell": "Bash", "run_terminal_command": "Bash", "search_replace": "Edit",
+              "write": "Write"}
+#: How a harness whose tools `view` reads by `_named_view` names itself in a tool spelled
+#: as one of the allowlist's.
+_OWNERS = {"grok": "Grok", "muse": "Muse"}
+#: GitHub Copilot CLI's shell and file tools, which its hooks name as the allowlist does:
+#: `Bash` by its `command`, the file tools by their `path`.
+COPILOT_FILE_TOOLS = frozenset({"Edit", "Read", "Write"})
 
 
 def view(harness: object, tool: object, tool_input: object) -> tuple[object, object]:
-    """`(tool, tool_input)` as `allowed` reads them: an OpenCode call by OpenCode's names
-    as the tools above; every other harness's call as given. An input this can't read
-    passes on as given, for `allowed` to refuse."""
+    """`(tool, tool_input)` as `allowed` reads them: an OpenCode, Antigravity, Muse or
+    Grok call by its harness's names as the tools above, and a Copilot call by its own
+    fields (`_copilot_view`); any other call (Claude's, Codex's) as given. A tool of those
+    four harnesses that the tools above don't name passes on under its own name, one
+    spelled as one of the allowlist's as `<harness>'s <name>`, so both are refused. An
+    input this can't read passes on as given, for `allowed` to refuse."""
+    if harness == "antigravity" and isinstance(tool_input, Mapping):
+        return _antigravity_view(tool, tool_input)
+    if harness == "copilot" and isinstance(tool_input, Mapping):
+        return _copilot_view(tool, tool_input)
+    if harness in _OWNERS and isinstance(tool_input, Mapping):
+        return _named_view(harness, tool, tool_input)
     if harness != "opencode" or not isinstance(tool_input, Mapping):
         return tool, tool_input
     if tool == "bash":
@@ -221,6 +300,64 @@ def view(harness: object, tool: object, tool_input: object) -> tuple[object, obj
         return OPENCODE_FILE_TOOLS[tool], out
     if tool in OPENCODE_FILE_TOOLS.values() or tool == "Bash":
         return f"OpenCode's {tool}", tool_input
+    return tool, tool_input
+
+
+def _antigravity_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """An Antigravity call as `allowed` reads it: `run_command` as `Bash`, `write_file`
+    and `edit_file` as `Write` and `Edit`, each by the field turns adds or, without it, by
+    Antigravity's own; a call whose two differ keeps its name and no input, which
+    `allowed` refuses. A tool spelled as
+    one of the allowlist's is `Antigravity's <name>`; every other tool passes as given."""
+    if tool in ANTIGRAVITY_TOOLS:
+        fields = (ANTIGRAVITY_COMMAND_FIELDS if tool == "run_command"
+                  else ANTIGRAVITY_PATH_FIELDS)
+        named: list = []
+        for value in (tool_input[k] for k in fields if tool_input.get(k) is not None):
+            if value not in named:
+                named.append(value)
+        if len(named) > 1:
+            return tool, None
+        key = "command" if tool == "run_command" else "file_path"
+        return ANTIGRAVITY_TOOLS[tool], {key: named[0] if named else None}
+    if tool in _ALLOWLIST_TOOLS:
+        return f"Antigravity's {tool}", tool_input
+    return tool, tool_input
+
+
+def _copilot_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """A Copilot call as `allowed` reads it: `Bash` by its `command`; `Write`, `Edit` and
+    `Read` by their `path` as `file_path`, a `Read` with the `limit` and `offset` it
+    gives. An input with no `path` gives no `file_path`, so `allowed` refuses it. Copilot's
+    hooks name these tools as the allowlist does, so none is `Copilot's <name>`; every
+    other tool passes on under its own name."""
+    if tool == "Bash":
+        return "Bash", {"command": tool_input.get("command")}
+    if tool in COPILOT_FILE_TOOLS:
+        out = {"file_path": tool_input.get("path")} if "path" in tool_input else {}
+        if tool == "Read":
+            out.update({k: tool_input[k] for k in ("limit", "offset") if k in tool_input})
+        return tool, out
+    return tool, tool_input
+
+
+def _named_view(harness: str, tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """A Muse or Grok call as `allowed` reads it (`MUSE_TOOLS`, `GROK_TOOLS`): its shell
+    tool as `Bash`, by `command`, with Muse's `workdir` when it is given; its write and
+    edit as `Write` and `Edit`, by Muse's `path` or Grok's `file_path`. A tool spelled as
+    one of the allowlist's is `<harness>'s <name>`; every other tool passes as given."""
+    tools = MUSE_TOOLS if harness == "muse" else GROK_TOOLS
+    named = tools.get(tool) if isinstance(tool, str) else None
+    if named == "Bash":
+        out = {"command": tool_input.get("command")}
+        if harness == "muse" and tool_input.get("workdir") is not None:
+            out["workdir"] = tool_input["workdir"]
+        return named, out
+    if named is not None:
+        key = "path" if harness == "muse" else "file_path"
+        return named, {"file_path": tool_input.get(key)}
+    if tool in _ALLOWLIST_TOOLS:
+        return f"{_OWNERS[harness]}'s {tool}", tool_input
     return tool, tool_input
 
 
@@ -256,6 +393,15 @@ def _under(path: str, root: str, *, flavour=os.path) -> bool:
         return True
     seps = flavour.sep + (flavour.altsep or "")
     return path.startswith(root.rstrip(seps) + flavour.sep)
+
+
+def _same(path: str, other: str) -> bool:
+    """True when the two paths are one, compared as `_under` compares them."""
+    return _under(path, other) and _under(other, path)
+
+
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
 
 
 def _plain_windows_path(path: str) -> str:
@@ -304,18 +450,30 @@ def _cwd(cwd: object) -> str:
 
 # --- Write, Edit, Read ------------------------------------------------------------------
 
-def _handoff_path(tool_input: Mapping, cwd: object, roots: object) -> None:
+def _handoff_path(tool_input: Mapping, cwd: object, roots: object, *,
+                  words_files: bool = False) -> None:
     p = tool_input.get("file_path")
     if not isinstance(p, str) or not p:
         raise Refused("no file_path")
-    _handoff_file(p, cwd, roots)
+    _handoff_file(p, cwd, roots, words_files=words_files)
 
 
-def _handoff_file(p: str, cwd: object, roots: object) -> None:
+#: The refusal of a file that is no hand-off file, and, where words files are allowed,
+#: of one that is neither.
+NOT_HANDOFF = "a hand-off file must end in .md"
+NOT_HANDOFF_OR_WORDS = ("a hand-off file must end in .md; a words file for "
+                        "`moxi comms send --message-file` ends in .json and is written "
+                        "with Write (on Codex added with apply_patch) under a hand-off "
+                        "root, or as a new file directly in the folder comms names for "
+                        "message files, where it names one")
+
+
+def _handoff_file(p: str, cwd: object, roots: object, *, words_files: bool = False) -> None:
     """`p`, as typed (a relative one joins `cwd`), is a `.md` file under a hand-off root
-    by the path rule; else `Refused`."""
+    by the path rule; else `Refused`, whose reason names the words file too where
+    `words_files` allows them."""
     if not p.endswith(HANDOFF_SUFFIX):
-        raise Refused("a hand-off file must end in .md")
+        raise Refused(NOT_HANDOFF_OR_WORDS if words_files else NOT_HANDOFF)
     base = cwd if os.path.isabs(p) else _cwd(cwd)
     handoff_roots = _abs_roots(roots)
     got = _inside(p, base, handoff_roots)
@@ -326,6 +484,76 @@ def _handoff_file(p: str, cwd: object, roots: object) -> None:
     if not (lexical.endswith(HANDOFF_SUFFIX) and real.endswith(HANDOFF_SUFFIX)
             and _real(lexical).endswith(HANDOFF_SUFFIX)):
         raise Refused("a hand-off file must end in .md")
+
+
+def _is_words_file(p: object) -> bool:
+    return isinstance(p, str) and p.endswith(WORDS_SUFFIX)
+
+
+def _words_file(p: str, cwd: object, roots: object,
+                words_dir: Callable[[], str | None] | None = None, *,
+                new: bool = False, recorded: bool = False) -> str:
+    """`p`, as typed, is a `.json` words file under a hand-off root by the path rule, or
+    a new one directly in the folder `words_dir` answers; else `Refused`. `new` asks for a
+    new file under a hand-off root too. Returns its real path, as two are compared."""
+    base = cwd if os.path.isabs(p) else _cwd(cwd)
+    joined = p if os.path.isabs(p) else os.path.join(base, p)
+    handoff_roots = _abs_roots(roots)
+    got = _inside(p, base, handoff_roots)
+    if got is None:
+        places = _abs_roots(words_dir()) if words_dir is not None else []
+        if places and isinstance(cwd, str) and os.path.isabs(cwd):
+            try:
+                if os.path.samefile(cwd, places[0]):
+                    places = []
+            except OSError:
+                if _same(_real(cwd), _real(places[0])):
+                    places = []
+        got = _directly_in(joined, places[0]) if places else None
+        if got is None:
+            also = f" and not directly in the message-file folder {places[0]!r}" \
+                if places else ""
+            raise Refused(f"the words file {p!r} is outside the hand-off roots "
+                          f"{handoff_roots!r}{also}")
+        new = True
+    lexical, real = got
+    if not (lexical.endswith(WORDS_SUFFIX) and real.endswith(WORDS_SUFFIX)
+            and _real(lexical).endswith(WORDS_SUFFIX)):
+        raise Refused("a words file must end in .json")
+    if new:
+        if _WINDOWS and ":" in ntpath.splitdrive(joined)[1]:
+            raise Refused(f"the words file {p!r} names a file stream")
+        if not recorded:
+            _not_there(p, (joined, lexical, real))
+    destination = os.path.normcase(real)
+    return _plain_windows_path(destination) if _WINDOWS else destination
+
+
+def _directly_in(joined: str, place: str) -> tuple[str, str] | None:
+    """The (lexical, real) paths of the absolute path `joined` when it names a file
+    directly in the folder `place`, else None. The folder of the path as typed and of its
+    lexical reading must each be `place` once resolved, and neither they nor `place` may
+    be a link themselves; a link further up is followed."""
+    lexical = os.path.normpath(joined)
+    parents = [os.path.dirname(joined), os.path.dirname(lexical)]
+    if any(_is_link(d) for d in (place, *parents)):
+        return None
+    if not all(_same(_real(d), _real(place)) for d in parents):
+        return None
+    return lexical, _real(joined)
+
+
+def _not_there(p: str, candidates: Iterable[str]) -> None:
+    """Refuse the words file `p` when one of its paths, `candidates`, names anything, a
+    link too."""
+    for candidate in dict.fromkeys(candidates):
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Refused(f"can't check whether the words file {p!r} is new") from exc
+        raise Refused(f"the words file {p!r} already exists")
 
 
 def _is_int(v: object) -> bool:
@@ -356,6 +584,12 @@ def patch_files(text: object) -> list[str]:
     """The paths, as written, of the files a Codex patch adds or updates, in order.
     Raises `Refused` for a patch that deletes or moves a file, and for any text this
     reading does not place."""
+    return [path for _kind, path in patch_sections(text)]
+
+
+def patch_sections(text: object) -> list[tuple[str, str]]:
+    """Each file section of a Codex patch, in order: `add` or `update`, and its path as
+    written. Raises as `patch_files` does."""
     if not isinstance(text, str) or not text.strip(_WS):
         raise Refused("no patch text in command")
     lines = [line[:-1] if line.endswith("\r") else line
@@ -363,7 +597,7 @@ def patch_files(text: object) -> list[str]:
     if (len(lines) < 2 or lines[0].strip(_WS) != BEGIN_PATCH
             or lines[-1].strip(_WS) != END_PATCH):
         raise Refused("the patch is not one '*** Begin Patch' ... '*** End Patch'")
-    paths: list[str] = []
+    paths: list[tuple[str, str]] = []
     section: str | None = None          # before the first header, then "add" or "update"
     changes = 0                         # change lines in the current update section
     for n, line in enumerate(lines[1:-1], start=2):
@@ -385,10 +619,10 @@ def patch_files(text: object) -> list[str]:
             raise Refused(f"patch line {n}: an update with no change")
         if header.startswith(ADD_FILE):
             section = "add"
-            paths.append(header[len(ADD_FILE):])
+            paths.append((section, header[len(ADD_FILE):]))
         elif header.startswith(UPDATE_FILE):
             section, changes = "update", 0
-            paths.append(header[len(UPDATE_FILE):])
+            paths.append((section, header[len(UPDATE_FILE):]))
         else:
             raise Refused(f"patch line {n} is not a line of a file section")
     if section == "update" and not changes:
@@ -398,9 +632,19 @@ def patch_files(text: object) -> list[str]:
     return paths
 
 
-def _patch(text: object, cwd: object, roots: object) -> None:
-    for path in patch_files(text):
-        _handoff_file(path, cwd, roots)
+def _patch(text: object, cwd: object, roots: object, *, words_files: bool = False,
+           words_dir: Callable[[], str | None] | None = None,
+           recorded: bool = False) -> None:
+    added_words: set[str] = set()
+    for kind, path in patch_sections(text):
+        if words_files and kind == "add" and _is_words_file(path):
+            destination = _words_file(path, cwd, roots, words_dir, new=True,
+                                      recorded=recorded)
+            if destination in added_words:
+                raise Refused(f"the words file {path!r} already exists in this patch")
+            added_words.add(destination)
+        else:
+            _handoff_file(path, cwd, roots, words_files=words_files)
 
 
 # --- Bash -------------------------------------------------------------------------------
@@ -707,17 +951,26 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
 __all__ = [
     "AND",
+    "ANTIGRAVITY_COMMAND_FIELDS",
+    "ANTIGRAVITY_PATH_FIELDS",
+    "ANTIGRAVITY_TOOLS",
     "GIT_FORMS",
+    "GROK_TOOLS",
     "HANDOFF_SUFFIX",
     "HANDOFF_WORD",
+    "MUSE_TOOLS",
     "NAME_WORD",
+    "NOT_HANDOFF",
+    "NOT_HANDOFF_OR_WORDS",
     "OPENCODE_FILE_TOOLS",
     "OPENCODE_PATH_FIELDS",
     "READ_LIMIT_MAX",
     "Refused",
+    "WORDS_SUFFIX",
     "WORK_PATHS_WORD",
     "allowed",
     "lex",
     "patch_files",
+    "patch_sections",
     "view",
 ]

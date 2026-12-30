@@ -8,11 +8,23 @@
 2. **The listings.** Each lane lists its sources through sessions' `sources(...)`:
    `claude` (live transcripts, subagent and workflow agent files, rank 0), `codex`
    (rollouts, rank 1), `opencode` (the database, one row per session, rank 2), `muse`,
-   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6) and one `archive:<id>`
-   lane per `claude.archive_roots` row (ranks 7 on, in config order).
-   **A pass never deletes rows on a listing that came back empty or unreadable.** A lane
-   whose listing failed, or listed nothing while the index holds rows for it, keeps them
-   all, each `held` with the reason. Within a listing, a row is held the same way when
+   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6), `copilot` (one file per
+   session, which holds the lines of every agent of the session, rank 7), `cloud` (the
+   stored copies of cloud Claude Code sessions, rank 8; below) and one `archive:<id>`
+   lane per `claude.archive_roots` row (ranks 9 on, in config order).
+   **The cloud lane** reads sessions' store of cloud session copies: the Claude Code root
+   of `held_in` `CLOUD` that sessions' `roots` gives (`cloud_root`), which it gives only
+   while the store's folder is there, so a machine with no store has no such lane. It is
+   there only where the sessions installed offers `CLOUD_INTERFACE`, and it has no
+   account. A copy's file is read as a live transcript is; its session id is the store's
+   own, so live precedence (step 6) never meets it, and its requests yield to any copy
+   of them in a file of another lane (`store.CLAIM_ORDER`).
+   **A pass deletes no rows on a listing that failed.** A lane whose listing failed keeps
+   its rows, each `held` with the reason. **A pass deletes no rows on an empty listing,
+   but the cloud lane's.** A lane that listed nothing while the index holds rows for it
+   keeps them all, each `held` with the reason; the cloud store's folder stays when its
+   last copy is removed, so the cloud lane's empty listing is an answer, and its rows go
+   as gone files do. Within a listing, a row is held the same way when
    its path lies under a directory the listing could not read, when its source could not
    be read, or when it left the listing while an unreadable source of the same session
    appeared (a rollout compressed after a week idle comes back under a new path). A held
@@ -28,16 +40,21 @@
    as gone files do.
 3. **Reuse.** A file whose reuse keys match its row is not read: live files on `(dev, ino,
    size, mtime_ns)`, archive files on `(size, mtime_ns)`, since `dev` and `ino` don't
-   survive a remount or a copy. A reused row still takes its lane's rank now and, for a
-   Codex rollout, its import marks now, so a mark that flips later moves the claim for
-   its keys. The OpenCode database has no reuse key: the pass always reads it from its
-   stored cursor, which costs little when nothing changed.
-   **Archive ranks.** Before any lane runs, every row of every archive lane in the config
-   takes that lane's rank now, in one transaction with the claim of its keys, whether
-   the lane runs in this pass or not and whether it is online, offline or held. So when
-   the ranks move (the config reorders its archive roots, or a new live lane moves every
-   archive rank one on) no archive row keeps its old rank between passes, and two
-   archives holding the same session keep the order their config gives.
+   survive a remount or a copy. A reused row still takes its lane's rank now, its kind
+   and agent id from the listing now, and, where the listing names a parent (or, for
+   Antigravity, names none), its `parent_session` from the listing now; for a
+   Codex rollout it also takes its import marks now, so a mark that flips later moves the claim for
+   its keys. A reused row also takes the account it belongs to now (below), so a file
+   indexed before its account's sign-in changed is put right without a read. The OpenCode
+   database has no reuse key: the pass always reads it from its stored cursor, which
+   costs little when nothing changed.
+   **The late lanes' ranks.** Before any lane runs, every row of the cloud lane and of
+   every archive lane in the config takes that lane's rank now, in one transaction with
+   the claim of its keys, whether the lane runs in this pass or not and whether it is
+   online, offline or held. So when the ranks move (the config reorders its archive roots,
+   or a new lane before them moves each of these ranks one on) none of these rows keeps its
+   old rank between passes, and two archives holding the same session keep the order their
+   config gives.
 4. **The read.** Otherwise `records_since(source, cursor)` until the batch is complete, in
    one `moxi.store.transaction` per source: on `reset` the source's requests go first,
    each request is upserted on `(file_id, key)` so one that comes again replaces its
@@ -55,9 +72,23 @@
 7. **Project keys.** With the projects module installed, a row with no `project` gets
    one: first from another row of the same session and directory that recorded one (the
    session's start), else, only while its `cwd` exists, from `for_path(cwd)`, one lookup
-   per distinct `cwd` per pass. A key once stored is never derived again. A `cwd` that no
+   per distinct `cwd` per pass. A `cwd` that no
    longer exists is never looked up and never guessed at; the row stays without a key and
-   reports group it by its `cwd`.
+   reports group it by its `cwd`. **A file of the cloud lane moves with its folder:**
+   sessions can give a copy another `cwd` later, and a read that brings a `cwd` other
+   than the stored one clears the row's key, so this step works it out again. A file of
+   any other lane keeps a key once stored.
+
+**A file's account.** A file takes its lane's account (`usage_account_id`; an archive
+lane and the cloud lane have none), except that for a lane whose harness has a sign-in command, a file whose
+first request (`first_ts`, from the requests it holds) is inside one of that account's
+sign-in spans belongs to no account: the readings store keeps the spans (`signin`), and
+the pass reads them once at its start, creating and migrating nothing. A file is filed
+whole, so one begun before a span keeps its account for every later request, and a file
+with no request yet takes its lane's. A read file is judged after its read, and a reused
+one on its stored `first_ts`; a held row waits until it is listed again. While the
+readings store can't be read (the reason is in `readings_error`), a stored file keeps
+the account it has and a new one gets none. A rebuild files every file the same way.
 
 **Marks follow requests.** The pass keeps each source's compaction markers (`marks`)
 beside its requests: every path that writes, replaces, deletes or holds a source's
@@ -93,6 +124,16 @@ that read sets it. So the first pass after an upgrade, or after sessions raises 
 version, reads every source again, in worker processes when there are more than
 `POOL_ABOVE`. A row left out as imported holds no loads and is never read for them.
 
+**Every agent of a Copilot file.** A source is read with `helpers=True`, which changes
+nothing for any harness but Copilot, whose one file per session holds every agent's
+lines: the file is listed once, as the session's `main` row with no agent, and read once
+for all its agents, each request row keeping its record's `agent_id` (None for the main
+agent). A helper is never listed or read as a source of its own, so its requests are in
+its session's sums once. A cursor made by a read with other `helpers` starts over, with
+`reset`, and the source's rows go first, as above. A compaction marker is kept only when
+its record names no agent, since a mark has no agent and a helper's compaction would
+otherwise read as the session's.
+
 **Rebuild.** `rebuild=True` reads every listed source again from no cursor, keeps held
 rows as they are and every row's `project`, and ends with one claim over every key. A
 rebuild, or a pass with more than `POOL_ABOVE` sources to read from no cursor, reads them
@@ -114,9 +155,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack, nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -133,13 +175,22 @@ MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
+COPILOT = "copilot"
 ARCHIVE_PREFIX = "archive:"
+#: The lane of the stored copies of cloud Claude Code sessions (`store.CLOUD_LANE`).
+CLOUD = store.CLOUD_LANE
 
-#: The rank of each live lane; archive lanes take `ARCHIVE_RANK` on, in config order.
-#: A rank is an order only: every archive lane ranks after every live lane, and a pass
-#: gives each archive lane's rows the rank its config place gives now (`_rank_archives`).
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6}
-ARCHIVE_RANK = 7
+#: The rank of each live lane; the cloud lane takes `CLOUD_RANK`, and archive lanes take
+#: `ARCHIVE_RANK` on, in config order. A rank is an order only: the cloud lane ranks
+#: after every live lane, every archive lane after the cloud lane, and a pass gives the
+#: rows of both kinds of lane the rank their lane has now (`_rank_late_lanes`).
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6,
+         COPILOT: 7}
+CLOUD_RANK = 8
+ARCHIVE_RANK = 9
+#: The sessions interface whose roots name the cloud store (`roots`, `CLOUD`) and whose
+#: `cloud` module says what a stored copy lacks (`lacks_of`, `NO_SUBAGENTS`).
+CLOUD_INTERFACE = 18
 
 #: The record kinds a read asks sessions for.
 KINDS = frozenset({"request", "limits", "marker", "skill_load"})
@@ -202,8 +253,9 @@ class Lane:
 
 def configured_lanes(*, env: Mapping[str, str] | None = None,
                      settings: Any = None) -> list[Lane]:
-    """Every lane, in the session harness order, then archive roots in config order.
-    Raises `moxi.config.ConfigError` on a config usage refuses."""
+    """Every lane, in the session harness order, then the cloud lane while sessions'
+    cloud store is there (`cloud_root`), then archive roots in config order. Raises
+    `moxi.config.ConfigError` on a config usage refuses."""
     from moxi_sessions import api as sessions
 
     from . import settings as usage_settings
@@ -219,11 +271,45 @@ def configured_lanes(*, env: Mapping[str, str] | None = None,
                    else account.harness)
         out.append(Lane(lane_id, account.harness, RANKS[account.harness],
                         account.source_root, account.source_root, account.id))
+    cloud = cloud_root(env)
+    if cloud is not None:
+        out.append(Lane(CLOUD, CLAUDE, CLOUD_RANK, cloud, cloud, None))
     for n, root in enumerate(usage_settings.archive_roots(current)):
         out.append(Lane(root.lane, CLAUDE, ARCHIVE_RANK + n,
                         str(Path(root.path) / "projects"),
                         str(Path(root.path) / "projects"), None))
     return out
+
+
+def cloud_sessions() -> Any:
+    """sessions' API at `CLOUD_INTERFACE`, or None when the sessions installed doesn't
+    offer it."""
+    import moxi.modules
+
+    found = moxi.modules.load("sessions", interface=CLOUD_INTERFACE)
+    return found.api if found.ok else None
+
+
+def cloud_root(env: Mapping[str, str] | None = None) -> str | None:
+    """The cloud lane's root: the Claude Code root of `held_in` `CLOUD` that sessions'
+    `roots` gives, which it gives only while the store's folder is there. None with no
+    such root, when sessions' config can't be read, or when the sessions installed
+    doesn't offer `CLOUD_INTERFACE`."""
+    from moxi.config import ConfigError
+
+    from . import accounts
+
+    api = cloud_sessions()
+    if api is None:
+        return None
+    try:
+        found = api.roots(CLAUDE, env)
+    except (ConfigError, ValueError):
+        return None
+    for item in found:
+        if item.held_in == api.CLOUD:
+            return accounts.normalize(item.path, env)
+    return None
 
 
 # --- the result -------------------------------------------------------------------------
@@ -298,16 +384,17 @@ class Got:
 
 
 def read_source(task: Task) -> Got:
-    """Read one file source from `task.cursor` until sessions says the batch is complete.
-    Never writes; runs in a worker process as well as in the pass's own. An `Unreadable`
-    source comes back with `error` set."""
+    """Read one file source from `task.cursor` until sessions says the batch is complete,
+    every agent's records of a Copilot file (`helpers=True`, which changes nothing for
+    another harness). Never writes; runs in a worker process as well as in the pass's
+    own. An `Unreadable` source comes back with `error` set."""
     from moxi_sessions import api as sessions
 
     got = Got()
     cursor = task.cursor
     try:
         while True:
-            batch = sessions.records_since(task.entry, cursor, kinds=KINDS)
+            batch = sessions.records_since(task.entry, cursor, kinds=KINDS, helpers=True)
             if batch.reset:
                 got.reset = True
                 got.rows.clear()
@@ -349,6 +436,8 @@ def _take(got: Got, records: Iterable[Any], *, lane: str, path: str) -> None:
             if isinstance(title, str) and title:
                 got.title = title
         elif kind == "marker" and record.marker == store.COMPACTION:
+            if record.harness == COPILOT and record.agent_id is not None:
+                continue                          # a helper's: a mark has no agent
             line = store.marker_line(record)
             if line is not None:
                 mark = store.mark_row(record, seq=line)
@@ -420,6 +509,26 @@ def _kind(entry: Any) -> str:
     return "main"
 
 
+def _listed_parent(entry: Any) -> str | None:
+    """The parent session the listing names for this entry, else None. An entry from
+    a sessions without that field gives None, as it did before the field."""
+    parent = getattr(entry, "parent_id", None)
+    return parent if isinstance(parent, str) and parent else None
+
+
+def _parent_change(lane: Lane, entry: Any, row: dict) -> dict[str, Any]:
+    """The `parent_session` a reused row takes from its listing: for Antigravity the
+    listing's parent (or none), and for any lane a parent the listing names. Where
+    the listing names none for another lane, the row keeps the parent its header
+    gave."""
+    parent = _listed_parent(entry)
+    if lane.harness == ANTIGRAVITY:
+        return {"parent_session": parent} if row["parent_session"] != parent else {}
+    if parent is not None and row["parent_session"] != parent:
+        return {"parent_session": parent}
+    return {}
+
+
 # --- the pass ---------------------------------------------------------------------------
 
 #: The default for `projects=`: look the module up when the pass needs it.
@@ -445,6 +554,11 @@ class _Pass:
         #: The sessions with a live main transcript, worked out after the live lane ran
         #: and before the first archive lane.
         self.live_mains: set[str] | None = None
+        #: Each account's sign-in spans, read once at the pass's start, or None when the
+        #: readings store could not be read (`_file_account`).
+        self.spans: dict[str, list[tuple[float, float | None]]] | None = {}
+        #: The harnesses whose shipped row has a sign-in command.
+        self.signin_harnesses: frozenset[str] = frozenset()
 
     def cancelled(self) -> bool:
         if self.result.cancelled:
@@ -532,9 +646,10 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             store.set_meta(conn, store.META_PASS_STARTED, str(started))
         run = _Pass(conn, now=started, rebuild=rebuild, readings=readings, env=env,
                     cancel=cancel, result=result)
+        _read_spans(run)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
-        _rank_archives(run, every)
+        _rank_late_lanes(run, every)
         for lane in chosen:
             if run.cancelled():
                 break
@@ -570,6 +685,43 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
                 result.readings_error = (detail if result.readings_error is None
                                          else f"{result.readings_error}; {detail}")
         return result
+
+
+def _read_spans(run: _Pass) -> None:
+    """The sign-in spans, once, from the readings store as it is (never the `readings`
+    a caller hands the pass), creating and migrating nothing. A store that can't be read
+    is said in `readings_error` and leaves `run.spans` None."""
+    from moxi import harnesses as core_harnesses
+
+    from . import readings as readings_store
+
+    run.signin_harnesses = frozenset(
+        name for name, facts in core_harnesses.built_in().items()
+        if facts.signin_status is not None)
+    try:
+        run.spans = readings_store.stored_spans(run.env)
+    except Exception as exc:                            # the index doesn't wait on it
+        run.spans = None
+        run.result.readings_error = f"sign-in spans: {exc}"
+
+
+def _file_account(run: _Pass, lane: Lane, first_ts: float | None,
+                  row: dict | None) -> str | None:
+    """The account a file of `lane` belongs to: its lane's, but none when its first
+    request (`first_ts`) is inside a sign-in span of that account. A file with no request
+    takes its lane's. Only a lane whose harness has a sign-in command is checked. While
+    the spans can't be read, a stored file keeps the account it has and a new one gets
+    none."""
+    account = lane.usage_account_id
+    if account is None or lane.harness not in run.signin_harnesses:
+        return account
+    if run.spans is None:
+        return None if row is None else row["usage_account_id"]
+    if first_ts is None:
+        return account
+    from .readings import inside_span
+
+    return None if inside_span(run.spans.get(account, ()), first_ts) else account
 
 
 def _take_lock(stack: ExitStack, path: Path, wait: float,
@@ -636,18 +788,18 @@ def _drop_unconfigured(run: _Pass, configured: set[str]) -> None:
     run.result.dropped_lanes.extend(sorted(lanes_gone))
 
 
-def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
-    """Step 3's archive ranks: every row of each archive lane in `lanes` whose rank is
-    not its lane's now takes it, listed or not, and the claim of its keys is worked out
-    again, all in one transaction."""
+def _rank_late_lanes(run: _Pass, lanes: Iterable[Lane]) -> None:
+    """Step 3's ranks of the lanes after the live ones: every row of the cloud lane and of
+    each archive lane in `lanes` whose rank is not its lane's now takes it, listed or not,
+    and the claim of its keys is worked out again, all in one transaction."""
     import moxi.store
 
-    archives = [lane for lane in lanes if lane.archive]
-    if not archives:
+    late = [lane for lane in lanes if lane.archive or lane.id == CLOUD]
+    if not late:
         return
     touched: set[int] = set()
     with moxi.store.transaction(run.conn):
-        for lane in archives:
+        for lane in late:
             moved = [row[0] for row in run.conn.execute(
                 "SELECT id FROM files WHERE lane = ? AND rank != ?", (lane.id, lane.rank))]
             for file_id in moved:
@@ -656,15 +808,16 @@ def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
 
 
 def _live_mains(run: _Pass, listing: Any) -> set[str]:
-    """The sessions with a live main transcript: listed now, or kept in the index. It is
+    """The sessions with a live main transcript: listed now, or kept in the index, of
+    a live lane (neither an archive nor the cloud lane). It is
     asked after the live lane ran, so a live transcript this pass saw gone has lost its
     row and its archive copy is read in the same pass; a row the lane held (its listing
     failed or came back empty, or the file sits where it could not be read) still
     counts."""
     mains = {row[0] for row in run.conn.execute(
         "SELECT DISTINCT session_id FROM files WHERE harness = ? AND lane NOT LIKE ? "
-        "AND kind = 'main' AND session_id IS NOT NULL",
-        (CLAUDE, ARCHIVE_PREFIX + "%"))}
+        "AND lane != ? AND kind = 'main' AND session_id IS NOT NULL",
+        (CLAUDE, ARCHIVE_PREFIX + "%", CLOUD))}
     if listing is not None and listing.ok:
         mains.update(e.source.session_id for e in listing if e.kind == "main")
     return mains
@@ -754,7 +907,7 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
         _hold_all(run, lane, rows.values(), f"{lane.id} could not be listed: "
                   f"{listing.reason}", state)
         return
-    if not listing.entries and rows:
+    if not listing.entries and rows and lane.id != CLOUD:
         state["state"] = HELD
         state["reason"] = (f"{lane.id} listed no sources at {lane.root} while the index "
                            "holds rows for it")
@@ -809,9 +962,12 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
                 and not run.rebuild):
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
+                ("kind", _kind(entry)), ("agent_id", entry.source.agent_id),
                 ("dev", _stored(entry.dev)), ("ino", _stored(entry.ino)),
                 ("source_root", lane.source_root),
-                ("usage_account_id", lane.usage_account_id)) if row[name] != value}
+                ("usage_account_id", _file_account(run, lane, row["first_ts"], row)),
+            ) if row[name] != value}
+            change.update(_parent_change(lane, entry, row))
             if change:
                 updates.append((row["id"], change))
             result.reused += 1
@@ -970,20 +1126,43 @@ def _read_in_one(run: _Pass, tasks: list) -> None:
         store.claim_all(run.conn)
 
 
+@contextmanager
+def _spawn_pool(count: int) -> Iterator[Any]:
+    """A pool of `count` worker processes, started by `spawn`, so that a worker starts
+    clean whatever threads this process runs, and with `-P`, as this process's other
+    helpers do: a worker copies the option from this process when it has it, and
+    otherwise `PYTHONSAFEPATH=1` stands in this process's environment while the pool
+    lives. What stood there before comes back when the pool is shut down, after an
+    error or an interrupt too. A child another thread of this process starts meanwhile
+    inherits the variable as well."""
+    import multiprocessing  # noqa: MX8 -- the index's own readers, started with -P
+    from concurrent.futures import ProcessPoolExecutor  # noqa: MX8 -- as the line above
+
+    context = multiprocessing.get_context("spawn")
+    put = not sys.flags.safe_path
+    before = os.environ.get("PYTHONSAFEPATH")
+    if put:
+        os.environ["PYTHONSAFEPATH"] = "1"
+    try:
+        with ProcessPoolExecutor(max_workers=count, mp_context=context) as pool:
+            yield pool
+    finally:
+        if put and before is None:
+            os.environ.pop("PYTHONSAFEPATH", None)
+        elif put:
+            os.environ["PYTHONSAFEPATH"] = before
+
+
 def _read_pooled(run: _Pass, tasks: list, count: int) -> None:
     """Read `tasks` in `count` worker processes; this process writes each result as it
     comes, all in one transaction that ends with the claim (over every key for a
     rebuild)."""
-    import multiprocessing
-    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures import as_completed
 
     import moxi.store
 
     touched: set[int] = set()
-    # spawn: a worker starts clean, whatever threads this process runs
-    context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=count, mp_context=context) as pool, \
-            moxi.store.transaction(run.conn):
+    with _spawn_pool(count) as pool, moxi.store.transaction(run.conn):
         futures = {pool.submit(read_source, _task(lane, entry, cursor)):
                    (lane, entry, row, cursor) for lane, entry, row, cursor in tasks}
         with store.bulk_load(run.conn) if run.rebuild else nullcontext():
@@ -1018,6 +1197,15 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if entry.header is not None:
         fields.update(header_facts(entry.header))
     fields.update(got.facts)
+    if (lane.id == CLOUD and row is not None and row["project"] is not None
+            and fields.get("cwd", row["cwd"]) != row["cwd"]):
+        fields["project"] = None             # the copy moved: step 7 works it out again
+    if "parent_session" not in fields:
+        parent = _listed_parent(entry)
+        if parent is not None:
+            fields["parent_session"] = parent
+        elif lane.harness == ANTIGRAVITY:
+            fields["parent_session"] = None
     fields.update(cursor=got.cursor, held=None, excluded=None, read_at=run.now)
     whole = got.reset or cursor is None
     if got.title is not None or whole:
@@ -1041,6 +1229,10 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     store.add_prompts(conn, file_id, got.prompts)
     store.upsert_loads(conn, file_id, got.loads.values(), touched=touched)
     _settle_times(conn, [file_id], touched)
+    first_ts = conn.execute("SELECT first_ts FROM files WHERE id = ?",
+                            (file_id,)).fetchone()[0]
+    store.update_file(conn, file_id, touched=touched,
+                      usage_account_id=_file_account(run, lane, first_ts, row))
     _send_limits(run, got.limits, lane)
 
 
@@ -1326,5 +1518,6 @@ def _store_meta(run: _Pass, chosen: list[Lane]) -> None:
 
 __all__ = ["Lane", "PassResult", "Task", "Got", "configured_lanes", "pass_", "read_source",
            "header_facts", "record_projects", "loads_version", "KINDS", "RANKS",
+           "CLOUD", "CLOUD_RANK", "CLOUD_INTERFACE", "cloud_root", "cloud_sessions",
            "ARCHIVE_RANK", "POOL_ABOVE", "IMPORTED", "REPLACED_BY", "COMPRESSED_KEPT_DAYS",
            "LOOKUP"]

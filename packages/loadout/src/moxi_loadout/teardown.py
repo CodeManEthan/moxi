@@ -64,7 +64,7 @@ def teardown(*, say: Callable[[str], object] = print) -> int | str:
 def _teardown(say) -> int | str:
     from moxi import modules, place
 
-    from moxi_loadout import entries, ignores, ledger
+    from moxi_loadout import adoption, entries, ignores, ledger
     from moxi_loadout.planner import Scope
 
     try:
@@ -83,7 +83,9 @@ def _teardown(say) -> int | str:
             "can't be read:\n" + "\n".join(f"  {line}" for line in problems))
 
     failed: list[str] = []
-    entries.apply(run, Scope(), data, keep=_keep(machine), say=_prefix(say))
+    with adoption.deferred_signals():
+        entries.apply(run, Scope(), data, keep=_keep(machine), say=_prefix(say))
+        ledger.write(data)
     failed += [f"loadout: {line}" for line in run.lines]
     for a in run.actions:
         if a.op in ("add", "update", "remove") and not a.done:
@@ -113,7 +115,10 @@ def _teardown(say) -> int | str:
     failed += _opencode_row(data, say)
     ledger.write(data)
     if failed:
-        return "\n".join(failed + [f"loadout: run {AGAIN} again to finish"])
+        refused_edit = any(a.op == "stand" and a.reason in run.lines for a in run.actions)
+        next_step = (f"resolve the file error above before running {AGAIN}" if refused_edit
+                     else f"run {AGAIN} again to finish")
+        return "\n".join([*failed, f"loadout: {next_step}"])
     return 0
 
 
@@ -180,6 +185,8 @@ def _crossed(run) -> list[str]:
 
 
 def _unreadable(run) -> list[str]:
+    from moxi.harnessfile import NOT_JSON
+
     out = []
     for a in run.actions:
         if a.op != "stand" or not a.reason or a.record is None:
@@ -188,7 +195,7 @@ def _unreadable(run) -> list[str]:
         if r.get("kind") == "mcp" and a.reason.startswith("no "):
             out.append(f"{_label(r)}: {a.reason}; put {r.get('harness')} on PATH, or "
                        "remove the server by hand")
-        elif "is not plain JSON" in a.reason:
+        elif a.cause == NOT_JSON:
             out.append(f"{_label(r)}: {a.reason}; make the file plain JSON again, or "
                        "moxi uninstall loadout --skip-teardown leaves loadout's entries "
                        "in it")
@@ -267,7 +274,9 @@ _GLOBAL_KINDS = ("global-line", "instructions", "global-block")
 def _runs_from(record: dict, loadout_dirs: list[str]) -> str | None:
     """The loadout folder a kept entry names (a hook's script, an MCP server's, the
     global file a global entry brings in), or None."""
-    if record.get("kind") not in ("hook", "mcp", "opencode-mcp", "pi-mcp") + _GLOBAL_KINDS:
+    from moxi_loadout import entries
+
+    if record.get("kind") not in ("hook", "mcp", *entries.SERVERS, *_GLOBAL_KINDS):
         return None
     texts = list(_strings(record.get("written")))
     return next((f for f in loadout_dirs if any(f in t for t in texts)), None)

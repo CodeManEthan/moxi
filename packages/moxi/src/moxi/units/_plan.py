@@ -61,9 +61,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace as _replaced
 from pathlib import Path
 
+from ..config import switch_problem
 from . import _backend, _path
 from ._backend import RenderError, Schedule, Socket, Spec, UnitRef
-from ._declare import digest, merge, switch_problem, switch_value
+from ._declare import digest, merge, switch_value
 from ._home import unit_env, locators_set
 from ._types import DeclarationError, Declarations, UnitChange
 
@@ -259,7 +260,8 @@ class _Planner:
                     memory_swap_max=entry.get("memory_swap_max"),
                     slice_name=entry.get("slice"),
                     schedule=_schedule(entry) if kind == "timer" else None, socket=socket,
-                    env=self._env_for(kind, name))
+                    env=self._env_for(kind, name), title=entry.get("title"),
+                    purpose=entry.get("purpose"), needed_by=entry.get("needed_by"))
         try:
             rendered = self.impl.render(spec)
         except RenderError as exc:
@@ -267,7 +269,8 @@ class _Planner:
                           _paths(refs))]
         stamp = digest(entry) if kind == "timer" and switch is not None else None
         written = {ref.kind: ref for ref in refs}
-        out = [self._compare(name, group, entry, stamp, written.get(group.kind))
+        out = [self._compare(name, group, entry, stamp, spec.command,
+                             written.get(group.kind))
                for group in rendered]
         if socket is not None and not any(c.cause == "foreign" for c in out):
             # After `foreign`: an unmarked file at this home's name is that file's daemon,
@@ -407,6 +410,7 @@ class _Planner:
         return "login" if on else "connection"
 
     def _compare(self, name: str, group, entry: Mapping, stamp: str | None,
+                 program: tuple[str, ...],
                  written: UnitRef | None = None) -> UnitChange:
         """The change for one rendered group. `written` is the marked unit of the same
         kind already there; for a `socket` group its files the render no longer names
@@ -440,6 +444,7 @@ class _Planner:
             if old == text.encode(impl.encoding):
                 same += 1
         common = dict(paths=paths, text="".join(texts), texts=texts, entry=entry,
+                      program=program,
                       enabled_before=enabled_before, digest=stamp, dropped=dropped)
         if foreign is not None:
             path, mark = foreign

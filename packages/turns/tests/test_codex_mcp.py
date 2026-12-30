@@ -4,7 +4,6 @@ one deadline, joining and queueing, and the doctor records."""
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 
@@ -17,6 +16,7 @@ from moxi_turns.codex_mcp import LIST, RELOAD, McpSettle, rendered
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Registry
+import hook_asks
 from test_codex_host import FakeAppServer, FakeClient
 
 
@@ -315,6 +315,25 @@ def test_a_record_clears_when_the_server_reads_connected_or_reports_ready_or_on_
     assert records == {}
 
 
+def test_a_failed_server_has_only_the_new_threads_record_after_a_clear():
+    app = App(comms="failed")
+    thread_id = "old"
+    settle, records, cleared = _settle(app, ["comms"], thread_id=lambda: thread_id)
+
+    settle._mark({"comms": "failed"}, set())
+    assert set(records) == {"mcp:old:comms"}
+
+    thread_id = "new"
+    settle._mark({"comms": "failed"}, set())
+    assert set(records) == {"mcp:new:comms"}
+    assert cleared == ["mcp:old:comms"]
+
+    settle._mark({"comms": "connected"}, set())
+    assert records == {}
+    settle.close()
+    assert records == {}
+
+
 def test_the_first_settle_clears_an_earlier_hosts_record_for_a_connected_server():
     app = App(comms="connected")
     settle, records, cleared = _settle(app, ["comms"])
@@ -370,7 +389,6 @@ def _host(turns_env, app):
     return endpoint, harness, records, thread_ids
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_the_host_settles_at_its_load_and_offers_mcp_reload(turns_env):
     app = App(comms="connected")
     endpoint, harness, records, thread_ids = _host(turns_env, app)
@@ -400,31 +418,19 @@ def test_the_host_settles_at_its_load_and_offers_mcp_reload(turns_env):
         endpoint.stop("the test ended")
 
 
-class _Conn:
-    """A hook connection that keeps what the server sends: a SessionStart's answer
-    goes out from inside the dispatch."""
-
-    def __init__(self):
-        self.sent = []
-
-    def send(self, frame):
-        self.sent.append(frame)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_a_hook_ready_settles_and_a_loads_session_start_does_not(turns_env):
     app = App(comms="connected")
     endpoint, harness, records, thread_ids = _host(turns_env, app)
     try:
         _wait_for(lambda: harness.mcp.settles == 1 and harness.mcp._running is None)
         server = harness.hook_server
-        server._dispatch({"event": "SessionStart", "session_id": "thread-1",
-                          "source": "startup"}, _Conn())
+        hook_asks.ask(server, {"event": "SessionStart", "session_id": "thread-1",
+                               "source": "startup"})
         time.sleep(0.1)
         assert harness.mcp.settles == 1
         for event, source in (("PostCompact", "compact"), ("SessionStart", "compact")):
-            server._dispatch({"event": event, "session_id": "thread-1",
-                              "source": source}, _Conn())
+            hook_asks.ask(server, {"event": event, "session_id": "thread-1",
+                                   "source": source})
             _wait_for(lambda: harness.mcp._running is None)
         assert harness.mcp.settles in (2, 3)
         assert app.calls.count(RELOAD) == 0

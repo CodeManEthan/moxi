@@ -6,12 +6,20 @@ directory, forks the session's adapter (`pi_adapter`, a comms process per sessio
 and execs `pi`. The adapter binds the name with the daemon before `pi` starts, then
 finds the session's turns endpoint and delivers through it: turns is the one way
 into a Pi session, and comms' tools reach it through turns' launch additions for
-Pi, which this wrapper is the one caller of on this launch path. A launch with
+Pi, which this wrapper is the one caller of on this launch path. They are given where
+comms' daemon serves them and the launch passes `--comms-tools`, or its agent's shell
+can't be shown to send (`shell_send.answer`: Pi asks before no command or write, so its
+shell sends unless the launch or a saved `defaultTools` picks its tools, or the launcher
+can't be asked); served and not given, the agent sends from its shell. A launch with
 `--no-mcp` among its words gets no comms tools and is refused when it has a comms
 name. A headless launch (`--headless`) keeps `pi` running: its adapter hands the
 brief to the session once as its first turn and ends the session by its exit
 rule, so later mail still reaches it. Everything after `--` reaches `pi`
 unchanged, apart from turns' additions, which go before it.
+
+It writes no layer one, and comms' listener gives a Pi session none, so its agent says
+that the session goes without comms' start text (`context.gets_start_text`), and its mail
+says which messages are information.
 """
 
 from __future__ import annotations
@@ -29,8 +37,10 @@ from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
 from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
-from .session import (MINTED_AT_LAUNCH, Session, additions_for, directors_line,
-                      split_passthrough, stamp_tools, tools_endpoint, tools_off)
+from .session import (MINTED_AT_LAUNCH, Session, add_comms_tools_flag, add_steering_flags,
+                      additions_for, directors_line, harness_steers, lead_for, shell_line,
+                      split_passthrough, stamp_message_file_dir, stamp_tools, steering_line,
+                      tools_endpoint, tools_given, tools_line, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -51,6 +61,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="declare a director for this session (repeatable)")
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
+    add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--session-id", help="the session id this launch names to pi")
     ap.add_argument("--pi", default="pi", help="the pi binary")
     ap.add_argument("--dry-run", action="store_true",
@@ -164,18 +176,30 @@ def main(argv=None, prog: str = PROG) -> int:
             use_policy=not args.no_policy_directors)
         from ..context import own_comms
 
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name, scope=args.scope,
                           global_=args.global_, project=args.project,
                           directors=full, policy_directors=policy,
                           comms=own_comms(),
-                          exit_rule=exit_rule, brief=brief, harness="pi")
+                          exit_rule=exit_rule, brief=brief, harness="pi",
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     session.stated_id = session_id
     env = session.env()
     tools_url, tools_why = tools_endpoint()
-    stamp_tools(env, tools_url, token=MINTED_AT_LAUNCH if args.dry_run else None)
+    answer = None
+    if tools_url is None or not args.comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("pi", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
+    given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
+    stamp_tools(env, tools_url if given else None,
+                token=MINTED_AT_LAUNCH if args.dry_run else None)
+    stamp_message_file_dir(env, given=given, answer=answer)
     import moxi_turns
 
     try:
@@ -200,6 +224,16 @@ def main(argv=None, prog: str = PROG) -> int:
                           opted_out=args.no_policy_directors)
     if said:
         print(f"  directors  {said}")
+    steering = (steering_line(session.steered_by, session.directors,
+                              session.policy_directors, lead=session.lead,
+                              steers=harness_steers("pi"))
+                if session.steered_by else None)
+    if steering:
+        print(f"  steered by {steering}")
+    if given:
+        print(tools_line(tools_url, asked=args.comms_tools, answer=answer))
+    elif tools_url is not None:
+        print(shell_line(answer))
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
     print("  launch     " + " ".join(cmd))
@@ -213,10 +247,16 @@ def main(argv=None, prog: str = PROG) -> int:
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
+    from ..context import gets_start_text, leaves_start_text_out
+
+    # This wrapper writes no layer one.
+    taught = gets_start_text(off=leaves_start_text_out(env), harness=session.harness,
+                             writes_layer_one=False)
     agent = PiAgent(qualified=own_name, name=args.name, scope=session.scope,
                     cwd=os.getcwd(), directors=list(full),
-                    policy_directors=list(policy), session_id=session_id,
-                    resume=resume_of(passthrough),
+                    policy_directors=list(policy), steered_by=session.steered_by,
+                    lead=session.lead, session_id=session_id,
+                    resume=resume_of(passthrough), without_start_text=not taught,
                     env=dict(env))
     return hosted_wrapper.launch(
         session, binary, cmd, env,
@@ -230,7 +270,9 @@ def main(argv=None, prog: str = PROG) -> int:
 def _adapter_process(session: Session, agent: PiAgent, env: dict, harness_pid: int,
                      handle, ready_fd: int, *, launched=None,
                      stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
-    """The forked adapter: the session's environment and log, then `serve`."""
+    """The forked adapter (and, on Windows, `adapter_main`'s): the session's environment
+    and log, then `serve`. A name a live session holds ends the launch before `pi`
+    starts, as on every wrapper: the adapter doesn't wait for the name."""
     hosted_wrapper.adapter_stdio(env, session.log_path(),
                                  stdin_lifeline=stdin_lifeline)
     tell = teller(ready_fd)
@@ -241,7 +283,7 @@ def _adapter_process(session: Session, agent: PiAgent, env: dict, harness_pid: i
     adapter = PiAdapter(agent, harness_pid=harness_pid,
                         claim_socket=session.claim_socket,
                         brief=session.brief, exit_rule=session.exit_rule,
-                        launched=launched, resume=agent.resume)
+                        launched=launched, resume=agent.resume, wait_when_held=False)
     try:
         from .pi_adapter import serve
 
@@ -321,7 +363,7 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
     try:
         try:
             adapter = moxi_proc.spawn(
-                [sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                [sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps(spec)],
                 lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
         except OSError as exc:
             print(f"{prog}: the adapter could not be started: {exc}",

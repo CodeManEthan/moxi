@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 
 import pytest
 from websockets.sync.server import unix_serve
 
+import unix_listener
 from moxi_turns import codex_protocol as proto
 from moxi_turns.codex_ws import AppServerClient
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
-
-
-def test_initialize_requests_and_notifications_share_one_connection(tmp_path):
-    path = tmp_path / "app.sock"
+def test_initialize_requests_and_notifications_share_one_connection(turns_env):
+    path = turns_env / "app.sock"
     initialized = threading.Event()
 
     def handler(conn):
@@ -37,7 +33,7 @@ def test_initialize_requests_and_notifications_share_one_connection(tmp_path):
                     "code": -32000, "message": "synthetic failure",
                 }}))
 
-    server = unix_serve(handler, path=path)
+    server = unix_serve(handler, sock=unix_listener.listen(path))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     notes = []
@@ -63,12 +59,12 @@ def test_initialize_requests_and_notifications_share_one_connection(tmp_path):
         thread.join(timeout=2)
 
 
-def test_a_call_says_whether_its_request_went_out(tmp_path):
+def test_a_call_says_whether_its_request_went_out(turns_env):
     # A request never sent (not connected, the send raised) raises plain
     # AppServerOffline; one sent and never answered (the connection closed after the
     # send, or the wait ran out) raises NoReply, its subclass; an error answer raises
     # CodexError.
-    path = tmp_path / "app.sock"
+    path = turns_env / "app.sock"
 
     def handler(conn):
         for raw in conn:
@@ -82,7 +78,7 @@ def test_a_call_says_whether_its_request_went_out(tmp_path):
                 }}))
             # "silent" is never answered
 
-    server = unix_serve(handler, path=path)
+    server = unix_serve(handler, sock=unix_listener.listen(path))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
@@ -119,12 +115,12 @@ def test_a_call_says_whether_its_request_went_out(tmp_path):
         thread.join(timeout=2)
 
 
-def test_a_frame_with_unicode_line_breaks_inside_a_string_is_read_whole(tmp_path):
+def test_a_frame_with_unicode_line_breaks_inside_a_string_is_read_whole(turns_env):
     # The app-server writes JSON with raw non-ASCII text, and U+0085, U+2028, U+2029 and
     # \x1c to \x1e may sit unescaped inside a string. Only "\n" ends a frame; splitting
     # on the others cut such a frame and dropped it as non-JSON.
     text = "a\u0085b c d\x1ce\x1df\x1eg"
-    path = tmp_path / "app.sock"
+    path = turns_env / "app.sock"
 
     def handler(conn):
         for raw in conn:
@@ -136,7 +132,7 @@ def test_a_frame_with_unicode_line_breaks_inside_a_string_is_read_whole(tmp_path
                                                "result": {"value": text}},
                                               ensure_ascii=False))
 
-    server = unix_serve(handler, path=path)
+    server = unix_serve(handler, sock=unix_listener.listen(path))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     notes = []
@@ -149,6 +145,31 @@ def test_a_frame_with_unicode_line_breaks_inside_a_string_is_read_whole(tmp_path
         assert client.call("echo") == {"value": text}
         assert notes == [("item/completed", {"text": text})]
     finally:
+        client.close()
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_a_first_frame_later_than_the_opening_bound_still_arrives(turns_env):
+    # `open_timeout` bounds the opening alone. Left on the socket it would end the reader's
+    # first `recv`, and with it a link to a Codex that is slow to answer.
+    path = turns_env / "app.sock"
+    late = threading.Event()
+
+    def handler(conn):
+        for raw in conn:
+            late.wait(1.5)
+            conn.send(json.dumps({"id": json.loads(raw)["id"], "result": {"late": True}}))
+
+    server = unix_serve(handler, sock=unix_listener.listen(path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = AppServerClient(path, timeout=20).connect(open_timeout=1)
+    try:
+        assert client.call("echo") == {"late": True}
+        assert client.connected
+    finally:
+        late.set()
         client.close()
         server.shutdown()
         thread.join(timeout=2)

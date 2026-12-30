@@ -345,8 +345,12 @@ class Client:
         frame = _wire.encode(message)
         if deadline is None:
             self._write_lock.acquire()
-        elif not self._write_lock.acquire(timeout=max(deadline - time.monotonic(), 0.0)):
-            return False
+        else:
+            # A timed acquire can return a little before its timeout on Windows.
+            while not self._write_lock.acquire(
+                    timeout=max(deadline - time.monotonic(), 0.0)):
+                if time.monotonic() >= deadline:
+                    return False
         try:
             if deadline is None:
                 if isinstance(self._sock, socket.socket):

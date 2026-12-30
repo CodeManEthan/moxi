@@ -2,7 +2,7 @@
 // it: times and ages, each marker's attributes and accessible name, the groups and the
 // order they keep while a popover is open, the filters and folds, what waits on the
 // operator and the order the walk takes it in, the addresses both ways, every popover's sections, the
-// key, the strip, the foot and the phone's words. The page draws what this returns and
+// strip, the foot and the phone's words. The page draws what this returns and
 // decides nothing about a step: the board gives every cell, and this only words it. Every
 // string goes into the page as text, never as markup. The clock is passed in, so the
 // tests read the same words in any zone and locale.
@@ -10,8 +10,8 @@
 import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
 
 import type {
-  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
-  Since, StartedIn, Unreadable, Worker,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, OnHold, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Since, StartedIn, Unreadable, Usual, Worker,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -251,11 +251,10 @@ export function liveMotion(worker: Worker | null, sessions: readonly LiveSession
   return live.agents.entries.some(isBusyAgent) ? null : "stalled";
 }
 
-/** Motion for one board line. Round-only cells never carry it. */
-export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
+/** The worker in the role owed by a build line's current step. */
+export function lineWorker(line: Line, columns: readonly Column[]): Worker | null {
   const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
-  if (position < 0) return null;
-  return liveMotion(currentWorker(line.workers, line.cells[position]?.by ?? null), sessions);
+  return currentWorker(line.workers, line.cells[position]?.by ?? null);
 }
 
 /** Motion for one recent-build card. */
@@ -321,6 +320,64 @@ export function lineAge(round: Round, line: Line, columns: readonly Column[], le
   if (line.kind !== "build") return { text: "", title: "" };
   const text = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
   return { text, title: text ? `${text} since ${line.stage ?? "its build"} was commissioned` : "" };
+}
+
+// --- how long building usually takes ----------------------------------------------------
+
+/** The words under an open build's line, with their hover title. */
+export interface UsualWords {
+  text: string;
+  title: string;
+}
+
+/** A repo's entry in `usual`, found by its key in any letter case. */
+export function usualOf(usual: Readonly<Record<string, Usual>>, repo: string | null | undefined): Usual | null {
+  if (!repo) return null;
+  const key = repo.toLowerCase();
+  const found = Object.entries(usual).find(([name]) => name.toLowerCase() === key);
+  return found ? found[1] : null;
+}
+
+/** A range in the shared form: `10m to 2h 30m`, or `15m` where its ends are equal. */
+export function rangeWord(lowS: number, highS: number, lengths: Lengths): string {
+  return lowS === highS ? lengths.duration(lowS) : `${lengths.duration(lowS)} to ${lengths.duration(highS)}`;
+}
+
+/** What an open build's line says of its time, and its title: while with its builder,
+ * when the builder started and how long building usually takes in its repo (`usually
+ * built in`), the guess for a small project with too few builds (`a guess: built in`), or
+ * `usual time not known yet`; once handed over, only when it started; with no start on
+ * record, when it was commissioned. Null for a line with no open build. A build past its
+ * range reads as before it passed. */
+export function usualWords(line: Line, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
+                           lengths: Lengths): UsualWords | null {
+  const building = line.building;
+  if (!building) return null;
+  const stage = line.stage ?? "The build";
+  if (building.started_at === null) {
+    const ago = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
+    return { text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded`, title: "" };
+  }
+  const ago = ageWord(building.started_at, lengths);
+  const started = `${stage} started${ago ? ` ${ago} ago` : ""}`;
+  if (building.handed_over_at !== null) return { text: started, title: "" };
+  const repo = line.repo ?? "";
+  const entry = usualOf(usual, repo);
+  if (entry === null || entry.low_s === null || entry.high_s === null) {
+    return { text: `${started}, usual time not known yet`, title: entry ? tooFew(repo, entry) : "" };
+  }
+  const range = rangeWord(entry.low_s, entry.high_s, lengths);
+  if (entry.guess) {
+    return { text: `${started}, a guess: built in ${range}`,
+             title: `${tooFew(repo, entry)} Until then this is a guess for a project of its size, not from its own builds.` };
+  }
+  return { text: `${started}, usually built in ${range}`,
+           title: `Building usually takes ${range} in ${repo}, from the builder's start to the hand-over for review, `
+             + `by its last ${entry.builds} builds. Fixes, checks and landing come after.` };
+}
+
+function tooFew(repo: string, entry: Usual): string {
+  return `${repo} shows a usual time after ${entry.needed} builds; it has ${entry.builds}.`;
 }
 
 // --- phrases -------------------------------------------------------------------------------
@@ -558,14 +615,9 @@ export interface Item {
   holder: string;
   id: string;
   text: string | null;
-  /** The open round whose marker it opens at, or null for a project-level item. */
+  /** The open round it belongs to, or null when no round is open for the item. */
   round: string | null;
 }
-
-/** The column whose marker an item opens at. */
-export const ITEM_COLUMN: Record<ItemKind, string> = {
-  question: "docket", decision: "ratify", wait: "close",
-};
 
 const ITEM_ORDER: ItemKind[] = ["question", "decision", "wait"];
 
@@ -636,9 +688,11 @@ export function walkStep(at: number, step: number, n: number): number {
 /** The address of one of the operator's items. */
 export type ItemAddress = { kind: ItemKind; holder: string; id: string };
 
-/** What the page has open, as its address names it. */
+/** What an address names, including the former Key so its old links get a foot line. */
 export type Address =
   | { kind: "round"; round: string }
+  | { kind: "card"; round: string }
+  | { kind: "switch"; round: string; switch: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
   | ItemAddress
   | { kind: "ruling"; holder: string; id: string }
@@ -662,6 +716,8 @@ export function addressRoute(address: Address | null): string {
   if (address === null) return "";
   switch (address.kind) {
     case "round": return `round/${holderSegments(address.round)}`;
+    case "card": return `card/${holderSegments(address.round)}`;
+    case "switch": return `switch/${holderSegments(address.round)}/${enc(address.switch)}`;
     case "step": return `step/${holderSegments(address.round)}/${enc(address.column)}`
       + (address.stage ? `/${enc(address.stage)}` : "");
     case "walk": return address.item ? `walk/${addressRoute(address.item)}` : "walk";
@@ -670,7 +726,7 @@ export function addressRoute(address: Address | null): string {
   }
 }
 
-/** The address a route names, or null for one that names nothing the page opens. */
+/** The address a route names, or null for an unrecognized route. */
 export function parseAddress(route: string): Address | null {
   const parts = route.replace(/^\/+|\/+$/g, "").split("/");
   let words: string[];
@@ -689,7 +745,12 @@ export function parseAddress(route: string): Address | null {
                                                   : null;
   }
   if (!project || !slug) return null;
-  if (kind === "round" && rest.length === 0 && slug !== "-") return { kind: "round", round: `${project}/${slug}` };
+  if ((kind === "round" || kind === "card") && rest.length === 0 && slug !== "-") {
+    return { kind, round: `${project}/${slug}` };
+  }
+  if (kind === "switch" && slug !== "-" && rest.length === 1 && rest[0]) {
+    return { kind: "switch", round: `${project}/${slug}`, switch: rest[0] };
+  }
   if (kind === "step" && slug !== "-" && (rest.length === 1 || rest.length === 2) && rest[0]) {
     return { kind: "step", round: `${project}/${slug}`, column: rest[0], stage: rest[1] || null };
   }
@@ -700,12 +761,13 @@ export function parseAddress(route: string): Address | null {
   return null;
 }
 
-/** The record route's query for what an address names; null for the walk and the key. */
+/** The record route's query for what an address names; null for a round's row, the walk and the key. */
 export function recordQuery(address: Address): string | null {
   const query = (pairs: Record<string, string | null>) => Object.entries(pairs)
     .filter(([, value]) => value).map(([key, value]) => `${key}=${enc(value!)}`).join("&");
   switch (address.kind) {
-    case "round": return `api/record?${query({ what: "card", round: address.round })}`;
+    case "round": return null;
+    case "card": case "switch": return `api/record?${query({ what: "card", round: address.round })}`;
     case "step": return `api/record?${query({ what: "step", round: address.round, column: address.column,
                                                stage: address.stage })}`;
     case "walk": case "key": return null;
@@ -728,6 +790,8 @@ const ITEM_NOUNS: Record<ViewKind, string> = {
 export function noLongerOpen(address: Address): string {
   switch (address.kind) {
     case "round": return `${address.round} is no longer open`;
+    case "card": return `The card of ${address.round} is no longer open`;
+    case "switch": return `Switch ${address.switch} of ${address.round} no longer waits on you`;
     case "step": return `${stepName(address.column, address.stage)} on ${address.round} is no longer open`;
     case "walk": return "Nothing waits on you; the walk is no longer open";
     case "key": return "The key is no longer open";
@@ -744,12 +808,17 @@ export function isOpenNow(address: Address, board: Board): boolean {
     items.some((one) => one.kind === kind && one.holder === holder && one.id === id);
   switch (address.kind) {
     case "round": return board.rounds.some((one) => one.name === address.round)
+      || board.closed.some((one) => one.name === address.round)
+      || board.unreadable.some((one) => one.name === address.round);
+    case "card": return board.rounds.some((one) => one.name === address.round)
       || board.closed.some((one) => one.name === address.round);
+    case "switch": return (board.waiting.switches ?? []).some((one) => one.round === address.round
+                                                                  && one.id === address.switch);
     case "step": return board.rounds.some((one) => one.name === address.round)
       || board.recent.some((one) => one.round === address.round && one.stage === address.stage);
     case "walk": return items.length > 0 && (address.item === null
       || hasItem(address.item.kind, address.item.holder, address.item.id));
-    case "key": return true;
+    case "key": return false;
     case "ruling": return true;
     default: return hasItem(address.kind, address.holder, address.id)
       || (address.kind === "question" && parkedOf(board, address.holder, address.id) !== null);
@@ -759,12 +828,6 @@ export function isOpenNow(address: Address, board: Board): boolean {
 /** An item's address. */
 export function itemAddress(item: Item): ItemAddress {
   return { kind: item.kind, holder: item.holder, id: item.id };
-}
-
-/** Where an item opens on the board: its round's round line and the column of its
- * marker; null for a project-level item, which opens under the waiting line. */
-export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string; key: string } | null {
-  return item.round === null ? null : { round: item.round, key: markKey(ITEM_COLUMN[item.kind], null) };
 }
 
 // --- popovers ------------------------------------------------------------------------------
@@ -958,6 +1021,15 @@ export function workerSections(record: RecordValue, ctx: Context): Section[] {
   return made;
 }
 
+/** A round's parked stages in a line for each thing that parks them, a mark or a level:
+ * the stages, `parked`, then what parks them and its pointer as the board says them
+ * (`said`): `B1, B3 parked (project's mark, record comms:4)`. */
+export function holdLines(held: readonly OnHold[] | undefined): string[] {
+  const together = new Map<string, string[]>();
+  for (const one of held ?? []) together.set(one.said, [...(together.get(one.said) ?? []), one.stage]);
+  return [...together].map(([said, stages]) => `${stages.join(", ")} parked (${said})`);
+}
+
 /** A step record's sections, in the record's order: build sessions, facts, the step's
  * times (from `cell`, its cell on the board), CI, checks run, verdicts, open findings,
  * drift, finish gates, decisions, the operator's items, settled questions, fixes owed,
@@ -1103,6 +1175,14 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
   const events = eventsSection(record.events ?? [], ctx);
   if (events) made.push(events);
   return { title: slugOf(record.name ?? ""), sub: record.project ?? "", sections: made };
+}
+
+/** The round's switches that wait on the operator, for its card: what each is, how it
+ * is done, and the command that records it. */
+export function switchesOf(board: Board, round: string)
+  : { id: string; what: string; how: string | null; command: string | null }[] {
+  return (board.waiting.switches ?? []).filter((one) => one.round === round)
+    .map((one) => ({ id: one.id, what: one.what || one.key || one.id, how: one.how, command: one.once_done }));
 }
 
 /** What a decision is, in one line. */
@@ -1388,57 +1468,12 @@ export function dropReceipt(receipt: { state: string; reason?: string | null; re
   return made;
 }
 
-// --- the key -------------------------------------------------------------------------------
-
-/** The key's lines: each state's marker and its words, then what `▼` means and the
- * columns. */
-export const KEY_STATES: readonly { state: string; words: string }[] = [
-  { state: "done", words: "Done. The solid line runs through what is done, up to where the round is." },
-  { state: "none", words: "Done with nothing owed, or skipped." },
-  { state: "yours", words: "Waiting on you, with how many. Opens the question, decision or job." },
-  { state: "failed", words: "Failed or sent back: a red check, red CI, a fold-first." },
-  { state: "owed", words: "Owed by an agent; the record names which one." },
-  { state: "waiting", words: "Waiting on something else first: a question, another stage, a gate." },
-  { state: "todo", words: "Not reached yet." },
-  { state: "child", words: "Built in a round of its own." },
-];
-export const KEY_HERE = "▼ marks where a line is: on a build's line, its stage's next step; on the round line, "
-  + "the round's own step and its lead stage's next step, which can be two. On an owed step it shows how long "
-  + "the line has been on it, such as 14m; every mark's title gives its times.";
-export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, then ratify, retro and the close. "
-  + "One line per build in flight; landed and unstarted stages are folded. The last column is how long since "
-  + "the round's newest event, and on a build's line since its commission.";
-export const KEY_TITLE = "Key";
-
-/** The where-it-is codes and their words, as the key lists them. A code's own words are
- * its hover title on the board. */
-export const KEY_CODES_HEAD = "Where it is";
-export const KEY_CODES: readonly { code: string; words: string }[] = [
-  { code: "21Q", words: "21 questions wait on you." },
-  { code: "2D", words: "2 decisions for you to accept or reject." },
-  { code: "9J", words: "9 jobs for you." },
-  { code: "design back", words: "The design was sent back." },
-  { code: "design changed", words: "The design changed since the version its builds were cut from." },
-  { code: "B2 CI red", words: "CI is red on B2." },
-  { code: "B2 back", words: "B2's build was sent back." },
-  { code: "B2 check failed", words: "B2's check failed; any other step that failed reads the same way." },
-  { code: "B2 waits", words: "B2's finish waits on something; hover for what." },
-  { code: "B7 start L", words: "B7 is ready to start, by the lead." },
-  { code: "3 start L", words: "3 stages are ready to start, by the lead." },
-  { code: "check B", words: "A check is owed, by the builder." },
-  { code: "B3 verify C", words: "B3's verify is owed, by the checker." },
-  { code: "3 check", words: "3 checks are owed." },
-  { code: "-", words: "Nothing is owed." },
-];
-export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; any other role in full. "
-  + "On a stage's own line, its codes leave out its stage id.";
-
 // --- the strip -----------------------------------------------------------------------------
 
 export const STRIP_HEAD = "Last acted on";
 export const STRIP_CAPTION = "the ten builds with the newest recorded step, all projects; not live activity";
 export const STRIP_EMPTY = "No build is on record yet.";
-export const SHOW_LINE = "Show its line on the board";
+export const SHOW_LINE = "Show its round";
 
 /** The step a strip card opens: its stage's first step not settled, else its last. */
 export function stripStep(entry: Recent): string | null {
@@ -1522,14 +1557,24 @@ export const EMPTY_TEXT = "A round opens when a lead runs moxi rounds open on yo
   + "with the design's steps and a line per build.";
 export const OPEN_ROUNDS = "Open rounds";
 
-/** The foot: `Read 11:40`, the parked questions, and the last read's failure while the
- * board shown is an older one. */
+/** The one line the page shows while the server reads its first board: how many of the
+ * open rounds are read, and once all are, that the rest of the board is being made. */
+export function readingWords(reading: { done: number; of: number }): string {
+  if (reading.of > 0 && reading.done >= reading.of) {
+    return `Read ${count(reading.of, "round")}, putting the page together`;
+  }
+  return `Reading ${reading.done} of ${count(reading.of, "round")}`;
+}
+
+/** The foot: `Read 11:40`, when the board's files were read; `, reading again` while a
+ * newer board is made (`again`); the parked questions; and the last read's failure while
+ * the board shown is an older one. */
 export function footWords(board: Board | null, readAt: number | null, failed: string | null, today: string,
-                          clock: Times): string[] {
+                          clock: Times, again = false): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    made.push(failed ? `Read ${timeWord(readAt, today, clock)}; the last read failed: ${failed}`
-                     : `Read ${timeWord(readAt, today, clock)}`);
+    const read = `Read ${timeWord(readAt, today, clock)}`;
+    made.push(failed ? `${read}; the last read failed: ${failed}` : again ? `${read}, reading again` : read);
   }
   const parked = board ? parkedWords(board) : null;
   if (parked) made.push(parked);
@@ -1559,7 +1604,7 @@ export function popoverWidth(address: Address | null): number {
 export const PHONE_PX = 720;
 export const AT_DESK = "Answer these at your desk.";
 /** How many builds in flight the phone's sheet draws. */
-export const SHEET_BUILDS = 3;
+const SHEET_BUILDS = 3;
 
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
  * flight, each step a row named for the step and its state, with its times when `lengths`
@@ -1572,7 +1617,7 @@ export function sheetMarks(round: Round, columns: readonly Column[], lengths?: L
   const at = round.step;
   const made = [];
   for (const [n, line] of lines.entries()) {
-    const motion = lineMotion(line, columns, sessions);
+    const motion = liveMotion(lineWorker(line, columns), sessions);
     for (const [i, column] of columns.entries()) {
       if (n > 0 && column.part !== "stage") continue;
       const cell = line.cells[i] ?? null;

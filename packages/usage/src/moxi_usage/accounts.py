@@ -33,7 +33,11 @@ _FIELDS = frozenset({"id", "name", "harness", "home", "default", "plan"})
 _CORE_FIELDS = frozenset({"default", "harness", "home", "name"})
 _PLAN_FIELDS = frozenset({"tier", "windows", "provider_plan_id", "source",
                           "observed_at"})
-_WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "unit"})
+_WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "period",
+                            "reset_anchor", "unit"})
+#: The provider counters a plan window's `allowance` may be counted in, by harness and
+#: unit, each with its period. No harness documents one, so every allowance is refused.
+DOCUMENTED_COUNTERS: Mapping[tuple[str, str], str] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +49,8 @@ class PlanWindow:
     minutes: int
     allowance: float | None = None
     unit: str | None = None
+    period: str | None = None
+    reset_anchor: float | None = None
 
     def effective(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "name": self.name,
@@ -52,6 +58,10 @@ class PlanWindow:
         if self.allowance is not None:
             out["allowance"] = self.allowance
             out["unit"] = self.unit
+            if self.period is not None:
+                out["period"] = self.period
+            if self.reset_anchor is not None:
+                out["reset_anchor"] = self.reset_anchor
         return out
 
 
@@ -272,12 +282,33 @@ def resolve(name: str, source_root: str | Path | None,
 
 
 def effective_plan(configured_plan: Plan | None, detected: Plan | None,
+                   signin_plan: Plan | None = None, *,
+                   open_windows: tuple[PlanWindow, ...] = (),
                    ) -> tuple[Plan | None, bool]:
-    """Return the effective plan and whether authoritative detected facts mismatch it.
+    """Return the effective plan and whether authoritative window facts mismatch config.
 
-    Configured facts win.  A detected tier is evidence only when no tier was configured;
-    a provider plan id is compared only with a configured provider plan id.
+    A confirmed sign-in supplies the tier and provider plan id. Configuration supplies
+    windows when it has them, otherwise a limits reading (or the open epoch's windows)
+    does. A configured tier that differs from the sign-in's is shown by callers and
+    never sets ``mismatch``; differing configured and detected windows still do.
+    Without a sign-in, the pre-sign-in rule remains: configured facts win and readings
+    fill missing facts.
     """
+    if signin_plan is not None:
+        configured_windows = () if configured_plan is None else configured_plan.windows
+        detected_windows = () if detected is None else detected.windows
+        windows = configured_windows or detected_windows or open_windows
+        configured_facts = {_window_fact(_window) for _window in configured_windows}
+        detected_facts = {_window_fact(_window) for _window in detected_windows}
+        mismatch = bool(configured_facts and detected_facts
+                        and configured_facts != detected_facts)
+        return Plan(
+            tier=signin_plan.tier,
+            windows=windows,
+            provider_plan_id=signin_plan.provider_plan_id,
+            source="signin",
+            observed_at=signin_plan.observed_at,
+        ), mismatch
     if configured_plan is None:
         return detected, False
     if detected is None:
@@ -333,8 +364,9 @@ def detected_plan(readings: Iterable[Any], *, observed_at: float | None = None) 
                 source="detected", observed_at=observed_at)
 
 
-def _window_fact(window: PlanWindow) -> tuple[str, str, int, float | None, str | None]:
-    return (window.id, window.name, window.minutes, window.allowance, window.unit)
+def _window_fact(window: PlanWindow) -> tuple[Any, ...]:
+    return (window.id, window.name, window.minutes, window.allowance, window.unit,
+            window.period, window.reset_anchor)
 
 
 def _detected_name(minutes: int) -> str:
@@ -378,14 +410,15 @@ def _account(row: Any, number: int, where: Any,
     if not isinstance(default, bool):
         raise _refuse(where, number, f"has default {default!r}",
                       "set default to true or false")
-    plan = None if "plan" not in row else _plan(row["plan"], number, where)
+    plan = (None if "plan" not in row
+            else _plan(row["plan"], number, where, harness_name, ident))
     root = _source_root(harness_name, home, env)
     return UsageAccount(id=ident, name=name, harness=harness_name, home=home,
                         source_root=root, default=default, plan=plan, configured=True,
                         number=number)
 
 
-def _plan(value: Any, number: int, where: Any) -> Plan:
+def _plan(value: Any, number: int, where: Any, harness_name: str, ident: str) -> Plan:
     if not isinstance(value, dict):
         raise _refuse(where, number, "has plan that is not a table",
                       "set plan to a table with tier and windows")
@@ -413,7 +446,7 @@ def _plan(value: Any, number: int, where: Any) -> Plan:
     if not isinstance(raw_windows, list):
         raise _refuse(where, number, "has plan windows that is not a list",
                       "set windows to a list of window tables")
-    windows = tuple(_window(item, number, pos, where)
+    windows = tuple(_window(item, number, pos, where, harness_name, ident)
                     for pos, item in enumerate(raw_windows, start=1))
     identities = [(item.id, item.minutes) for item in windows]
     if len(set(identities)) != len(identities):
@@ -424,7 +457,8 @@ def _plan(value: Any, number: int, where: Any) -> Plan:
                 source, _number(observed))
 
 
-def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
+def _window(value: Any, number: int, position: int, where: Any, harness_name: str,
+            account_id: str) -> PlanWindow:
     if not isinstance(value, dict):
         raise _refuse(where, number, f"has plan window {position} that is not a table",
                       "write every plan window as a table")
@@ -441,6 +475,8 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
                       "set minutes to a positive whole number")
     allowance = value.get("allowance")
     unit = value.get("unit")
+    period = value.get("period")
+    reset_anchor = value.get("reset_anchor")
     if (allowance is None) != (unit is None):
         raise _refuse(where, number,
                       f"has plan window {position} with only allowance or unit",
@@ -453,8 +489,34 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
     if unit is not None and (not isinstance(unit, str) or not unit.strip()):
         raise _refuse(where, number, f"has plan window {position} unit {unit!r}",
                       "give unit as non-empty text")
+    if unit is not None and (harness_name, unit.strip()) not in DOCUMENTED_COUNTERS:
+        raise _refuse(where, number,
+                      f"(id {account_id!r}) has plan window {position} ({name!r}) with an "
+                      f"allowance in {unit.strip()!r}, which no documented {harness_name} "
+                      "provider counter counts",
+                      f"remove allowance and unit from plan window {position} of usage "
+                      f"account {account_id!r}, with its period and reset_anchor")
+    if period is not None and (not isinstance(period, str) or not period.strip()):
+        raise _refuse(where, number, f"has plan window {position} period {period!r}",
+                      "give period as non-empty text")
+    if unit is not None and (period is None or period.strip()
+                             != DOCUMENTED_COUNTERS[(harness_name, unit.strip())]):
+        raise _refuse(where, number,
+                      f"has plan window {position} provider unit without its period",
+                      "give the documented provider counter period, "
+                      f"{DOCUMENTED_COUNTERS[(harness_name, unit.strip())]!r}")
+    anchor = _number(reset_anchor)
+    if reset_anchor is not None and anchor is None:
+        raise _refuse(where, number,
+                      f"has plan window {position} reset_anchor {reset_anchor!r}",
+                      "set reset_anchor to a finite epoch number")
+    if allowance is None and (period is not None or reset_anchor is not None):
+        raise _refuse(where, number,
+                      f"has plan window {position} with a period but no allowance",
+                      "give allowance and unit with period, or remove period and reset_anchor")
     return PlanWindow(ident, name, minutes, amount,
-                      unit.strip() if isinstance(unit, str) else None)
+                      unit.strip() if isinstance(unit, str) else None,
+                      period.strip() if isinstance(period, str) else None, anchor)
 
 
 def _source_root(name: str, home: str,
@@ -525,7 +587,8 @@ def _plan_row(row: Any, number: int, where: Any) -> tuple[str, Plan | None]:
         raise _refuse(where, number, f"has unknown keys: {', '.join(unknown)}",
                       f"use only {', '.join(sorted(_FIELDS))}")
     ident = _text(row.get("id"), "id", number, where)
-    plan = None if "plan" not in row else _plan(row["plan"], number, where)
+    plan = (None if "plan" not in row
+            else _plan(row["plan"], number, where, str(_row_harness(row)), ident))
     return ident, plan
 
 

@@ -8,7 +8,8 @@ An adapter outside comms binds its own name with the daemon, reports its turns' 
   the daemon, a refusal, the socket gone, and a post whose answer was lost.
   `backoff_delays()`: the reconnect backoff comms' adapters use.
 * `render_digest(payloads, ...)` and `frame_line(payload, ...)`: delivered mail as a
-  digest, and one payload's frame line.
+  digest, and one payload's frame line. `render_digest(..., without_start_text=True)`
+  renders for a session that never got comms' start text; the default renders as before.
 * The attribution tiers and marks: `TIER_EPHEMERAL`, `TIER_CHOSEN`, `TIER_STANDING`,
   `TIER_OPERATOR`, `TIER_SEND_ONLY`, `TIER_UNKNOWN`, `VERIFIED`, `LABELED`,
   `UNVERIFIED`.

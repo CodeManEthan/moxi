@@ -292,17 +292,18 @@ def _refused(exc: harnessfile.Refused) -> Act:
 # -- the acts ---------------------------------------------------------------------------
 
 def switch(show: Sequence[str] | None = None, *, by: str,
-           env: Mapping[str, str] | None = None) -> Act:
+           env: Mapping[str, str] | None = None, doc: harnessfile.Doc | None = None) -> Act:
     """Set Claude Code's line to Moxi's, and when `show` is given write it as the
     config's `show` (`moxi.config.set_value`, with `by`). None leaves `show` as it is.
 
     Over another line (or none) it keeps that line in `previous.json` first. Over Moxi's
     line it only rewrites the path, and says so; at this path already, it writes nothing
-    to Claude's settings."""
-    try:
-        doc = read(env)
-    except harnessfile.Refused as exc:
-        return _refused(exc)
+    to Claude's settings. With `doc`, refuse a change since the caller read the line."""
+    if doc is None:
+        try:
+            doc = read(env)
+        except harnessfile.Refused as exc:
+            return _refused(exc)
     current = doc.data.get(KEY)
     found = command_of(current)
     try:

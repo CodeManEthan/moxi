@@ -4,7 +4,7 @@ import test from "node:test";
 import { NO_PRESET, parsePreview } from "../src/panel.ts";
 import { launchRequest, runMenu } from "../src/prompt-model.ts";
 import {
-  briefOwner, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, previewIdentity, SEND_TOO, sendForAt, sentRows,
+  briefOwner, CLOUD_NO_PREVIEW, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, previewIdentity, SEND_TOO, sendForAt, sentRows,
 } from "../src/preview-model.ts";
 
 const field = (name, extra = {}) => ({ name, type: "string", default: null, values: null, ...extra });
@@ -28,6 +28,10 @@ test("Preview is offered for every place the button launches in", () => {
                      { target: "slot", slot: null, named: false }]) {
     assert.deepEqual(previewEntry(run), { lead: PREVIEW, words: PREVIEW_SAYS, able: true });
   }
+});
+
+test("Preview is dim while the button is set to Cloud, which starts no launch", () => {
+  assert.deepEqual(previewEntry({ target: "cloud" }), { lead: PREVIEW, words: CLOUD_NO_PREVIEW, able: false });
 });
 
 test("the places a launch runs in are listed as before, Preview being no place of them", () => {

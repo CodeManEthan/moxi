@@ -23,8 +23,10 @@ both reach the tools. `tools/list` answers every tool of every started provider
 (`moxi_connector.providers.Registry.tools`); `prompts/list` and `resources/list` answer
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
 characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
-a call's grant is on, its answer carries `moxi_connector.facilitate.REMINDER`
-(`Tools.call_tool`); while `tools.withheld` names `facilitate`, no answer does. A request body is at most
+a call's grant is on, by its id or by its label, kind, app and identity
+(`moxi_connector.facilitate.entry_for`), its answer carries the facilitate reminder, its
+words read at that reply (`Host.reminder`, `Tools.call_tool`); while `tools.withheld` names
+`facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -52,7 +54,10 @@ set from O too: O's host as the one allowed host and O as the one allowed `Origi
   and client, the first 64 characters of the user agent, the `X-Forwarded-For` value as an
   untrusted hint, `dropped` when the caller hung up, `facilitate` (`on` or `off`) for a
   call of the switch that was saved, `reminded` when the answer carried the facilitate
-  reminder, and the fields the tool added through `ctx.log`.
+  reminder, `refusal` when a tool call's answer was a refusal (the answer's own code,
+  whichever tool or check gave it), `refused_grant` and `refused_why` when the token
+  presented at `/mcp` was refused and belongs to a grant the grants file holds
+  (`moxi_connector.oauth`), and the fields the tool added through `ctx.log`.
 
 The tool learns its call through a context variable set just before the SDK's app runs.
 """
@@ -120,8 +125,9 @@ CALL: contextvars.ContextVar[Call] = contextvars.ContextVar("moxi_connector_call
 @dataclass
 class Host:
     """What every app the process builds shares: the providers' tools, the sign-in, the
-    call log, the allowed redirect URIs (the page's `form-action`), and the nonces of
-    `moxi connector check`."""
+    call log, the allowed redirect URIs (the page's `form-action`), the nonces of
+    `moxi connector check`, and the facilitate reminder's words (the shipped ones unless
+    the process gives its reader of the setting)."""
 
     registry: Registry
     signin: SignIn = field(default_factory=Closed)
@@ -130,21 +136,31 @@ class Host:
     redirect_uris: tuple[str, ...] = ()
     name: str = "connector"
     version: str = ""
+    reminder: facilitate.Reminder = field(default_factory=facilitate.Reminder)
 
     def __post_init__(self) -> None:
-        # The switch of facilitate mode drops the ids of grants no longer live, read from
-        # the sign-in this host holds when the switch is called.
+        # The switch of facilitate mode finds its grant among the live ones and drops the
+        # ids of grants no longer live, read from the sign-in this host holds when the
+        # switch is called; the bring-over reads every grant the file keeps.
         self.registry.facilitate.live = self.live_grants
+        self.registry.facilitate.kept = self.kept_grants
 
-    def live_grants(self) -> frozenset[str] | None:
-        """The ids of the live grants of the sign-in's grants store, or None while the
-        sign-in keeps none (`OAuth` keeps one)."""
+    def kept_grants(self) -> dict[str, dict[str, Any]] | None:
+        """Every grant the sign-in's grants store keeps, live or not, by id, or None while
+        the sign-in keeps none (`OAuth` keeps one)."""
+        if not isinstance(self.signin, OAuth):
+            return None
+        return dict(self.signin.store.view()["grants"])
+
+    def live_grants(self) -> dict[str, dict[str, Any]] | None:
+        """The live grants of the sign-in's grants store, by id, or None while the sign-in
+        keeps none (`OAuth` keeps one)."""
         if not isinstance(self.signin, OAuth):
             return None
         store = self.signin.store
         now = store.clock()
-        return frozenset(gid for gid, grant in store.view()["grants"].items()
-                         if grants.is_live(grant, now, store.days))
+        return {gid: grant for gid, grant in store.view()["grants"].items()
+                if grants.is_live(grant, now, store.days)}
 
 
 @dataclass(eq=False)
@@ -289,10 +305,10 @@ def to_mcp(result: Result, *, reminder: str | None = None,
     """A provider's `Result` as the SDK's answer, its text and every string of its
     structured value scrubbed (`moxi_connector.scrub`). A `reminder` follows the text after
     one blank line, and is the structured value's top-level `facilitate`, replacing a
-    provider's own value of that key."""
+    provider's own value of that key; both get the same scrubbed string."""
     structured = dict(result.structured) if result.structured is not None else None
     if result.is_error:
-        structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
+        structured = {**(structured or {}), "refusal": _refusal_code(result),
                       "message": result.text}
     text = result.text
     for key, line in (reply_lines or {}).items():
@@ -310,6 +326,11 @@ def to_mcp(result: Result, *, reminder: str | None = None,
         structured = scrub_value(structured)
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
                                 structured_content=structured, is_error=result.is_error)
+
+
+def _refusal_code(result: Result) -> str:
+    """The code an error answer carries: the result's own, or `tool-error` without one."""
+    return result.refusal or "tool-error"
 
 
 def _refused(text: str, refusal: str | None = None) -> Result:
@@ -380,19 +401,32 @@ class Tools:
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
         """The answer to one tool call. Once the tool has answered, a call under a grant
-        whose facilitate switch is on gets the reminder (`to_mcp`) while `facilitate` is
-        served; a withheld `facilitate` reads as off, whatever the switch file holds. A
-        call refused for want of its context, or cut off by its caller's hang-up, gets
-        nothing."""
+        whose facilitate switch is on gets the reminder (`to_mcp`), its words read now
+        (`facilitate.Reminder.text`), while `facilitate` is served; a withheld
+        `facilitate` reads as off, whatever the switch file holds. A call refused for want
+        of its context, or cut off by its caller's hang-up, gets nothing.
+
+        The call's row holds `refusal` exactly when the answer is a refusal, with the
+        code the answer carries: a value the tool logged under that name is replaced on
+        a refusal and taken out on any other answer. The row of a caller that hung up is
+        written when its request ends, which may be before this returns: that row says
+        `dropped`, and holds the code only when the answer was made first."""
         call = CALL.get(None)
         if call is None:
             return await self._no_context(params.name)
         result = await self._answer(call, params)
+        if result.is_error:
+            call.fields["refusal"] = _refusal_code(result)
+        else:
+            call.fields.pop("refusal", None)
         if result is _HUNG_UP:
             return to_mcp(result)
         registry = self.host.registry
         reminded = (call.grant is not None and registry.serves_facilitate()
-                    and registry.facilitate.switches.is_on(call.grant.id))
+                    and registry.facilitate.switches.is_on(
+                        call.grant.id, entry=facilitate.entry_for(
+                            call.grant.label, call.grant.kind, call.grant.app,
+                            call.grant.identity)))
         if reminded:
             call.fields["reminded"] = True
         grant = call.grant
@@ -402,7 +436,7 @@ class Tools:
         if (grant is not None and grant.kind != grants.KEY and registry.serves_startup()
                 and not startup_with_session):
             lines = await registry.reply_lines(grant.identity)
-        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None,
+        return to_mcp(result, reminder=self.host.reminder.text() if reminded else None,
                       reply_lines=lines)
 
     async def _no_context(self, name: str) -> types.CallToolResult:
@@ -879,8 +913,12 @@ class Front:
         status = call.status or 0
         # A caller without a token can make any route answer as often as it likes, so
         # every row without a grant is collapsed, by route and status; a route's first
-        # rows each minute are still written whole.
-        collapse = None if call.grant is not None else f"{call.route}-{status}"
+        # rows each minute are still written whole. A call refused under a grant the file
+        # holds collapses apart from a stranger's, by its cause as well.
+        collapse = None
+        if call.grant is None:
+            why = call.fields.get("refused_why")
+            collapse = f"{call.route}-{status}" + (f"-{why}" if why else "")
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
 

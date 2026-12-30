@@ -147,14 +147,12 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     """A gone adapter is replaced at the session's next prompt (`adapters.respawn`).
     One that no new adapter can replace (this one is not the Claude wrapper's) leaves
     the session told at each prompt that mail has stopped and why, and doctor names the
-    identity. On Windows the session's wrapper replaces its adapter itself
-    (`respawn.WRAPPER_REPLACES`), so the prompt starts none and says nothing; doctor
-    still names the identity until a new adapter binds it."""
+    identity. The claim is not the Claude wrapper's, so on every system the prompt says
+    no new adapter can be started; doctor still names the identity until one binds it."""
     import os
     from types import SimpleNamespace
 
     from moxi_comms import checks, listener
-    from moxi_comms.adapters import respawn
 
     s = world.real("planner")
     # The event's environment is the session's: the launch's, with its stamps.
@@ -170,16 +168,20 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     adapter_dies(s)                                 # the adapter died; Claude lives on
     assert wait_for(lambda: PLANNER not in rig.daemon.bindings)
     said = " ".join(prompt().split())
-    if respawn.WRAPPER_REPLACES:
-        assert said == ""
-    else:
-        assert said.startswith(f"comms: mail has stopped for {PLANNER}.")
-        assert "a new one can't be started" in said and "relaunch the session" in said
+    assert said.startswith(f"comms: mail has stopped for {PLANNER}.")
+    assert "a new one can't be started" in said and "relaunch the session" in said
     (row,) = checks.adapter_rows()
     assert row.name == f"adapter: {PLANNER}" and row.state == "fail"
     assert "mail has stopped" in row.detail and row.fix
+    assert row.problem == ("A running session's Comms adapter is gone, so its "
+                           "mail has stopped")
+    assert row.fix_words == ("Give that session a prompt, which starts a new "
+                             "adapter for it; if its line says none could bind, "
+                             "relaunch the session")
+    assert row.fix == row.fix_words and row.fix_command is None
     code, out = rig.cli(["doctor"])
     assert f"adapter     {PLANNER}: mail has stopped" in out, out
+    assert ("Give that session a prompt, which starts a new adapter for it" in out), out
 
 
 def test_a_dead_adapter_with_no_live_file_is_refused(rig, world):
@@ -222,10 +224,16 @@ def test_a_stamp_no_live_session_names_is_refused_too(rig):
 
 
 def test_the_operators_lane_is_refused_inside_a_session(rig, world):
+    """Inside a session whose claim holder answers for this process, the operator's
+    stamp doesn't count: the send goes out as the agent and says so. With no claim
+    socket, the stamp inside a session is refused."""
     s = world.real("planner")
-    code, out = rig.cli(["send", "--posture", "none", "nobody", "hi"],
+    code, out = rig.cli(["send", "--posture", "none", "--new-name", "nobody", "hi"],
                         env={**as_claim(s), "MOXI_COMMS_OPERATOR": rig.prov.operator_user_id})
-    assert code == 3 and "operator's lane is its own terminal" in out
+    assert code == 0, out
+    assert (f"Sent as {PLANNER}: this shell is inside {PLANNER}'s session, so the "
+            "operator's stamp in it doesn't count.") in out.splitlines()
+    assert last(rig).author_id == PLANNER
     code, out = rig.cli(["send", "--posture", "none", "nobody", "hi"],
                         env={"MOXI_COMMS_OPERATOR": rig.prov.operator_user_id})
     assert code == 3 and "inside an agent's session" in out

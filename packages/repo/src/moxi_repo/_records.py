@@ -100,7 +100,39 @@ def open_record(key: str, *, cgd: str | os.PathLike, kind: str, subject: dict, t
     _change(put)
     if before is not None:
         before()
-    doctor.record(MODULE, text, key=key, fix=fix)
+    doctor.record(MODULE, text, key=key, fix=fix,
+                  problem=_record_problem(kind, subject, text))
+
+
+def _record_problem(kind: str, subject: dict, text: str) -> str:
+    """The caller's result, without the hook's output or the spec's diagnostic text."""
+    if kind == "piece":
+        _, _, result = text.partition(f" git hook: {subject.get('piece')}")
+        if result.startswith(" broke ("):
+            return "A step in a Git hook failed while it was running"
+        return "A step in a Git hook reported a problem"
+
+    spec = subject.get("spec")
+    if kind == "push":
+        if text.startswith(f"repo: {spec} can't push {subject.get('branch')}: remote "):
+            return "An automatic push could not run because its Git remote is missing"
+        return "An automatic push failed and the branch has changes the remote may still need"
+
+    # The first line starts with "repo: SPEC". The committer's index texts put a colon
+    # after the spec name; a pass result's line puts a space. The reason is the rest
+    # of that line. A line with no such label is read as its own text.
+    head = text.partition("\n")[0]
+    label = f"repo: {spec}"
+    result = head[len(label):].lstrip(" :") if head.startswith(label) else head
+    if result.startswith("git's index lock "):
+        return "A Git index lock has held up the automatic committer for several passes"
+    if result.startswith("commit ") and " behind in the index;" in result:
+        return "The automatic commit landed but the Git index has yet to catch up"
+    if result.startswith(("refused:", "refused ")):
+        return "A Git hook or preparation step stopped the automatic commit"
+    if result.startswith(("error:", "error ")):
+        return "The automatic committer hit an error during its pass"
+    return "An automatic commit pass reported a problem"
 
 
 def close_record(key: str, *, after: Callable[[], object] | None = None) -> None:

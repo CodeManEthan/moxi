@@ -13,10 +13,8 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import index, ingest, links, rows, start, state, table
+from moxi_memory import index, ingest, links, old_sessions, rows, start, state, table
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
@@ -332,6 +330,7 @@ def test_a_held_writer_lock_makes_a_child_exit_at_once():
     from moxi import files
 
     claude().write()
+    old_sessions.settle(from_setup=True)
     with files.lock(index.writer_lock_path(), timeout_s=0):
         began = time.monotonic()
         done = subprocess.run([str(moxi.paths.script(start.SCRIPT)), "--walk"],
@@ -859,6 +858,8 @@ def test_a_trigger_walk_records_nothing_and_an_asked_walk_does(monkeypatch):
 
 # -- the starters ----------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: the stand-in child is a POSIX shell script, which Windows can't start"))
 def test_starters_return_before_their_child_finishes(tmp_path, monkeypatch):
     done = tmp_path / "done"
     script = tmp_path / "slow-child"
@@ -884,12 +885,41 @@ def test_a_turn_starts_at_most_one_child_per_session_per_minute(monkeypatch):
     assert started[0] == ["--turn", "claude", "s1"]
 
 
+def test_sessions_storing_uploaded_sessions_starts_one_walk(monkeypatch):
+    from importlib.metadata import entry_points
+
+    started = []
+    monkeypatch.setattr(start, "spawn", lambda args: started.append(args) or 7)
+    assert start.stored("claude", ("s1", "s2")) == 7
+    assert started == [["--walk"]]
+    registered = {ep.name: ep.value for ep in entry_points(group="moxi.sessions.stored")}
+    assert registered["memory"] == "moxi_memory.start:stored"
+
+
+def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path, monkeypatch):
+    # The walk the upload starts is not started: this test's own walk indexes the session.
+    monkeypatch.setattr(start, "spawn", lambda args: 1)
+    export = tmp_path / "export"
+    t = T.ClaudeTranscript(export, session_id="11111111-2222-4333-8444-555555555555")
+    t.user("text from another machine")
+    t.assistant("an answer from there")
+    t.write()
+    result = api.upload_files([str(export)])
+    assert [s.outcome for s in result.sessions] == ["added"]
+    assert not run().busy
+    assert "text from another machine" in texts()
+    with index.open_read() as r:
+        held = r.conn.execute("SELECT DISTINCT held_in FROM rows").fetchall()
+    assert held == [("uploaded",)]
+
+
 def test_the_real_child_ingests_detached():
     t = claude()
     t.user("detached child text")
     t.write()
+    old_sessions.settle(from_setup=True)
     start.start_walk()
-    wait_for(lambda: index.current() is not None and "detached child text" in texts(),
+    wait_for(lambda: index.pointer_path().exists() and "detached child text" in texts(),
              timeout=30)
 
 

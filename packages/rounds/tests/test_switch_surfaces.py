@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 
 import pytest
-from moxi import modules
+from moxi import modules, proc
 from test_switch_landing import core
 from test_switch_shown import finished, folded, marked, recorded, ruled, verdict
 
@@ -175,6 +176,28 @@ def test_a_listing_reads_each_module_once_however_many_keys_it_holds(rounds, mon
     assert shows.count("rounds") == 1
     assert shows.count("sessions") == 1
     assert len(shows) == 2
+
+
+def test_a_module_s_settings_are_read_by_a_helper_started_with_p(monkeypatch):
+    ran = []
+
+    def run(argv, **_how):
+        ran.append(argv)
+        return type("Ran", (), {"stdout": b"[]"})()
+
+    monkeypatch.setattr(proc, "run", run)
+    assert switches._show_module("rounds") == "[]"
+    assert ran == [[sys.executable, "-P", "-m", "moxi", "config", "rounds", "show",
+                    "--json"]]
+
+
+def test_a_failed_settings_read_names_the_command_it_ran(monkeypatch):
+    def run(argv, **_how):
+        raise OSError("made up")
+
+    monkeypatch.setattr(proc, "run", run)
+    said = json.loads(switches._show_module("rounds"))
+    assert said == {"error": "moxi config rounds show --json: made up"}
 
 
 def test_recording_answering_and_marking_each_update_the_switch_row(rounds):

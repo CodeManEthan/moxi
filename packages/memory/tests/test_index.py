@@ -9,12 +9,10 @@ import textwrap
 import time
 
 import pytest
-from moxi import files
+from moxi import files, store
 
 from moxi_memory import index, state
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
+from moxi_memory.rows import redact_version
 
 # -- helpers --------------------------------------------------------------------------
 
@@ -26,6 +24,7 @@ class Holder:
     def __init__(self, code: str):
         body = textwrap.indent(textwrap.dedent(code), "    ")
         script = ("import os, sys\n"
+                  "print(os.getpid(), flush=True)\n"
                   "from moxi_memory import index, state\n"
                   "def main():\n"
                   f"{body}\n"
@@ -33,6 +32,8 @@ class Holder:
         self.proc = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True)
+        # The child's own pid: on Windows `proc` can be the venv's launcher, its parent.
+        self.pid = int(self.proc.stdout.readline())
         line = self.proc.stdout.readline().strip()
         if line != "ready":
             self.proc.kill()
@@ -107,7 +108,7 @@ def test_a_generation_holds_the_tables_and_the_tokenizer():
         assert {"rows", "rows_fts", "tails", "tails_fts", "sources", "meta"} <= names
         assert index.meta_get(reader.conn, "tokenizer") == \
             "porter unicode61 remove_diacritics 2"
-        assert index.meta_get(reader.conn, "schema") == "4"
+        assert index.meta_get(reader.conn, "schema") == "5"
         sql = " ".join(r[0] for r in reader.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name IN ('rows_fts', 'tails_fts')"))
         assert sql.count("tokenize = 'porter unicode61 remove_diacritics 2'") == 2
@@ -237,6 +238,53 @@ def test_an_old_generation_held_by_a_reader_in_another_process_is_left():
     assert index.generations() == [2]
 
 
+def test_a_reader_holds_its_generation_through_the_cores_shared_lock(monkeypatch):
+    ingest_once()
+    asked = []
+    real = files.shared_lock
+
+    def watching(path, **kw):
+        asked.append((path, kw))
+        return real(path, **kw)
+
+    monkeypatch.setattr(files, "shared_lock", watching)
+    lock = index.lock_path(1)
+    reader = index.open_read(lock_wait=0.7)
+    try:
+        assert asked == [(lock, {"timeout_s": 0.7})]
+        with pytest.raises(files.LockTimeout):
+            with files.lock(lock, timeout_s=0):
+                pass
+    finally:
+        reader.close()
+    with files.lock(lock, timeout_s=0):  # let go at close
+        pass
+
+
+def test_an_old_generation_whose_lock_file_is_open_goes_and_its_lock_file_follows():
+    ingest_once("old text")
+    with open(index.lock_path(1), "rb"):  # a reader that has opened it and holds no lock yet
+        n, removed = rebuild(["new text"])
+        assert (n, removed) == (2, [1])
+        assert not index.db_path(1).exists()
+        # Windows removes no open file, so there the next child takes the lock file.
+        assert index.generations() == ([1, 2] if sys.platform == "win32" else [2])
+    ingest_once("more", key="k2")
+    assert index.generations() == [2] and not index.lock_path(1).exists()
+
+
+def test_a_hold_on_a_generation_whose_database_is_gone_holds_nothing():
+    ingest_once()
+    index.db_path(1).unlink()  # its lock file goes last, so it can still be there
+    with index.hold_shared(1) as held:
+        assert held is False
+        with files.lock(index.lock_path(1), timeout_s=0):
+            pass
+    index.lock_path(1).unlink()
+    with index.hold_shared(1) as held:
+        assert held is False
+
+
 def test_a_reader_rereads_the_pointer_when_its_generation_went_away(monkeypatch):
     ingest_once("old text")
     rebuild(["new text"])
@@ -325,6 +373,140 @@ def test_a_pointer_to_nothing_is_replaced_by_a_new_generation():
     assert index.generations() == [2] and index.current() == 2
 
 
+def test_a_pointer_that_cannot_be_read_now_costs_no_generation():
+    """A folder in the pointer's place stands in for a file that may not be opened."""
+    ingest_once("kept text")
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    pointer.rename(aside)
+    pointer.mkdir()
+    for opened in (index.writer, index.open_read):
+        with pytest.raises(index.IndexUnreadable), opened():
+            pass
+    assert index.generations() == [1]
+    pointer.rmdir()
+    aside.rename(pointer)
+    with index.writer() as w:
+        assert w.generation == 1 and not w.made_first
+
+
+# -- a lost pointer --------------------------------------------------------------------
+
+def missing(pointer):
+    pointer.unlink()
+
+
+def cut_off(pointer):
+    pointer.write_text("index-")
+
+
+def empty(pointer):
+    pointer.write_text("")
+
+
+def naming_a_file_that_is_gone(pointer):
+    pointer.write_text("index-7.db\n")
+
+
+LOST = [missing, cut_off, empty, naming_a_file_that_is_gone]
+
+
+def texts():
+    with index.open_read() as reader:
+        return [text for (text,) in reader.conn.execute("SELECT text FROM rows ORDER BY id")]
+
+
+def two_generations():
+    """Generation 1, in use, and a rebuild's generation 2 that was cut off halfway."""
+    ingest_once("kept text")
+    with index.writer() as w, w.rebuilding():
+        _, conn = w.new_generation()
+        add_row(conn, "x", "half built")
+        conn.close()
+    assert index.generations() == [1, 2]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_lost_pointer_costs_nothing_where_one_index_is_there(lose):
+    ingest_once("kept text")
+    lose(index.pointer_path())
+    left = index.pointer_path().read_text() if index.pointer_path().exists() else None
+    assert texts() == ["kept text"]      # a reader goes on, and writes nothing
+    assert (index.pointer_path().read_text() if index.pointer_path().exists() else None) == left
+    ingest_once("more text", key="k2")
+    assert index.pointer_path().read_text() == "index-1.db\n"
+    assert texts() == ["kept text", "more text"] and index.generations() == [1]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_lost_pointer_with_two_indexes_there_stops_and_names_both(lose):
+    two_generations()
+    lose(index.pointer_path())
+    before = {n: index.db_path(n).read_bytes() for n in (1, 2)}
+    for opened in (index.writer, index.open_read):
+        with pytest.raises(index.PointerLost, match=r"index-1\.db, index-2\.db"), opened():
+            pass
+    assert str(index.pointer_path()) in index.pointer_fault()
+    assert {n: index.db_path(n).read_bytes() for n in (1, 2)} == before
+    index.pointer_path().write_text("index-1.db")     # what the message asks for
+    assert index.pointer_fault() is None
+    with index.writer():
+        pass
+    assert texts() == ["kept text"] and index.generations() == [1]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_pointer_and_lock_file_lost_together_cost_nothing(lose):
+    ingest_once("kept text")
+    lose(index.pointer_path())
+    index.lock_path(1).unlink()
+    with index.writer() as w:
+        assert w.generation == 1 and not w.made_first
+    assert index.lock_path(1).is_file() and texts() == ["kept text"]
+
+
+def test_a_rebuild_after_a_lost_pointer_reads_the_index_it_replaces():
+    ingest_once("kept text")
+    index.pointer_path().unlink()
+    with index.writer() as w, w.rebuilding():
+        with index.open_read() as replaced:
+            assert replaced.generation == 1
+        n, conn = w.new_generation()
+        conn.close()
+        assert w.switch(n) == [1]
+    assert index.current() == n == 2
+
+
+def test_a_damaged_index_is_not_removed_with_its_pointer_lost():
+    ingest_once()
+    damaged = b"this is not a database at all" * 100
+    for suffix in ("-wal", "-shm"):
+        index.db_path(1).with_name(f"index-1.db{suffix}").unlink(missing_ok=True)
+    index.db_path(1).write_bytes(damaged)
+    index.pointer_path().unlink()
+    with index.writer() as w:
+        assert w.generation == 1
+    assert index.db_path(1).read_bytes() == damaged
+
+
+@pytest.mark.parametrize("steps", range(len(index.SCHEMA) + 1))
+def test_a_first_index_cut_off_in_its_making_is_missing_until_it_is_finished(steps):
+    index.index_dir().mkdir(parents=True)
+    index.lock_path(1).touch()
+    index.db_path(1).touch()
+    conn = store.connect(index.db_path(1), create=False)
+    store.migrate(conn, index.SCHEMA[:steps])     # it doesn't say yet which `redact` it is under
+    conn.close()
+    with pytest.raises(index.IndexMissing):
+        index.open_read()
+    with index.writer() as w:
+        assert w.made_first and w.generation == 1
+    with index.open_read() as reader:
+        assert index.schema_version(reader.conn) == len(index.SCHEMA)
+        assert index.stored_redact_version(reader.conn) == redact_version()
+        assert index.keeps_delivered(reader.conn)
+
+
 # -- a crash mid-rebuild --------------------------------------------------------------
 
 def test_a_crash_mid_rebuild_leaves_the_pointer_and_the_next_child_removes_the_file():
@@ -372,16 +554,10 @@ def test_a_child_that_finds_the_writer_lock_held_gets_writer_busy_at_once():
 def test_the_writer_lock_is_a_file_in_memorys_state_dir():
     from moxi_memory.settings import state_dir
 
-    import fcntl
-
     with index.writer():
         assert index.writer_lock_path() == state_dir() / "writer.lock"
-        fd = os.open(index.writer_lock_path(), os.O_RDONLY)
-        try:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            os.close(fd)
+        assert files.lock_held(index.writer_lock_path())
+    assert not files.lock_held(index.writer_lock_path())
 
 
 def test_readers_never_take_the_writer_lock(monkeypatch):
@@ -421,7 +597,7 @@ def test_a_running_rebuild_is_seen_with_its_start_time_and_process_id():
     try:
         running = index.rebuild_running()
         assert running is not None
-        assert running.pid == holder.proc.pid
+        assert running.pid == holder.pid
         assert abs(running.started - time.time()) < 60
         with index.open_read() as reader:  # a search during a rebuild reads the old one
             assert reader.generation == 1
@@ -481,22 +657,16 @@ def test_a_crashed_rebuild_child_frees_the_lock_and_leaves_its_entry():
 
 
 def test_a_rebuild_waits_out_a_readers_moment_on_its_lock():
-    import fcntl
-
     with index.writer():
         pass
     with files.lock(index.rebuild_lock_path(), timeout_s=0):
         pass
-    fd = os.open(index.rebuild_lock_path(), os.O_RDONLY)
-    fcntl.flock(fd, fcntl.LOCK_SH)  # a reader's test, caught in the middle
-    try:
+    # A reader's test, caught in the middle.
+    with files.shared_lock(index.rebuild_lock_path(), timeout_s=0):
         with index.writer() as w:
             with pytest.raises(files.LockTimeout):
                 with w.rebuilding(wait=0.1):
                     pass
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
     with index.writer() as w:
         with w.rebuilding(wait=1.0) as started:
             assert started <= time.time()

@@ -10,9 +10,9 @@
 // edited ignore file are problems too.
 
 import type { View, ViewRow, ViewSection } from "./feed.ts";
-import { FINE } from "./feed.ts";
+import { needsYou } from "./feed.ts";
 import {
-  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf, shortOf,
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
@@ -48,7 +48,8 @@ export interface CopyBack {
 
 /** One problem under Placed. */
 export interface Problem {
-  /** Unique on the page: `[section, kind, name, word]` as JSON. */
+  /** Unique on the page: `[section, kind, name, word]` as JSON, and `off` after them for
+   * what still stands of an item that is off. */
   key: string;
   /** The item the problem is about, `itemKey`'s form; a refused section's is its own. */
   item: string;
@@ -108,7 +109,8 @@ export function actArgv(act: ProblemAct): string[] {
   return ["install", `--replace=${act.id}`, ...scopeFlags(act.scope)];
 }
 
-type Kind = "item" | "removal" | "rules" | "global" | "ignore";
+/** `leftover`: what still stands of a listed item that is off for the harness. */
+type Kind = "item" | "leftover" | "removal" | "rules" | "global" | "ignore";
 
 function kindOf(row: ViewRow, listed: ReadonlySet<string>): Kind {
   if (row.kind === "global") return "global";
@@ -140,11 +142,16 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
     case "changed":
       if (kind === "global") return `loadout's part of ${harnesses}'s global file was changed by hand`;
       return `${subject} was changed by hand`;
-    case "in the way": return `Something else is where ${lower(subject)} goes`;
+    case "in the way": return row.replaceable ? `Something else is where ${lower(subject)} goes`
+      : `${subject} is blocked`;
     case "out of date":
+      if (kind === "leftover") return `${subject} is off for ${harnesses} and still placed`;
       return kind === "removal" ? `${subject} is no longer listed and still placed` : `${subject} is out of date`;
     case "would be committed": return `git would commit ${lower(subject)} in ${sectionLabel}`;
     case "can't be read": return `${subject} can't be read from your folder`;
+    case "holds partly": return `${subject} is in place and holds only partly`;
+    // A hook whose matcher finds nothing there, though another way to write it would.
+    case "off": return `${subject} gets none of its calls in ${harnesses}`;
     default: return `${subject} reads ${word}`;
   }
 }
@@ -164,18 +171,21 @@ function whyOf(kind: Kind, row: ViewRow, harnesses: string, home: string | null)
     return `${kindWord(row.kind ?? "")}s are copied on this machine, and ${harnesses}'s copy was edited`;
   }
   if (row.state === "blocked" && row.edited) return "a file now stands where loadout's link was";
-  if (row.state === "blocked") return `${target} isn't loadout's`;
+  if (row.state === "blocked" && row.replaceable) return `${target} isn't loadout's`;
   return null;
 }
 
-/** The fix line and the act it offers, by the table's row for the problem's first row. */
-function fixOf(kind: Kind, word: string, row: ViewRow, harnesses: readonly string[]): {
+/** The fix line and the act it offers, by the table's row for the problem's first row. An
+ * item that holds partly gives each row's reason, which says what mends it: no run does. */
+function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: readonly string[]): {
   fix: string; act: "install" | "replace" | null;
 } {
+  const row = rows[0];
+  if (word === "holds partly") return { fix: [...new Set(rows.map((r) => r.reason))].join(". "), act: null };
   if (kind === "ignore") return { fix: row.reason, act: null };
   if (word === "not placed") return { fix: `Install places it ${forHarnesses(harnesses)}`, act: "install" };
   if (word === "out of date") {
-    if (kind !== "removal") return { fix: "Install places the new version", act: "install" };
+    if (kind !== "removal" && kind !== "leftover") return { fix: "Install places the new version", act: "install" };
     if (row.applies === null) return { fix: "loadout takes it out once every section can be placed", act: null };
     return { fix: "Install takes it out", act: "install" };
   }
@@ -184,7 +194,12 @@ function fixOf(kind: Kind, word: string, row: ViewRow, harnesses: readonly strin
     if (row.ignores) return { fix: "Install adds it to loadout's ignore file", act: "install" };
     return { fix: row.reason, act: null };
   }
-  if (word === "in the way") return { fix: "Replace moves it aside and places yours", act: "replace" };
+  if (word === "in the way") {
+    const replace = rows.some((r) => r.replaceable);
+    const reasons = new Set(rows.filter((r) => !r.replaceable && r.reason).map((r) => r.reason));
+    if (replace) reasons.add("Replace moves it aside and places yours");
+    return { fix: [...reasons].join(". "), act: replace ? "replace" : null };
+  }
   if (word === "changed") {
     if (row.state === "blocked") {
       return { fix: "Copy your edit into the folder to keep it, or put the folder's version back", act: "replace" };
@@ -272,13 +287,17 @@ function sectionProblem(section: ViewSection, view: View): Problem {
 export function problemsOf(view: View): Problem[] {
   const refused = refusedNames(view);
   const listed = new Set(view.items.map((item) => itemKey(item.scope, item.kind, item.name)));
+  const placeOf = (row: ViewRow): string => JSON.stringify([row.scope, row.kind, row.name, row.harness]);
+  const beside = new Map<string, ViewRow[]>();
+  for (const row of view.rows) beside.set(placeOf(row), [...(beside.get(placeOf(row)) ?? []), row]);
   const groups = new Map<string, { kind: Kind; word: string; rows: ViewRow[] }>();
   for (const row of view.rows) {
-    if (FINE.has(row.state)) continue;
+    if (!needsYou(row)) continue;
     if (row.scope !== null && refused.has(row.scope)) continue;
-    const kind = kindOf(row, listed);
+    const leftover = row.state === "stale" && restsOff(beside.get(placeOf(row)) ?? []);
+    const kind = leftover ? "leftover" : kindOf(row, listed);
     const word = kind === "ignore" ? "changed" : stateWord(row);
-    const key = JSON.stringify([row.scope, row.kind, row.name, word]);
+    const key = JSON.stringify([row.scope, row.kind, row.name, word, ...(leftover ? ["off"] : [])]);
     const found = groups.get(key);
     if (found) found.rows.push(row);
     else groups.set(key, { kind, word, rows: [row] });
@@ -295,7 +314,7 @@ export function problemsOf(view: View): Problem[] {
     const whys = [...new Set(rows.map((r) => whyOf(kind, r, named, view.home)).filter((w): w is string => w !== null))];
     const where = [label, named, whys.join("; ")].filter((part) => part !== "").join(" · ");
     const sentence = sentenceOf(kind, word, row, label, named, view.home);
-    const { fix, act } = fixOf(kind, word, row, harnesses);
+    const { fix, act } = fixOf(kind, word, rows, harnesses);
     out.push({ key, item: kind === "ignore" ? JSON.stringify(["ignore", row.name]) : itemKey(row.scope, row.kind, row.name),
                section: row.scope, kind: row.kind, name: row.name, word, sentence, where, fix, fixNote: null,
                act: actOf(act, rows, view.rows), copyBack: kind === "item" ? copyBackOf(rows) : null, copy: null,
@@ -325,10 +344,11 @@ export function verdictLine(problems: readonly Problem[]): string {
 }
 
 /** The line over the problems: `N placements need you`, a placement being one item for one
- * harness, listed and not turned off, that isn't placed; the verdict's words when none is
- * short and something else needs the user (a removal, an edited ignore file). */
+ * harness, listed and not turned off, that isn't placed, or that holds partly or gets no
+ * call where they can mend it; the verdict's words when none is short and something else
+ * needs the user (a removal, an edited ignore file). */
 export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
-  const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const short = shortOf(counts);
   if (problems.length === 0 || short === 0) return verdictLine(problems);
   return `${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`;
 }

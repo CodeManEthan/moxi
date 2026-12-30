@@ -18,7 +18,8 @@ old app. State that outlives an origin (minted terminal codes, the grants) belon
 `SignIn` object itself.
 
 `stopping(switch_on)` runs once at the process's stop, after the door stops listening,
-with the daemon switch read at that moment.
+with the daemon switch read at that moment: `switch_on` is false only when the switch was
+read as off, and true when it reads on or the config file can't be read.
 
 `Closed` is the sign-in until one is built: no routes, and every `POST /mcp` answered 401.
 The door is never open without a sign-in.
@@ -42,13 +43,16 @@ GRANT = "moxi.connector.grant"
 @dataclass(frozen=True)
 class Grant:
     """The sign-in or key a call came through: its 8-hex id, its label, its client's id,
-    the identity it acts as (or None) and its kind (`sign-in` or `key`)."""
+    the identity it acts as (or None), its kind (`sign-in` or `key`) and the callback
+    list that admitted it (`app`; None for a key and for a grant made before it was
+    recorded)."""
 
     id: str
     label: str | None = None
     client_id: str | None = None
     identity: str | None = None
     kind: str = "sign-in"
+    app: str | None = None
 
     @property
     def bound(self) -> bool:

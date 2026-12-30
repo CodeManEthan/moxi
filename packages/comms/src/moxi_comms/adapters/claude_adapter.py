@@ -14,10 +14,11 @@ events and hands each digest to it, named by the digest's id as its `ref`.
     the claim socket   ClaudeShim's ClaimHolder, rooted at the `claude` process
     finding            by the launch's proofs (below), once a second until an endpoint answers
     the stop handler   Session.handle_stops(on_stop): the decision is ClaudeShim.on_stop
-    release points     each TurnEnded, and an idle session (no turn open, mail queued)
+    release points     each turn's end, once, and an idle session (no turn open, mail
+                       queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
                        senders>), settled from its turn's end
-    interrupt mail     Session.steer(text, ref=<digest>, by="comms", senders=<its
+    mail sent to steer Session.steer(text, ref=<digest>, by="comms", senders=<its
                        senders>) into the running turn
 
 **Whose endpoint.** comms knows the session's harness only from turns' record of it, the
@@ -60,23 +61,30 @@ hand-in, by `deliver` or `steer`, carries `by="comms"` and the names of the dige
 senders (`claude_shim.digest_senders`), which the session's `prompt` listeners read as
 the prompt's `delivery_by` and `delivery_senders`.
 
-**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
-on a session that offers `steer`, goes at once: the shim opens a digest of the interrupt
-mail alone, marks its frames `[interrupt]`, and the adapter steers it into the turn. A
+**Mail sent to steer.** A queued message sent to steer, while a turn runs on a session
+that offers `steer`, goes at once: the shim opens a digest of the mail sent to steer
+alone, marks its frames `[steered]`, and the adapter steers it into the turn. A
 steer refused `idle` (the turn ended between the check and the call) or `loading` falls
 back to `deliver` with the same text, ref and senders, once; turns runs the text once
-whichever way the race went. A session without `steer` takes interrupt mail at the
-boundary like any other.
+whichever way the race went. A session without `steer` takes mail sent to steer at the
+boundary like any other. Where the launch says who may steer the session
+(`ClaudeShim.steered_by`), any other sender's message is ordinary mail from then on and
+waits for the boundary, unmarked.
 
 **Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
 names every delivery the turn took, the opening one and each steered one, by ref, so each
-digest settles from its own turn:
+digest settles from its own turn. A digest's own wait hears of that end too (its `Ended`),
+on another connection, so the two race: whichever reports the turn first makes its one
+release point, and every report of the same `turn_id` after it settles what is left of
+the turn with a `turn_ended` marked `hand_in_failed`, which releases nothing. An end that
+carries no `turn_id` is reported as it comes. The wait alone settles a digest whose
+`turn.ended` never arrives. By the turn's outcome:
 
     turn ended answer                  handled: the daemon deletes its rows; a limit
                                        hold and its episode end
     turn ended otherwise               unhandled: the daemon hands it again later
-    turn ended synthetic (no request)  unhandled, and a limit hold stands: no plain or
-                                       interrupt mail is handed in until a turn ends
+    turn ended synthetic (no request)  unhandled, and a limit hold stands: no mail,
+                                       plain or sent to steer, is handed in until a turn ends
                                        answer or the hold's deadline passes (the stated
                                        reset, else a backoff from 60 s to 30 min); the
                                        session's directors, else the queue owner, are
@@ -336,6 +344,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         #: report (its delivery's `Ended` and its watch's `TurnEnded`, in either
         #: order) does not arm it again.
         self._hold_armed_turn_id: str | None = None
+        #: The last turn whose end was reported to the daemon, by its id. A turn's end
+        #: comes twice, from its delivery's `Ended` and its watch's `TurnEnded`, in
+        #: either order: the first makes the release point, and a later report of the
+        #: same turn settles what is left of it without one (`_settle_reported`). An end
+        #: with no id matches nothing. Forgotten with the endpoint (`_drop_endpoint`).
+        self._reported_turn_id: str | None = None
         shim.handover = self._handover
         shim.endpoint = False
         if exit_rule is not None:
@@ -381,6 +395,9 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         held = (self._stops, self._watch_handle, self.session)
         self._stops = self._watch_handle = self.session = None
         self._generation += 1
+        # The next endpoint reports only turns open at its look or later, so no end this
+        # one reported comes again; its turn ids may come again, for other turns.
+        self._reported_turn_id = None
         return held
 
     # ------------------------------------------------------------------ finding
@@ -430,7 +447,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self._learn_session(facts.session_id or s.session_id)
             if facts.turn_number > 0:
                 self.shim.note_turned()
-            self.shim.notify_endpoint(present=True)
+            self.shim.notify_endpoint(present=True, takes_steer=self.takes_steer())
             self._judge_carried(facts.turn.turn_id if facts.turn is not None else None)
         threading.Thread(target=self._watch, args=(watch, generation), daemon=True,
                          name="comms-claude-watch").start()
@@ -587,13 +604,27 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self.shim.note_session(session_id)
 
     def _can_steer(self) -> bool:
+        return self._offers_steer() is True
+
+    def _offers_steer(self) -> bool | None:
+        """Whether the found session offers `steer`; None with no session, or where its
+        capabilities can't be read."""
         s = self.session
         if s is None:
-            return False
+            return None
         try:
             return "steer" in s.capabilities
         except self.turns.TurnsError:
+            return None
+
+    def takes_steer(self) -> bool | None:
+        """What the shim tells the daemon of the found session (`ClaudeShim.takes_steer`):
+        whether it takes a message mid-turn. A headless run takes a steer but reads it at
+        its next turn (`headless.reads_steer_at_next_turn`), so it says false; else it is
+        `_can_steer`'s answer, None where that can't be read."""
+        if headless_mod.reads_steer_at_next_turn(headless=self.exit_rule is not None):
             return False
+        return self._offers_steer()
 
     # ------------------------------------------------------------------ events
     def _watch(self, watch, generation: int) -> None:
@@ -668,6 +699,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         A digest carried across the endpoint's loss is matched by the event's `turn_id`:
         the endpoint that reports the end never saw its ref.
 
+        A turn whose end a delivery's wait reported first (`_on_result`), by the same
+        `turn_id`, makes no second release point: it still clears the open turn and
+        feeds the exit watch, and each digest of it that is still open settles marked
+        `hand_in_failed` (`_settle_reported`). An event with no `turn_id` is reported as
+        any other end.
+
         A headless session records the brief's turn, and each later turn that ends
         `answer` or `error`, for the launcher (`_record_turn_result`): the outcome the
         host read from the run's result, whatever the turn's tool calls returned."""
@@ -684,18 +721,18 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 records_turn = is_brief or event.outcome in (ANSWER, "error")
                 self._headless_wake.set()
             boundary_named = False
+            reported = self._end_reported(event.turn_id)
             named = [self.hands.pop(r.ref, None) for r in event.deliveries]
             if event.turn_id is not None:
                 named += [self.hands.pop(ref) for ref, h in list(self.hands.items())
                           if h.carried and h.turn_id == event.turn_id]
+            named = [hand for hand in named if hand is not None]
             for hand in named:
-                if hand is None:
-                    continue
                 log.info("digest %s: its turn ended %s; it is %s", hand.digest,
                          event.outcome, "handled" if handled else "unhandled")
                 if hand.boundary:
                     boundary_named = True
-                else:
+                elif not reported:
                     self.shim.settle_steered(hand.digest, handled=handled)
             if handled:
                 self._end_limit_episode()
@@ -704,8 +741,15 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     synthetic=getattr(event, "synthetic", False),
                     error_kind=getattr(event, "error_kind", None), error=error,
                     resets_at=getattr(event, "resets_at", None), turn_id=event.turn_id,
-                    holds_mail=boundary_named or any(h is not None for h in named))
-            if boundary_named:
+                    holds_mail=bool(named))
+            if reported:
+                # A delivery's wait reported this turn's end already, with its release
+                # point: the turn's block is over, and what is left of it settles.
+                self.shim._clear_block()
+                if self._current(event.session_id):
+                    self.shim.note_turned()
+                self._settle_reported(named, handled=handled)
+            elif boundary_named:
                 # The boundary digest's own turn: it settles, and the next one goes in.
                 self.shim.on_turn_boundary(failed=not handled, answered=handled)
             elif self.boundary is not None:
@@ -720,10 +764,41 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 # A boundary with no digest awaiting: it reports what settled, tells the
                 # daemon, and hands over what is queued.
                 self.shim.on_turn_boundary(answered=handled)
+            self._note_reported(event.turn_id)
         if records_turn:
             self._record_turn_result(event.outcome, error,
                                      phase="brief" if is_brief else "later",
                                      brief_completed=brief_completed)
+
+    def _end_reported(self, turn_id) -> bool:
+        """Whether the end of the turn `turn_id` went to the daemon already. A missing
+        id is never the same turn as another."""
+        return turn_id is not None and turn_id == self._reported_turn_id
+
+    def _note_reported(self, turn_id) -> None:
+        """The end of the turn `turn_id` went to the daemon, under the lock. An end
+        with no id leaves the last one remembered."""
+        if turn_id is not None:
+            self._reported_turn_id = turn_id
+
+    def _settle_reported(self, hands, *, handled: bool) -> None:
+        """Settle the open digests of a turn whose end went to the daemon already,
+        under the lock: handled when it ended `answer`, else unhandled. Their
+        `turn_ended` is marked `hand_in_failed`, so it releases nothing held and no
+        row waiting at the daemon (an owed real boundary goes on it, as on every such
+        frame), and a settled boundary digest lets the queue go in as the next one."""
+        if not hands:
+            return
+        boundary = False
+        for hand in hands:
+            if hand.boundary:
+                boundary = True
+                self.shim._settle_awaiting(failed=not handled)
+            else:
+                self.shim.settle_steered(hand.digest, handled=handled)
+        self.shim._send_turn(hand_in_failed=True)
+        if boundary:
+            self.shim._flush()
 
     # ------------------------------------------------------------------ limit hold
     @property
@@ -918,9 +993,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
 
     def _on_result(self, hand: Hand, result, generation: int) -> None:
         """A hand-in's value from its wait. `Ended` settles it from the outcome, from any
-        generation: the turn did end. A started hand's other values do not settle it:
-        it stays open for its turn's end, and a loss goes to `_endpoint_gone`, which
-        carries it (and changes nothing when the watch's `Gone` came first)."""
+        generation: the turn did end. The first report of a turn's end, this or its
+        watch's `TurnEnded`, is its release point; a later one of the same `turn_id`
+        settles with none (`_settle_reported`). A started hand's other values do not
+        settle it: it stays open for its turn's end, and a loss goes to
+        `_endpoint_gone`, which carries it (and changes nothing when the watch's `Gone`
+        came first)."""
         t = self.turns
         with self._lock:
             if self.hands.get(hand.ref) is not hand:
@@ -937,6 +1015,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 del self.hands[hand.ref]
                 if isinstance(result, t.Ended):
                     handled = result.outcome == ANSWER
+                    turn_id = getattr(result, "turn_id", None)
                     log.info("digest %s: its turn ended %s; it is %s", hand.digest,
                              result.outcome, "handled" if handled else "unhandled")
                     if handled:
@@ -947,13 +1026,17 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                             error_kind=getattr(result, "error_kind", None),
                             error=getattr(result, "error", None),
                             resets_at=getattr(result, "resets_at", None),
-                            turn_id=getattr(result, "turn_id", None),
-                            holds_mail=True)
-                    if hand.boundary:
+                            turn_id=turn_id, holds_mail=True)
+                    if self._end_reported(turn_id):
+                        # Its turn's end went out already (the watch's, or another
+                        # delivery's of the same turn): it settles with no release point.
+                        self._settle_reported([hand], handled=handled)
+                    elif hand.boundary:
                         self.shim.on_turn_boundary(failed=not handled, answered=handled)
                     else:
                         self.shim.settle_steered(hand.digest, handled=handled)
                         self.shim._send_turn(answered=handled)
+                    self._note_reported(turn_id)
                     return
                 refused = isinstance(result, t.Refused)
                 if hand.ref == headless_mod.BRIEF_REF and self.exit_watch is not None:
@@ -1027,17 +1110,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     def tick(self) -> bool:
         """One check. True when it handed a digest over.
 
-        Interrupt mail while a turn runs, on a session that can steer, goes into that
+        Mail sent to steer while a turn runs, on a session that can steer, goes into that
         turn at once (`ClaudeShim.flush_interrupt`).
 
         An idle session with mail queued is standing at a boundary: once the queue has
         stopped growing for `idle_settle`, the queue goes in as one digest, through the
         same flush a turn end uses. It is not a turn end: it sets no `turned` and its
-        notify carries no `kind`, so it releases nothing held."""
+        notify carries no `kind`, so it releases nothing held.
+
+        First, before the limit hold can end the check, the shim settles what the daemon
+        handed again of what the launch has in hand (`ClaudeShim.reopen`), outside this
+        adapter's lock: a turn's end that comes meanwhile is read where it lands."""
+        self.shim.reopen()
         with self._lock:
             shim = self.shim
             if self._hold_deadline is not None:
-                # A limit hold hands nothing in, plain or interrupt mail alike,
+                # A limit hold hands nothing in, plain mail or mail sent to steer alike,
                 # until its deadline passes with no turn open.
                 if not self.turn_open and self._clock() >= self._hold_deadline:
                     return self._hold_expired()
@@ -1179,7 +1267,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     `claude` still runs and the file is how its session learns that mail has stopped."""
     from moxi import exit as moxi_exit
 
-    from ..context import layer_one_form
+    from ..context import gets_start_text, layer_one_form, leaves_start_text_out
     from .binding import ToolToken
     from .word import BOUND, OFFLINE, exit_of, word_for
 
@@ -1191,6 +1279,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     if shim.tool_token is None:
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
+    # Read from the session's environment, which a respawned adapter and the Windows one
+    # are started with too.
+    shim.without_start_text = not gets_start_text(
+        off=leaves_start_text_out(os.environ), harness=HARNESS, writes_layer_one=False)
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
                             exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(

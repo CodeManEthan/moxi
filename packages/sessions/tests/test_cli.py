@@ -16,6 +16,7 @@ from moxi import cli as umbrella, modules, times
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, fork, research_pair
+from test_find import conversation
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -175,7 +176,9 @@ def test_root_names_claude_config_dir(env, capsys, monkeypatch, tmp_path):
         "detail": "CLAUDE_CONFIG_DIR/projects",
         "archives": [],
         "roots": [{"root": claude_root, "held_in": "live",
-                   "from": "CLAUDE_CONFIG_DIR/projects"}],
+                   "from": "CLAUDE_CONFIG_DIR/projects"},
+                  {"root": str(env / ".claude" / "projects"), "held_in": "live",
+                   "from": "the harness's default folder"}],
     }
 
 
@@ -184,7 +187,7 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
     assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
-                         "antigravity", "pi"}
+                         "antigravity", "pi", "copilot"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
@@ -194,7 +197,9 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
         "root": codex_root,
         "source": "environment", "detail": "CODEX_HOME/sessions",
         "archives": [],
-        "roots": [{"root": codex_root, "held_in": "live", "from": "CODEX_HOME/sessions"}],
+        "roots": [{"root": codex_root, "held_in": "live", "from": "CODEX_HOME/sessions"},
+                  {"root": str(env / ".codex" / "sessions"), "held_in": "live",
+                   "from": "the harness's default folder"}],
     }
     assert data["opencode"] == {
         "root": oc_root,
@@ -273,7 +278,9 @@ def test_root_names_pis_root_and_where_it_came_from(case, pi_env, capsys, monkey
         "roots": [{"root": str(pi_root), "held_in": "live", "from": detail}]}
     code, out, _ = run(capsys, "root")
     assert code == 0
-    assert out.splitlines()[-2:] == [f"pi: {pi_root} (live)", f"  from: {detail}"]
+    lines = out.splitlines()
+    at = lines.index(f"pi: {pi_root} (live)")
+    assert lines[at + 1] == f"  from: {detail}"
 
 
 def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_says_so(
@@ -287,7 +294,8 @@ def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_say
     assert code == 0
     code, out, _ = run(capsys, "root")
     assert code == 0
-    detail = out.splitlines()[-1]
+    lines = out.splitlines()
+    detail = lines[next(n for n, line in enumerate(lines) if line.startswith("pi: ")) + 1]
     assert detail.startswith("  from: PI_CODING_AGENT_SESSION_DIR; Pi's folder can't be placed")
 
 
@@ -542,6 +550,21 @@ def test_list_without_secrets_says_so_once_when_it_prints_text(listed, capsys,
     code, out, err = run(capsys, "list")
     assert (code, err) == (0, "") and TOKEN not in out
     assert json.loads(run(capsys, "list", "--json")[1])["redacted"] is False
+
+
+def test_list_gives_an_antigravity_conversation_one_line_with_its_subagents(
+        listed, own_config, tmp_path, capsys):
+    root = tmp_path / "antigravity"
+    conversation(root, "parent", "child-a", "child-b")
+    conversation(root, "child-a")
+    conversation(root, "child-b")
+    write_config(own_config, f"[antigravity]\nsessions = {toml_string(root)}\n")
+
+    code, out, _err = run(capsys, "list", "--harness", "antigravity", "--json")
+
+    assert code == 0
+    assert [(row["session"], row["subagents"]) for row in json.loads(out)["rows"]] == [
+        ("parent", 2)]
 
 
 def test_list_names_a_configured_root_it_could_not_list_and_lists_the_others(

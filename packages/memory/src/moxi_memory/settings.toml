@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode", "pi"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode and pi."
+default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse, antigravity and copilot."
 read = "use"
 
 [index.include_subagents]
@@ -32,7 +32,7 @@ read = "use"
 type = "table"
 items = "str"
 default = {}
-doc = "Where moxi memory export writes each project's export: a table from a project's root folder to a folder you keep as a git clone of a private repo, one repo per project. Both may start with ~."
+doc = "Where moxi memory export writes each project's export: a table from a project's root folder to a folder you keep as a git clone of a private repo, one repo per project. Both may start with ~. A public repo is refused, and so is a repo whose address is the project's own."
 read = "use"
 
 [export.sets]
@@ -46,6 +46,12 @@ read = "use"
 type = "path"
 default = ""
 doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
+read = "use"
+
+[ingest.old_sessions]
+type = "bool"
+default = true
+doc = "Read sessions from before memory was set up on this machine too. Off keeps them out, whatever starts a read; what was read before stays searchable."
 read = "use"
 
 [weigh.glue]
@@ -83,8 +89,18 @@ read = "use"
 [ingest.timer.enabled]
 type = "bool"
 default = false
+label = "Hourly catch-up read"
+line = "Reads the transcripts that changed since the last read every hour, outside agent sessions too."
 doc = "Run a catch-up ingest on a timer, outside agent sessions, as well."
 read = "use"
+
+[guard.snapshot_read]
+type = "bool"
+default = true
+doc = "Run the snapshot-read guard, which turns enforces, in a memory snapshot seat: an agent's call that reads, searches or writes a live place the seat's run names (live notes, Moxi's module folders, transcript and history files) is refused. It acts only where MOXI_MEMORY_SNAPSHOT is set, so a session outside a seat never meets it."
+read = "use"
+label = "Snapshot-read guard"
+line = "In a memory snapshot seat, agents may not reach the live notes, Moxi's stores or the transcripts."
 
 [recall.chat.enabled]
 type = "bool"
@@ -137,6 +153,13 @@ default = []
 doc = "Notes folders outside the notes root that every memory snapshot also freezes, each an absolute path or one starting with ~."
 read = "use"
 
+[snapshot.repo_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Repos every memory snapshot freezes, each cut to its last commit before the moment, an absolute path or one starting with ~."
+read = "use"
+
 [snapshot.marker_files]
 type = "list"
 items = "str"
@@ -144,10 +167,22 @@ default = []
 doc = "Files whose lines are markers, each an absolute path or one starting with ~: a session or notes file holding a marker line is cut or left out of every memory snapshot."
 read = "use"
 
+[snapshot.flag_share]
+type = "float"
+default = 0.5
+doc = "The share of a test prompt's word weight that text reaching an agent outside the run's own prompt must carry for a memory snapshot's after-run check to flag it."
+read = "use"
+
 [snapshot.marker_min_words]
 type = "int"
 default = 8
 doc = "The fewest words a marker line may hold; a shorter line in a marker file stops the cut, naming the file and line."
+read = "use"
+
+[snapshot.near_hours]
+type = "int"
+default = 24
+doc = "How many hours before a memory snapshot's moment its after-run check looks for records of each past session that reached an agent."
 read = "use"
 
 [snapshot.review_days]

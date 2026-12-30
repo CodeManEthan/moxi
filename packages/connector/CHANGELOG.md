@@ -2,6 +2,146 @@
 
 ## Unreleased
 
+- The Refused read lists the day's burns that dropped codes. The Door names what was
+  dropped and offers a replacement command for one labelled code with a matching mint
+  record, keeping its identity. The call log digest reopens older day files when their
+  listed size or modification time changes.
+- The page server's `GET /api/door` gives `last_check`, the newest `moxi connector check`
+  of the address set, and the faults that come from it and from the call log: a call
+  without a sign-in that the check found let in (`unsigned`), a check that failed
+  (`check`), the edge Moxi can't see behind for Cloudflare and a typed address (`edge`),
+  and a burn of the sign-in codes today, with who typed the wrong codes and whether
+  anyone got in (`burned`). With the switch off it opens no day file.
+- The page server answers `GET /api/refused?day=`: what the door turned away that day,
+  each request once and none of `moxi connector check`'s: calls with no sign-in the file
+  knows, sign-ins that failed, registrations turned away and requests slowed; calls from
+  sign-ins that are over; the busiest minute; wrong codes by client; and the return
+  addresses registrations were refused for.
+- The page server answers `GET /api/calls?day=`: the day's tool calls under a sign-in,
+  newest first, each with its sign-in, tool and title, how long it took, how it ended
+  (`ok`, `refused`, `failed`, `cut` or `hung-up`) and, for a send, whether it went out
+  (`yes`, `no` or `maybe`); and the kept days before it that hold a call. A call with a
+  `tool-error` row is one failed call. It reads the call log through a digest that reads
+  each day file once, then only what was appended, and holds no file open.
+- The `code-burned` row of the call log lists the labels of the live codes the burn
+  dropped (`dropped`, null for a code without a label, an empty list when none was
+  live), and `moxi connector log` shows them.
+- Each failing or warning doctor row of the connector opens with a plain sentence and
+  gives its remedy as words and, where one command runs as it stands, that command, which
+  `Copy` takes alone; the detail keeps what the check saw, and no row's name, state or
+  order changed. A process or health row that gets no status says what the control socket
+  did: nothing listened, no answer came in time, something else answered, or the socket
+  couldn't be used. The address row while the switch is off says that a public address
+  forwards to a port nothing of the user's holds, and its remedy says what removing it
+  stops. The address row while on tells a `public_url` that doesn't read and a tunnel
+  entry that gives no address from no address at all; the edge row's words follow the
+  last check; the grants row's follow stale sign-ins, stale keys or both. The providers
+  row gives one fault its own words and several faults words true of all. A row a
+  provider gives through its status names that module and points to its own checks
+  (`moxi doctor MODULE`), and the rows the connector raises over a provider's
+  declarations and its own `startup` row say what is refused and what to do. The record
+  a door that can't listen leaves says why for each reason it gives.
+- `moxi connector check`, and `code` and `key` when they can't reach the process, give the
+  fix the doctor's process row gives for the same silence of the control socket, from one
+  place: `moxi connector enable` when nothing listens; the restart's words and
+  `moxi doctor connector` when no answer came in time or the socket couldn't be used; the
+  restart's words alone when something else answered.
+- The announcement gives the Modules page its short line, `an MCP server for the Claude
+  apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
+  unit files and their digest are unchanged.
+- `moxi connector enable` starts a server that is down. After it sets the switch it asks
+  the server for up to 5 s; then it reads the server's unit once. One that isn't running
+  is started again once; one that runs, or whose state can't be read, is still starting:
+  `enable` says so on stderr and asks until 30 s have passed before it starts it again as
+  hung. It asks once more right before a restart, asks a restarted server for up to 30 s,
+  and `The connector's server was started again.` comes first.
+  One that still doesn't answer ends `enable` in exit 1 with what the restart said and
+  `moxi doctor connector`. A server that answers is never restarted. The doctor and
+  `check`, `code` and `key` now name `moxi connector enable` as the fix of a server that
+  doesn't answer, in place of `moxi install connector`, which left an unchanged unit as
+  it was.
+- The page server's acts, not yet shown on any page: `POST /api/revoke` revokes one
+  sign-in or key, `POST /api/check` runs the check `moxi connector check` runs,
+  `POST /api/shut-off` revokes every sign-in and key, turns the switch off and takes
+  down tunnel's public address, and `GET /api/status` says how a press's job stands,
+  each step with its code. An act from a page server whose environment places the
+  connector's folders where your terminal doesn't is refused, with nothing written.
+  `moxi connector disable` takes the same two steps as Shut off and prints what it did
+  before.
+
+- The page server serves the Connector page built from `web/`. It draws the page frame,
+  the Door with its status, last call, last check, fault notices and turn-on steps, and
+  Signed in with live and ended sign-ins and Add a sign-in. The Door opens to show its
+  details. The page is available from the page server before it appears in the UI shell.
+- The connector's Door shares the doctor's status rules, including unfamiliar status
+  levels. A failed place check gives a fixed message.
+- The page server answers `GET /api/door`: the switch, whether the server answers on its
+  control socket (asked whatever the switch says), the address set and the one served,
+  tunnel's record, the tools, and the door's faults, among them sign-ins made under an
+  old address, a sign-ins file it can't read and a sign-in revoked for a reused token.
+  When this server places the connector's folders where your terminal doesn't, it
+  answers only ui's line saying so.
+- `moxi connector grants --json` gives each grant `revoked`, when it was revoked, and
+  `revoked_by`, by what. The page server answers `GET /api/signins`: every sign-in and
+  key, live and ended, with its app, identity and facilitate switch. It reads the
+  grants file strictly, so a file it can't read is said to be unreadable, never empty.
+- A `ui` extra brings ui's page-server base, which serves the connector's local reads
+  (`moxi_connector.uipage`). The browser UI shell shows no page of the connector.
+- The call log says more about a call that was refused. A tool call whose answer was a
+  refusal has the answer's code as `refusal` on its row, for every tool. A call whose
+  token was refused, though its sign-in or key is still in the grants file, has
+  `refused_grant` and `refused_why` (`revoked`, `ended`, `stale` or `expired`) on its
+  row, and such rows are counted under a class of their own, `mcp-401-<why>`. The row of
+  `moxi connector check` holds `unsigned_status`, the HTTP status its call without a
+  sign-in got, and `check --json` gives each step's `status`. `moxi connector status
+  --json` gives each served tool its `title`.
+
+## 0.1.3 (2026-12-24)
+
+- The README's table of `startup` sections names memory's `Recent sessions`.
+- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
+  are served like every session.
+- A registered app's client keeps only the fields the connector or the MCP library reads
+  again: its name, callbacks, sign-in method, grant and response types, scope, and when
+  its secret expires. Each text is at most 2,048 characters, a client names at most 8
+  callbacks, and its record is at most 8 KiB; past that the registration is refused with
+  `invalid_redirect_uri` or `invalid_client_metadata`. The answer to the app is unchanged.
+  The grants file is written as one line without indentation, and at its next write a
+  client that never held a grant is trimmed the same way, or dropped when it doesn't fit.
+  A client that has held a grant is left as it is, so no app has to sign in again.
+- A stop of the connector whose config file can't be read (a missing quote, an unknown
+  key, a wrong type, a file it may not open) keeps every sign-in and key, and logs why in
+  one line. Before, it took the switch as off and revoked them all. A stop with the switch
+  read as off still revokes, and `moxi connector disable` still revokes first.
+- `startup`'s `session` description, the README and `docs/security.md` say that where
+  sessions' copying of cloud sessions is on, Moxi also copies the chat's session
+  transcript to the user's machine, and the transcript of the chat before it, and that a
+  steered chat that passes another session's id gets that session copied too.
+- The setting `facilitate.reminder` puts words of your own in place of the facilitate
+  reminder, one text for every sign-in: at most 800 characters after the scrub, read at
+  each reply, so a change needs no restart. Each reply carries it twice, so 800
+  characters cost 1,600. Empty gives the shipped words, which are unchanged; a longer
+  value is refused by `moxi config set`, and one written by hand gives the shipped words
+  and a `warn` on the `facilitate` row of `moxi connector status`. The row shows a
+  reminder of your own as a second part, and the `facilitate` tool's description no
+  longer says what the reminder's words are.
+- Facilitate mode belongs to a sign-in's label: a new sign-in with the label, app,
+  identity and kind of one that was on starts on, also after a revoke. The switch file
+  keeps the labels that are on, and a file from before is brought over at the first
+  start. `moxi connector code` refuses a code with no label while a switch could be lost
+  that way, and a label that differs only in case from one that is on (exit 3), and says
+  after the code what its label brings; `key` does the same for keys.
+- The README and `docs/security.md` say that where comms lists several names, the Moxi
+  identifier also picks the comms name a chat reads and sends as, and that this is a
+  selector, not an authorization boundary.
+- Provider interface 11 hands a chat's session id to a provider that declares `identity`
+  by the calling grant. A grant that names an identity goes to
+  `on_chat_session_as(session, identity)` when the provider declares one, and otherwise to
+  `on_identified_session` or else `on_chat_session`. A grant that names none goes to
+  `on_identified_session(identifier, session)` when declared, and otherwise to
+  `on_chat_session_as(session, None)` or else `on_chat_session`. A provider that does not
+  declare `identity`, and one that declares it but not `on_chat_session_as`, is handed the
+  id as before. `on_chat_session_as` may answer False, which counts as not taken.
 - `startup` says what Moxi knows of the session id it was given: that the chat can be woken,
   that the id was refused before, that the `claude` command that would wake it can't be
   found or started, or that the id is saved and not tested yet. It sends nothing to the

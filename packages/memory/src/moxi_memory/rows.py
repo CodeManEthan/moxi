@@ -51,6 +51,16 @@ call keeps one line, the tool's name and the path, and loses its input; its
 result gives no tail. The path shown is the matched word alone, never a run of text with
 whitespace in it, so a heredoc or a patch into a secret file doesn't reach the index.
 
+**Outputs paired by place.** The files of a harness in `PAIRED_BY_PLACE` name no call in a
+tool output: sessions tells an output's call by where the two stand, so when a call has no
+output, those after it may be taken for another call's. So for such a harness an output
+gives a tail only when the nearest response before it made a call with its id, and no
+response before it that made a call with that id made one that names a secret path. A line
+that can't be read counts as a response, since it may have been one. `Placed` holds what
+this asks, from the source's start on, so `convert` is given the same one for every batch
+of a read, and the read asks for the kinds `kinds_read` names: every response is seen, one
+that said and called nothing included.
+
 **Recall answers.** On Claude Code a recall's fork answers each round as a background
 task: Claude Code hands the answer to the main session as a `task` message holding a
 `<task-notification>` notice whose `<task-id>`, the notice's first element, is the
@@ -58,6 +68,18 @@ fork's agent id. A notice whose task id `convert`'s `recall_fork` names as a rec
 fork is left out, so no search finds an earlier recall's answer, which restates other
 sessions' text. A message of several notices keeps the others, and one left with none
 gives no row. Every other notice, a subagent's or a background command's, stays.
+
+**Old lines.** With `Policy.not_before` set, a line written before that time gives no row
+and no tail. A line with no known time is as old as its session's start (`convert`'s
+`started`), and old when that isn't known either. An OpenCode part, a tool call or its
+result, is as old as the message it stands in when that is the older of the two, since a
+fork writes the parts it copies at the time of the copy and keeps the messages' own; one
+with no message before it in its batch is old. A reader who knows that a source's times
+say nothing, a Codex thread that holds another's lines, calls every line of it old
+(`all_old`). It is the last test before a text is redacted, so all else a line tells is
+still noted: a secret-path call keeps its result out though the call is old.
+`Converted.left_out` holds the keys left out by it, and `newest` then counts only the rows
+and tails made.
 
 **The key.** A row's key names one record: the harness, then the line's own id where the
 harness writes one (Claude Code's `uuid`, OpenCode's row id) or else the source and the
@@ -79,6 +101,9 @@ from typing import Any
 #: The record kinds a read asks sessions for. A record's place among its line's records
 #: is counted among these kinds alone, so every read must ask for the same ones.
 KINDS = ("message", "tool_call", "tool_result")
+#: The kinds that give no row and no key, read only to see every response of a harness in
+#: `PAIRED_BY_PLACE`.
+RESPONSE_KINDS = ("malformed", "request")
 
 #: How many characters of a message tier 1 keeps.
 MESSAGE_CHARS = 16384
@@ -94,19 +119,28 @@ MARGIN = 65536
 #: through: from the cut to the first whitespace at least this far away.
 EDGE_CHARS = 64
 
+#: The harnesses whose tool outputs are told apart by their place alone (the module's
+#: "Outputs paired by place").
+PAIRED_BY_PLACE = frozenset({"antigravity"})
+
 #: A row's kind for a tool call; a message's row takes its role.
 TOOL = "tool"
+#: The age of a line whose time can't be told: older than any time.
+NEVER = float("-inf")
 #: The placeholder secrets writes for a text it could not scan.
 UNSCANNED = "[REDACTED:unscanned]"
 
 
 @dataclass(frozen=True)
 class Policy:
-    """How rows are made: the secrets sets every text is redacted with, and how many
-    characters of a tool result tier 2 keeps."""
+    """How rows are made: the secrets sets every text is redacted with, how many
+    characters of a tool result tier 2 keeps, and the time (seconds since the epoch) from
+    which on a line gives a row or a tail, None when every line may (the module's "Old
+    lines")."""
 
     sets: tuple[str, ...]
     tail_chars: int
+    not_before: float | None
 
 
 @dataclass(frozen=True)
@@ -142,14 +176,54 @@ class Tail:
 
 
 @dataclass
+class Placed:
+    """Which outputs of one read of a source in `PAIRED_BY_PLACE` can be no secret file's
+    (the module's "Outputs paired by place"). `response` is the place of the newest
+    response seen, `nearest` the ids of its calls and `names_secret` whether one of them
+    names a secret path; `beside_secret` holds the ids of the calls of every response that
+    made such a call."""
+
+    response: tuple[Any, Any] | None = None
+    nearest: set[str] = field(default_factory=set)
+    names_secret: bool = False
+    beside_secret: set[str] = field(default_factory=set)
+
+    def note(self, record: Any) -> None:
+        """Start a new response when `record` is the first of one, or of a line that can't
+        be read and so may have been one."""
+        if not (record.kind in ("tool_call", "request", "malformed")
+                or record.kind == "message" and record.role == "assistant"):
+            return
+        at = record.at if isinstance(record.at, Mapping) else {}
+        place = (at.get("line"), at.get("offset"))
+        if place != self.response:
+            self.response, self.nearest, self.names_secret = place, set(), False
+
+    def called(self, call_id: str | None, *, is_secret: bool) -> None:
+        """Remember a call of the newest response."""
+        if call_id is not None:
+            self.nearest.add(call_id)
+        self.names_secret = self.names_secret or is_secret
+        if self.names_secret:
+            self.beside_secret |= self.nearest
+
+    def sure(self, call_id: str | None) -> bool:
+        """Whether the output with this id, the next in the file, gives a tail."""
+        return call_id in self.nearest and call_id not in self.beside_secret
+
+
+@dataclass
 class Converted:
     """What one batch of records gave: the rows, the tails, the call ids found to be
-    secret-path calls, and the newest record time (None when no record had one)."""
+    secret-path calls, the newest record time (None when no record had one), and the keys
+    of the rows and tails left out as old, with whose `not_before` set `newest` is the
+    newest time of the rows and tails alone."""
 
     rows: list[Row] = field(default_factory=list)
     tails: list[Tail] = field(default_factory=list)
     secret_calls: set[str] = field(default_factory=set)
     newest: float | None = None
+    left_out: set[str] = field(default_factory=set)
 
 
 # -- redaction and the cut ------------------------------------------------------------
@@ -422,12 +496,37 @@ def _tool_name(record: Any) -> str:
     return record.name if isinstance(record.name, str) and record.name else "?"
 
 
+def kinds_read(harness: str) -> tuple[str, ...]:
+    """The record kinds a read of `harness` that makes rows asks sessions for."""
+    return (*KINDS, *RESPONSE_KINDS) if harness in PAIRED_BY_PLACE else KINDS
+
+
+class _Ages:
+    """When each record of one batch was written, for the module's "Old lines"."""
+
+    def __init__(self, started: float | None):
+        self.started = NEVER if started is None else started
+        #: When the newest OpenCode message of the batch was written.
+        self.message = NEVER
+
+    def written(self, record: Any, when: float | None) -> float:
+        """When `record`, of time `when`, counts as written; `NEVER` when that can't be
+        told. Asked of each record in turn, since a part goes by the message before it."""
+        if record.harness != "opencode":
+            return self.started if when is None else when
+        if isinstance(record.at, Mapping) and record.at.get("table") == "message":
+            self.message = self.started if when is None else when
+            return self.message
+        return self.message if when is None else min(when, self.message)
+
+
 def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             agent_id: str | None, label: str | None, policy: Policy,
             writer: Callable[[Any], str | None],
             secret_calls: set[str] | frozenset[str] = frozenset(),
-            recall_fork: Callable[[str, float | None], bool] | None = None
-            ) -> Converted:
+            recall_fork: Callable[[str, float | None], bool] | None = None,
+            placed: Placed | None = None, started: float | None = None,
+            all_old: bool = False) -> Converted:
     """The rows and tails one batch of records gives.
 
     `main_id` is the main session's id, which every row carries; `agent_id` is the
@@ -436,21 +535,36 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
     ids already known to be secret-path calls of this source, whose results give no
     tail. `recall_fork(task_id, time)` says whether a task id is a recall's fork, for a
     notice of that time (the record's, None when unknown); a `task` message's recall
-    notices are left out (the module's "Recall answers"). A subagent's records give
-    tier 1 rows only."""
+    notices are left out (the module's "Recall answers"). `placed` is the read's own
+    `Placed`, the same one for each of its batches, None when this batch is the whole
+    read. `started` is when the session these records belong to began, None when that
+    isn't known, and `all_old` says that every one counts as old; both matter only with
+    `policy.not_before` set (the module's "Old lines"). A subagent's records give tier 1
+    rows only."""
     from moxi_secrets import secret_path
 
     records = list(records)
     out = Converted()
     known_secret = set(secret_calls)
-    for record, key in zip(records, keys(records, source_key)):
+    placed = Placed() if placed is None else placed
+    in_rows = iter(keys([r for r in records if r.kind not in RESPONSE_KINDS], source_key))
+    ages = _Ages(started)
+    for record in records:
+        by_place = record.harness in PAIRED_BY_PLACE
+        if by_place:
+            placed.note(record)
+        if record.kind in RESPONSE_KINDS:
+            continue
+        key = next(in_rows)
         when = _known(record.time)
-        if isinstance(when, (int, float)):
+        if isinstance(when, (int, float)) and policy.not_before is None:
             out.newest = when if out.newest is None else max(out.newest, when)
         common = {"key": key, "harness": record.harness, "session_id": main_id,
                   "label": label, "time": float(when) if isinstance(when, (int, float))
                   else None, "turn_id": None if _known(record.turn_id) is None
                   else str(record.turn_id)}
+        is_old = policy.not_before is not None and (
+            all_old or ages.written(record, common["time"]) < policy.not_before)
         if record.kind == "message":
             wrote = writer(record)
             if not tier_one_message(record, wrote):
@@ -461,17 +575,27 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
                 body = without_recall_answers(body, lambda tid, at=at: recall_fork(tid, at))
                 if body is None or not body.strip():
                     continue
+            if is_old:
+                out.left_out.add(key)
+                continue
             text = keep_head(body, MESSAGE_CHARS, policy.sets)
             out.rows.append(Row(**common, agent_id=agent_id, kind=record.role, text=text,
                                 writer=wrote))
         elif record.kind == "tool_call":
             name = _tool_name(record)
             path = secret_path(record.input)
+            call_id = _known(record.call_id)
+            if by_place:
+                placed.called(None if call_id is None else str(call_id),
+                              is_secret=path is not None)
             if path is not None:
-                call_id = _known(record.call_id)
                 if call_id is not None:
                     known_secret.add(str(call_id))
                     out.secret_calls.add(str(call_id))
+            if is_old:
+                out.left_out.add(key)
+                continue
+            if path is not None:
                 text = keep_head(f"{name}({path})", TOOL_CHARS, policy.sets)
             else:
                 summary = record.summary or f"{name}()"
@@ -486,16 +610,25 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             call_id = _known(record.call_id)
             if call_id is not None and str(call_id) in known_secret:
                 continue
+            if by_place and not placed.sure(None if call_id is None else str(call_id)):
+                continue
             output = record.output if isinstance(record.output, str) else ""
             if not output.strip():
                 continue
+            if is_old:
+                out.left_out.add(key)
+                continue
             text = keep_tail(output, policy.tail_chars, policy.sets)
             out.tails.append(Tail(**common, failed=record.is_error is True, text=text))
+    if policy.not_before is not None:
+        out.newest = max((made.time for made in (*out.rows, *out.tails)
+                          if made.time is not None), default=None)
     return out
 
 
-__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS", "TOOL",
-           "UNSCANNED", "Policy", "Row", "Tail", "Converted", "redact_version", "redact",
-           "keep_head", "keep_tail", "recut_head", "recut_tail", "hide_cut_edges",
+__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS",
+           "PAIRED_BY_PLACE", "RESPONSE_KINDS", "TOOL", "UNSCANNED", "Policy", "Row", "Tail",
+           "Placed", "Converted", "redact_version", "redact", "keep_head", "keep_tail", "recut_head",
+           "recut_tail", "hide_cut_edges",
            "line_id", "keys", "DELIVERED_WRITERS", "TASK_WRITER", "tier_one_message",
-           "without_recall_answers", "model_answer", "convert"]
+           "without_recall_answers", "model_answer", "kinds_read", "convert"]

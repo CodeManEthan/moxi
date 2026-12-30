@@ -102,7 +102,8 @@ def test_the_doctor_route_runs_moxi_doctor_from_the_runtime_dir_without_the_log_
 
     answer = asyncio.run(ask(module="ui"))
     assert answer == {"rows": [{"module": "ui", "name": "shell", "state": "ok",
-                                "detail": "running", "fix": None, "needs": None}],
+                                "detail": "running", "fix": None, "problem": None,
+                                "fix_words": None, "fix_command": None, "needs": None}],
                       "error": None}
     argv, cwd, env, timeout = runs.pop()
     assert argv == [str(python()), "-P", "-m", "moxi", "doctor", "ui", "--json"]
@@ -161,3 +162,41 @@ def test_the_page_rows_come_from_a_real_shells_servers_data(ui_shell):
     fixture = rows["page:fixture"]
     assert fixture.module == "ui" and fixture.state == "ok", fixture
     assert fixture.detail.startswith("running")
+
+
+WORDED_ROWS = b"""[
+  {"module": "repo", "name": "hook", "state": "fail", "detail": "code/docs: a/b",
+   "problem": "A git hook names a check no installed module provides",
+   "fix_words": "Remove it", "fix_command": "moxi repo git-hooks remove code/docs a/b",
+   "fix": "Remove it. Run: moxi repo git-hooks remove code/docs a/b"},
+  {"module": "repo", "name": "old", "state": "warn", "detail": "stale", "fix": "moxi repo mend"},
+  {"module": "repo", "name": "odd", "state": "warn", "detail": "x", "problem": 3,
+   "fix_words": ["x"], "fix_command": null}
+]"""
+
+
+def test_the_doctor_route_carries_a_rows_sentence_and_fix_in_parts(tmp_path, monkeypatch):
+    from moxi.paths import Layout
+
+    from moxi_ui.loopback.routes import Out, project
+    from moxi_ui.starter import Starters
+
+    layout = Layout("ui")
+    starters = Starters(runtime_dir=layout.runtime_dir(create=True),
+                        state_dir=layout.state_dir(), log=tmp_path / "shell.log")
+    shell = type("Shell", (), {"layout": layout, "starters": starters})()
+
+    async def run_doctor(argv, *, cwd, env, timeout):
+        return 1, WORDED_ROWS
+
+    monkeypatch.setattr(page, "run_doctor", run_doctor)
+    answer = asyncio.run(page.doctor_answer(shell))
+    words = [(r["problem"], r["fix_words"], r["fix_command"], r["fix"]) for r in answer["rows"]]
+    assert words == [
+        ("A git hook names a check no installed module provides", "Remove it",
+         "moxi repo git-hooks remove code/docs a/b",
+         "Remove it. Run: moxi repo git-hooks remove code/docs a/b"),
+        (None, None, None, "moxi repo mend"),
+        (None, None, None, None)]
+    shape = Out("table", items=page.DOCTOR_SHAPE)
+    assert project(answer, shape, strict=True) == answer

@@ -3,7 +3,8 @@
 # composer launches it from this file alone. Modes: interactive (muse, in a terminal or
 # slot, its first turn on the command line), exec (muse exec --prompt-file, headless,
 # its first turn in a run file) and acp (muse acp under turns' shared ACP host, composed by
-# compose/acp.py, which passes a row's own flag to Muse and session_mode to the host). A
+# compose/acp.py, which passes a row's own flag to Muse, and session_mode and the model
+# to the host, which sets the model on the open session). A
 # slot launch trusts its folder for that run, which keeps
 # Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
 # the installed muse --help and muse exec --help.
@@ -17,7 +18,7 @@ fork = "copy"
 group = "model"
 label = "Model"
 flag = "--model"
-modes = ["interactive", "exec"]
+modes = ["interactive", "exec", "acp"]
 
 [effort]
 type = "enum"
@@ -181,9 +182,12 @@ checked = "1.5.1"
 composer = "plain"
 command = "muse"
 links = ["slots", "projects"]
-# Taken out so a Muse run always bills the subscription, never an API key in the caller's
-# environment.
+# Taken out so a Muse run bills the subscription, not an API key in the caller's
+# environment, unless the launcher's muse.use_api_key is on (moxi_launcher.own_key).
 env_remove = ["META_API_KEY"]
+# What Muse writes to its stderr, which is the run log, when its run ends with background
+# work still running, before it exits 0.
+background_stop_line = '^muse: stopping \d+ background process'
 
 # Muse has no off switch for its automatic compaction: its soft threshold must stay below
 # 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
@@ -191,6 +195,9 @@ env_remove = ["META_API_KEY"]
 [catalog.modes.interactive]
 words = "muse"
 args = []
+# A named launch here runs behind comms' terminal wrapper (moxi comms terminal); comms'
+# rows need the name (moxi_launcher.named_terminal).
+links = ["comms", "slots", "projects"]
 targets = ["terminal", "slot"]
 target_values = { slot = { trust_cwd = true } }
 prompt = "argv"
@@ -208,6 +215,7 @@ compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c",
 words = "muse acp"
 args = ["acp"]
 targets = ["acp"]
+links = ["slots", "projects", "comms"]
 compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.help.muse]

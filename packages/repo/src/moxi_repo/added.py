@@ -5,7 +5,8 @@ accepts the git callable of the caller, so a hook keeps its index and environmen
 returns only data: commit headers and messages, added lines, new paths and changed blobs.
 It imports no Moxi module and applies no secrets policy.
 
-The callable is ``git(*args, stdin_data=None, binary=True)``.  It returns a completed
+The callable is ``git(*args, stdin_data=None, binary=True)``; for a push's updates it also
+takes ``timeout_s``.  It returns a completed
 process and does not raise for a non-zero git status.  Every read ignores replacement refs,
 renames, text conversions and external diff drivers.  A read failure raises ``ReadError``.
 """
@@ -208,41 +209,14 @@ def _checked(git, *args: str, stdin_data: bytes | str | None = None) -> bytes:
     return _bytes(done.stdout)
 
 
-def _known(git, oid: str) -> bool:
-    done = git(
-        NO_REPLACE, "cat-file", "-e", f"{oid}^{{commit}}", stdin_data=None, binary=True
-    )
-    return done.returncode == 0
-
-
-def _zero(oid: str) -> bool:
-    return bool(oid) and not oid.strip("0")
-
-
-def _commits_from_updates(git, remote: str, updates: Iterable) -> list[str]:
-    found: dict[str, None] = {}
-    for update in updates:
-        local = str(update.local_sha)
-        remote_tip = str(update.remote_sha)
-        if _zero(local):
-            continue
-        if not _zero(remote_tip) and _known(git, remote_tip):
-            args = ("rev-list", local, f"^{remote_tip}")
-        elif remote:
-            args = ("rev-list", local, "--not", f"--remotes={remote}")
-        else:
-            args = ("rev-list", local)
-        for oid in _checked(git, *args).decode("ascii").split():
-            found.setdefault(oid, None)
-    return list(found)
-
-
-def _source_commits(git, *, revisions, commits, remote, updates) -> list[str]:
+def _source_commits(git, *, revisions, commits, remote, updates, url) -> list[str]:
     if revisions is not None:
         return _checked(git, "rev-list", *revisions).decode("ascii").split()
     if commits is not None:
         return [str(oid) for oid in commits]
-    return _commits_from_updates(git, remote or "", updates or ())
+    from moxi_repo.outgoing import outgoing
+
+    return list(outgoing(git, remote or "", updates or (), url=url).commits)
 
 
 def _patches(git, commits: list[str]) -> dict[str, tuple[list[str], list[FileChange]]]:
@@ -780,6 +754,7 @@ def read_added(
     commits: Iterable[str] | None = None,
     remote: str | None = None,
     updates: Iterable | None = None,
+    url: str | None = None,
     index: bool = False,
     bases: Iterable[str] = (),
     paths: Iterable[str] = (),
@@ -790,7 +765,8 @@ def read_added(
 
     The source is ``revisions`` (arguments passed to ``rev-list`` in the given order),
     ``commits`` (an exact ordered list), ``remote`` plus ``updates`` (a pre-push hook's
-    ref updates), or ``index=True``.  Index mode compares with HEAD, or the empty tree on
+    ref updates: the commits ``moxi_repo.outgoing.outgoing`` finds the address lacks,
+    asking ``url`` alone when it is given), or ``index=True``.  Index mode compares with HEAD, or the empty tree on
     an unborn branch, and every further ``base``; ``paths`` are literal path filters.
 
     ``want`` selects ``headers``, ``message``, ``lines``, ``paths`` and ``files``.  A
@@ -814,12 +790,15 @@ def read_added(
     )
     if sources != 1:
         raise ValueError("read_added needs exactly one source")
+    if url is not None and updates is None:
+        raise ValueError("url is only for the updates source")
     if index:
         return [_read_index(git, wanted, bases, paths)]
     if tuple(bases) or tuple(paths):
         raise ValueError("bases and paths are only for the index source")
     ordered = _source_commits(
-        git, revisions=revisions, commits=commits, remote=remote, updates=updates
+        git, revisions=revisions, commits=commits, remote=remote, updates=updates,
+        url=url,
     )
     patches = _patches(git, ordered) if "lines" in wanted else {}
     text = _commit_text(git, ordered) if wanted & {"headers", "message"} else {}

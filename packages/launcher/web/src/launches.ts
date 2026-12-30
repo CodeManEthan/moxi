@@ -1,21 +1,33 @@
-// <moxi-launcher-launches>: Home's Launches row. It reports to Home with a `moxi-home-row`
-// event, held open and bare, so Home draws no line and the list shows with no click; with
-// nothing launched it reports null and Home shows no row. It draws its own full-width
-// heading: `Launches`, how many launches were made today, and `All launches` at its right
-// while there is more to show.
+// <moxi-launcher-launches>: the desk's Launches section, last on Home (`home_as: "log"`).
+// It draws its own full-width heading: `Launches`, how many launches were made today and
+// `the newest that ended`, with `All launches` at its right while there is more to show and,
+// with the sessions module installed, `Past sessions`, a link to its page. Its report to
+// Home has no parts and no needs, and says `unread` while the launch log can't be read.
 //
-// The list shows the newest launches, each with when it was made, ui's mark of its
-// harness, its name, its preset, harness, model and effort, and its state in a word; a
-// failed one has its reason under it in the problem colour. A click opens a launch: where it ran and its comms name, its
-// folder, `launch <request id>`, `Resume` on an ended launch that can be resumed (opening
-// Home's box on that session without launching anything itself), its reason, and for a live
+// With no press the list shows the newest launches that neither run nor start, each with
+// when it was made, ui's mark of its harness, its name, its preset, harness, model and
+// effort, and its state in a word; a failed one has its reason under it in the problem
+// colour. The running and starting ones are the tool boxes'. An ended launch that can be
+// resumed has `Resume` at the end of its line, open or not, which opens Home's box on that
+// session without launching anything itself. An ended launch whose row says the reader may
+// run it again has `Run again` after it, a link to the box on that launch
+// (`box/again/<request id>`), which shows what will run and sends nothing before its own
+// button is pressed. Each link's accessible name includes the launch's name and when it
+// was made, if known. A row with no `again` draws no `Run again` and no error.
+// A plain press on either link goes there with no page load; one with a modifier key leaves
+// it to the browser, for a new tab. A launch known by a session id has ui's pin
+// control there too, `<moxi-ui-pin>` of kind `session`, shown while the row is hovered or
+// holds the focus; on the phone it draws nothing. A click on the line opens a launch: where it
+// ran and its comms name, its folder, `launch <request id>`, its reason, and for a live
 // launch the `state` component, red when the session needs a look. `All launches` shows
-// every launch read and reads the next older page of the log in place.
+// every launch read, running ones too, and reads the next older page of the log in place.
+// With no launch that ended and none addressed it draws nothing, heading included, unless
+// launches run: then the heading and `No launch has ended yet.`
 //
 // Each launch has an address on Home, `#launch-<request id>`: the address the document
-// opens with, or a later change of its hash, opens that launch's row and brings it into
-// view. A launch not among the rows read is read by its id and shown under them. The
-// address `#launches` brings the list's heading into view.
+// opens with, or a later change of its hash, shows and opens that launch's row whatever its
+// state and brings it into view. A launch not among the rows read is read by its id and
+// shown under them. The address `#launches` brings the list's heading into view.
 //
 // It reads `/api/launches`, `/api/state` and `/api/sessions` each time it is connected and
 // each time the document is shown again, then follows the topics `launches` and `sessions`.
@@ -25,30 +37,34 @@
 // when `launches` brings a launch the list did not hold. A failed `/api/sessions` read
 // draws no `Resume` and no error. A `launches` value that leaves out a row shown now is
 // read again from the route instead. What it read before stays drawn while it reads again,
-// so Home moving its host (which disconnects and connects it) draws no gap: a null line
-// there would hide the row, and Home would move the host again. The words are worked out in
-// `launches-model.ts`.
+// so Home moving its host (which disconnects and connects it) draws no gap. The words are
+// worked out in `launches-model.ts`.
 //
 // Through the gateway, which doesn't reach the launch log, it reports nothing.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, navigate, place, subscribe, times } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, place, setAddress, subscribe, times } from "/m/ui/client.js";
 
 import { boxPath, boxRoute } from "./address-model.ts";
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
+import { go } from "./go.ts";
 import type { LaunchRow, Launches, States } from "./feed.ts";
 import {
-  endedFromRunning, hasMore, homeLaunch, keptOlder, olderSessionsPath, onePath, oneSessionPath, PAGE,
-  pastByRequest, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
+  endedFromRunning, hasMore, headWords, homeLaunch, keptOlder, launchActionLabel, listState, olderSessionsPath, onePath,
+  oneSessionPath, PAGE, pastByRequest, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
 } from "./launches-model.ts";
 import { addressOf, LIST_ADDRESS, requestOf } from "./launch-address.ts";
 import type { HomeLaunch } from "./launches-model.ts";
 import { dropsShown, launchesView, olderLaunchesPath, parsePasts } from "./panel.ts";
 import type { LaunchesView, Past } from "./panel.ts";
+import { hrefOf } from "./running-model.ts";
+import type { Place } from "./running-model.ts";
 
 const TAG = "moxi-launcher-launches";
+/** The sessions module's page, which `Past sessions` links to. */
+const PAST_SESSIONS: Place = { module: "sessions", route: "" };
 
 /** Starts `to` from what `from` had read, so it draws that until its own read answers. */
 function carry<V>(from: Feed<V>, to: Feed<V>): void {
@@ -65,29 +81,40 @@ export class LauncherLaunches extends LitElement {
     /* One grid for the whole list, which each row and its line take up as a subgrid, so the
        time's column is as wide as the widest time shown (a 12-hour time, a date with its
        year) and every row's name starts at the same place. */
-    ul { display: grid; grid-template-columns: max-content max-content minmax(0, 9em) minmax(0, 1fr) auto;
+    ul { display: grid; grid-template-columns: max-content max-content minmax(0, 9em) minmax(0, 1fr) auto auto;
          margin: 0; padding: 0; list-style: none; }
     li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-bottom: 1px solid var(--moxi-border); }
+    li:hover, li:focus-within { --moxi-pin-shown: 1; }
     li:first-child { border-top: 1px solid var(--moxi-border); }
-    .line { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline;
+    .line { display: grid; grid-column: 1 / 6; grid-template-columns: subgrid; align-items: baseline;
             width: 100%; padding: 8px 2px; border: 0; background: none; color: var(--moxi-text); font: inherit;
             text-align: left; cursor: pointer; }
     .time, .how, .word { color: var(--moxi-text-dim); }
     .time { font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
     moxi-ui-harness { align-self: center; margin-right: 10px; }
-    .name, .how { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
+    .name, .how { min-width: 0; overflow-wrap: anywhere; padding-right: 14px; }
     .word { white-space: nowrap; justify-self: end; }
     .word.problem, .problem { color: var(--moxi-error); }
+    /* Resume and Run again at the end of the line, beside the button that opens it, so
+       pressing them opens nothing. */
+    .act { grid-column: 6; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+           align-self: center; padding-left: 12px; }
+    .act a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border: 1px solid var(--moxi-border-strong);
+             border-radius: 6px; font-size: 13px; color: var(--moxi-text); text-decoration: none; white-space: nowrap; }
+    .act a:hover { background: var(--moxi-bg-raised); }
     .reason { grid-column: 3 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
     .open { grid-column: 3 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
             color: var(--moxi-text-dim); min-width: 0; }
     .open p { margin: 0; overflow-wrap: anywhere; }
     .open a { color: var(--moxi-accent); text-decoration: none; }
     .open a:hover { text-decoration: underline; }
-    .open .acts { margin-top: 2px; }
     code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
     .cell { display: inline-block; max-width: 100%; min-width: 0; }
-    .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 30px 2px 8px; }
+    .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px;
+            padding: 30px 2px 8px; }
+    .ends { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+    .ends a { color: var(--moxi-text-dim); text-decoration: none; }
+    .ends a:hover { text-decoration: underline; }
     h2 { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--moxi-text); }
     .count { margin-left: 8px; font-weight: 400; color: var(--moxi-text-dim); }
     .head button { flex: none; font: inherit; color: var(--moxi-text-dim); background: none; border: 0; padding: 0;
@@ -98,7 +125,9 @@ export class LauncherLaunches extends LitElement {
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
       ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto; }
-      .line { row-gap: 2px; }
+      .line { grid-column: 1 / -1; row-gap: 2px; }
+      .act { grid-column: 3 / -1; justify-content: flex-start; flex-wrap: wrap; padding: 0 0 8px; }
+      .act moxi-ui-pin, .act:not(:has(a)) { display: none; }
       .time { padding-right: 10px; }
       moxi-ui-harness { align-self: start; margin-top: 0; }
       .how { grid-row: 2; grid-column: 3 / -1; padding-right: 0; font-size: 13px; white-space: normal;
@@ -107,7 +136,6 @@ export class LauncherLaunches extends LitElement {
   `;
 
   static properties = {
-    open: { type: Boolean, reflect: true },
     older: { state: true },
     all: { state: true },
     more: { state: true },
@@ -117,7 +145,6 @@ export class LauncherLaunches extends LitElement {
     pasts: { state: true },
   };
 
-  open = false;
   /** The older pages read after the newest, oldest last, after the rows the newest page
    * has lost since they were read. */
   older: LaunchRow[] = [];
@@ -158,6 +185,8 @@ export class LauncherLaunches extends LitElement {
   #scrollTo: string | null = null;
   /** Whether the next draw brings the list's heading into view, for `#launches`. */
   #scrollToList = false;
+  /** `#bring` looks again at the next frame. */
+  #looking = false;
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
     void this.#launches?.refresh();
@@ -399,10 +428,16 @@ export class LauncherLaunches extends LitElement {
     navigate("ui", boxRoute("resume", session));
   }
 
+  #again(event: MouseEvent, request: string): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("ui", boxRoute("again", request));
+  }
+
   /** Tells Home the row's line, when it changed. */
   #tell(): void {
     const view = gateway() ? null : this.#view();
-    const report = view === null ? null : rowReport(view, this.more, times, Date.now() / 1000);
+    const report = view === null ? null : rowReport(view);
     const said = JSON.stringify(report);
     if (said === this.#told) return;
     this.#told = said;
@@ -418,13 +453,29 @@ export class LauncherLaunches extends LitElement {
       cell.dataset.placed = session;
       place(cell, "launcher", "state", { session }).catch(() => null);
     }
-    const head = this.#scrollToList && this.open ? this.renderRoot.querySelector<HTMLElement>(".head") : null;
+    this.#bring();
+  }
+
+  /** Brings what the address names into view once it is drawn and shown. Home keeps the
+   * section unseen while those above it fill in; until it shows, each frame looks again. */
+  #bring(): void {
+    if (this.#scrollTo === null && !this.#scrollToList) return;
+    if (getComputedStyle(this).visibility === "hidden") {
+      if (this.#looking) return;
+      this.#looking = true;
+      requestAnimationFrame(() => {
+        this.#looking = false;
+        if (this.isConnected) this.#bring();
+      });
+      return;
+    }
+    const head = this.#scrollToList ? this.renderRoot.querySelector<HTMLElement>(".head") : null;
     if (head !== null) {
       this.#scrollToList = false;
       head.scrollIntoView({ block: "start" });
     }
     const request = this.#scrollTo;
-    if (request === null || !this.open) return;
+    if (request === null) return;
     const line = [...this.renderRoot.querySelectorAll<HTMLElement>("li[data-request]")]
       .find((node) => node.dataset.request === request);
     if (line === undefined) return;
@@ -435,45 +486,62 @@ export class LauncherLaunches extends LitElement {
 
   render() {
     const view = this.#view();
-    if (!this.open || view === null || view.state === "gone" || view.state === "loading") return nothing;
+    if (view === null || view.state === "gone" || view.state === "loading") return nothing;
     const now = Date.now() / 1000;
-    const count = rowReport(view, this.more, times, now)?.parts[0]?.text ?? null;
-    const head = html`<div class="head"><h2>Launches${count === null ? nothing
-      : html`<span class="count" data-line="count">${count}</span>`}</h2>${hasMore(view, this.all, this.more)
-      ? html`<button type="button" data-act="all" ?disabled=${this.reading}
-          @click=${() => void this.#readOlder()}>All launches</button>` : nothing}</div>`;
+    const kept = new Set(this.sought === null ? [] : [this.sought.request]);
+    const sought = this.sought;
+    const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
+    const shows = view.state === "error" ? "list" : listState(view, this.all, kept);
+    if (shows === "nothing" && missing === null && view.state === "up") return nothing;
+    const sessions = installed("sessions");
+    const head = html`<div class="head"><h2>Launches${view.state === "error" ? nothing
+      : html`<span class="count" data-line="count">${headWords(view, this.all, this.more, times, now)}</span>`}</h2>${
+      hasMore(view, this.all, this.more) || sessions ? html`<span class="ends">${hasMore(view, this.all, this.more)
+        ? html`<button type="button" data-act="all" ?disabled=${this.reading}
+            @click=${() => void this.#readOlder()}>All launches</button>` : nothing}${sessions
+        ? html`<a href=${hrefOf(PAST_SESSIONS)} data-act="past"
+            @click=${(event: MouseEvent) => this.#past(event)}>Past sessions</a>` : nothing}</span>` : nothing}</div>`;
     if (view.state === "error") {
       return html`${head}<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
     }
-    const kept = new Set(this.sought === null ? [] : [this.sought.request]);
     const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, times, now, this.pasts));
-    const sought = this.sought;
-    const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
     return html`${head}
       ${view.state === "failed"
         ? html`<p class="said problem" data-line="failed" title=${view.detail ?? nothing}>Can't reach the launcher's page server.</p>`
         : nothing}
       ${rows.length ? html`<ul>${repeat(rows, (row) => row.request, (row) => this.#row(row))}</ul>` : nothing}
+      ${shows === "none" && rows.length === 0
+        ? html`<p class="said" data-line="none">No launch has ended yet.</p>` : nothing}
       ${missing === null ? nothing
         : html`<p class="said" data-line="missing">No launch ${missing} is in the launch log yet.</p>`}`;
+  }
+
+  #past(event: MouseEvent): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    go(PAST_SESSIONS, { navigate, setAddress });
   }
 
   #row(row: HomeLaunch) {
     const open = this.opened.has(row.request);
     return html`<li data-request=${row.request} data-address=${addressOf(row.request)} data-open=${String(open)}>
       <button type="button" class="line" aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle(row.request)}>
-        <span class="time">${row.time}</span><moxi-ui-harness name=${row.harness} label=${row.harnessName}
+        <span class="time" title=${row.fullTime !== row.time ? row.fullTime : nothing}>${row.time}</span><moxi-ui-harness
+          name=${row.harness} label=${row.harnessName}
           model=${row.model ?? nothing}></moxi-ui-harness><span class="name" title=${row.title}>${row.name}</span><span
           class="how">${row.how}</span><span
           class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
-      </button>
+      </button>${row.resume || row.again || row.pin ? html`<span class="act">${row.resume ? html`<a
+          href=${boxPath("resume", row.resume)} data-act="resume" aria-label=${launchActionLabel("Resume", row)}
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}${row.again
+          ? html`<a href=${boxPath("again", row.again)} data-act="again" aria-label=${launchActionLabel("Run again", row)}
+          @click=${(event: MouseEvent) => this.#again(event, row.again as string)}>Run again</a>` : nothing}${row.pin
+          ? html`<moxi-ui-pin kind="session" key=${row.pin} label=${row.name}></moxi-ui-pin>` : nothing}</span>` : nothing}
       ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}
       ${open ? html`<div class="open">
         ${row.where ? html`<p data-field="where">${row.where}</p>` : nothing}
         <p><code data-field="cwd">${row.cwd}</code></p>
         <p data-field="request">launch ${row.request}</p>
-        ${row.resume ? html`<p class="acts"><a href=${boxPath("resume", row.resume)} data-act="resume"
-            @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a></p>` : nothing}
         ${row.reason ? html`<p class=${row.failed ? "problem" : ""} data-field="reason">${row.reason}</p>` : nothing}
         ${row.session ? html`<p><span class="cell" data-session=${row.session}></span></p>` : nothing}
       </div>` : nothing}

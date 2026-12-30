@@ -8,6 +8,7 @@ import {
 
 const ID = "0190b000-0000-7000-8000-000000000001";
 const OTHER = "0190b000-0000-7000-8000-000000000002";
+const THIRD = "0190b000-0000-7000-8000-000000000003";
 const clock = (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16);
 const iso = (hm) => `2026-11-08T${hm}:00Z`;
 
@@ -61,7 +62,7 @@ test("the rows are launcher's launches in the list's order, each with turns', co
   assert.deepEqual(rows.map((row) => row.key), ["builder-1", "kestrel", "pending"]);
   assert.deepEqual(rows[0], {
     key: "builder-1", route: `claude/${ID}`, session: ID, name: "builder-1", where: "slot 2 · atlas",
-    busy: "working · 1 subagent busy", held: "1 held", questions: "1 question · not blocking", current: true,
+    busy: "working · 1 subagent busy", waiting: null, held: "1 held", questions: "1 question · not blocking", current: true,
   });
   assert.equal(rows[1].busy, "idle since 01:00");
   assert.equal(rows[1].current, false);
@@ -85,6 +86,19 @@ test("a fact whose module was not read is left out, and no launches read draws n
   const idle = switchRows({ launches: [launch("a", { session_id: ID })], harness: "claude", session: ID,
                             live: { sessions: [live(ID)] }, roster: null, questions: null }, clock);
   assert.equal(idle[0].busy, "idle", "an idle session with no time says idle alone");
+});
+
+test("a waiting summary only leads the launch with the owning harness and session", () => {
+  const rows = switchRows({
+    launches: [launch("opencode", { harness: "opencode", session_id: ID }),
+               launch("grok", { harness: "grok", session_id: ID })],
+    harness: "opencode", session: ID, live: null, roster: null, questions: null,
+    asks: new Map([[`grok/${ID}`, { words: "asks: Verify the release", since: 3600 }]]),
+  }, clock);
+  assert.deepEqual(rows.map(({ key, waiting, current }) => [key, waiting, current]), [
+    ["grok", { state: "waiting on you", detail: "asks: Verify the release · since 01:00" }, false],
+    ["opencode", null, true],
+  ]);
 });
 
 const asked = (qualified, ids, since = 100) => ({
@@ -125,4 +139,22 @@ test("a question that arrives in another session is said once, and the first rea
   // A session the last read did not read raises none: what it holds open may be old.
   assert.deepEqual(arrivals(new Map([[ID, asked("builder-1@atlas", [])]]), next, launches, shown), []);
   assert.deepEqual(arrivals(first, next, null, shown), []);
+});
+
+test("a question listed under two names is said in the other session once, whichever is read first", () => {
+  const launches = [launch("req-1", { session_id: ID, name: "builder-1" }), launch("req-2", { session_id: OTHER, name: "kestrel" }),
+                    launch("req-3", { session_id: THIRD, name: "lead" })];
+  const shown = { harness: "claude", session: ID };
+  const first = new Map([[ID, asked("builder-1@atlas", ["Q1"])], [OTHER, asked("kestrel@atlas", ["Q1"])]]);
+  // Read for the session shown after Q2 arrived and for kestrel before it.
+  const split = new Map([[ID, asked("builder-1@atlas", ["Q1", "Q2"])], [OTHER, asked("kestrel@atlas", ["Q1"])]]);
+  assert.deepEqual(arrivals(first, split, launches, shown), []);
+  const both = new Map([[ID, asked("builder-1@atlas", ["Q1", "Q2"])], [OTHER, asked("kestrel@atlas", ["Q1", "Q2"])]]);
+  assert.deepEqual(arrivals(split, both, launches, shown), [{ name: "kestrel", id: "Q2" }]);
+  assert.deepEqual(arrivals(first, both, launches, shown), [{ name: "kestrel", id: "Q2" }], "read in one go, the same");
+  // Under two names neither of them shown: said in the first read that holds it, and not again.
+  const three = new Map([...first, [THIRD, asked("lead@atlas", ["Q1"])]]);
+  const lead = new Map([...first, [THIRD, asked("lead@atlas", ["Q1", "Q2"])]]);
+  assert.deepEqual(arrivals(three, lead, launches, shown), [{ name: "lead", id: "Q2" }]);
+  assert.deepEqual(arrivals(lead, new Map([...both, [THIRD, asked("lead@atlas", ["Q1", "Q2"])]]), launches, shown), []);
 });

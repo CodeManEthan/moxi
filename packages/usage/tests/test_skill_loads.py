@@ -485,6 +485,7 @@ def test_no_index_is_an_empty_report_that_names_it():
     answer = reports.skills_answer(found)
     assert answer["rows"] == [] and answer["sessions"] == [] and not answer["complete"]
     assert answer["last_pass"] is None and len(answer["days"]) == 30
+    assert answer["harnesses"] == ["claude", "codex", "opencode"]
     [item] = answer["missing"]
     assert item["code"] == "index" and "moxi usage index" in item["note"]
 
@@ -570,6 +571,25 @@ def test_kept_names_a_claude_code_retention_shorter_than_the_window(conn, roots)
     assert (item["count"], item["date"]) == (None, None)
 
 
+def test_kept_reads_the_environments_account_when_several_are_listed(conn, roots, tmp_path):
+    import moxi.config
+
+    settings = roots["claude"].parent / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"cleanupPeriodDays": 14}))
+    other = tmp_path / "claude-other"
+    other.mkdir()
+    (other / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 45}))
+    moxi.config.set_value("moxi", "accounts", [{
+        "id": "other", "harness": "claude", "name": "Other", "home": str(other),
+        "default": False}], by="test")
+    assert [item.value for item in sessions.retention()
+            if item.harness == "claude"] == [14, 45]
+    lanes(conn, claude={"state": "online", "checked_at": NOW, "unreadable": []})
+    [item] = [item for item in counted(conn).total["missing"] if item["code"] == "kept"]
+    assert item["count"] == 14
+
+
 def test_archived_counts_codex_rollouts_archived_in_the_window(conn, roots):
     archive = roots["codex"].parent / "archived_sessions"
     archive.mkdir(parents=True)
@@ -612,8 +632,8 @@ def test_the_command_prints_one_line_per_skill_and_its_json(roots, capsys):
     assert "every transcript in the last 30 days was read" in out
     assert cli.main(["skills", "--no-pass", "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
-    assert set(answer) == {"tz", "days", "rows", "sessions", "complete", "missing",
-                           "last_pass"}
+    assert set(answer) == {"tz", "days", "rows", "sessions", "harnesses", "complete",
+                           "missing", "last_pass"}
     assert sorted((row["name"], row["loads"]) for row in answer["rows"]) == [
         ("notes", 1), ("review", 2)]
     assert answer["complete"] and answer["missing"] == []

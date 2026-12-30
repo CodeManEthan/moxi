@@ -151,14 +151,18 @@ def test_a_launch_without_the_pair_gets_no_comms_entry(tmp_path):
 # ------------------------------------------------------------------- the env lists
 
 def test_the_stamps_are_comms_session_and_internal_variables():
-    assert set(announcement.SESSION_ENV) == set(STAMPS)
-    assert set(STAMPS) <= set(announcement.INTERNAL_ENV)
+    """The tools' stamps, those for who may steer, the message files' and the operator's
+    stamp beside them are what a launcher scrubs (`SESSION_ENV`)."""
+    session_env = {*STAMPS, "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD",
+                   "MOXI_COMMS_MESSAGE_FILE_DIR", "MOXI_COMMS_OPERATOR"}
+    assert set(announcement.SESSION_ENV) == session_env
+    assert session_env <= set(announcement.INTERNAL_ENV)
     assert contributor.STAMPS == STAMPS
     from moxi import modules
 
     found = modules.load("comms")
     assert found.state == "present", found.reason
-    assert set(found.session_env) == set(STAMPS)
+    assert set(found.session_env) == session_env
 
 
 def test_the_wrapper_scrubs_each_inherited_stamp():
@@ -481,6 +485,7 @@ def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
             f"moxi.paths.script = lambda name: __import__('pathlib').Path("
             f"{str(fake_host.script)!r})\n"
             "moxi_turns.codex_host_available = lambda: True\n"
+            "moxi_turns.codex_host_refusal = lambda env=None: None\n"
             "from moxi_comms.adapters import codex_wrapper\n"
             "raise SystemExit(codex_wrapper.main(['--name', 'coder', '--no-window']))\n")
     proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
@@ -514,6 +519,25 @@ def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
 
 
 # ------------------------------------------------------------------- import cost
+
+#: Modules the contributor and the listener must not load: each is read where it is
+#: used, so turns' launch and session start don't pay for it.
+HEAVY_AT_IMPORT = ("collections", "datetime", "enum", "re", "threading", "tomllib",
+                   "typing", "urllib", "urllib.parse")
+
+
+def test_the_contributor_and_listener_load_none_of_the_heavy_modules():
+    """The modules a launch's import of the contributor and the listener adds hold none
+    of `HEAVY_AT_IMPORT`, so a new top-level import shows here without a clock."""
+    code = ("import sys\n"
+            "before = set(sys.modules)\n"
+            "import moxi_comms.mcp.additions, moxi_comms.listener\n"
+            f"print(sorted((set(sys.modules) - before) & {set(HEAVY_AT_IMPORT)!r}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
 
 @pytest.mark.timed
 def test_the_contributor_and_listener_import_light(timed_reading):

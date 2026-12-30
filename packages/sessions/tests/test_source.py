@@ -13,11 +13,12 @@ from moxi_dev.testing import toml_string
 from conftest import write_config
 from moxi_sessions.opencode import Snapshot
 from moxi_sessions.shape import UNKNOWN
+from moxi_sessions import retention
 from moxi_sessions.source import (
-    HEAD_LINES, Header, Source, claude_head_name, claude_header, claude_named_head,
-    codex_head, codex_header,
+    ARCHIVE, HEAD_LINES, LIVE, Header, Source, claude_head_name, claude_header,
+    claude_named_head, codex_head, codex_header,
     codex_root, file_header, opencode_header, opencode_root, root,
-    root_origin, sidecar_labels, unpack)
+    root_origin, roots, sidecar_labels, unpack)
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 from moxi_sessions.testing.claude import START
 from moxi_sessions.testing.codex import write_imports
@@ -89,11 +90,42 @@ def test_a_subagents_header_carries_its_parent_and_sidecar_labels(tmp_path):
     assert header.parent == t.session_id and header.agent_id == "a01"
     assert header.labels == {"agent_type": "Explore", "description": "Look into it",
                              "tool_use_id": "toolu_1", "spawn_depth": 2,
-                             "parent_agent_id": "a00", "workflow_id": None}
+                             "parent_agent_id": "a00", "workflow_id": None,
+                             "plugin_steered": None}
     # A sidecar that cannot be read costs its labels, not the header.
     broken = header_of(Source("claude", str(wf.path), t.session_id, "a02")).labels
     assert broken["agent_type"] is None and broken["workflow_id"] == "wf_abc"
     assert sidecar_labels(bare.path)["description"] is None
+
+
+@pytest.mark.parametrize("said,steered", [
+    (True, True), (False, False), ("true", None), (1, None), (None, None), ({}, None)])
+def test_a_sidecars_plugin_mark_is_read_as_a_boolean_alone(tmp_path, said, steered):
+    t = ClaudeTranscript(tmp_path)
+    sub = t.subagent("a01")
+    sub.sidecar["pluginSteered"] = said
+    sub.user()
+    t.user()
+    t.write()
+    assert sidecar_labels(sub.path)["plugin_steered"] is steered
+    header = header_of(Source("claude", str(sub.path), t.session_id, "a01"))
+    assert header.labels["plugin_steered"] is steered
+
+
+def test_a_sidecar_that_does_not_say_leaves_the_plugin_mark_unknown(tmp_path):
+    t = ClaudeTranscript(tmp_path)
+    unsaid = t.subagent("a01")
+    unsaid.user()
+    bare = t.subagent("a02", sidecar=False)
+    bare.user()
+    broken = t.subagent("a03", sidecar='{"pluginSteered": true')
+    broken.user()
+    listed = t.subagent("a04", sidecar="[true]")
+    listed.user()
+    t.write()
+    for sub in (unsaid, bare, broken, listed):
+        assert sidecar_labels(sub.path)["plugin_steered"] is None
+    assert sidecar_labels(tmp_path / "nowhere" / "agent-a05.jsonl")["plugin_steered"] is None
 
 
 # --- Codex headers -----------------------------------------------------------------------
@@ -233,6 +265,15 @@ def test_the_codex_and_opencode_roots_follow_the_env_handed_in(monkeypatch):
         root("gemini", {})
 
 
+def test_the_antigravity_root_is_under_the_env_s_home_whatever_else_it_names(monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    env = {"HOME": "/h", "XDG_CONFIG_HOME": "/c", "XDG_DATA_HOME": "/d"}
+    assert root("antigravity", env) == Path("/h/.gemini/antigravity-cli")
+    monkeypatch.setenv("HOME", "/h")
+    origin = root_origin("antigravity")
+    assert (origin.source, origin.path) == ("default", Path("/h/.gemini/antigravity-cli"))
+
+
 def test_a_configured_root_wins_and_says_where_it_came_from(own_config, tmp_path,
                                                             monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -248,3 +289,106 @@ def test_a_configured_root_wins_and_says_where_it_came_from(own_config, tmp_path
     assert origin.configured and origin.path == tmp_path / "rollouts"
     assert root("codex") == tmp_path / "rollouts"
     assert origin.as_dict()["source"] == "config"
+
+
+# --- the default folder beside the one the shell names -----------------------------------
+
+#: A harness, its home variable, its default folder and its root under a folder.
+DEFAULTS = [("claude", "CLAUDE_CONFIG_DIR", ".claude", "projects"),
+            ("codex", "CODEX_HOME", ".codex", "sessions")]
+
+
+@pytest.fixture
+def shell_home(tmp_path, monkeypatch, own_config):
+    """A home of the test's own, no harness variable set, and sessions' config empty."""
+    from moxi_sessions import archives
+
+    home = tmp_path / "shell-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    archives.forget()
+    yield home
+    archives.forget()
+
+
+def kinds(harness: str) -> list[tuple[Path, str]]:
+    return [(found.path, found.held_in) for found in roots(harness)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_the_live_roots_are_the_same_with_the_variable_set_and_unset(
+        shell_home, monkeypatch, harness, variable, default, part):
+    from moxi import config as core_config
+
+    default_root = shell_home / default / part
+    default_root.mkdir(parents=True)
+    listed = shell_home / "listed-account"
+    core_config.set_value("moxi", "accounts", [
+        {"id": "listed", "harness": harness, "name": "Listed", "home": str(listed),
+         "default": True}], by="test")
+    unset = kinds(harness)
+    assert unset == [(default_root, LIVE), (listed / part, LIVE)]
+    monkeypatch.setenv(variable, str(listed))
+    assert kinds(harness) == [(listed / part, LIVE), (default_root, LIVE)]
+    elsewhere = shell_home / "named-by-the-shell-alone"
+    monkeypatch.setenv(variable, str(elsewhere))
+    assert kinds(harness) == [(elsewhere / part, LIVE), (listed / part, LIVE),
+                              (default_root, LIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_the_default_root_named_as_an_archive_stays_live_with_the_variable_set(
+        shell_home, own_config, monkeypatch, harness, variable, default, part):
+    default_root = shell_home / default / part
+    default_root.mkdir(parents=True)
+    drive = shell_home / "drive" / part
+    write_config(own_config, f"[{harness}]\narchives = "
+                             f"[{toml_string(drive)}, {toml_string(default_root)}]\n")
+    unset = kinds(harness)
+    assert unset == [(default_root, LIVE), (drive, ARCHIVE)]
+    other = shell_home / "other-account"
+    monkeypatch.setenv(variable, str(other))
+    assert kinds(harness) == [(other / part, LIVE), (default_root, LIVE), (drive, ARCHIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_a_root_the_config_names_adds_no_default_root(
+        shell_home, own_config, monkeypatch, harness, variable, default, part):
+    (shell_home / default / part).mkdir(parents=True)
+    named = shell_home / "named" / part
+    write_config(own_config, f"[{harness}]\n{part} = {toml_string(named)}\n")
+    monkeypatch.setenv(variable, str(shell_home / "other-account"))
+    assert kinds(harness) == [(named, LIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_a_default_root_that_does_not_exist_is_not_read_beside_the_variables(
+        shell_home, monkeypatch, harness, variable, default, part):
+    other = shell_home / "other-account"
+    monkeypatch.setenv(variable, str(other))
+    assert kinds(harness) == [(other / part, LIVE)]
+    env = {"HOME": str(shell_home), "USERPROFILE": str(shell_home), variable: str(other)}
+    assert [found for found, _ in retention.account_envs(harness, env)] == [other]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_retention_reads_the_default_dir_beside_the_one_the_variable_names(
+        shell_home, own_config, harness, variable, default, part):
+    env = {"HOME": str(shell_home), "USERPROFILE": str(shell_home)}
+    other = shell_home / "other-account"
+    other.mkdir()
+    assert [found for found, _ in retention.account_envs(harness, env)] == [
+        shell_home / default]
+    named = {**env, variable: str(other)}
+    (shell_home / default).mkdir()
+    found = retention.account_envs(harness, named)
+    assert [config_dir for config_dir, _ in found] == [other, shell_home / default]
+    assert variable not in found[1][1] and found[0][1][variable] == str(other)
+    answers = [item for item in retention.retention(named) if item.harness == harness]
+    assert len(answers) == 2 and not answers[1].warn
+    assert f"({shell_home / default})" in answers[1].brief
+    write_config(own_config, f"[{harness}]\n{part} = {toml_string(shell_home / 'named')}\n")
+    assert [config_dir for config_dir, _ in retention.account_envs(harness, named)] == [other]

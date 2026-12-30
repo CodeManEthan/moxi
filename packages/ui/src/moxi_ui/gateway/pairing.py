@@ -51,13 +51,13 @@ def pair_url(host: str, port: int, code: str) -> str:
     return f"{origin}{PAIR_PATH}?n={secrets.token_hex(8)}#c={code}"
 
 
-def mint(runtime_dir: str | os.PathLike, address: Any, *,
+def mint(runtime_dir: str | os.PathLike, address: Any, *, person: bool = False,
          clock: Callable[[], float] = time.time) -> str:
     """Mint a pairing code for `address` (the tunnel's `Address`) and return its URL.
     Raises `NoAddress` when there is none."""
     if address is None:
         raise NoAddress("the gateway has no address; run `moxi ui gateway enable`")
-    code = tickets(runtime_dir, clock=clock).mint()
+    code = tickets(runtime_dir, clock=clock).mint(person=person)
     return pair_url(address.host, address.port, code)
 
 
@@ -71,6 +71,7 @@ class Pairing:
     user_id: bytes
     challenge: bytes
     expires: float
+    person: bool = False
 
 
 class PairingStates:
@@ -86,11 +87,11 @@ class PairingStates:
         for old in [i for i, state in self._states.items() if state.expires <= now]:
             del self._states[old]
 
-    def begin(self, name: str) -> Pairing:
+    def begin(self, name: str, *, person: bool = False) -> Pairing:
         """A new state, for a code the caller has just spent."""
         now = self.clock()
         state = Pairing(secrets.token_urlsafe(32), name, secrets.token_bytes(16),
-                        secrets.token_bytes(32), now + self.ttl)
+                        secrets.token_bytes(32), now + self.ttl, person)
         with self._lock:
             self._prune(now)
             self._states[state.id] = state

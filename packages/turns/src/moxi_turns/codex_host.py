@@ -25,11 +25,8 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
 `turns.codex.verify_options`. A key turns owns is refused before anything starts. These
-refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
-on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
-1, since that rests on a setting: the host then starts Codex with it off. Where Codex
-doesn't answer that it is off, the host says so in one line on stderr, with a window again
-once it has closed.
+refusals rest on the flags alone, so the host exits 2 for them. What the options set of
+Codex's own features, `features.unified_exec_tty` among them, goes through as given.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
@@ -39,9 +36,13 @@ is gone, and on SIGTERM, SIGINT or SIGHUP (CTRL_BREAK on Windows). Its environme
 passes through unchanged to the app-server, and so to the agent's shell.
 
 Exit status: 0 once the session has ended (the endpoint stopped), 1 when the launch
-failed or a setting refuses it (the reason on stderr), 2 for a bad flag. A stop that comes
+failed, a setting refuses it, or this system can't run the host (`codex_host_refusal`,
+asked once the flags are read and before any endpoint opens; the reason on stderr), or,
+on Windows, when a window is wanted and the host's standard input or output is not a
+console (`window_refusal`, asked right after, before the log is set up; the reason on
+stderr), 2 for a bad flag. A stop that comes
 once the first load is accepted ends the session with 0, even while the launch is still
-finishing; one before that point exits 1. With a window, the host's log goes to
+finishing, and so does a window that closes then; one before that point exits 1. With a window, the host's log goes to
 `codex-host.log` in turns' state folder, since the terminal belongs to the window; without
 one, to stderr.
 """
@@ -49,13 +50,21 @@ one, to stderr.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import importlib.util
 import json
 import logging
+import os
+import re
 import signal
+import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
+
+from .host_life import _Life, _Stopped
 
 PROG = "moxi-turns-codex-host"
 #: The sandbox modes `--sandbox` takes.
@@ -72,11 +81,192 @@ EXTRA_IMPORT = "websockets"
 log = logging.getLogger("moxi.turns.codex.host")
 
 
-def codex_host_available() -> bool:
-    """Whether the Codex host can start: the `codex` extra is installed. Looks for its
-    import without importing it. The entry `moxi-turns-codex-host` is installed either
-    way, so a launcher asks this, not the path, before it picks the host."""
+#: The least Codex the host runs on Windows: it needs one that serves a Unix socket there,
+#: and this is the version it has been tried with.
+WINDOWS_LEAST_CODEX = "0.172.0"
+#: How long the read of `codex --version` may take on Windows, in seconds.
+VERSION_READ_S = 5.0
+#: Why the host can't start on a Windows whose Winsock has no Unix sockets.
+NO_UNIX_SOCKETS = ("this Windows has no Unix sockets; Windows 10 version 1803 is the "
+                   "first with them")
+# A version's numbers in what `codex --version` prints: the first `X.Y.Z`.
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# The name an example endpoint gets in the socket path's refusal: as long as a real one.
+_EXAMPLE_NONCE_CHAR = "x"
+# The versions read, by program file: its path, size and modified time.
+_VERSIONS: dict[tuple[str, int, int], str | None] = {}
+_VERSIONS_LOCK = threading.Lock()
+# Whether the version is read in a Windows job (`_version_output`), and the flag that
+# keeps its console window from showing.
+_IN_JOB = os.name == "nt"
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+
+def codex_extra_installed() -> bool:
+    """Whether the `codex` extra is installed. Looks for its import without importing
+    it."""
     return importlib.util.find_spec(EXTRA_IMPORT) is not None
+
+
+def codex_host_refusal(env=None) -> str | None:
+    """Why this system can't run the Codex host, or None when nothing about the system
+    stands in the way. `env` is the environment the host would start in (None: this
+    process's). On Linux and macOS it is always None, and nothing is read. On Windows,
+    keyed on Windows itself and not on whether this Python has Unix sockets, three
+    questions are asked, cheapest first, and the first reason wins:
+
+    1. Winsock has Unix sockets (`unix_link.has_unix_sockets`, asked once in a process):
+       `NO_UNIX_SOCKETS` when it has none.
+    2. The app-server's socket path fits Codex's limit (`unix_link.refusal`): the path an
+       endpoint would give it under turns' runtime folder for `env`, with a made-up
+       endpoint name as long as a real one, refused with that path, its length and the
+       settings that shorten it.
+    3. The Codex the host would run (`codex_appserver.program(env)`) is
+       `WINDOWS_LEAST_CODEX` or later, by the first `X.Y.Z` its `--version` prints (a
+       pre-release counts as its version), read within `VERSION_READ_S` and once for each
+       program file in a process (`_codex_version`).
+
+    A question that can't be answered (an unreadable config, no program, a version that
+    can't be read, any other error) refuses nothing and raises nothing: the host's start
+    and the doctor's binary row say those things. A missing extra is not this answer's
+    matter: installing it would not help where there is a reason (`codex_extra_installed`
+    says whether it is there). A launch that is about to start the host asks first, so
+    the refusal ends the launch before anything starts, with this sentence as its
+    reason."""
+    if not _on_windows():
+        return None
+    for question in (_unix_sockets_refusal, _socket_path_refusal, _version_refusal):
+        try:
+            reason = question(env)
+        except Exception:  # noqa: BLE001 - a question that fails shows nothing
+            log.debug("the Codex host's %s refuses nothing", question.__name__,
+                      exc_info=True)
+            reason = None
+        if reason is not None:
+            return reason
+    return None
+
+
+def _on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+@functools.cache
+def _has_unix_sockets() -> bool:
+    """Winsock's answer, asked once: it can't change while the process runs."""
+    from . import unix_link
+
+    return unix_link.has_unix_sockets()
+
+
+def _unix_sockets_refusal(env) -> str | None:
+    del env  # Winsock's answer rests on the system alone
+    return None if _has_unix_sockets() else NO_UNIX_SOCKETS
+
+
+def _socket_path_refusal(env) -> str | None:
+    """`unix_link.refusal` of the app-server socket's path an endpoint would make for
+    `env`: each part from the code that makes it, the nonce made up."""
+    from moxi.paths import Layout
+
+    from . import protocol, unix_link
+    from .codex import CodexHarness
+    from .doctor import MODULE
+    from .endpoint import new_nonce
+
+    nonce = _EXAMPLE_NONCE_CHAR * len(new_nonce())
+    endpoint_dir = (protocol.v2_root(Layout(MODULE).runtime_dir(env))
+                    / protocol.endpoint_name(CodexHarness.name, nonce))
+    return unix_link.refusal(protocol.endpoint_socket(endpoint_dir,
+                                                      protocol.CODEX_APP_SOCK))
+
+
+def _version_refusal(env) -> str | None:
+    from .codex_appserver import program
+
+    found = program(env)
+    version = None if found is None else _codex_version(found, env)
+    if version is None or _numbers(version) >= _numbers(WINDOWS_LEAST_CODEX):
+        return None
+    return (f"it needs Codex {WINDOWS_LEAST_CODEX} or later on Windows, and this one is "
+            f"{version}")
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _codex_version(found: str, env) -> str | None:
+    """The `X.Y.Z` program `found` prints for `--version`, or None when none can be read.
+    Read once for each program file in this process, keyed on the file's path, size and
+    modified time, so a process that runs for days sees an upgraded Codex; a read that
+    gave nothing is kept the same way, so a Codex that hangs costs its time limit once.
+    A custom `.cmd` is keyed on itself: a program it calls can change under it unseen."""
+    info = os.stat(found)
+    key = (os.path.normcase(os.path.abspath(found)), info.st_size, info.st_mtime_ns)
+    with _VERSIONS_LOCK:
+        if key not in _VERSIONS:
+            _VERSIONS[key] = _read_version(found, env)
+        return _VERSIONS[key]
+
+
+def _read_version(found: str, env) -> str | None:
+    from .codex_appserver import launch_argv
+
+    printed = _version_output(launch_argv(found, ["--version"], windows=True), env)
+    match = _VERSION.search(printed) if printed is not None else None
+    return match.group(0) if match else None
+
+
+def _version_output(argv: list[str], env) -> str | None:
+    """What `argv` prints on its standard output, or None when it can't start, exits with
+    a status other than 0, or is still running after `VERSION_READ_S`. Started as
+    `codex_appserver` starts Codex on Windows: a custom `.cmd` as the one command line
+    `windows_command_line` builds, its input closed, with no console window, in a
+    kill-on-close job (`moxi.proc.tie`) that is closed once the read ends, so nothing it
+    started outlives the read, at the time limit too. Elsewhere, where a test stands
+    Windows in, `moxi.proc.run` ends what it started the same way."""
+    from moxi import proc as moxi_proc
+
+    from .codex_appserver import windows_command_line
+
+    if not _IN_JOB:
+        try:
+            done = moxi_proc.run(argv, timeout_s=VERSION_READ_S, env=env,
+                                 end_leftovers=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return _decoded(done.stdout) if done.returncode == 0 else None
+    try:
+        child = moxi_proc.tie(windows_command_line(argv) or argv, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                              creationflags=_CREATE_NO_WINDOW)
+    except OSError:
+        return None
+    try:
+        out, _ = child.communicate(timeout=VERSION_READ_S)
+    except subprocess.TimeoutExpired:
+        out = None
+    finally:
+        child.lifeline.close()
+    if out is None:
+        with contextlib.suppress(subprocess.SubprocessError):
+            child.communicate(timeout=moxi_proc.KILL_GRACE)
+        return None
+    return _decoded(out) if child.returncode == 0 else None
+
+
+def _decoded(out: bytes | None) -> str:
+    return (out or b"").decode("utf-8", "replace")
+
+
+def codex_host_available() -> bool:
+    """Whether the Codex host can start: the `codex` extra is installed and this system
+    can run the host (`codex_host_refusal` gives no reason). Imports nothing on Linux and
+    macOS; on Windows the refusal's questions are asked. The entry
+    `moxi-turns-codex-host` is installed either way, so a launcher asks this, not the
+    path, before it picks the host."""
+    return codex_extra_installed() and codex_host_refusal() is None
 
 
 class UsageError(ValueError):
@@ -247,49 +437,12 @@ def _put(config: dict, key: list[str], value) -> None:
 def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return exc.strerror
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return "the request did not answer in time"
     return str(exc) or type(exc).__name__
 
 
 # -- the process -------------------------------------------------------------------------
-
-class _Stopped(BaseException):
-    """A signal or the lifeline asked the host to end."""
-
-
-class _Life:
-    """How the host is asked to end. The first ask raises `_Stopped` in the main
-    thread; later ones only keep the first reason."""
-
-    def __init__(self):
-        self.reason: str | None = None
-        self.armed = True
-        self.lifeline_closed = False
-
-    def install(self) -> None:
-        names = ["SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"]
-        for name in names:
-            number = getattr(signal, name, None)
-            if number is not None:
-                signal.signal(number, self._on_signal)
-
-    def _on_signal(self, signum, _frame) -> None:
-        if self.lifeline_closed:
-            why = "its lifeline closed"
-        else:
-            why = signal.Signals(signum).name
-        if self.reason is None:
-            self.reason = why
-        if self.armed:
-            self.armed = False
-            raise _Stopped(self.reason)
-
-    def on_lifeline(self) -> None:
-        """The lifeline's end, on the lifeline's thread: ask the main thread to stop."""
-        import _thread
-
-        self.lifeline_closed = True
-        _thread.interrupt_main(signal.SIGTERM)
-
 
 def _log_to(*, window: bool, prog: str = PROG, log_file: str = LOG_FILE) -> None:
     """The host's log: stderr without a window, else `log_file` in turns' state
@@ -322,31 +475,44 @@ def main(argv: list[str] | None = None) -> int:
     except UsageError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr, flush=True)
         return moxi_exit.USAGE
+    refusal = codex_host_refusal()
+    if refusal is not None:
+        print(f"{PROG}: turns' Codex host can't start here: {refusal}", file=sys.stderr,
+              flush=True)
+        return moxi_exit.ERROR
+    if kwargs["window"]:
+        from .codex_window import window_refusal
+
+        reason = window_refusal()
+        if reason is not None:
+            print(f"{PROG}: {reason}", file=sys.stderr, flush=True)
+            return moxi_exit.ERROR
 
     _log_to(window=kwargs["window"])
     life = _Life()
-    life.install()
-    if kwargs["window"] and hasattr(signal, "SIGTSTP"):
-        from .codex_window import JOB_CONTROL_SIGNALS
-
-        # The window inherits what the host ignores; give it the defaults, so its own
-        # job control (Ctrl-Z) works whatever the host's parent set.
-        for sig in JOB_CONTROL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-    if moxi_proc.lifeline_kind() is not None:
-        # A pipe or stdin, whichever the parent gave; `lifeline()` holds that one.
-        moxi_proc.lifeline(on_close=life.on_lifeline)
-
-    from . import codex
-
     endpoint = None
     opened: list = []
     try:
+        life.install()
+        if kwargs["window"] and hasattr(signal, "SIGTSTP"):
+            from .codex_window import JOB_CONTROL_SIGNALS
+
+            # The window inherits what the host ignores; give it the defaults, so its
+            # own job control (Ctrl-Z) works whatever the host's parent set.
+            for sig in JOB_CONTROL_SIGNALS:
+                signal.signal(sig, signal.SIG_DFL)
+        if moxi_proc.lifeline_kind() is not None:
+            # A pipe or stdin, whichever the parent gave; `lifeline()` holds that one.
+            moxi_proc.lifeline(on_close=life.on_lifeline)
+
+        from . import codex
+
         _, endpoint = codex._launch(**kwargs, opened=opened)
         log.info("hosting Codex thread %s", endpoint.harness.session_id)
         while not endpoint.wait_closed(_POLL):
             pass
     except _Stopped:
+        life.disarm()
         if endpoint is None and opened and not opened[0].is_gone:
             # The first load was accepted, so the session was ready (a caller may hold
             # it already) while the launch was still finishing: an ordinary stop.
@@ -355,22 +521,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{PROG}: the launch was stopped before the session was ready "
                   f"({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
-        life.armed = False
         endpoint.stop(f"the Codex host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 - the launch failed; say why and exit 1
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the Codex host failed: {exc}")
         print(f"{PROG}: the Codex launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     log.info("the session ended: %s", endpoint.gone_reason)
     return moxi_exit.OK
 
 
-__all__ = ["PROG", "SANDBOX_MODES", "UsageError", "codex_host_available", "launch_args",
-           "main"]
+__all__ = [
+    "PROG",
+    "SANDBOX_MODES",
+    "UsageError",
+    "codex_extra_installed",
+    "codex_host_available",
+    "codex_host_refusal",
+    "launch_args",
+    "main",
+]
 
 
 if __name__ == "__main__":

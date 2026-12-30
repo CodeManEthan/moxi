@@ -83,7 +83,8 @@ CONNECTION_CAP = 128
 
 #: Seconds uvicorn's own shutdown waits for open work; it bounds only `serve` used alone.
 _GRACEFUL = 2
-#: The watchdog fires this long before the exit deadline, which leaves it time to log.
+#: The watchdog fires this long before the exit deadline and waits for its line until the
+#: deadline.
 _LAST_WORDS = 0.1
 #: How often the stop looks at its connections while it drains.
 _SWEEP = 0.01
@@ -438,19 +439,22 @@ class _Stop:
     def _watch(self) -> None:
         self.flag.wait()
         assert self.decided_at is not None
-        left = self.decided_at + self._exit_deadline - _LAST_WORDS - time.monotonic()
+        deadline = self.decided_at + self._exit_deadline
+        left = deadline - _LAST_WORDS - time.monotonic()
         if left > 0:
             time.sleep(left)
-        _last_words(self.log, "the stop passed its exit deadline; the process ends here")
+        _last_words(self.log, "the stop passed its exit deadline; the process ends here",
+                    by=deadline)
         self._end(1)
 
 
-def _last_words(log: logging.Logger, text: str) -> None:
-    """Log `text`, waiting at most a moment: a log handler stuck on a full pipe must not
-    hold the process past its exit deadline."""
+def _last_words(log: logging.Logger, text: str, *, by: float) -> None:
+    """Log `text`, waiting for it until `by` on `time.monotonic()`, and at least half of
+    `_LAST_WORDS`: a log handler stuck on a full pipe must not hold the process past its
+    exit deadline, and a writer a loaded machine runs late gets all the time left."""
     writer = threading.Thread(target=log.error, args=(text,), daemon=True)
     writer.start()
-    writer.join(_LAST_WORDS / 2)
+    writer.join(max(by - time.monotonic(), _LAST_WORDS / 2))
 
 
 def _protocol_class(stop: _Stop) -> type:

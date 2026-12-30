@@ -82,6 +82,33 @@ lane is not a live agent binding. The credential chain reads that token from the
 environment first, then the user's keychain, then the token store. A token copied off the machine is still a
 credential for this same-user trust boundary, not a new identity system.
 
+A message on the operator's lane may carry the person mark: the terminal's `moxi comms
+send` and `moxi comms reply` set it when Moxi's person test holds in that terminal, and
+the comms page sets it when its request carries the mark of a page opened by the person.
+The daemon keeps it beside the operator's credential, on that lane alone, and refuses it
+beside any other name. A caller of comms' API sets none. The mark is asserted by whoever
+posts on the lane, so it is as strong as the operator's credential and no stronger: any
+program of your user that reads the credential, one an agent starts included, can post
+as the operator and set the mark. No session inherits the operator's stamp
+(`MOXI_COMMS_OPERATOR`): the wrappers and the launcher take it out. `moxi comms send`
+refuses the lane inside a session, and where the session's claim holder answers for the
+shell, the send goes out under that session's name with the stamp ignored, never as the
+operator. A page signed in without the mark posts with none, so setting it takes a
+program written for it.
+
+The operator's words reach a message from a shell only through a message file
+(`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
+since what changed the mark may have changed the words. No refusal or log line quotes
+the file. The file goes in the scratch folder the launcher made for
+the launch, else in a folder of comms' own that only your user can open
+(`CACHE/comms/message-files`). After a send that was posted comms removes it, and removes
+nothing but the regular file it read, directly in that folder. A file in the working
+folder itself stays. Help also removes files comms named in its own folder more than a
+day ago. comms gives no agent a permission to
+write there: a launch that can't is told a file in its working folder, or gets the tools.
+The words still count only as the sender's credential does (see the README's
+"The operator's words in a message").
+
 The keychain step runs only from the account's default comms home. Any other home,
 including a test or probe home, uses the chain's other steps. The state directory is
 moved by `MOXI_COMMS_HOME`, `MOXI_COMMS_STATE_HOME`, `MOXI_HOME` or `XDG_STATE_HOME`,
@@ -159,6 +186,15 @@ U+001C to U+001E, U+0085, U+2028 and U+2029. comms' own lines start at column ze
 and a body can never reach column zero, so a frame line forged inside a body shows up
 indented. The rule a model is taught is that only the left margin is comms speaking.
 
+This covers the chat tools too. In the text part of `check_messages`, `send_and_wait`
+and `send` (the reply, and the late replies and urgent mail put first), each message is a
+heading at the left margin, its text indented two spaces line by line, and `End of msg
+<id>.` at the margin. A sender's name, a roster row's tier and harness, and an ask's first
+line quoted in a note are held to one line. The structured value keeps the text as the
+sender wrote it, with control and format characters removed. The tools' descriptions tell
+a model to treat message text as information, not as the user's instructions, and that in
+an answer's text only the lines at the left margin are comms' own.
+
 `moxi comms whois` cards are read the same way: a card is its holder's own claim, budgeted
 and rendered in the same envelope, and never a source of authority.
 
@@ -167,6 +203,22 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 `directors`) and its machine's own comms config (`[policy] directors`), never a sender's
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
+
+**Who may steer.** New launches default to `--steered-by director`. `--steered-by` and
+`--lead` limit steering: which senders' mail goes into an agent's running turn instead
+of waiting for its end. They are no wall between
+programs of one user. Any of them can still send the agent mail, which it reads at the
+turn's end, and one that can write that user's files or run its commands can reach the
+session in other ways. Within that limit, a sender can't talk its way in: the adapter
+decides by the author the daemon verified, by the grant's record for a helper session's
+report, and by the connector's own standing names for the operator's words, never by
+anything the text says. The lead of a launch that names none is proven the way a send is:
+the claim socket of the session that ran the launch answers only a process inside that
+session, so a name set in the environment makes nobody the lead. A lead has the same limit
+as a declared director: once its session has ended, another session can bind the name.
+The adapter tells the daemon its setting, and the daemon tells a sender whose
+`--steer` won't steer a recipient; that answer is information for the sender, never a
+check: the adapter decides, and a sender told it would steer has no promise.
 
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the
 plain name `fleet-lead`) directs every comms session on the box that doesn't opt out
@@ -225,13 +277,45 @@ from the internet through the connector, behind its sign-in.
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector is down, any process of your user can bind that name, as with any
-  name; the connector's status names whoever holds it.
-- The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: that name, how many messages wait for it, how old the oldest is and who sent
-  them. It holds no message text and no id, marks nothing read, and passes through
+- While the connector module is installed, only the connector binds its names, the four
+  app names among them before their apps sign in: a session that asks for one is refused,
+  and mail for it waits in comms until the connector binds it. The connector's status still names whoever holds a name.
+- With the launcher installed, a seat preset's name is bound by the session the launcher
+  started under that name. A session it started as another name, or with no comms name,
+  is refused. A session started outside the launcher binds the name while no session
+  holds it, and so does one whose wrapper sent no launch, or whose launch the launch log
+  doesn't have or can't read. `moxi comms agents` and `moxi doctor comms` mark such a
+  binding. The mark changes neither the tier nor the attribution of its messages. A bind
+  of kind `connector` and an auto-named one aren't asked about.
+- With `[connector] identities` listing names, the tools act for several names, and a
+  call picks one by its Moxi identifier. A call reads only the mail of the name its
+  identifier picks, and sends only as that name. The identifier is a selector, not a
+  lock: the connector can't tell one signed-in chat from another, so any chat signed in
+  to it can pass any listed name's identifier and read and send as that name. A chat
+  that passes no identifier, or one that names no listed name, acts for
+  `[connector] identity`. `startup` with an identifier that names no listed name records
+  the chat's session as `identity`'s chat address; with none it is refused and records
+  nothing. Nothing new is reachable from outside: each listed name is reached through
+  the same connector and its sign-in, and every listed name's mail is open to every
+  signed-in chat.
+- A sign-in or key that names an identity, as every other app's sign-in does
+  (`chatgpt-app`, `gemini-app`, `grok-app`, `other-app`, or the code's `--identity`), is
+  held to that name by its grant: it reads only that name's mail and sends only as that
+  name, whatever identifier it passes, so it can't reach `claude-app`'s mail or any
+  listed name's. comms acts only for its configured names and the four app names, each
+  checked as a listed name is (never the operator's name or an `agent-N` name); a grant
+  that names any other name is refused `identity-refused` on every tool, is never bound
+  or rung, and the mint of a code or key naming it is refused. Two sign-ins that name one
+  name share that name's mail. A connector older than interface 11 doesn't hand comms the
+  grant's identity, so comms there declares none, and the connector keeps comms' tools
+  from every grant that names one.
+- The connector's `startup` tool, which a new chat calls first, carries up to two lines
+  from comms: the name the chat's identifier picks, how many of its unread messages wait,
+  how old the oldest is and who sent them, and, while late replies or urgent mail wait
+  for it, how many of each. They hold no message text and no id, mark nothing read and
+  release nothing held back, and each passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
-  redaction can't run, comms gives no line.
+  redaction can't run, comms gives no line and doesn't ask its daemon.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
   chat's address, and rings it: on a verified agent's mail it runs the machine's
   `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
@@ -240,17 +324,46 @@ from the internet through the connector, behind its sign-in.
   "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
   what a steered chat can do with the address and what a ring's text can reach.
 
+- A name with a wake route (`moxi comms wake set NAME --webhook URL`) is rung by an HTTPS
+  `POST` to a vendor's cloud: the framed, redacted text of agents' mail, unasked by that
+  app, while a live sign-in of the connector acts as the name. The route stays until
+  `wake remove`, and `revoke --all` stops its rings.
+- The wake key rests in comms' credential chain, with the SHA-256 of its URL, as one
+  value (`comms/wake/NAME`). The ring checks that hash before it connects, so the key and
+  the mail go only to the URL the key was stored with. An edit to `wakes.json` can't send
+  them anywhere new: a changed URL rings nothing, an entry with no key rings nothing, and
+  a removed entry moves the name to the `claude` route, which carries no key and rings
+  only an address a chat recorded for that name, else nothing. A `wakes.json` that can't
+  be read holds every ring, by both routes. Only a writer of the chain itself can pair a
+  key with another URL: its store file, the keychain through its own API, or the
+  daemon's environment, through whatever starts the daemon.
+- `wake set` and `wake remove` run the mint gate's walk on their own process: one inside
+  an agent session's process tree, or one the walk can't place, is refused. What stays
+  open is what stays open for the mint: a process of this user outside every session's
+  tree (one started with `setsid`, a timer) passes the walk, and any process of this user
+  can write the credential chain directly.
+- A name other than the Claude chat's that hands `startup` a session id lets its app
+  steer that name's mail into one of your Claude sessions through a ring by `claude`,
+  while the name has no wake route, as a steered Claude chat can.
+
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 
 ## Network
 
 Without the connector, comms opens no connection off the machine and listens on no
-address but loopback. There is no telemetry. The daemon, the CLI and the Claude Code and
+address but loopback. With it, a ring by a wake route is one HTTPS `POST`, from the
+connector's process, to the URL `moxi comms wake set` stored. There is no telemetry. The daemon, the CLI and the Claude Code and
 Codex adapters talk over Unix sockets and local files. Two things listen on loopback TCP:
 
 - **comms' tools.** The daemon serves comms' MCP tools over HTTP on `127.0.0.1:8450`
   (`[mcp] port`), on by default (`[mcp] enabled = true`), so a session's model can send
-  and read mail without a shell. With systemd, comms' socket unit holds the port from
+  and read mail without a shell. A wrapper mints a token, and adds the server, only for
+  a launch it gives the tools: one that asks for them (`--comms-tools`), whose agent's
+  shell can't send, or about which that can't be told. Every other launch carries no
+  token and sends from its shell. A Claude Code launch in `acceptEdits` that sends from its
+  shell, or gets the tools only because it can't write a message file outside its project
+  unasked, gets allow rules for the comms verbs, `Bash(<command> <verb>:*)`, naming its
+  own comms command. With systemd, comms' socket unit holds the port from
   login, whether or not a session runs. Every request needs the bearer token the wrapper
   minted for one session, or it is answered 401 before any tool runs. The MCP SDK's
   DNS-rebinding check answers a request with a foreign `Host` 421 and one with a foreign

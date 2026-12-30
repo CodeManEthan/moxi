@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
+from test_landed import FakeComms
 
-from moxi_rounds import (builds, finishing, folders, install_steps, log, opening, places,
-                        state, switches, write)
+from moxi_rounds import (builds, finishing, folders, gitreads, index, install_steps, listing, log,
+                         opening, paths, places, state, switches, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -219,6 +221,20 @@ def test_a_record_that_cannot_be_read_owes_a_step_naming_the_fault(git_repo, tmp
     assert outcome.landing == landing
 
 
+def test_a_diff_git_gives_no_answer_for_owes_a_step_that_says_so(
+        git_repo, tmp_path, monkeypatch):
+    before, landing = changed(git_repo)
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"])
+    monkeypatch.setattr(gitreads, "GIT_TIMEOUT_S", 0)
+
+    owed = install_steps.check("proj-a", "main", landing, before, git_repo.root,
+                               prefix=str(prefix))
+
+    assert owed.record is True
+    assert owed.what.endswith("git diff gave no answer in 0 seconds")
+
+
 def test_a_diff_that_fails_owes_a_step_and_keeps_the_update_line(git_repo, tmp_path):
     before, _landing = changed(git_repo)
     prefix = tmp_path / "py"
@@ -329,8 +345,8 @@ def test_a_finish_records_the_install_step_and_does_not_close(ready, repo, tmp_p
     (finished,) = of_type(path, "finish.done")
     step = _step(path)
     landing = repo.rev("main")
-    assert finished["n"] == action["n"] + 1
-    assert step["n"] == finished["n"] + 1
+    assert step["n"] == action["n"] + 1
+    assert finished["n"] == step["n"] + 1
     assert done.event == finished
     assert done.install == f"install step {step['id']}: {step['what']}"
     assert step["what"] == (f"the install at {prefix} on {places.host()} carries "
@@ -381,7 +397,7 @@ def test_a_finish_records_a_fault_when_the_record_cannot_be_read(ready, tmp_path
 
     step = _step(path)
     assert done.event["type"] == "finish.done"
-    assert step["n"] == done.event["n"] + 1
+    assert done.event["n"] == step["n"] + 1
     assert step["what"].startswith(f"couldn't check the install at {prefix}:")
     assert step["how"] == UNREAD
     assert done.install.startswith(f"install step {step['id']}:")
@@ -480,8 +496,9 @@ def test_installed_writes_nothing_without_a_done_record(tmp_path):
     assert unreadable.marked == () and "not JSON" in unreadable.pending
 
 
-def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
-        git_repo, tmp_path):
+def test_installed_closes_a_carried_landing_and_tells_it_once(
+        git_repo, tmp_path, write_config, monkeypatch):
+    switch_id = "N" + "1"
     head = git_repo.rev()
     landing = git_repo.commit("work.txt", "the work")
     prefix = tmp_path / "py"
@@ -489,9 +506,14 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
                  commit=landing)
     add_project("proj-a", git_repo.root, tmp_path / "notes")
     path = put_switch("proj-a/a-round", landing=head, prefix=prefix)
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+    monkeypatch.setattr(
+        install_steps.landed, "tell_on",
+        lambda *_args, **_kwargs: pytest.fail("an install close sent an On line"))
 
-    closed = install_steps.installed(by="lead", prefix=str(prefix))
-    again = install_steps.installed(by="lead", prefix=str(prefix))
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+    again = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
 
     assert [(one.name, one.switch_id, one.commit) for one in closed.marked] == [
         ("proj-a/a-round", "N1", landing)]
@@ -500,6 +522,9 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
     assert event["read"] is True and event["value"] == landing
     assert event["host"] == places.host() and event["turn"] == "on"
     assert "record" not in event
+    assert comms.to("fleet-lead") == [
+        f"Installed: proj-a/a-round B1 ({switch_id}); the install at {prefix} is at "
+        f"{landing[:12]}."]
 
 
 def test_installed_leaves_a_step_the_record_does_not_carry_and_one_for_another_install(
@@ -545,6 +570,42 @@ def test_installed_closes_an_open_round_of_any_project(git_repo, tmp_path):
     assert marked_of(ours) and marked_of(theirs) and marked_of(missed) == []
 
 
+def test_installed_names_each_closed_step_with_its_own_source_commit(
+        git_repo, tmp_path, write_config, monkeypatch):
+    landing = git_repo.rev()
+    other_root = tmp_path / "other-root"
+    other_root.mkdir()
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["README"],
+                 commit="a" * 40,
+                 extra=[{"root": str(other_root), "repo": str(other_root),
+                         "branch": "main", "commit": "b" * 40, "dirty": False,
+                         "paths": ["."]}])
+    monkeypatch.setattr(install_steps.source, "carries",
+                        lambda _repo, _landing, prefix=None: True)
+    add_project("proj-a", git_repo.root, tmp_path / "notes-a")
+    add_project("proj-b", other_root, tmp_path / "notes-b")
+    put_switch("proj-a/one", landing=landing, prefix=prefix)
+    put_switch("proj-b/two", landing=landing, prefix=prefix, repo="proj-b")
+    put_switch("proj-a/three", landing=landing, prefix=prefix, stage="B2")
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+
+    assert sorted((one.name, one.commit[0]) for one in closed.marked) == [
+        ("proj-a/one", "a"), ("proj-a/three", "a"), ("proj-b/two", "b")]
+    (line,) = comms.to("fleet-lead")
+    switch_id = "N" + "1"
+    groups = {
+        "a": (f"proj-a/one B1 ({switch_id}), proj-a/three B2 ({switch_id}) at "
+              "aaaaaaaaaaaa"),
+        "b": f"proj-b/two B1 ({switch_id}) at bbbbbbbbbbbb"}
+    order = list(dict.fromkeys(one.commit[0] for one in closed.marked))
+    assert line == (f"Installed: {'; '.join(groups[one] for one in order)}; the install "
+                    f"at {prefix} carries each at that commit.")
+
+
 def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
     landing = git_repo.rev()
     checkout = tmp_path / "checkout"
@@ -559,6 +620,39 @@ def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
 
     assert marked.commit == landing
     assert marked_of(path)[0]["value"] == landing
+
+
+#: The count main's index rows were made under before install rows carried their kind.
+MAIN_DERIVED = 37
+
+
+def test_an_install_row_indexed_by_main_is_made_again_as_the_directors(
+        git_repo, tmp_path):
+    landing = git_repo.rev()
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    put_switch("proj-a/a-round", landing=landing, prefix=tmp_path / "py")
+    rounds_dir = folders.home("proj-a").rounds_dir
+    index.refresh("proj-a", rounds_dir, "a-round")
+    # As main's code left the row, under its count: needs director, none of the install
+    # fields.
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        (body,) = conn.execute("SELECT body FROM items WHERE kind = ?",
+                               (index.SWITCH,)).fetchone()
+        old = {key: value for key, value in json.loads(body).items()
+               if key not in {"kind", "landing", "repo", "prefix", "host"}}
+        conn.execute("UPDATE items SET body = ? WHERE kind = ?",
+                     (json.dumps(old), index.SWITCH))
+        conn.execute("UPDATE logs SET derived = ?", (MAIN_DERIVED,))
+    conn.close()
+    assert old["needs"] == "director"
+
+    (item,) = index.read("proj-a", rounds_dir, "a-round").of(index.SWITCH)
+
+    read = switches.from_body(item.id, item.body)
+    assert (read.kind, read.needs, read.landing) == ("install", "director", landing)
+    assert switches.owner(read, fenced=False) == switches.DIRECTOR
+    assert listing.operator_owes({**item.body, "due": True}) is None
 
 
 def _read_as(monkeypatch, body: dict) -> dict:
@@ -652,3 +746,179 @@ def test_installed_help_names_the_record(capsys):
     mark_help = " ".join(capsys.readouterr().out.split())
     assert ("an install switch is read from this environment's source record"
             in mark_help)
+
+
+# -- the step before finish.done, manual installs and queue landings no finish follows ----
+
+def test_a_write_cut_before_finish_done_leaves_the_step_and_the_retry_reuses_it(
+        ready, repo, tmp_path, monkeypatch):
+    path, _tree = ready
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["work.txt"])
+    appended = write.log.append
+
+    def cut(log_path, kind, *args, **kwargs):
+        if kind == "finish.done":
+            raise OSError("the machine went down")
+        return appended(log_path, kind, *args, **kwargs)
+
+    monkeypatch.setattr(write.log, "append", cut)
+    with pytest.raises(OSError):
+        finishing.finish(ROUND, "B1", by="coder", source_prefix=str(prefix))
+    monkeypatch.setattr(write.log, "append", appended)
+
+    step = _step(path)
+    assert of_type(path, "finish.done") == []
+    assert build_of(path).ended is None
+    assert main(["mark", ROUND, step["id"], "--done", "--record", POINTER,
+                 "--as", "lead"]) == 0
+
+    done = finishing.finish(ROUND, "B1", by="coder", source_prefix=str(prefix))
+
+    assert of_type(path, switches.RECORDED) == [step]
+    assert done.event["type"] == "finish.done"
+    assert done.install == ("no install step: an install step for this landing is "
+                            "already recorded")
+    assert build_of(path).ended == builds.FINISHED
+
+
+def test_a_manual_project_owes_a_step_for_every_landing_that_only_a_pointer_closes(
+        ready, repo, configure, tmp_path, capsys):
+    path, _tree = ready
+    configure("manual_install = true")
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["README"])
+
+    done = finishing.finish(ROUND, "B1", by="coder", source_prefix=str(prefix))
+
+    step = _step(path)
+    landing = repo.rev("main")
+    assert done.event["n"] == step["n"] + 1
+    assert (step["kind"], step["manual"], step["stage"], step["landing"]) == (
+        "install", True, "B1", landing)
+    assert "prefix" not in step and "host" not in step
+    assert step["what"] == f"deploy B1's landing {landing[:12]} of proj-a where proj-a runs"
+    assert step["how"] == (
+        f"deploy {landing} of proj-a, then moxi rounds mark {ROUND} {step['id']} --done "
+        f"--record PTR, PTR naming the installation and showing it carries "
+        f"{landing[:12]}")
+    assert done.install == f"install step {step['id']}: {step['what']}"
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["README"],
+                 commit=landing)
+    assert install_steps.installed(by="lead", prefix=str(prefix)).marked == ()
+    assert marked_of(path) == []
+    capsys.readouterr()
+    assert main(["mark", ROUND, step["id"], "--done", "--as", "lead"]) == 3
+    assert "marked with a pointer" in capsys.readouterr().err
+    assert main(["mark", ROUND, step["id"], "--done", "--record", POINTER,
+                 "--as", "lead"]) == 0
+    (marked,) = marked_of(path)
+    assert marked["record"] == POINTER and marked["read"] is False
+
+
+def test_manual_install_is_a_projects_true_or_false(write_config):
+    write_config("[projects.proj-a]\nmanual_install = true\n")
+    assert install_steps.is_manual(own.load(), "proj-a") is True
+    assert install_steps.is_manual(own.load(), "proj-b") is False
+    from moxi import config
+
+    with pytest.raises(config.ConfigError) as caught:
+        own.check_text('[projects.proj-a]\nmanual_install = "yes"\n')
+    assert caught.value.key == "projects.proj-a.manual_install"
+
+
+def _land_by_queue(path: Path, repo, tree) -> str:
+    """Merge `work` as the lander's member merge and record its `queue.landed`, with
+    no finish after it; give the landing."""
+    tip = tree.rev()
+    repo.git("merge", "--no-ff", "-m", "Merge branch 'work'", "work")
+    landing = repo.rev("main")
+    home = folders.home("proj-a")
+    where = write.Where(home.project, home.rounds_dir, "a-round")
+    write.record(where, by="lander", event=lambda _view, _result: write.Entry(
+        "queue.landed", {"stage": "B1", "tip": tip, "batch": "b-1", "landing": landing}))
+    return landing
+
+
+@pytest.mark.parametrize("owed", [True, False], ids=["install owed", "none owed"])
+def test_a_queue_landing_in_a_round_dropped_before_its_finish_is_checked_once(
+        ready, repo, tmp_path, owed):
+    from moxi_rounds import dropping
+
+    path, tree = ready
+    landing = _land_by_queue(path, repo, tree)
+    dropping.drop(ROUND, by="operator", record=POINTER, run_by="planner")
+    assert [one.landing for one in install_steps.unchecked(
+        state.fold(log.read_round(path)))] == [landing]
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(repo.root), branch="main",
+                 paths=["work.txt" if owed else "README"],
+                 commit=repo.rev("main~1"))
+
+    first = install_steps.installed(by="lead", prefix=str(prefix), opened=[])
+    install_steps.installed(by="lead", prefix=str(prefix))
+
+    (checked,) = of_type(path, install_steps.CHECKED)
+    assert (checked["stage"], checked["landing"]) == ("B1", landing)
+    assert install_steps.unchecked(state.fold(log.read_round(path))) == ()
+    assert first.marked == ()
+    if not owed:
+        assert of_type(path, switches.RECORDED) == []
+        assert checked["why"] == "nothing under the recorded paths changed"
+        return
+    step = _step(path)
+    assert checked["switch"] == step["id"] and step["n"] == checked["n"] - 1
+    assert step["landing"] == landing and step["prefix"] == str(prefix)
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["work.txt"],
+                 commit=landing)
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix), opened=[])
+
+    assert [(one.name, one.switch_id) for one in closed.marked] == [(ROUND, step["id"])]
+    view = state.fold(log.read_round(path))
+    assert view.status == state.DROPPED and switches.open_of(view) == ()
+    assert of_type(path, "round.opened")[0]["n"] == 1
+    assert len(of_type(path, "round.dropped")) == 1
+
+
+def test_a_queue_landing_whose_build_is_still_open_waits_for_its_finish(
+        ready, repo, tmp_path):
+    path, tree = ready
+    _land_by_queue(path, repo, tree)
+
+    assert install_steps.unchecked(state.fold(log.read_round(path))) == ()
+    install_steps.installed(by="lead", prefix=str(tmp_path / "absent"))
+    assert of_type(path, install_steps.CHECKED) == []
+
+
+def test_an_install_step_is_marked_in_a_closed_round_and_reopens_nothing(
+        ready, repo, tmp_path):
+    path, _tree = ready
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["work.txt"])
+    finishing.finish(ROUND, "B1", by="coder", source_prefix=str(prefix))
+    step = _step(path)
+    home = folders.home("proj-a")
+    where = write.Where(home.project, home.rounds_dir, "a-round")
+    write.record(where, by="lead", event=lambda _view, _result: write.Entry(
+        "round.closed", {}))
+    assert state.fold(log.read_round(path)).status == state.CLOSED
+    with pytest.raises(Refused):
+        switches.record(ROUND, how="moxi config set x y", needs="lead", by="lead",
+                        what="a new switch")
+    write_record(prefix, repo=str(repo.root), branch="main", paths=["work.txt"],
+                 commit=repo.rev("main"))
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix), opened=[])
+
+    assert [one.switch_id for one in closed.marked] == [step["id"]]
+    assert state.fold(log.read_round(path)).status == state.CLOSED
+
+
+def test_an_install_step_stays_owed_when_its_stage_leaves_the_plan():
+    left = switches.Switch(id="N1", key=None, what="w", how="h", needs="director",
+                           stage="B1", by=None, at=None, raised=0, left=True,
+                           kind=switches.INSTALL, landing="a" * 40)
+    other = switches.Switch(id="N2", key=None, what="w", how="h", needs="lead",
+                            stage="B1", by=None, at=None, raised=0, left=True)
+    assert left.is_open and other.state == switches.LEFT

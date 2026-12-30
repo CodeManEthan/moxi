@@ -42,8 +42,6 @@ read.
 - **The seal (`seal`).** The file is put in WAL mode, checkpointed empty, closed, and
   given empty `-wal` and `-shm` files, so it opens and reads with no journal-mode warning
   once its folder is read-only.
-
-Memory runs only on Linux and macOS (the index's locks are `fcntl` locks), so this does.
 """
 
 from __future__ import annotations
@@ -177,7 +175,10 @@ def copy_index(snapshot_dir: Path, *, env: Mapping[str, str] | None = None) -> P
     lock file and pointer. Returns the copy's path."""
     from moxi import files, store
 
-    n = index.current(env)
+    try:
+        n = index.current(env)
+    except index.IndexUnreadable as exc:
+        raise Refused(f"the memory index can't be read: {exc}") from None
     if n is None:
         raise Refused("there is no memory index to copy", "run `moxi memory ingest`")
     dest = copy_path(snapshot_dir)
@@ -308,12 +309,11 @@ def _drop_session(conn, harness: str, session: str) -> None:
 
 def _source_file(harness: str, source: str) -> tuple[str, str | None]:
     """The file a source key names, and the subagent its key names (a Claude Code
-    subagent read from a Cowork `audit.jsonl`)."""
-    if harness == "claude" and "#" in source:
-        path, _, agent = source.rpartition("#")
-        if os.path.basename(path) == "audit.jsonl":
-            return path, agent
-    return source, None
+    subagent read from a Cowork `audit.jsonl`, a Copilot helper), as memory's ingest
+    takes a key apart (`ingest.split_key`)."""
+    from .ingest import split_key
+
+    return split_key(harness, source)
 
 
 def _place(conn, key: tuple[str, str], by_path: Mapping[tuple[str, str], _Entry],

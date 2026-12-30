@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +84,61 @@ def test_a_key_is_told_once(clock, comms):
     assert comms.calls[0] == (MODULE, "usage", ("lead",), "near the limit")
     assert kinds() == [("key", None), ("try", None), ("resolved", None), ("try", 0),
                        ("outcome", 0)]
+
+
+@pytest.mark.parametrize("code", ["keyring-locked", "keyring-timeout"])
+def test_a_keyring_refusal_keeps_the_notice_owed_past_the_bound(clock, comms, code):
+    comms.script = [f"failed:{code}"]
+    waiting = teller.tell(MODULE, "usage", KEY, "lead", "notice", hold_s=120)
+    assert waiting.state == "trying"
+    assert waiting.sends[0].code == code
+    assert waiting.why == f"failed:{code} said"
+    assert len(comms.calls) == 1
+
+    clock.advance(teller.TELL_BOUND_S + 1)
+    (waiting,) = teller.retry_told(MODULE)
+    assert waiting.state == "trying"
+    comms.script = ["sent"]
+    (sent,) = teller.retry_told(MODULE)
+    assert sent.state == "sent"
+    assert teller.retry_told(MODULE) == ()
+    assert len(comms.calls) == 3
+
+
+def test_ten_tells_and_their_retry_each_ask_a_silent_keyring_once(clock, monkeypatch):
+    from moxi_comms import _keychain, secrets
+
+    attempts, posts = [], []
+    backend = object()
+    resolver = secrets.KeychainResolver(backend)
+
+    def request(*_args, **_kwargs):
+        attempts.append(clock())
+        return ("ok", "token") if len(attempts) > 2 else ("timeout", None)
+
+    def send(_module, _name, _to, notice, **_kwargs):
+        try:
+            assert resolver.get("notices")["value"] == "token"
+        except secrets.KeyringUnavailable as exc:
+            return SendResult("failed", refusal=Refusal(exc.code, str(exc)))
+        posts.append(notice)
+        return SendResult("sent", message_id=notice)
+
+    monkeypatch.setattr(_keychain, "request", request)
+    monkeypatch.setattr(secrets, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(teller, "_send_as", send)
+    for index in range(10):
+        told = teller.tell(MODULE, "usage", ("pending", str(index)), "lead", str(index))
+        assert told.state == "trying"
+    assert len(attempts) == 1
+
+    clock.advance(teller.TELL_BOUND_S + 1)
+    assert [told.state for told in teller.retry_told(MODULE, hold_s=60)] == ["trying"] * 10
+    assert len(attempts) == 2 and posts == []
+    assert [told.state for told in teller.retry_told(MODULE)] == ["sent"] * 10
+    assert posts == [str(index) for index in range(10)]
+    assert teller.retry_told(MODULE) == ()
 
 
 def test_one_send_to_all_or_one_per_name(clock, comms):
@@ -578,3 +634,102 @@ def test_a_tell_checks_each_line_it_reads_once(clock, comms, monkeypatch):
                        to_queue_owner=True)
     assert told.state == "sent" and len(told.sends) == 2
     assert len(checks) <= len(parsed) + 40, (len(checks), len(parsed))
+
+
+# ------------------------------------------------------------------------------- held
+
+class HeldComms(Comms):
+    """A fake `send_as` that also takes `held`, kept with each call."""
+
+    def __init__(self, *outcomes):
+        super().__init__(*outcomes)
+        self.held = []
+
+    def __call__(self, module, name, to, text, *, expires, interrupt, held=False):
+        self.held.append(held)
+        return super().__call__(module, name, to, text, expires=expires,
+                                interrupt=interrupt)
+
+
+@pytest.fixture
+def held_comms(monkeypatch):
+    fake = HeldComms()
+    monkeypatch.setattr(teller, "_send_as", fake)
+    places = []
+    monkeypatch.setattr(teller, "_session_place", lambda: places[0] if places else None)
+    fake.places = places
+    return fake
+
+
+def test_a_held_key_sends_held_mail_and_says_so_on_its_key_line(clock, held_comms):
+    told = teller.tell("rounds", "rounds", KEY, "lead", "two are open", held=True,
+                       retry_reserved=True)
+    assert told.state == "sent" and held_comms.held == [True]
+    assert lines("rounds")[0]["held"] is True
+    teller.tell("rounds", "rounds", ("other",), "lead", "plain")
+    assert held_comms.held == [True, False]
+    assert "held" not in lines("rounds")[-5]
+
+
+def test_held_mail_never_steers(clock, held_comms):
+    with pytest.raises(ValueError, match="can't steer"):
+        teller.tell("rounds", "rounds", KEY, "lead", "hi", held=True, interrupt=True)
+    assert lines("rounds") == []
+
+
+def test_the_text_is_read_afresh_before_the_first_try_and_kept_with_it(clock, held_comms):
+    seen = []
+
+    def reread(told, fields):
+        seen.append(told.text)
+        return teller.Fresh("one is open")
+
+    told = teller.tell("rounds", "rounds", KEY, "lead", "two are open", held=True,
+                       recheck=reread)
+    assert told.state == "sent" and told.text == "one is open"
+    assert held_comms.calls == [("rounds", "rounds", ("lead",), "one is open")]
+    # Before the recipients' read, then before the send, which reads the text kept.
+    assert seen == ["two are open", "one is open"]
+    # The try that first read the new text keeps it; the next reads it from there.
+    assert [each.get("text") for each in lines("rounds") if each["kind"] == "try"] == [
+        "one is open", None]
+
+
+def test_a_held_keys_recheck_runs_before_every_try(clock, held_comms):
+    held_comms.script = ["offline", "sent"]
+    texts = iter(["three are open", "two are open", "one is open"])
+    told = teller.tell("rounds", "rounds", KEY, "lead", "four are open", held=True,
+                       recheck=lambda told, fields: teller.Fresh(next(texts)))
+    assert told.state == "trying"
+    (again,) = teller.retry_told("rounds", recheck=lambda told, fields: teller.Fresh(
+        next(texts)))
+    assert again.state == "sent" and again.text == "one is open"
+    assert [call[3] for call in held_comms.calls] == ["two are open", "one is open"]
+
+
+def test_an_empty_fresh_text_or_a_reason_sends_nothing(clock, held_comms):
+    blank = teller.tell("rounds", "rounds", KEY, "lead", "one is open", held=True,
+                        recheck=lambda told, fields: teller.Fresh(" "))
+    assert blank.state not in ("sent", "trying") and blank.sends == ()
+    assert blank.why == "nothing is left to tell"
+    gone = teller.tell("rounds", "rounds", ("b",), "lead", "one is open", held=True,
+                       recheck=lambda told, fields: "it was answered")
+    assert held_comms.calls == []
+    assert gone.state not in ("sent", "trying") and gone.why == "it was answered"
+
+
+@pytest.mark.parametrize("place", ["inside", "unplaced"])
+def test_held_mail_is_tried_only_from_outside_every_session(clock, held_comms, place):
+    held_comms.places.append(place)
+    asked = []
+    told = teller.tell("rounds", "rounds", KEY, "lead", "one is open", held=True,
+                       retry_reserved=True,
+                       recheck=lambda told, fields: asked.append(1))
+    assert told.state == "trying" and held_comms.calls == [] and asked == []
+    assert kinds("rounds") == [("key", None)]
+    clock.advance(teller.SENDING_S + 1)       # past the wait for the key's own writer
+    assert teller.retry_told("rounds") == ()
+    assert kinds("rounds") == [("key", None)]
+    held_comms.places.clear()
+    (sent,) = teller.retry_told("rounds", recheck=lambda told, fields: asked.append(1))
+    assert sent.state == "sent" and held_comms.held == [True] and len(asked) == 2

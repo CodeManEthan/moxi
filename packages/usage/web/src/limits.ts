@@ -1,6 +1,6 @@
-// <moxi-usage-limits>: one meter per plan window, with its label, percent, reset time,
-// the reading's age and when it fills (or why that isn't known), and its state and
-// reason. It reads `/api/limits`, then follows the topic `limits`.
+// <moxi-usage-limits>: one meter per plan window, with its label, percent, reset time, a
+// reset ahead of schedule, the reading's age and when it fills (or why that isn't known),
+// and its state and reason. It reads `/api/limits`, then follows the topic `limits`.
 
 import { css, html, LitElement, nothing } from "lit";
 import { api, subscribe, times } from "/m/ui/client.js";

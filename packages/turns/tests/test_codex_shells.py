@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 from moxi_turns import codex as codex_module
@@ -13,7 +11,6 @@ from moxi_turns.endpoint import Endpoint
 from conftest import end_endpoint
 from test_codex_host import FakeAppServer, FakeClient, _host
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no pipe server yet")
 
 
 @pytest.fixture
@@ -229,6 +226,19 @@ def test_a_start_after_the_later_list_snapshot_survives_its_reconcile(turns_env)
         assert [entry["id"] for entry in entries] == ["p1", "p3"]
         assert entries[1] == {"id": "p3", "tail": "new1\n", "tail_cut": False,
                               "tail_at": entries[1]["tail_at"]}
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_another_threads_terminal_list_leaves_the_sessions_records_alone(turns_env):
+    session, endpoint, harness, made = terminal_host(
+        turns_env, [{"processId": "p1", "itemId": "other-item"}])
+    try:
+        command(made[0], "started", "p1", "i1")
+        assert harness._terminals(made[0], "another-thread") == ["p1"]
+        assert harness._shell_items == {"i1": "p1"}
+        assert harness._terminals(made[0], "thread-1") == ["p1"]
+        assert harness._shell_items == {"i1": "p1", "other-item": "p1"}
     finally:
         end_endpoint(endpoint)
 

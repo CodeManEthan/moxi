@@ -107,6 +107,8 @@ PARSES = [
       "from_record": None, "dry_run": False, "json": False}),
     (["relaunch", "--self", "--handoff", "h.md", "--dry-run", "--json"],
      {"self": True, "dry_run": True, "json": True}),
+    (["relaunch", "--self", "--dry-run", "--json"],
+     {"self": True, "handoff": None, "dry_run": True, "json": True}),
     (["relaunch", SID], {"target": SID, "self": False, "handoff": None}),
     (["relaunch", "boss@work", "--dry-run"], {"target": "boss@work", "dry_run": True}),
     (["relaunch", "--status", "ab12", "--json"], {"status": "ab12", "json": True}),
@@ -293,6 +295,29 @@ def test_relaunch_self_dry_run_and_json(monkeypatch, capsys):
     assert status == codes.OK
     assert json.loads(out) == {"outcome": "dry-run", "session_id": SID}
     assert seen == [(("h.md",), {"dry_run": True})]
+
+
+def test_relaunch_self_dry_run_without_a_handoff_asks_whether_it_can(monkeypatch, capsys):
+    seen = calls(monkeypatch, relaunch, "arm_self",
+                 result(codes.OK, "can relaunch", outcome="dry-run", run_open=False))
+    status, out, _ = run(["relaunch", "--self", "--dry-run", "--json"], capsys)
+    assert status == codes.OK
+    assert json.loads(out) == {"outcome": "dry-run", "run_open": False}
+    assert seen == [((None,), {"dry_run": True})]
+
+
+def test_relaunch_self_dry_run_without_a_handoff_refuses_in_the_launchers_words(
+        monkeypatch, capsys):
+    calls(monkeypatch, relaunch, "arm_self",
+          relaunch.Refused("no-self-recycle", "launch r1 has recycle_at_limit off, so it "
+                                              "can't relaunch itself",
+                           "finish the work and stop; a launch with recycle_at_limit "
+                           "relaunch can recycle itself"))
+    status, out, err = run(["relaunch", "--self", "--dry-run", "--json"], capsys)
+    assert status == codes.REFUSED and out == ""
+    line, hint = err.splitlines()
+    assert line.endswith("[no-self-recycle]") and "recycle_at_limit off" in line
+    assert "recycle_at_limit relaunch" in hint
 
 
 def test_relaunch_self_with_no_launch_log_is_refused_and_makes_nothing(tmp_path, capsys):
@@ -641,7 +666,7 @@ def test_resume_hands_the_slot_and_the_warn_printer_over(monkeypatch, capsys):
     status, out, _ = run(["resume", SID, "--slot", "4"], capsys)
     assert (status, out) == (codes.OK, "launch r9 started in slot 4\n")
     assert seen == [((SID,), {"slot": "4", "brief": None, "brief_file": None,
-                              "plain": False, "warn": cli._warn})]
+                              "plain": False, "warn": cli._warn, "from_cli": True})]
     run(["resume", SID], capsys)
     assert seen[-1][1]["slot"] is None
     run(["resume", SID, "--plain"], capsys)

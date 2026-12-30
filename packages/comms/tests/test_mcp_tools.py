@@ -8,18 +8,22 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import re
+import threading
+import time
 
 import pytest
-from conftest import LIVE_S, projects_root, same_history_lines, wait_until, warm_session
+from conftest import (LIVE_S, projects_root, same_history_lines, wait_until, warm_session,
+                      write_config)
 
-from moxi_comms import claimfile, config, sending
+from moxi_comms import api, claimfile, config, directory, sending
 from moxi_comms.client import DaemonClient
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp import inprocess, tokens
 from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.membership import ProcView, Root
-from moxi_comms.paths import daemon_socket
+from moxi_comms.paths import comms_db, daemon_socket
 
 PLANNER = "planner@proj-a"
 CLAIM = "tools-planner-1"
@@ -60,6 +64,11 @@ def send(tools, to, text, *, posture="none", **kw):
     return call(tools, "send", **params)
 
 
+def state_of(tools, message_id) -> str:
+    got = call(tools, "history", identity=None, limit=20)
+    return {m["id"]: m["state"] for m in got.structured_content["messages"]}[message_id]
+
+
 def text_of(result) -> str:
     assert len(result.content) == 1
     return result.content[0].text
@@ -85,10 +94,10 @@ def test_the_parameters_are_the_designed_ones():
     got = {t["name"]: t["inputSchema"] for t in listed()}
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
-        "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
-                 "new_name", "ask", "asks", "see", "on"},
-        "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
-                  "see", "on"},
+        "send": {"to", "text", "posture", "expires", "steer", "reply_to", "new",
+                 "new_name", "ask", "asks", "see", "on", "words", "asked"},
+        "reply": {"message_id", "text", "posture", "expires", "steer", "ask", "asks",
+                  "see", "on", "words", "asked"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
     assert got["send"]["required"] == ["to", "text", "posture"]
@@ -104,7 +113,7 @@ def test_the_parameters_are_the_designed_ones():
     assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, 200, 20)
     assert got["history"]["properties"]["skip"] == {"type": "integer", "minimum": 0,
                                                     "default": 0}
-    for name in ("interrupt", "new", "new_name"):
+    for name in ("steer", "new", "new_name"):
         assert got["send"]["properties"][name] == {"type": "boolean", "default": False}
     for tool in ("send", "reply"):
         props = got[tool]["properties"]
@@ -112,15 +121,23 @@ def test_the_parameters_are_the_designed_ones():
             assert props[name]["type"] == "array", (tool, name)
             assert props[name]["items"] == {"type": "string"}, (tool, name)
         assert props["on"]["type"] == "string", tool
-        assert all(n not in got[tool]["required"] for n in ("ask", "asks", "on")), tool
+        assert props["words"] == {"type": "array", "items": {"type": "string"},
+                                  "minItems": 1, "maxItems": 8,
+                                  "description": "the operator's quotes, exactly as heard"}
+        assert props["asked"]["type"] == "string", tool
+        assert all(n not in got[tool]["required"]
+                   for n in ("ask", "asks", "on", "words", "asked")), tool
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
-    """The functions validate what the schemas publish: no parameter on one side only."""
+    """The functions validate what the schemas publish: no parameter on one side only,
+    but `interrupt`, the older spelling of `steer`, which `send` and `reply` take and no
+    schema names."""
     functions = mcp_tools.Tools(daemon=None)._functions()
     for name, fn in functions.items():
+        older = {"interrupt"} if name in ("send", "reply") else set()
         assert set(inspect.signature(fn).parameters) == set(
-            mcp_tools.INPUTS[name]["properties"]), name
+            mcp_tools.INPUTS[name]["properties"]) | older, name
 
 
 def test_no_tool_names_a_sender():
@@ -141,10 +158,10 @@ def test_no_tool_names_a_sender():
             assert "identity" not in names
 
 
-def test_the_whole_list_is_at_most_7000_characters():
-    """About 1.75k tokens: Codex loads the list into every thread up front."""
+def test_the_whole_list_is_at_most_7800_characters():
+    """About 1.95k tokens: Codex loads the list into every thread up front."""
     size = len(json.dumps(listed()))
-    assert size <= 7000, size
+    assert size <= 7800, size
 
 
 def test_descriptions_are_the_designed_texts_in_plain_words():
@@ -183,7 +200,10 @@ def test_every_tool_declares_an_output_schema():
 # ======================================================================= send, reply
 
 def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, tools):
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     got = send(tools, ["reviewer"], "hello", expires="6h", interrupt=True)
+    after = time.time()
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
@@ -191,7 +211,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
-    assert abs(s["expires_at"] - (rig.clock() + 6 * 3600)) <= 2
+    assert before + 6 * 3600 <= s["expires_at"] <= after + 6 * 3600
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
@@ -266,8 +286,11 @@ def test_a_send_with_no_expires_takes_the_configs_and_never_has_none(rig, planne
     default = send(tools, ["reviewer"], "a").structured_content
     assert config.load().delivery.expiry == "never"     # the suite's config
     assert default["expires_at"] is None and default["interrupt"] is False
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     days = send(tools, ["reviewer"], "a", expires="3d").structured_content
-    assert abs(days["expires_at"] - (rig.clock() + 3 * 86400)) <= 2
+    after = time.time()
+    assert before + 3 * 86400 <= days["expires_at"] <= after + 3 * 86400
     never = send(tools, "reviewer", "b", expires="never").structured_content
     assert never["expires_at"] is None
 
@@ -291,12 +314,16 @@ def test_a_refusal_is_an_error_result_with_its_code(rig, planner, reviewer, tool
     got = send(tools, ["reviewer"], "x" * 20000)
     assert got.is_error and got.structured_content["refusal"] == "too-long"
     assert "Nothing was sent." in text_of(got)
+    assert got.structured_content["message"] == text_of(got)
 
 
 def test_never_bound_names_new_name_and_new_name_goes_through(rig, planner, tools):
     got = send(tools, ["nobody-yet"], "hello")
     assert got.is_error and got.structured_content["refusal"] == "never-bound"
     assert "new_name: true" in text_of(got) and "the agents tool" in text_of(got)
+    # The structured part alone, all a Codex model is handed, carries the sentence and
+    # its cure.
+    assert got.structured_content["message"] == text_of(got)
     assert "--" not in text_of(got)
     again = send(tools, ["nobody-yet"], "hello", new_name=True)
     assert again.structured_content["outcome"] == "sent", text_of(again)
@@ -334,7 +361,7 @@ def test_an_open_ask_names_the_reply_tool_and_new_goes_through(rig, planner, rev
     assert re.sub(r"\(\d+s ago\)", "(AGE)", text).splitlines() == [
         f"{reviewer.identity} asked you for a single reply in msg {ask} (AGE), and it is "
         "still open. If this message is that reply, send it with",
-        f"  the reply tool with message_id: {ask}, interrupt: true, posture: none",
+        f"  the reply tool with message_id: {ask}, steer: true, posture: none",
         "so it threads and closes the ask. If it is something else, set new: true and it "
         "goes as a new message. Nothing was sent."]
     passed = send(tools, ["reviewer"], "something else", new=True)
@@ -407,9 +434,9 @@ def test_the_cure_flags_in_the_tools_words():
     args = SimpleNamespace(held=True, standing=True, interrupt=True, expires="6h",
                            posture="once")
     assert sending._cure_flags(args, tool=True) == (
-        ", interrupt: true, expires: 6h, posture: once")
+        ", steer: true, expires: 6h, posture: once")
     assert sending._cure_flags(args) == (
-        " --held --interrupt --expires 6h --standing --posture once")
+        " --held --steer --expires 6h --standing --posture once")
 
 
 def test_a_context_takes_only_its_vocabularies():
@@ -477,6 +504,49 @@ def test_history_shows_each_messages_state(rig, planner, reviewer, tools):
     assert rows[waits]["state"] == "waiting"
     assert rows[withdrawn]["state"] == "withdrawn"
     assert "[withdrawn]" in text_of(got)
+
+
+def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools,
+                                                   monkeypatch):
+    """A send returns before the daemon routes its message. Until then nobody has had it
+    and no queue has a row for it."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, first) == "delivered", LIVE_S)
+    let_go, real = threading.Event(), rig.daemon._route
+
+    def held(msg, **kw):
+        assert let_go.wait(LIVE_S)
+        return real(msg, **kw)
+
+    monkeypatch.setattr(rig.daemon, "_route", held)
+    try:
+        unbound = send(tools, ["later-one"], "waits", new_name=True)
+        unbound = unbound.structured_content["message_id"]
+        bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
+        assert rig.daemon.routed_to() < int(unbound)
+        assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
+    finally:
+        let_go.set()
+    assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
+    assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
+    assert state_of(tools, first) == "delivered"
+
+
+def test_a_message_handed_over_above_a_held_mark_reads_as_delivered(rig, planner,
+                                                                    reviewer, tools):
+    """The stored mark stays below a message that wasn't routed, until a rescan. A later
+    message is routed all the same."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(first),
+                      LIVE_S)
+    rig.daemon._hold_routed()
+    later = send(tools, ["reviewer"], "later").structured_content["message_id"]
+    unbound = send(tools, ["later-one"], "waits", new_name=True)
+    unbound = unbound.structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, later) == "delivered", LIVE_S)
+    assert wait_until(lambda: rig.daemon.routed_to() >= int(unbound), LIVE_S)
+    assert rig.daemon.books.routed_through() < int(later), "the mark is held"
+    assert state_of(tools, unbound) == "waiting"
 
 
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
@@ -597,3 +667,261 @@ def test_each_tool_answers_over_http(rig, serving):
     author = rig.record.get_message(sent.structured_content["message_id"])
     assert author is not None
     reviewer.stop()
+
+
+# ======================================================================= the start count
+
+def endpoint_listing(daemon, token) -> list[dict]:
+    """The tools the daemon's endpoint lists to an MCP client: name, description and input
+    schema of each."""
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def run():
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+                                      timeout=20) as http:
+            async with streamable_http_client(daemon.mcp_url, http_client=http) as (r, w):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    return (await session.list_tools()).tools
+
+    tools = asyncio.run(asyncio.wait_for(run(), 30))
+    return [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+            for t in tools]
+
+
+def counted_tools(harness: str = "codex"):
+    """comms' tools part in turns' start count for a launch of `harness` as planner, or
+    None for none."""
+    import os
+
+    from moxi_turns import PreviewRequest
+
+    from moxi_comms import start_preview
+
+    parts = start_preview.preview(PreviewRequest(harness, os.getcwd(), "planner",
+                                                 {"scope": "proj-a"}, dict(os.environ)))
+    tools = [p for p in parts if p.kind == "tools"]
+    assert len(tools) <= 1
+    return tools[0] if tools else None
+
+
+def definitions_of(part) -> list[dict]:
+    return [json.loads(line) for line in part.later_text.splitlines()]
+
+
+def test_the_counted_tools_are_the_ones_the_endpoint_lists(serving):
+    daemon, token = serving
+    listing = endpoint_listing(daemon, token)
+    part = counted_tools()
+    assert definitions_of(part) == listing
+    assert part.text == "- mcp__comms"
+    assert counted_tools("claude").text.splitlines() == [
+        f"mcp__comms__{t['name']}" for t in listing]
+
+
+def test_the_online_count_keeps_the_served_expiry_and_question_text(
+        request, monkeypatch):
+    from moxi_comms import asks
+    from moxi_comms.mcp.definitions import definitions
+
+    monkeypatch.delenv("MOXI_COMMS_DELIVERY_EXPIRY")
+    write_config(None, '[delivery]\nexpiry = "24h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: True)
+    daemon, token = request.getfixturevalue("serving")
+    listing = endpoint_listing(daemon, token)
+    assert listing == definitions("24h", taught=True)
+    write_config(None, '[delivery]\nexpiry = "2h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: False)
+    assert definitions_of(counted_tools()) == listing
+    daemon.stop()
+    assert definitions_of(counted_tools()) == definitions("2h", taught=False)
+
+
+def test_an_online_count_with_no_definition_inputs_raises(serving, monkeypatch):
+    real = DaemonClient.call
+
+    def call(self, method, *args, **kw):
+        answer = real(self, method, *args, **kw)
+        if method == "mcp_endpoint":
+            return {key: answer[key] for key in ("served", "url", "why")}
+        return answer
+
+    monkeypatch.setattr(DaemonClient, "call", call)
+    with pytest.raises(ValueError, match="tool descriptions"):
+        counted_tools()
+
+
+def test_a_daemon_that_does_not_serve_them_counts_none(rig):
+    assert DaemonClient(daemon_socket()).connect().call("mcp_endpoint")["served"] is False
+    assert counted_tools() is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_with_the_daemon_off_the_counted_tools_are_those_it_will_serve(rig, enabled):
+    if not enabled:
+        write_config(None, "[mcp]\nenabled = false\n")
+    rig.daemon.stop()
+    part = counted_tools()
+    daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False,
+                    serve_tools=True, mcp_port=0)
+    rig.daemon = daemon
+    daemon.start()
+    client = DaemonClient(daemon_socket()).connect()
+    try:
+        served = client.call("mcp_endpoint")["served"]
+        assert served is enabled
+        if not enabled:
+            assert part is None
+            return
+        assert part.note == "its six message tools, once comms runs"
+        key = "64001-s64001"
+        claimfile.write(key, {"key": key, "keying": "pid", "state": "bound",
+                              "roots": [Root(64001, "s64001").as_dict()]})
+        daemon.proc_view = View({64001: (1, "s64001")})
+        client.bind(name="planner", scope="proj-a", adapter="codex", claim=key)
+        token = tokens.mint()
+        assert client.mcp_token(tokens.digest(token)) == {"served": True}
+        assert definitions_of(part) == endpoint_listing(daemon, token)
+    finally:
+        client.close()
+
+
+def test_the_definitions_and_the_preview_load_no_mcp_library():
+    """`mcp.definitions` and the start preview are read in a launch's own process."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys\n"
+            "import moxi_comms.mcp.definitions as d, moxi_comms.start_preview\n"
+            "d.definitions('24h', taught=True)\n"
+            "assert 'moxi_comms.daemon' not in sys.modules\n"
+            "print(sorted({n.split('.')[0] for n in sys.modules} & "
+            "{'mcp', 'uvicorn', 'starlette', 'pydantic', 'httpx2'}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+# ======================================================================= the operator's words
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+TYPED = 'The operator agreed.\n::words {"said": ["Yes."]}'
+
+
+@pytest.fixture
+def carrier(rig, bind_answered):
+    """planner@proj-a as a name in `[words] from`, standing when it binds under `CLAIM`,
+    its tool token registered: the sender whose words lines `operator_words` reads."""
+    write_config(None, '[words]\nfrom = ["planner@proj-a"]\n')
+    conn = directory.connect(comms_db())
+    try:
+        with conn:
+            conn.execute("INSERT INTO identities(name, scope, status, created_at, kind) "
+                         "VALUES ('planner', 'proj-a', 'active', "
+                         "'2026-01-01T00:00:00+00:00', 'agent')")
+    finally:
+        conn.close()
+    client, _answer = bind_answered(
+        name="planner", scope="proj-a", adapter="claude-shim", session_id=warm_session(),
+        projects_root=str(projects_root()), turned=True, claim=CLAIM)
+    client.mcp_token(tokens.digest(tokens.mint()))
+    assert rig.daemon.bindings[PLANNER].tier == "standing"
+
+
+def test_the_descriptions_state_the_exact_words_rule():
+    for tool in ("send", "reply"):
+        text = mcp_tools.descriptions()[tool]
+        for part in ("words: only what the operator said", "each quote exactly as heard",
+                     "none of your reading", "asked: the question as put to the operator",
+                     "Leave both out with nothing to relay", "asked needs words"):
+            assert part in text, (tool, part)
+
+
+def test_the_signatures_carry_words_and_asked_as_structured_inputs():
+    functions = mcp_tools.Tools(daemon=None)._functions()
+    for tool in ("send", "reply"):
+        params = inspect.signature(functions[tool]).parameters
+        assert params["words"].default is None and params["asked"].default is None
+        assert "list[str]" in str(params["words"].annotation), tool
+
+
+@pytest.mark.parametrize("backend", ["local"], indirect=True)
+def test_send_and_reply_carry_the_operators_words_exactly(rig, carrier, reviewer, tools):
+    got = send(tools, ["reviewer"], "B first.", words=list(SAID), asked=ASKED)
+    assert not got.is_error, text_of(got)
+    said = api.operator_words(got.structured_content["message_id"])
+    assert (said.author, said.said, said.asked, said.why) == (PLANNER, SAID, ASKED, None)
+    asked = str(rig.post_as(reviewer.identity, [PLANNER], "which first?").id)
+    got = call(tools, "reply", message_id=asked, text="B.", posture=None,
+               words=[SAID[0]], asked=None)
+    assert not got.is_error, text_of(got)
+    said = api.operator_words(got.structured_content["message_id"])
+    assert (said.said, said.asked, said.why) == ((SAID[0],), None, None)
+
+
+class _NoTarget:
+    """An asks provider with no target for the questions: they go in the text."""
+
+    def prepare(self, request):
+        return {}
+
+
+def test_ask_and_see_stay_before_the_words_line(rig, planner, reviewer, tools,
+                                                monkeypatch):
+    from moxi_comms import asks
+
+    monkeypatch.setattr(asks, "provider", lambda *a, **k: _NoTarget())
+    got = send(tools, ["reviewer"], "Here.", posture="once", ask=["Is B right?"],
+               see=["comms:12"], words=["B first."], asked="Which first?")
+    assert not got.is_error, text_of(got)
+    content = rig.record.get_message(got.structured_content["message_id"]).content
+    lines = content.splitlines()[1:]
+    assert lines == ["Here.", "", "Question: Is B right?", "See: comms:12",
+                     '::words {"said": ["B first."], "asked": "Which first?"}'], lines
+
+
+@pytest.mark.parametrize("tool", ["send", "reply"])
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([""], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+    (["a" * 1801], None, "1801 characters"),
+])
+def test_words_that_cannot_go_are_refused(rig, planner, reviewer, tools, tool, words,
+                                          asked, why):
+    asked_id = str(rig.post_as(reviewer.identity, [PLANNER], "well?").id)
+    before = len(rig.record.history(rig.names_channel))
+    if tool == "send":
+        got = send(tools, ["reviewer"], "x", words=words, asked=asked)
+    else:
+        got = call(tools, "reply", message_id=asked_id, text="x", words=words, asked=asked)
+    assert got.is_error and got.structured_content["refusal"] == "words-shape"
+    assert why in text_of(got) and "Nothing was sent." in text_of(got)
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+@pytest.mark.parametrize("tool", ["send", "reply"])
+def test_prose_ending_in_a_words_line_is_refused(rig, planner, reviewer, tools, tool):
+    asked_id = str(rig.post_as(reviewer.identity, [PLANNER], "well?").id)
+    before = len(rig.record.history(rig.names_channel))
+    if tool == "send":
+        got = send(tools, ["reviewer"], TYPED, words=["Yes."])
+    else:
+        got = call(tools, "reply", message_id=asked_id, text=TYPED)
+    assert got.is_error and got.structured_content["refusal"] == "words-line"
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_the_body_cap_counts_the_text_and_its_words_line(rig, planner, reviewer, tools):
+    text = "x" * (rig.record.max_content_length - 400)
+    got = send(tools, ["reviewer"], text, words=["y" * 500])
+    assert got.is_error and got.structured_content["refusal"] == "too-long"
+    assert not send(tools, ["reviewer"], text).is_error

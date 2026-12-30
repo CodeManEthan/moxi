@@ -9,6 +9,7 @@ import logging
 import os
 import stat
 import sys
+import threading
 import time
 
 import pytest
@@ -16,7 +17,7 @@ import pytest
 import fake_opencode
 from fake_opencode import DROP_ADMITTED, DROP_UNADMITTED, FakeOpenCode
 from moxi_dev.testing import PROC_WAIT_S, console_script
-from moxi_turns import opencode, opencode_plugin
+from moxi_turns import opencode, opencode_plugin, opencode_server
 from moxi_turns.client import TurnsError
 from moxi_turns.results import (Agent, Ended, Failed, Lost, Ran, Refused, Started,
                                 TurnEnded)
@@ -58,7 +59,9 @@ class InProc:
 
     def start(self):
         self.fake = FakeOpenCode(password=self.env["OPENCODE_SERVER_PASSWORD"],
-                                 store=self.world.store, auto=self.world.auto).start()
+                                 store=self.world.store, auto=self.world.auto)
+        self.fake.create_gate = self.world.create_gate
+        self.fake.start()
         self.world.servers.append(self)
         self.world.configs.append(json.loads(self.env["OPENCODE_CONFIG_CONTENT"]))
         return self
@@ -78,7 +81,7 @@ class InProc:
         self.dead = True
         self.fake.stop()
 
-    def stop(self, grace=0):
+    def stop(self, grace=0, *, wait=False):
         if self.fake is not None and not self.dead:
             self.fake.stop()
         self.dead = True
@@ -91,6 +94,8 @@ class World:
         self.configs: list[dict] = []
         self.auto = True
         self.made = 0
+        #: Handed to each fake: set, its `POST /session` answers only once it is set.
+        self.create_gate: threading.Event | None = None
 
     def factory(self, binary, *, env, cwd, on_line=None):
         self.made += 1
@@ -113,7 +118,8 @@ def host(turns_env, tmp_path):
         world.auto = auto
         h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                      server_factory=world.factory,
-                                     backoff_factory=lambda: itertools.repeat(0.05), **kw)
+                                     backoff_factory=lambda: itertools.repeat(0.05),
+                                     version=lambda _binary: "1.19.6", **kw)
         s = opencode._run(h)
         made.append(h)
         return s, h, world
@@ -178,6 +184,62 @@ def test_no_instructions_lays_the_options_alone(host):
 
 
 # -- the session ---------------------------------------------------------------------------
+
+def _slow_first_session(monkeypatch, world_of):
+    """Every request but the session's counts unanswered after 0.3 s; the session's is
+    answered once the test sets the gate it returns."""
+    monkeypatch.setattr(opencode_server, "REQUEST_TIMEOUT", 0.3)
+    monkeypatch.setattr(opencode_server, "FIRST_START_SAY_S", 0.2, raising=False)
+    gate = threading.Event()
+    world_of.create_gate = gate
+    return gate
+
+
+def test_the_first_session_is_waited_for_past_the_request_bound_and_said(
+        turns_env, tmp_path, monkeypatch, capsys):
+    world = World(tmp_path)
+    gate = _slow_first_session(monkeypatch, world)
+    threading.Timer(1.0, gate.set).start()
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=lambda _binary: "1.19.6")
+    try:
+        s = opencode._run(h)
+        assert s.session_id == h.session_id and world.made == 1
+        assert h.http.timeout == 0.3, "the other requests keep their bound"
+    finally:
+        end_endpoint(h.endpoint)
+    said = capsys.readouterr().err
+    assert said.count("Waiting for OpenCode to make its first session") == 1
+    assert "up to 15 minutes" in said
+
+
+def test_a_server_that_ends_while_its_first_session_is_awaited_fails_the_launch(
+        turns_env, tmp_path, monkeypatch):
+    world = World(tmp_path)
+    gate = _slow_first_session(monkeypatch, world)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=lambda _binary: "1.19.6")
+    threading.Timer(1.0, lambda: world.servers[-1].kill()).start()
+    try:
+        with pytest.raises(opencode.OpenCodeOffline,
+                           match="the opencode server ended before it answered"):
+            opencode._run(h)
+    finally:
+        gate.set()
+        h.close()
+
+
+def test_the_session_answer_says_neither_window_nor_guards(host):
+    s, h, world = host()
+    answer = h.endpoint.session()
+    assert "window" not in answer and "guards" not in answer
+    s.refresh()
+    assert (s.window, s.guards) == (None, None)
+
 
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
@@ -518,7 +580,8 @@ def test_a_delivery_handed_during_startup_ready_waits_for_its_context(
     world = World(tmp_path)
     h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
                                  server_factory=world.factory,
-                                 backoff_factory=lambda: itertools.repeat(0.05))
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=lambda _binary: "1.19.6")
     endpoint = Endpoint(h, env=h.env).open()
     starter = threading.Thread(target=h.start, daemon=True)
     try:
@@ -550,6 +613,40 @@ def test_running_child_sessions_are_subagents(host):
     assert s.facts().agents == 1
     d = s.deliver("x", only_if_idle=True, refuse_agents=True)
     assert bare(d.wait_started(5)) == Refused("busy-agents")
+
+
+def test_a_delivery_left_unposted_puts_the_old_code_line_back(host, monkeypatch):
+    """The OpenCode host knows whether the delivery its prompt answer rode was posted: one
+    refused puts the old-code line back, and the next one posted carries it."""
+    from moxi_turns import code as turns_code
+    from moxi_turns import old_code as turns_old_code
+
+    class Old:
+        def __init__(self, harness, env, *, plugin_file=None):
+            pass
+
+        def look(self):
+            return {"state": "old", "packages": ["turns"], "since": 1.0, "why": None}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(turns_code, "Held", Old)
+    monkeypatch.setattr(turns_old_code, "harness_above", lambda pid, env, view=None: None)
+    monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, "restart now")
+    s, h, world = host()
+    child = world.fake.create_session(parent=h.session_id)["id"]
+    world.fake.set_status(child, "busy")
+    refused = s.deliver("x", only_if_idle=True, refuse_agents=True)
+    assert bare(refused.wait_started(5)) == Refused("busy-agents")
+    assert until(lambda: h.endpoint._old_code.owed())
+    assert h.endpoint.session()["code"]["asked"] == []
+    world.fake.set_status(child, "idle")
+    posted = s.deliver("hello")
+    assert isinstance(posted.wait_started(PROC_WAIT_S), Started)
+    assert until(lambda: world.posts())
+    assert world.posts()[-1]["parts"][0]["text"].endswith("restart now\n\nhello")
+    assert until(lambda: len(h.endpoint.session()["code"]["asked"]) == 1)
 
 
 def test_child_sessions_are_listed_as_agents_with_no_final_notice(host):
@@ -806,6 +903,29 @@ def test_a_dead_server_ends_its_turn_error_and_comes_back_on_the_same_session(ho
     world.auto = True
     world.fake.auto = True
     assert s.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+def test_a_restart_whose_version_read_fails_once_tries_again(turns_env, tmp_path):
+    world = World(tmp_path)
+    reads = []
+
+    def version(_binary):
+        reads.append(len(world.servers))
+        return None if len(reads) == 2 else "1.19.6"
+
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05),
+                                 version=version)
+    s = opencode._run(h)
+    try:
+        world.servers[-1].kill()
+        assert until(lambda: len(world.servers) == 2 and h._ready)
+        assert len(reads) >= 3 and reads[1] == 1      # no server started on the unread one
+        assert not h.endpoint.is_gone
+        assert s.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+    finally:
+        end_endpoint(h.endpoint)
 
 
 def test_a_post_a_dead_server_took_unseen_goes_in_again_on_the_new_server(host):
@@ -1322,11 +1442,13 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
                                                                    monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    console_script(bin_dir, "opencode", "import sys\nsys.exit(3)\n")
+    console_script(bin_dir, "opencode", "import sys\n"
+                   "if '--version' in sys.argv:\n    print('1.19.6')\n    sys.exit(0)\n"
+                   "sys.exit(3)\n")
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)
-    assert not list((turns_env / "rt").rglob("hello.json"))
+    assert not list(turns_env.rglob("hello.json"))
 
 
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):
@@ -1346,10 +1468,12 @@ def test_the_major_version_is_read_from_either_form():
 
 @pytest.mark.parametrize(("text", "state", "detail"), [
     ("1.19.6", "ok", "/x/opencode, OpenCode 1.19.6"),
-    ("opencode v2.4.3", "fail", "/x/opencode is OpenCode 2.4.3"),
-    ("0.9.1", "warn", "/x/opencode is OpenCode 0.9.1"),
-    (None, "warn", "/x/opencode didn't say its version"),
-    ("opencode dev", "warn", "/x/opencode printed 'opencode dev'"),
+    ("opencode v2.4.3", "ok", "/x/opencode, OpenCode opencode v2.4.3"),
+    ("opencode v2.9.0", "ok", "newer than 2.7.0, the newest OpenCode 2 turns was tried on"),
+    ("0.9.1", "fail", "turns can't run OpenCode 0.9.1; it runs 1.x and 2.x"),
+    ("opencode v3.0.0", "fail", "turns can't run OpenCode 3.0.0; it runs 1.x and 2.x"),
+    (None, "fail", "/x/opencode didn't say its version; it printed nothing"),
+    ("opencode dev", "fail", "/x/opencode didn't say its version; it printed 'opencode dev'"),
 ])
 def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text, state,
                                                               detail):
@@ -1358,13 +1482,23 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
     row = opencode.rows()[0]
     assert row.state == state
     assert detail in row.detail
-    if state == "fail":
-        assert "host doesn't run on OpenCode 2 yet" in row.detail
-        assert "guards still hold" in row.detail
-    if state != "ok":
-        assert row.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
+    if text == "opencode v2.4.3":
+        assert "newer" not in row.detail
+    if state == "ok":
+        assert row.problem is None and row.fix is None
+        return
+    from moxi.terminal import pasted_line
+
+    words = "Install OpenCode 2, a version turns can run sessions with"
+    command = pasted_line(["npm", "install", "-g", "@opencode/cli@2"])
+    assert "Install a 2.x: npm install -g @opencode/cli@2" in row.detail
+    if text in ("0.9.1", "opencode v3.0.0"):
+        problem = "Turns runs sessions on OpenCode 1.x and 2.x only"
     else:
-        assert row.fix is None
+        problem = ("OpenCode did not report a version turns can read, so turns does not "
+                   "run sessions with it")
+    assert (row.problem, row.fix_words, row.fix_command) == (problem, words, command)
+    assert row.fix == f"{words}. Run: {command}"
 
 
 @pytest.mark.skipif(sys.platform == "win32",
@@ -1376,7 +1510,7 @@ def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
     monkeypatch.setattr(opencode_plugin, "_opencode_activation",
-                        lambda binary, target, env: (True, ""))
+                        lambda binary, target, env: ("active", ""))
     opencode_plugin.place()
     plugin = opencode.rows()[1]
     assert plugin.state == "ok", plugin
@@ -1393,11 +1527,11 @@ def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
     assert opencode.version_text(opencode.resolve_binary()) == "opencode v2.4.3"
-    assert opencode.rows()[0].state == "fail"
+    assert opencode.rows()[0].state == "ok"
     binary.write_text("#!/bin/sh\necho 1.18.34\n")
     assert opencode.rows()[0].state == "ok"
     binary.write_text("#!/bin/sh\nexit 3\n")
-    assert opencode.rows()[0].state == "warn"
+    assert opencode.rows()[0].state == "fail"
 
 
 # -- at a tool call: the plugin's pings ----------------------------------------------------
@@ -1610,7 +1744,7 @@ def test_a_ping_from_a_session_outside_the_tree_gets_the_guards_only_answer(host
         config_ok = False
         judged = []
 
-        def reload(self):
+        def reload(self, call=None):
             Guards.judged.append("reload")
             return []
 
@@ -1924,3 +2058,15 @@ def test_clear_meets_a_busy_session_and_refuses(host, monkeypatch):
     request, settled = _clear_request(h, monkeypatch)
     h._clear(request)
     assert settled == [Refused("busy-turn")]
+
+
+def test_a_reconcile_that_fails_stays_wanted(host, monkeypatch):
+    s, h, world = host()
+
+    def json(method, path, body=None, timeout=None):
+        raise opencode.NoAnswer("sent, and no answer came")
+
+    monkeypatch.setattr(h.http, "json", json)
+    with pytest.raises(opencode.OpenCodeOffline):
+        h.reconcile()
+    assert h._reconcile_wanted

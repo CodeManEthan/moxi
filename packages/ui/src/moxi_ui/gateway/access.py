@@ -7,14 +7,21 @@ The open routes, which every caller reaches once the provider check has passed:
                                  "storage"` at a URL never used before, so nothing left in
                                  the browser before them runs after
     GET  /pair.js, /signin.js    their scripts, static files sent `no-store`
+    POST /api/pair/check         {"code"}: answer `{"live"}`, whether the pairing code is
+                                 unspent and unexpired; spends nothing, stores nothing
     POST /api/pair/begin         {"code", "name"}: spend a pairing code, make a pairing
                                  state, answer the creation options
     POST /api/pair/finish        {"pairing", "credential"}: take the state, check the new
                                  passkey (or none), write the device, sign in
-    POST /api/signin/begin       answer request options with a signed challenge; stores
-                                 nothing
+    POST /api/signin/begin       answer request options with a signed challenge, and
+                                 `ended`: `"removed"` when the request's cookie names a
+                                 session that ended because its device was revoked, else
+                                 null; stores nothing
     POST /api/signin/finish      {"credential"}: check the challenge, the device and the
-                                 assertion, spend the challenge, sign in
+                                 assertion, spend the challenge, sign in. A credential
+                                 of no device that the device file's removed list holds
+                                 gets a 403 with `{"reason": "removed"}`; every other
+                                 refusal is a 403 with no body
 
 `POST /api/signout` needs the cookie and the key, and ends the session that sent it.
 
@@ -30,6 +37,11 @@ but storage is per origin. Sessions live in this shell's memory only and end wit
 end after 12 hours unused or 7 days old, at sign-out, when their device is revoked or goes
 stale, and when the gateway turns off or its profile is rebuilt for a new port, host or
 provider. At most 4 per device and 16 in all, the least recently used evicted first.
+
+The shell remembers, in memory, the id hashes of the sessions a revoke ended: at most
+`ENDED_LIMIT`, each for `MAX_AGE`. Only those make a sign-in begin say `removed`. A
+session that ended any other way (its age, idleness, a sign-out, a stale device, a device
+a new pairing replaced, a device file that can't be read) is not among them.
 
 The credential each request needs, after the provider check, by its one entry:
 
@@ -55,6 +67,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
@@ -65,13 +78,14 @@ from moxi_ui.loopback.api import Entry, RequestView, Table, response_headers
 
 from .. import session as _session
 from ..router import NAVIGATION
-from ..session import SessionStore, Static, admitted, cookie_ids, key_of
+from ..session import SessionStore, Static, admitted, cookie_ids, key_of, person_mark
 from . import pairing, passkeys
 from .address import Kept
 from .devices import Device, Devices, Full
 from .listener import Parts
 
-__all__ = ["COOKIE", "DURABLE", "EVENTS", "IDLE", "LIMIT", "MAX_AGE", "NAVIGATION_HEADER",
+__all__ = ["COOKIE", "DURABLE", "ENDED_LIMIT", "EVENTS", "IDLE", "LIMIT", "MAX_AGE",
+           "NAVIGATION_HEADER",
            "OPEN_PATHS", "PAGES", "PER_DEVICE", "REFUSALS", "Access", "is_navigation", "origin",
            "session_hash", "signin_redirect"]
 
@@ -86,11 +100,14 @@ IDLE = 12 * 3600
 #: At most this many sessions per device, and in all.
 PER_DEVICE = 4
 LIMIT = 16
+#: At most this many sessions a revoke ended are remembered.
+ENDED_LIMIT = 64
 
 PAIR_PAGE = "/pair"
 SIGNIN_PAGE = "/signin"
 PAIR_SCRIPT = "/pair.js"
 SIGNIN_SCRIPT = "/signin.js"
+PAIR_CHECK = "/api/pair/check"
 PAIR_BEGIN = "/api/pair/begin"
 PAIR_FINISH = "/api/pair/finish"
 SIGNIN_BEGIN = "/api/signin/begin"
@@ -100,7 +117,7 @@ SIGNOUT = "/api/signout"
 #: The paths that need no credential: the pages, their scripts and the sign-in APIs, and
 #: the PWA's own files, which the phone loads before it can sign in.
 OPEN_PATHS = frozenset({
-    PAIR_PAGE, SIGNIN_PAGE, PAIR_SCRIPT, SIGNIN_SCRIPT, PAIR_BEGIN, PAIR_FINISH,
+    PAIR_PAGE, SIGNIN_PAGE, PAIR_SCRIPT, SIGNIN_SCRIPT, PAIR_CHECK, PAIR_BEGIN, PAIR_FINISH,
     SIGNIN_BEGIN, SIGNIN_FINISH, "/manifest.webmanifest", "/sw.js", "/offline", "/offline.js",
 })
 
@@ -289,10 +306,12 @@ class Access:
         self.audit = audit
         self.pages = pages
         self.open_paths = OPEN_PATHS
-        #: The credential ids of devices revoked while this shell ran.
-        self._revoked: set[str] = set()
-        self._known: dict[str, Device] = {}
+        self.clock = clock
+        #: The sessions a revoke ended, id hash to when the note of it ends, oldest first.
+        self._removed: dict[str, float] = {}
+        self._removed_lock = threading.Lock()
         self._routes: dict[tuple[str, str], Callable[..., Awaitable[Static]]] = {
+            ("POST", PAIR_CHECK): self._pair_check,
             ("POST", PAIR_BEGIN): self._pair_begin,
             ("POST", PAIR_FINISH): self._pair_finish,
             ("POST", SIGNIN_BEGIN): self._signin_begin,
@@ -352,6 +371,7 @@ class Access:
         """Gate 4 on the gateway's profile: True to admit, by the class of the one entry
         `check` found. A request a session admits has its id hash in `admitted`."""
         admitted.set(None)
+        person_mark.set(False)
         headers = view.headers
         if entry is not None and entry.raw_path == _session.WORKER_PATH:
             return entry.method == "GET" and _session.is_worker_request(headers)
@@ -363,11 +383,11 @@ class Access:
             return self._admit(self.signed_in(headers))
         return self._admit(self.signed_in(headers, need_key=True))
 
-    @staticmethod
-    def _admit(id_hash: str | None) -> bool:
+    def _admit(self, id_hash: str | None) -> bool:
         if id_hash is None:
             return False
         admitted.set(id_hash)
+        person_mark.set(self.store.person_of(id_hash))
         return True
 
     def signed_in(self, headers: Iterable[tuple[bytes, bytes]], *,
@@ -412,26 +432,50 @@ class Access:
                     self.audit("mark-stale", {"devices": marked})
         except (OSError, ValueError):
             _log.exception("the gateway's devices can't be marked stale")
-        devices = {d.id: d for d in self.devices.all()}
-        for gone in set(self._known) - set(devices):
-            credential = self._known[gone].credential
-            if credential is not None:
-                self._revoked.add(credential)
-        self._known = devices
-        live = {d.id for d in devices.values() if not d.stale}
-        self.store.end_owners(lambda owner: owner is None or owner not in live)
+        devices, removed = self.devices.read()
+        live = {d.id for d in devices if not d.stale}
+        revoked = {entry.device for entry in removed}
+        self.store.end_owners(
+            lambda owner: owner is None or owner not in live,
+            on_dropped=lambda dropped: self._note_removed(
+                id_hash for id_hash, owner in dropped if owner in revoked))
 
     def revoke(self, device_id: str) -> bool:
         """Delete a device and end its sessions at once (the desktop's revoke)."""
-        device = self.devices.get(device_id)
         if not self.devices.revoke(device_id):
             return False
-        if device is not None and device.credential is not None:
-            self._revoked.add(device.credential)
-        self._known.pop(device_id, None)
-        self.store.end_owners(lambda owner: owner == device_id)
+        self.store.end_owners(
+            lambda owner: owner == device_id,
+            on_dropped=lambda dropped: self._note_removed(id_hash for id_hash, _ in dropped))
         self.audit("revoke", {"device": device_id})
         return True
+
+    def _note_removed(self, id_hashes: Iterable[str]) -> None:
+        """Remember that a revoke ended these sessions. Called under the store's lock, so
+        it never calls the store."""
+        now = self.clock()
+        with self._removed_lock:
+            for id_hash in id_hashes:
+                self._removed.pop(id_hash, None)
+                self._removed[id_hash] = now + MAX_AGE
+            for old in [h for h, until in self._removed.items() if until <= now]:
+                del self._removed[old]
+            while len(self._removed) > ENDED_LIMIT:
+                del self._removed[next(iter(self._removed))]
+
+    def ended(self, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
+        """`"removed"` when the request's cookie names a session a revoke ended, else
+        None."""
+        ids = cookie_ids(list(headers), COOKIE)
+        if not ids:
+            return None
+        now = self.clock()
+        with self._removed_lock:
+            for session_id in ids:
+                until = self._removed.get(hashlib.sha256(session_id.encode("ascii")).hexdigest())
+                if until is not None and now < until:
+                    return "removed"
+        return None
 
     # --- the pages --------------------------------------------------------------------
 
@@ -462,10 +506,16 @@ class Access:
         return kept
 
     def _sign_in(self, device: Device) -> Static:
-        session_id, key = self.store.mint(owner=device.id)
+        session_id, key = self.store.mint(owner=device.id, person=device.person)
         id_hash = hashlib.sha256(session_id.encode("ascii")).hexdigest()
         self.audit("signin", {"device": device.id, "session": session_hash(id_hash)})
         return signed_in_answer(session_id, key, device.id)
+
+    async def _pair_check(self, scope: dict[str, Any], receive: Callable[..., Any]) -> Static:
+        data = _object(await _body(receive, _BEGIN_CAP), {"code"})
+        self._where()
+        live = await asyncio.to_thread(self.tickets.is_live, data["code"])
+        return _json(200, {"live": live})
 
     async def _pair_begin(self, scope: dict[str, Any], receive: Callable[..., Any]) -> Static:
         data = _object(await _body(receive, _BEGIN_CAP), {"code", "name"})
@@ -474,9 +524,10 @@ class Access:
 
     def _begin_pairing(self, code: object, name: str) -> Static:
         kept = self._where()
-        if not self.tickets.redeem(code):
+        person = self.tickets.redeem_with_person(code)
+        if person is None:
             return self._refuse("pairing", PAIR_BEGIN)
-        state = self.pairings.begin(name)
+        state = self.pairings.begin(name, person=person)
         options = passkeys.creation_options(rp_id=kept.host, user_id=state.user_id,
                                             name=name, challenge=state.challenge)
         return _json(200, {"pairing": state.id, "options": options})
@@ -509,12 +560,10 @@ class Access:
                 public_key=made.public_key if made else None,
                 sign_count=made.sign_count if made else 0, host=kept.host,
                 provider=kept.provider, change=kept.change,
-                replaces=replaces.id if replaces else None)
+                replaces=replaces.id if replaces else None, person=state.person)
         except Full as full_exc:
             return _json(409, {"error": str(full_exc)})
-        self._known[device.id] = device
         if replaces is not None:
-            self._known.pop(replaces.id, None)
             self.audit("re-pair", {"device": device.id, "replaces": replaces.id,
                                    "passkey": made is not None})
         else:
@@ -526,7 +575,7 @@ class Access:
         kept = self._where()
         options = await asyncio.to_thread(passkeys.request_options, rp_id=kept.host,
                                           challenge=self.challenges.mint())
-        return _json(200, {"options": options})
+        return _json(200, {"options": options, "ended": self.ended(scope.get("headers") or ())})
 
     async def _signin_finish(self, scope: dict[str, Any],
                              receive: Callable[..., Any]) -> Static:
@@ -542,10 +591,13 @@ class Access:
         expires = self.challenges.expiry(challenge)
         if expires is None:
             return self._refuse("challenge", SIGNIN_FINISH)
-        device = self.devices.by_credential(credential_id)
+        devices, removed = self.devices.read()
+        device = next((d for d in devices if d.credential == credential_id), None)
         if device is None:
-            code = "revoked" if credential_id in self._revoked else "credential"
-            return self._refuse(code, SIGNIN_FINISH)
+            if any(entry.credential == credential_id for entry in removed):
+                self.audit("revoked", {"path": SIGNIN_FINISH})
+                return _json(403, {"reason": "removed"})
+            return self._refuse("credential", SIGNIN_FINISH)
         if (device.stale or device.host.lower() != kept.host.lower()
                 or device.provider != kept.provider):
             return self._refuse("stale", SIGNIN_FINISH, device=device.id)

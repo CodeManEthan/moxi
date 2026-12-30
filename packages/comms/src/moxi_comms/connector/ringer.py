@@ -9,6 +9,12 @@ address startup's hand-off wrote (`wake`), the time the clock allows, or `IDLE_L
 blocking work (the file, the open and settle, `claude`, the alert) runs off the loop in
 threads. Each look that doesn't go straight on to another posts the alert the address
 owes (`ring.tell_owed`). `status_rows` gives the provider's `ring` row.
+
+Each look first asks which route the name rings by (`wakes.route`, its key read from
+the credential chain only for a name with an entry). A webhook name rings only by its
+webhook, and only while a live sign-in can act as it (`live`); it needs no recorded
+address, no `claude` command and no account, and the stale mark goes into the entry it
+rang. An unreadable `wakes.json` holds every look.
 """
 
 from __future__ import annotations
@@ -16,15 +22,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import functools
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
+from .. import chat_activity
 from .. import chat_address as address_mod
+from .. import wakes
 from ..client import DaemonError, DaemonOffline
-from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
+from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_BACKOFF_S, UNKNOWN, Attempt, Plan,
                     address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
-                    open_wait, plan, resolve, ring_identity, framed_text, ringable,
-                    run_claude, shown_reason, tell_owed, view)
+                    open_wait, plan, resolve, ring_env, ring_identity, framed_text,
+                    ringable, run_claude, shown_reason, tell_owed, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
@@ -36,25 +45,42 @@ IDLE_LOOK_S = 300
 class Ringer:
     """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
     `waiting` and `_opening`), ringing `identity`'s chat for the link's
-    mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
-    or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
-    the command's runner; `clock` the wall clock; `resolver` resolves the claude
-    command."""
+    mail. `names` is every name the connector acts for, as it read them at start
+    (`ConnectorConfig.names`), which picks `identity`'s address file
+    (`chat_address`). `carries_text` is `[connector] ring_text`: a ring carries the mail
+    in frames, or, false, only the notice. `account` is `[connector] account`, the Claude
+    account the command runs as (`ring.ring_env`, read at each look). `redaction` is
+    comms' `chat_redaction.redaction`; `run` the command's runner; `clock` the wall clock;
+    `resolver` resolves the claude command. `live` answers whether a live sign-in can
+    act as `identity` now (None: none can), which a webhook ring needs; `router` answers
+    the name's route (`wakes.route` with its key) and `sender` is the webhook's step
+    (`wakes.send`), for a test."""
 
-    def __init__(self, tools, *, identity: str, carries_text: bool = True,
-                 claude: str = "", env=None, clock: Callable[[], float] = time.time,
+    def __init__(self, tools, *, identity: str, names: Sequence[str],
+                 carries_text: bool = True,
+                 claude: str = "", account: str = "", env=None,
+                 clock: Callable[[], float] = time.time,
                  run=run_claude, redaction: Callable | None = None,
-                 resolver: Callable[[str | None], str | None] = resolve):
+                 resolver: Callable[[str | None], str | None] = resolve,
+                 live: Callable[[], bool] | None = None,
+                 router: Callable | None = None, sender: Callable = wakes.send):
         self.tools = tools
         self.link = tools.link
         self.identity = identity
+        self.names = tuple(names)
         self.carries_text = carries_text
         self.claude_setting = claude
+        self.account = account
         self.env = env
         self.clock = clock
         self.run = run
         self.redaction = redaction or default_redaction
         self.resolver = resolver
+        self.live = live
+        self.router = router or self._route
+        self.sender = sender
+        #: The last look's route (`wakes.Route`); None before the first.
+        self.route: wakes.Route | None = None
         self.task: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.cancelled = threading.Event()
@@ -62,6 +88,8 @@ class Ringer:
         #: The claude path held after it couldn't be started: (path, until, why).
         self.held: tuple[str, float, str] | None = None
         self.missing = False
+        #: Why the account can't be rung as (`ring.ring_env`); None when it can.
+        self.account_refused: str | None = None
         #: The last attempt's end: an `Attempt`, or None before the first.
         self.last: Attempt | None = None
 
@@ -110,8 +138,8 @@ class Ringer:
                     raise
                 except Exception:  # noqa: BLE001 - the ring never stops the connector
                     log.exception("the ringer's look failed; it looks again in %s s",
-                                  RING_GAP_S)
-                    delay = float(RING_GAP_S)
+                                  RING_BACKOFF_S)
+                    delay = float(RING_BACKOFF_S)
                 if delay == 0:
                     continue
                 delay = IDLE_LOOK_S if delay is None else min(delay, IDLE_LOOK_S)
@@ -130,27 +158,63 @@ class Ringer:
     async def once(self) -> float | None:
         """One look, then, unless the next is due now, the alert the address owes.
         Returns the seconds until the next look is due (None: only at the next wake; 0:
-        now); an alert still owed is tried again within `RING_GAP_S`."""
+        now); an alert still owed is tried again within `RING_BACKOFF_S`, or at the
+        next look if that comes sooner."""
         delay = await self._look_and_ring()
-        if delay != 0 and await asyncio.to_thread(tell_owed, self.identity, self.env):
-            return float(RING_GAP_S) if delay is None else min(delay, RING_GAP_S)
+        if delay != 0 and await asyncio.to_thread(
+                tell_owed, self.identity, names=self.names, env=self.env):
+            return float(RING_BACKOFF_S) if delay is None else min(delay, RING_BACKOFF_S)
         return delay
 
+    def _route(self) -> wakes.Route:
+        return wakes.route(self.identity, env=self.env, keys=True)
+
+    def _is_live(self) -> bool:
+        try:
+            return bool(self.live is not None and self.live())
+        except Exception:  # noqa: BLE001 - a set that can't be read: no live sign-in
+            log.exception("whether a sign-in acts as %s couldn't be read", self.identity)
+            return False
+
     async def _look_and_ring(self) -> float | None:
-        """One pass of the steps: look, pick and open, then the attempt."""
+        """One pass of the steps: the route, look, pick and open, then the attempt."""
         now = self.clock()
+        route = await asyncio.to_thread(self.router)
+        self.route = route
+        if route.kind == wakes.HELD:
+            return float(RING_BACKOFF_S)
+        if route.kind == wakes.WEBHOOK:
+            self.missing, self.account_refused, self.held = False, None, None
+            if not self._is_live():
+                return None
+            if route.why is not None or route.key is None:
+                return float(RING_BACKOFF_S)
+            send = functools.partial(self.sender, route.entry["url"], route.key,
+                                     cancelled=self.cancelled)
+            return await self._ring(now, route=route, send=send)
         claude = self.resolver(self.claude_setting)
         self.missing = claude is None
         await asyncio.to_thread(self._command_seen, now)
         if claude is None:
+            return None
+        child_env, self.account_refused = await asyncio.to_thread(ring_env, self.account,
+                                                                  self.env)
+        if self.account_refused is not None:
             return None
         if self.held is not None:
             path, until, _why = self.held
             if path == claude and now < until:
                 return until - now
             self.held = None
+        return await self._ring(now, claude=claude, child_env=child_env)
+
+    async def _ring(self, now: float, *, claude: str | None = None, child_env=None,
+                    route: wakes.Route | None = None,
+                    send: Callable | None = None) -> float | None:
+        """The look, the pick and the attempt, by the claude route (`claude`, to the
+        recorded address) or by the webhook (`send`, needing no address)."""
         doc = await asyncio.to_thread(self.look, now)
-        if address_ok(doc, self.identity) is not None:
+        if send is None and address_ok(doc, self.identity) is not None:
             return None
         wait = open_wait(doc, now)
         if wait is not None:
@@ -205,15 +269,16 @@ class Ringer:
 
         def settle(cls: str) -> None:
             settled.append(cls)
-            self._settle(digest, cls)
+            self._settle(digest, cls, kept)
 
         try:
             text = await asyncio.to_thread(self._text, the_plan, kept, picked,
                                            chat_redact)
             result = await asyncio.shield(asyncio.to_thread(
-                attempt, identity=self.identity, session=doc["session"], text=text,
-                ids=ids, claude=claude, now=now, env=self.env, run=self.run,
-                cancelled=self.cancelled, expect=doc, settle=settle))
+                attempt, identity=self.identity, names=self.names,
+                session=None if send else doc["session"], text=text, ids=ids,
+                claude=claude, now=now, env=self.env, run=self.run, child_env=child_env,
+                cancelled=self.cancelled, expect=doc, settle=settle, post=send))
         except asyncio.CancelledError:
             raise                          # the attempt's thread runs on and settles
         except Exception:
@@ -227,9 +292,27 @@ class Ringer:
             raise
         if result.changed:
             return 0
-        self._record(result, ids, picked, chat_redact, doc["session"], len(kept),
-                     len(counted), claude)
+        if route is not None:
+            await asyncio.to_thread(self._webhook_ended, route, result)
+        self._record(result, ids, picked, chat_redact, None if send else doc["session"],
+                     len(kept), len(counted), claude,
+                     webhook=route.host if route is not None else None)
         return 0
+
+    def _webhook_ended(self, route: wakes.Route, result: Attempt) -> None:
+        """After a webhook ring: the stale mark, into the entry it rang, for an answer
+        that asks for one, and the attempt's end in the name's address file for `wake
+        list`."""
+        if result.status in wakes.STALE_STATUSES:
+            wakes.mark_stale(self.identity, route.entry, result.status, env=self.env)
+        last = {"seq": result.seq, "at": address_mod.stamp(result.at or 0),
+                "cls": result.cls, "status": result.status}
+        try:
+            address_mod.update(lambda old: {**view(old), "webhook_last": last},
+                               name=self.identity, names=self.names, env=self.env)
+        except OSError as exc:
+            log.warning("the webhook ring's end for %s couldn't be written: %s",
+                        self.identity, exc)
 
     def _text(self, the_plan: Plan, kept: list[str], picked, chat_redact) -> str:
         """The ring's text, the frames `kept` or else the notice for the counted, with
@@ -242,10 +325,12 @@ class Ringer:
         return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
 
     def look(self, now: float) -> dict:
-        """The file, read, with an attempt open past its age closed first (one write)."""
-        doc = address_mod.read(self.env)
+        """This name's file, read, with an attempt open past its age closed first (one
+        write)."""
+        doc = address_mod.read(name=self.identity, names=self.names, env=self.env)
         if doc is not None and open_wait(view(doc), now) == 0.0:
-            doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
+            doc = address_mod.update(lambda old: aged_closed(old, now),
+                                     name=self.identity, names=self.names, env=self.env)
         return view(doc)
 
     def _command_seen(self, now: float) -> None:
@@ -258,10 +343,16 @@ class Ringer:
             changed = address_mod.command_seen(doc, self.identity, now, found=found)
             return doc if changed else None
 
-        if change(address_mod.read(self.env)) is not None:
-            address_mod.update(change, self.env)
+        if change(address_mod.read(name=self.identity, names=self.names,
+                                   env=self.env)) is not None:
+            address_mod.update(change, name=self.identity, names=self.names,
+                               env=self.env)
 
-    def _settle(self, digest, cls: str) -> None:
+    def _settle(self, digest, cls: str, carried=()) -> None:
+        """Settle the ring's digest by its class `cls`. An accepted ring writes a receipt
+        for `carried`, the ids whose text it carried in frames (`chat_activity.received`),
+        whether or not the daemon took the settle; the ids it only counted are in no
+        digest and get none."""
         if digest is None:
             return
         try:
@@ -269,40 +360,58 @@ class Ringer:
         except (DaemonError, DaemonOffline) as exc:
             log.warning("the ring's digest %s couldn't be settled (%s); its messages "
                         "wait again", digest, exc)
+        if cls == ACCEPTED and carried:
+            chat_activity.received(self.identity, digest, carried, by=chat_activity.BY_RING,
+                                   env=self.env, clock=self.clock)
 
     def _record(self, result: Attempt, ids, picked, redact, session, below, more,
-                claude) -> None:
-        result.reason = shown_reason(result.reason, redact) if result.cls != ABORT else result.reason
+                claude, *, webhook: str | None = None) -> None:
+        if webhook is None:
+            result.reason = (shown_reason(result.reason, redact) if result.cls != ABORT
+                             else result.reason)
         self.last = result
-        if result.cls == ABORT and "couldn't be started" in (result.reason or ""):
-            self.held = (claude, self.clock() + RING_GAP_S, result.reason)
+        if (webhook is None and result.cls == ABORT
+                and "couldn't be started" in (result.reason or "")):
+            self.held = (claude, self.clock() + RING_BACKOFF_S, result.reason)
         names = sorted({str((p.get("author") or {}).get("name") or "") for p in picked
                         if str(p["message_id"]) in ids})
         log_attempt(seq=result.seq, at=result.at, by=BY_LINK, session=session,
                     carried=below, counted=more,
                     senders=", ".join(names) if redact else f"{len(names)} senders",
-                    cls=result.cls, reason=result.reason)
+                    cls=result.cls, reason=result.reason, webhook=webhook)
 
     # ---------------------------------------------------------------- status
     def status_rows(self) -> list[tuple[str, str, str]]:
-        """The `ring` row. The last attempt's seq, and the backoff, come from the address
-        file, so they hold after a restart and count `ring_chat`'s attempts from any
-        process. The file keeps no attempt's outcome: the row gives it, with its time
-        and reason, only for an attempt this ringer made; for another it says so and
-        gives the start of the last attempt that may have run `claude`."""
+        """The `ring` row for this name. The last attempt's seq, and the backoff, come
+        from this name's address file, so they hold after a restart and count
+        `ring_chat`'s attempts from any process. The file keeps no attempt's outcome:
+        the row gives it, with its time and reason, only for an attempt this ringer
+        made; for another it says so and gives the start of the last attempt that may
+        have run `claude`. The first name's row is `ring`; every other name's row
+        carries its name."""
+        label = "ring" if self.identity == self.names[0] else f"ring: {self.identity}"
+        route = wakes.route(self.identity, env=self.env)
+        if route.kind == wakes.HELD:
+            return [(label, "warn", route.why)]
+        if route.kind == wakes.WEBHOOK:
+            return self._webhook_rows(label, route)
         if self.missing:
-            return [("ring", "warn", "the claude command isn't on this machine's PATH; "
+            return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
+        if self.account_refused is not None:
+            return [(label, "warn", f"{self.account_refused}; set [connector] account to "
+                     "a listed Claude account's id, or empty for the default; mail waits "
+                     "for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
-            return [("ring", "warn", self.held[2])]
-        doc = view(address_mod.read(self.env))
+            return [(label, "warn", self.held[2])]
+        doc = view(address_mod.read(name=self.identity, names=self.names, env=self.env))
         seq = int(doc.get("seq") or 0)
         opened = doc.get("attempt")
         if opened:
-            return [("ring", "ok", f"attempt {opened.get('seq')} open since "
+            return [(label, "ok", f"attempt {opened.get('seq')} open since "
                      f"{opened.get('at')}")]
         if seq == 0:
-            return [("ring", "ok", "on; no ring yet")]
+            return [(label, "ok", "on; no ring yet")]
         last = self.last
         level = "ok"
         if last is not None and last.seq == seq and last.cls is not None:
@@ -319,7 +428,37 @@ class Ringer:
             level = "warn"
             text += (f"; {fails} refused in a row, the next ring waits until "
                      f"{doc.get('next_ring_at')}")
-        return [("ring", level, text)]
+        return [(label, level, text)]
+
+    def _webhook_rows(self, label: str, route: wakes.Route) -> list[tuple[str, str, str]]:
+        """The `ring` row of a webhook name: why it can't ring, else its last attempt."""
+        where = f"by webhook to {route.host}"
+        if route.why is not None:
+            return [(label, "warn", route.why)]
+        last = self.route
+        if last is not None and last.kind == wakes.WEBHOOK and last.why is not None:
+            return [(label, "warn", last.why)]
+        if not self._is_live():
+            return [(label, "ok", f"{where}, only while a sign-in acts as "
+                     f"{self.identity}; none does now, so nothing rings")]
+        doc = view(address_mod.read(name=self.identity, names=self.names, env=self.env))
+        seq, result = int(doc.get("seq") or 0), self.last
+        if seq == 0 or result is None or result.seq != seq or result.cls is None:
+            return [(label, "ok", f"{where}; no ring yet" if seq == 0
+                     else f"{where}; last attempt {seq}, its outcome isn't known here")]
+        from moxi import times
+
+        from ..ring import parse_stamp
+
+        text = (f"{where}; last attempt {seq} at {times.moment(result.at or 0)}: "
+                f"{result.cls}" + (f" ({result.reason})" if result.reason else ""))
+        level = "ok" if result.cls == ACCEPTED and not result.late else "warn"
+        until = parse_stamp(doc.get("next_ring_at"))
+        if int(doc.get("fails") or 0) and until is not None:
+            level = "warn"
+            text += (f"; {doc['fails']} refused in a row, the next ring waits until "
+                     f"{times.moment(until)}")
+        return [(label, level, text)]
 
 
 

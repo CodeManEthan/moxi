@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- The Status line page keeps "Saved" after a Save. A preview asked just before the Save
+  and answered after it no longer puts "The saved config changed since the page read
+  it" in its place.
+
+- The doctor gives different fixes for a render that cannot start and one that times
+  out, and distinguishes unavailable modules from modules without a status line segment.
+
+- Doctor warnings and failures describe the status line problem in plain words
+  and give a fix. Commands that run as shown can be copied on their own.
+  The Modules page has a short description of statusline.
+
+- A first install sets Moxi's status line when Claude Code has none. It asks before
+  previewing or replacing a line of your own. The install list shows whose line
+  Claude Code uses and gives the command to change it. Switching keeps a place for
+  any detected usage limits so installing usage makes them visible.
+
+- The Status line page is drawn in ui's kit: a header with the title, a summary line of
+  the items on the line and off and the page's sentence, Save and Discard at the header's
+  right while the draft has changes, then Preview, The line, Options and Claude Code's
+  status line, each a heading over one box. The line's box holds Row 1, Row 2 and Off as
+  heading rows with their counts, an item a line. A problem is a failure notice, a saved
+  answer carries the done mark and a warning the problem icon. The page root counts the
+  first preview as a read out from when the page is placed until it is drawn, so a test's
+  press never lands on an empty Preview.
+
+## 0.1.3 (2026-12-24)
+
+- Detection makes its throwaway repository through the core's git call (`moxi.git`). A
+  `GIT_DIR` in your environment no longer makes it touch the repository that names.
+- The page's sample draws a terminal's cyan in the theme's first chart colour, a blue, as
+  the chart colours become blues, violets and a pink.
+
 ## 0.1.2 (2026-12-19)
 
 - The module is as it was in 0.1.1, which never reached PyPI: one of its tests was out of

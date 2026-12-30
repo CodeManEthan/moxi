@@ -19,6 +19,7 @@ rig are pure and run once.
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -115,7 +116,7 @@ def reboot():
 
 
 def payload(**extra):
-    """The delivered shape (test_frame pins it against `daemon._deliver`)."""
+    """The delivered shape (test_frame pins it against `daemon._payload`)."""
     base = {"message_id": "101", "channel_id": "c1", "room": "#names",
             "author": {"name": "lead", "tier": "chosen", "attribution": "verified"},
             "recipients": ["reviewer@proj-a"], "posture": "once",
@@ -390,11 +391,11 @@ def test_mail_claimed_but_not_injected_is_undelivered_and_injection_clears_it(ri
     assert wait_until(lambda: query_owed(R)["undelivered"] is False)
 
 
-def test_a_digest_open_across_a_daemon_restart_is_handed_again_and_reads_undelivered(
+def test_a_digest_open_across_a_daemon_restart_reads_undelivered_until_it_is_reopened(
         rig, reboot):
-    """The restart's fence ends the open digest and its row waits; the reconnect holds
-    nothing, so the bind hands the message again and it reads undelivered until the
-    shim injects it again."""
+    """The restart's fence ends the open digest and its row waits, and the bind hands
+    the message again. It reads undelivered until the shim, which still has it in hand,
+    reopens it and reports it `injected` with no text; it is not put in again."""
     reviewer = rig.shim(**REVIEWER, autoreconnect=True, backoff=iter([0.05] * 200))
     sent = send(rig, "reviewer", "task")
     wait_for_queue(reviewer, 1)
@@ -403,10 +404,12 @@ def test_a_digest_open_across_a_daemon_restart_is_handed_again_and_reads_undeliv
     daemon = reboot(rig)
     assert wait_until(lambda: R in daemon.bindings, timeout=PROC_WAIT_S)
     assert wait_until(lambda: daemon.bindings[R].handed_max == sent.id)
-    assert wait_until(lambda: [p["message_id"] for p in reviewer.queue] == [sent.id])
+    assert wait_until(lambda: sent.id in reviewer.in_hand.copies)
+    assert reviewer.queue == []
     assert query_owed(R)["undelivered"] is True
-    reviewer.on_turn_boundary()
+    reviewer.reopen()
     assert wait_until(lambda: query_owed(R)["undelivered"] is False)
+    assert reviewer.on_turn_boundary() is None, "not put in again"
 
 
 # --------------------------------------------------------------- presence
@@ -422,19 +425,19 @@ def test_roster_of_keeps_each_names_adapter_beside_its_tier():
 def test_the_operators_join_and_leave_render_like_any_names():
     """`operator` joins and leaves as any name does."""
     from moxi_comms.adapters import shim_roster
-    now = {"operator": {"tier": "standing", "adapter": "claude-shim"}}
+    now = {"bindings": [{"qualified": "operator"}]}
     assert shim_roster.render_delta(["operator"], [], now) == (
-        "(comms roster update: operator [standing] is now reachable — `moxi comms agents` "
+        "(comms roster update: operator is now reachable — `moxi comms agents` "
         "is always current.)")
-    assert shim_roster.render_delta([], ["operator"], {}) == (
+    assert shim_roster.render_delta([], ["operator"], {"bindings": []}) == (
         "(comms roster update: operator left — `moxi comms agents` is always current.)")
 
 
-def test_other_joins_and_leaves_render_as_today_and_an_old_memory_has_no_adapter():
+def test_joins_and_leaves_share_one_notice():
     from moxi_comms.adapters import shim_roster
-    now = {"planner@proj-a": {"tier": "chosen", "adapter": "claude-shim"}}
+    now = {"bindings": [{"qualified": "planner@proj-a"}]}
     assert shim_roster.render_delta(["planner@proj-a"], ["operator"], now) == (
-        "(comms roster update: planner@proj-a [chosen] is now reachable; operator left "
+        "(comms roster update: planner@proj-a is now reachable; operator left "
         "— `moxi comms agents` is always current.)")
 
 
@@ -460,7 +463,7 @@ def test_comms_agents_and_the_snapshot_list_the_operator(rig, bind):
     assert [ln for ln in out.splitlines() if ln.startswith("operator ")] == [
         "operator                 chosen     adapter claude-shim"]
     envelope, online = shim_roster.snapshot(daemon_socket(), env={})
-    assert online and envelope.endswith("\n" + out.rstrip("\n"))
+    assert online and envelope.endswith("\nYou can write to: operator")
 
 
 def test_the_delta_announces_the_operator_joining_and_leaving(rig, bind, tmp_path):
@@ -470,7 +473,7 @@ def test_the_delta_announces_the_operator_joining_and_leaving(rig, bind, tmp_pat
     op = bind_operator(bind)
     wait_until(lambda: "operator" in rig.daemon.bindings)
     envelope, _ = shim_roster.delta(daemon_socket(), state, env={})
-    assert envelope == ("(comms roster update: operator [chosen] is now reachable — "
+    assert envelope == ("(comms roster update: operator is now reachable — "
                         "`moxi comms agents` is always current.)")
     op.close()
     wait_until(lambda: "operator" not in rig.daemon.bindings)
@@ -1380,6 +1383,36 @@ def test_examples_the_operators_own_lane_owes(rig, pair):
     assert owed_ids(rev) == [typed.id]
 
 
+def test_the_stop_holds_a_debt_whose_injected_the_daemon_has_not_read_yet(
+        rig, pair, monkeypatch):
+    """The Stop's `owed` query goes on a connection of its own, so the daemon may read
+    it before the `injected` the shim sent on its binding. The query names the highest
+    id the shim injected, and the daemon counts nothing at or below it undelivered: the
+    Stop holds the turn whichever frame it reads first."""
+    lead, rev = pair
+    real = rig.daemon._methods["injected"]
+    release, done = threading.Event(), threading.Event()
+
+    def late(conn, params):
+        release.wait(PROC_WAIT_S)
+        try:
+            return real(conn, params)
+        finally:
+            done.set()
+
+    monkeypatch.setitem(rig.daemon._methods, "injected", late)
+    task = rig.post_as_operator([R], "status?")
+    try:
+        arrive(rev, task)
+        assert R not in rig.daemon.injected_through, "the daemon read the injected"
+        decision = shim_drive.stop_and_end(rev, **QUIET)
+    finally:
+        release.set()
+    assert decision.block and decision.names == (task.id,)
+    assert done.wait(PROC_WAIT_S)
+    assert rig.daemon.injected_through.get(R) == task.id
+
+
 @pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
 def test_a_reply_to_a_named_operator_pays_the_debt(rig, pair):
     lead, rev = pair
@@ -1472,9 +1505,6 @@ def test_end_to_end_the_plain_case_is_reminded_once_then_recorded(rig, pair, tmp
     wait_for_queue(rev, 1)
     shim_drive.turn_ended(rev)                                        # injects it
     assert owed_ids(rev) == [task.id]
-    # The Stop comes after the daemon has heard of the injection, as it does when a
-    # model takes the turn: until then the daemon counts the message undelivered.
-    assert wait_until(lambda: rig.daemon.injected_through.get(R) == task.id)
     decision = shim_drive.stop_and_end(rev, **QUIET)
     assert decision.block and f"lead's msg {task.id}" in decision.block
     decision = shim_drive.stop_and_end(rev, **AGAIN)
@@ -1491,7 +1521,6 @@ def test_end_to_end_a_payment_in_the_continuation_clears_the_debt(rig, pair):
     task = send(rig, R, "build the fix", "--posture", "once", who=LEAD)
     wait_for_queue(rev, 1)
     shim_drive.turn_ended(rev)                                        # injects it
-    assert wait_until(lambda: rig.daemon.injected_through.get(R) == task.id)
     assert shim_drive.stop_and_end(rev, **QUIET).block
     answer = reply(rig, task.id, "done, commit abc", who=REVIEWER)
     indexed(rig, answer.id)
@@ -1512,10 +1541,6 @@ def test_end_to_end_a_delegation_with_reply_once_waits_without_a_reminder(rig, p
     indexed(rig, answer.id)
     wait_for_queue(rev, 1)
     rev.on_turn_boundary()                          # the worker's answer wakes R
-    # `injected` is a notify on the binding's connection and the owed query opens its
-    # own, so the query can be served first and read the answer as `undelivered`.
-    assert wait_until(lambda: int(rig.daemon.injected_through.get(rev.identity) or 0)
-                      >= int(answer.id))
     assert rev.on_stop(dict(QUIET)).names == (task.id,)
     assert worker
 
@@ -1530,7 +1555,7 @@ def test_the_quiet_rule_is_the_director_line_and_the_block_has_no_speaker_senten
     from moxi_comms.context import CONTEXT_BLOCK, DIRECTOR_LINE
     assert QUIET_RULE == DIRECTOR_LINE and QUIET_RULE not in CONTEXT_BLOCK
     assert "[speaker]" not in CONTEXT_BLOCK
-    assert len([s for s in CONTEXT_BLOCK.split(". ") if s.strip()]) == 7, "seven"
+    assert len([s for s in CONTEXT_BLOCK.split(". ") if s.strip()]) == 8, "eight"
 
 
 # ------------------------------------------------------- the glossary entry

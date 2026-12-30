@@ -53,6 +53,25 @@ def test_every_public_name_loads_on_first_use():
         moxi_turns.nonesuch
 
 
+def test_the_start_count_is_public_and_importing_the_package_loads_none_of_it():
+    import subprocess
+
+    import moxi_turns
+
+    count = {"PreviewRequest", "StartCost", "StartCostRow", "StartPart", "StartParts",
+             "rounded_tokens", "start_cost", "start_parts"}
+    assert count <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in count} == {"startcost"}
+    own = {"OwnFile", "OwnFiles"}
+    assert own <= set(moxi_turns.__all__)
+    assert {moxi_turns._WHERE[name] for name in own} == {"own_files"}
+    loaded = subprocess.run(
+        [sys.executable, "-P", "-c", "import sys, moxi_turns\n"
+         "print(sorted(m for m in sys.modules if m.startswith(('moxi_turns', 'moxi.'))))"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    assert loaded == "['moxi_turns']"
+
+
 # -- the socket protocol's table ----------------------------------------------------------
 
 #: Each value's kind and its fields on the wire. A command's `refused` writes `reason`
@@ -70,6 +89,8 @@ VALUES = {
     "failed": ("reason",),
     "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
+    "put-in": ("state", "code", "reason", "sessions"),
+    "shown": ("state", "code", "reason"),
 }
 
 #: The values of a delivery: each names its delivery and echoes its ref.
@@ -119,7 +140,7 @@ CAPABILITIES = {
     "agents": (True, True, True),
     "cancel": (False, False, False),
     "chat": (False, False, False),
-    "clear": (True, False, True),
+    "clear": (True, True, True),
     "compact": (True, True, True),
     "deliver": (True, True, True),
     "environ": (True, True, True),
@@ -127,11 +148,12 @@ CAPABILITIES = {
     "fork": (True, False, False),
     "guards": (True, True, False),
     "interaction-guards": (False, False, False),
-    "interactions": (False, False, False),
+    "interactions": (True, False, False),
     "keep": (True, True, True),
     "mcp-token": (False, True, False),
     "only-if-idle": (True, True, True),
     "options": (False, False, False),
+    "put-in": (False, False, False),
     "reply-text": (True, True, False),
     "shells": (False, True, False),
     "stale-agents": (True, False, False),
@@ -147,8 +169,9 @@ CAPABILITIES = {
 #: (a value's kind where the result is a value).
 METHODS = {
     "session": (None, {"harness", "pid", "endpoint_pid", "session_id", "earlier", "cwd",
-                       "nonce", "started", "endpoint_version", "mod_version"}),
+                       "nonce", "started", "endpoint_version", "mod_version", "code"}),
     "facts": (None, "facts"),
+    "relaunch.ask": (None, {"asked_at"}),
     "agents": ("agents", "agents"),
     "shells": ("shells", {"entries", "complete", "at"}),
     "deliver": ("deliver", {"delivery", "ref"}),
@@ -178,15 +201,21 @@ METHODS = {
     "options.set": ("options", {"taken"}),
     "cancel": ("cancel", {"result"}),
     "turn.end": ("turn-end", {"taken"}),
+    "put_in": ("put-in", "put-in"),
+    "shown": ("put-in", "shown"),
 }
 
 #: The fields of the `session` answer that may be absent.
 SESSION_OPTIONAL = {
     "after_tool_dropped",
     "agent_model",
+    "agent_version",
     "cache_source",
+    "cache_store",
+    "guards",
     "transport",
     "trouble",
+    "window",
 }
 
 #: One sample of every value, nested values filled in.
@@ -216,6 +245,15 @@ SAMPLES = [
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
+    results.PutIn("taken"),
+    results.PutIn("can"),
+    results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal"),
+    results.PutIn("can", sessions="several"),
+    results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal", sessions="one"),
+    results.Shown("shown"),
+    results.Shown("not-yet"),
+    results.Shown("never-had-it"),
+    results.Shown("refused", "tool-refused", "unknown session id"),
 ]
 
 NOTE_SAMPLES = [
@@ -265,12 +303,28 @@ def _fields(cell: str) -> set[str]:
     return set(_names(re.sub(r"\([^)]*\)", "", cell)))
 
 
+def test_put_in_s_sessions_reads_from_an_older_host_and_beside_a_key_nobody_knows():
+    older = results.from_wire({"kind": "put-in", "state": "can"})
+    assert older == results.PutIn("can") and older.sessions is None
+    newer = results.from_wire({"kind": "put-in", "state": "refused", "code": "turn-runs",
+                               "reason": "a turn runs", "sessions": "several",
+                               "later": {"more": 1}})
+    assert (newer.state, newer.code, newer.reason) == ("refused", "turn-runs",
+                                                       "a turn runs")
+    assert newer.sessions == "several"
+    assert results.PUT_IN_SESSIONS == ("one", "several", "unknown")
+
+
 def test_the_table_and_the_values_agree():
     for value in SAMPLES:
         wire = value.to_wire()
         fields = set(VALUES[wire.pop("kind")])
         if isinstance(value, results.Refused) and value.delivery is None:
             fields = {"reason"}
+        if isinstance(value, (results.PutIn, results.Shown)):
+            fields = {"state"} | ({"code", "reason"} if value.code is not None else set())
+            if getattr(value, "sessions", None) is not None:
+                fields.add("sessions")
         assert set(wire) == fields, value
     assert {v.to_wire()["kind"] for v in SAMPLES} == set(VALUES)
     for cls, fields in NESTED.items():
@@ -315,6 +369,7 @@ ACP_CAPABILITIES = {
     "mcp-token": ("no",) * 7,
     "only-if-idle": ("yes",) * 7,
     "options": ("yes",) * 7,
+    "put-in": ("no",) * 7,
     "reply-text": ("no",) * 7,
     "shells": ("no",) * 7,
     "stale-agents": ("no",) * 7,
@@ -371,7 +426,7 @@ def test_the_refusals_and_names_the_document_spells():
     assert [_names(line)[0] for line in delivery.splitlines() if line.startswith("- ")] \
         == list(results.DELIVERY_REFUSALS)
     command = DOC.split("A command's refusal `reason` is one of", 1)[1].split("\n\n")[0]
-    assert set(_names(command)) - {"compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
+    assert set(_names(command)) - {"clear", "compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
     assert "`gone` is not a refusal on the wire" in DOC
     assert results.REFUSED_GONE not in results.DELIVERY_REFUSALS + results.COMMAND_REFUSALS
     outcomes = DOC.split("- `outcome` is one of", 1)[1].split("\n- ")[0]
@@ -566,6 +621,16 @@ INVALID_PARAMS = [
     ("environ", {"names": [""]}),
     ("environ", {"names": [f"V{n}" for n in range(65)]}),
     ("usage.codex_limits", {"cached": "yes"}),
+    ("put_in", {"text": "x"}),
+    ("put_in", {"ref": "r"}),
+    ("put_in", {"text": "", "ref": "r"}),
+    ("put_in", {"text": 5, "ref": "r"}),
+    ("put_in", {"text": "x", "ref": "x" * 257}),
+    ("put_in", {"text": "x", "ref": "r", "sender": ""}),
+    ("put_in", {"text": "x", "ref": "r", "sender": 5}),
+    ("shown", {}),
+    ("shown", {"ref": 5}),
+    ("shown", {"ref": "x" * 257}),
 ]
 
 #: Methods turns does not have, among them version 1's old ops.
@@ -592,6 +657,9 @@ CAPABILITY_ROWS = [
     ("ack", {"ref": "r"}, "keep"),
     ("usage.codex_limits", {}, "usage"),
     ("mcp.reload", {}, "mcp-token"),
+    ("put_in", {"text": "x", "ref": "r", "sender": "m"}, "put-in"),
+    ("put_in", {}, "put-in"),
+    ("shown", {"ref": "r"}, "put-in"),
 ]
 
 
@@ -650,6 +718,9 @@ def test_the_result_shapes_of_the_reads(connect):
     facts = results.from_wire(client.call("facts", {}, timeout_s=5))
     assert isinstance(facts, results.Facts) and facts.turn_number == 0 and facts.turn is None
     assert set(client.call("facts", {}, timeout_s=5)) == {"kind", *VALUES["facts"]}
+    assert client.call("relaunch.ask", {"session_id": "other"}, timeout_s=5) == {
+        "asked_at": None,
+    }
     watch, _ = connect(ep=ep)
     first = watch.call("watch", {}, timeout_s=5)
     assert set(first) == METHODS["watch"][1]

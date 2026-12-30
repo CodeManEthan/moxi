@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import moxi.cli as cli
-from moxi import source, times
+from moxi import proc, source, times
 from moxi._settle import setup_path
 from moxi.doctor import _run
 
@@ -300,6 +300,76 @@ def test_updating_and_failed_keep_the_last_done_sources_and_the_start(env_dir, r
     assert failed["sources"] == done["sources"] and failed["since"] == updating["since"]
 
 
+def _updating(tree, now, run=None):
+    """Write an updating record at `now`, by the run `run` when given; the record read
+    back."""
+    source.write(source.build([tree], state="updating", now=now, run=run))
+    return source.read()
+
+
+def test_the_same_run_keeps_the_start_of_its_update(env_dir, repos):
+    _, tree = repos
+    first = _updating(tree, 2000.0, run="run-a")
+    again = _updating(tree, 3000.0, run="run-a")
+    assert first["run"] == again["run"] == "run-a"
+    assert again["since"] == first["since"] == "1970-01-01T00:33:20Z"
+
+
+def test_another_run_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    after = _updating(tree, 3000.0, run="run-b")
+    assert after["run"] == "run-b" and after["since"] == "1970-01-01T00:50:00Z"
+
+
+def test_a_run_given_where_the_held_update_names_none_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    held = _updating(tree, 2000.0)
+    assert "run" not in held
+    after = _updating(tree, 3000.0, run="run-a")
+    assert after["run"] == "run-a" and after["since"] == "1970-01-01T00:50:00Z"
+
+
+def test_no_run_given_keeps_the_held_start_and_names_no_run(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    after = _updating(tree, 3000.0)
+    assert "run" not in after and after["since"] == "1970-01-01T00:33:20Z"
+
+
+def test_a_failed_record_keeps_the_start_of_the_update_whatever_its_run(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    source.write(source.build([tree], state="failed", now=3000.0, run="run-b"))
+    failed = source.read()
+    assert failed["run"] == "run-b" and failed["since"] == "1970-01-01T00:33:20Z"
+    source.write(source.build([tree], state="failed", now=4000.0, run="run-c"))
+    assert source.read()["since"] == "1970-01-01T01:06:40Z"
+
+
+def test_a_record_with_a_run_keeps_its_format_and_a_key_unknown_to_read_passes(env_dir,
+                                                                              repos):
+    """A record naming a run is format 1, and `read` passes a key it does not know, so a
+    reader that knows no `run` reads it too."""
+    _, tree = repos
+    assert _updating(tree, 2000.0, run="run-a")["format"] == source.FORMAT == 1
+    put(env_dir, {"format": 1, "state": "updating", "at": "x", "update": "u",
+                  "since": "1970-01-01T00:33:20Z", "sources": [], "unknown": [1]})
+    assert source.read()["unknown"] == [1]
+
+
+def test_the_command_writes_the_run_and_a_new_one_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    assert source.main(["write", "--root", str(tree), "--state", "updating",
+                        "--run", "run-a"]) == 0
+    assert source.read()["since"] == "1970-01-01T00:33:20Z"
+    assert source.main(["write", "--root", str(tree), "--state", "updating",
+                        "--run", "run-b"]) == 0
+    record = source.read()
+    assert record["run"] == "run-b" and record["since"] != "1970-01-01T00:33:20Z"
+
+
 def test_write_refuses_a_malformed_record_and_leaves_no_part(env_dir):
     with pytest.raises(source.SourceError, match="unknown state"):
         source.write({"format": 1, "state": "half"})
@@ -404,6 +474,8 @@ def test_behind_warns_with_the_update_line_as_its_fix(env_dir, repos, git):
     commit(git, upstream, "packages/a/more.py", "y = 2\n", at=COMMITTED_AT + 7200)
     row = _run.source_row(now=COMMITTED_AT + 3 * 3600)
     assert row.state == "warn" and row.fix == "run the update"
+    assert row.problem == "The source branch has updates for this Moxi installation"
+    assert row.fix_command is None
     assert row.detail == ("behind main by 2 commits that change its packages, "
                           "the oldest 3h old")
     assert cli._source_lines()[0].endswith("(behind by 2)")
@@ -416,6 +488,8 @@ def test_a_dirty_build_warns(env_dir, repos):
     row = _run.source_row()
     assert row.state == "warn"
     assert row.detail == f"built from uncommitted changes in {tree.resolve()}"
+    assert row.problem == "This Moxi installation includes uncommitted changes"
+    assert row.fix_command is None
 
 
 def test_an_update_warns_while_it_runs_and_fails_once_stale_or_failed(env_dir, repos):
@@ -426,19 +500,41 @@ def test_an_update_warns_while_it_runs_and_fails_once_stale_or_failed(env_dir, r
     row = _run.source_row(now=2000.0 + source.UPDATE_STALE_S - 1)
     assert row.state == "warn"
     assert row.detail == f"an update has run since {times.moment(2000.0)}"
+    assert row.problem == "A Moxi update is still in progress"
+    assert row.fix_command is None
     stale = _run.source_row(now=2000.0 + source.UPDATE_STALE_S)
     assert stale.state == "fail" and stale.fix == "run the update"
+    assert stale.problem == "The Moxi update did not finish and may have left mixed versions"
+    assert stale.fix_command is None
     assert stale.detail == (f"an update started at {times.moment(2000.0)} and didn't "
                             "finish; it may hold mixed code")
     assert cli._source_lines()[0].endswith("(an update is running)")
     source.write(source.build([tree], state="failed", now=2100.0))
-    assert _run.source_row(now=2101.0).state == "fail"
+    failed = _run.source_row(now=2101.0)
+    assert (failed.state, failed.problem, failed.fix_command) == ("fail", stale.problem, None)
+
+
+def test_a_new_update_after_a_killed_one_runs_and_is_not_stalled(env_dir, repos):
+    _, tree = repos
+    source.write(source.build([tree], update="run the update", now=1000.0))
+    source.write(source.build([tree], update="run the update", state="updating",
+                              now=2000.0, run="killed"))
+    started = 2000.0 + 2 * source.UPDATE_STALE_S
+    source.write(source.build([tree], update="run the update", state="updating",
+                              now=started, run="live"))
+    row = _run.source_row(now=started + 1)
+    assert row.state == "warn"
+    assert row.detail == f"an update has run since {times.moment(started)}"
+    assert row.problem == "A Moxi update is still in progress"
+    assert row.fix_command is None
 
 
 def test_an_unreadable_record_fails_with_the_fault(env_dir):
     put(env_dir, {"format": 9})
     row = _run.source_row()
     assert row.state == "fail" and "unknown format 9" in row.detail
+    assert row.problem == "Moxi could not read the record of where it was installed from"
+    assert row.fix_command is None
     assert "unknown format 9" in cli._source_lines()[0]
 
 
@@ -451,6 +547,8 @@ def test_a_repo_git_can_t_read_warns_and_is_worst(env_dir, repos, tmp_path):
     row = _run.source_row()
     assert row.state == "warn"
     assert row.detail.startswith(f"can't read {tmp_path / 'gone'}: ")
+    assert row.problem == "Moxi could not check for updates in the source repository"
+    assert row.fix_command is None
 
 
 def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
@@ -463,3 +561,42 @@ def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
     assert [(row.module, row.state) for row in found] == [("moxi", "ok")]
     before = rows[rows.index(found[0]) - 1]
     assert (before.module, before.name) == ("moxi", "setup versions")
+    assert before.problem == "The setup record has the wrong format"
+    assert before.fix_command is None
+
+
+# -- how git is asked ----------------------------------------------------------------------
+
+def test_the_repo_asked_is_the_one_named_whatever_the_env_says(repos, tmp_path, git,
+                                                               monkeypatch):
+    _, tree = repos
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    head = git(tree, "rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert source.source_of(tree)["commit"] == head
+
+
+def test_a_git_without_an_answer_is_a_git_error_that_says_which(repos, tmp_path,
+                                                                monkeypatch):
+    _, tree = repos
+    held = {"repo": str(tree), "paths": [], "commit": "HEAD", "branch": "main"}
+    monkeypatch.setattr(source, "GIT_TIMEOUT_S", 0.0)
+    with pytest.raises(source.GitError, match=r"^git log ran past 0 s$"):
+        source.behind_of(held)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    with pytest.raises(source.GitError, match=r"^git can't start: \w"):
+        source.behind_of(held)
+
+
+def test_a_git_ended_from_outside_is_a_git_error_with_its_code(repos, monkeypatch):
+    _, tree = repos
+    code = 0xC000013A if sys.platform == "win32" else -15
+    monkeypatch.setattr(proc, "run", lambda argv, **options: subprocess.CompletedProcess(
+        argv, code, b"", b""))
+    held = {"repo": str(tree), "paths": [], "commit": "HEAD", "branch": "main"}
+    with pytest.raises(source.GitError, match=rf"^git log exited {code}$"):
+        source.behind_of(held)

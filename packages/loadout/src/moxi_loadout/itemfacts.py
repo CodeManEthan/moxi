@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from moxi_loadout import convert
+from moxi_loadout import convert, takes
 
 ITEM_TEXT_BYTES = 256 * 1024
 FORM_TEXT_BYTES = 256 * 1024
@@ -114,7 +114,8 @@ def summaries(done, listed: list[dict], git) -> dict:
         description = _description_of(done, stray.section, stray.kind, name, source)
         strays.append({"harness": stray.harness, "kind": stray.kind, "name": name,
                        "path": stray.path, "description": _first_sentence(description),
-                       "description_chars": len(description or "")})
+                       "description_chars": len(description or ""),
+                       "not_taken": strays_mod.not_taken(stray)})
     return {"items": entries, "strays": strays}
 
 
@@ -149,20 +150,32 @@ def detail(done, section: str, kind: str, name: str, git) -> dict | None:
     }
 
 
+#: The states, the one that speaks for an item with several rows for a harness first, as
+#: the page's `leadFirst` has them.
+_LEAD = ("modified", "blocked", "missing", "stale", "would-commit", "bad-source", "partly",
+         "ok", "off")
+
+
 def _forms(done, section: str, kind: str, name: str,
            source: Path | None) -> list[dict]:
     from moxi_loadout import view
 
-    rows = done.outcome.as_json()["rows"]
-    facts = view.row_facts(done)
-    by_row = {(row["scope"], row["kind"], row["name"], row["harness"]):
-              {**row, **extra} for row, extra in zip(rows, facts)}
+    by_harness: dict[str, list[dict]] = {}
+    for row, facts in zip(done.outcome.as_json()["rows"], view.row_facts(done)):
+        if (row["scope"], row["kind"]) == (section, kind) \
+                and (row["name"] == name or name in (facts.get("covers") or ())):
+            by_harness.setdefault(row["harness"], []).append({**row, **facts})
     wants = {(want.scope, want.kind, want.name, want.harness): want
              for want in done.plan.wants}
     out = []
     agents_off = kind == "agent" and codex_agents_off()
     for harness in done.plan.harnesses:
-        row = by_row.get((section, kind, name, harness))
+        its = sorted(by_harness.get(harness, ()), key=lambda r: _LEAD.index(r["state"]))
+        row = its[0] if its else None
+        adapter = takes.ROWS.get(harness)
+        if row is None and adapter and adapter.hide_absent_forms and harness in done.plan.absent:
+            continue
+        reasons = dict.fromkeys(r["reason"] for r in its if r["reason"])
         want = wants.get((section, kind, name, harness))
         form_text = None
         form_truncated = False
@@ -181,7 +194,7 @@ def _forms(done, section: str, kind: str, name: str,
             "harness": harness, "form": None if row is None else row["form"],
             "state": "not-given" if row is None else row["state"],
             "reason": "codex agents are off" if harness == "codex" and agents_off
-            else ("" if row is None else row["reason"]),
+            else ". ".join(reasons),
             "target": None if row is None else row["target"], "text": form_text,
             "text_truncated": form_truncated, "syntax": form_syntax, "losses": losses,
         })
@@ -346,17 +359,17 @@ def git_facts(sources: list[Path], git) -> dict[str, SourceFacts]:
     for top, pairs in grouped.items():
         paths = list(dict.fromkeys(relative for _, relative in pairs))
         try:
-            status = git.run(["git", "--no-optional-locks", "-C", os.fspath(top), "status",
-                              "--porcelain", "-z", "--untracked-files=all", "--", *paths], None)
-            log = git.run(["git", "--no-optional-locks", "-C", os.fspath(top), "log",
-                           f"--max-count={LOG_COMMITS_MAX}", "--format=%x1e%cI%x1f%s%x00",
-                           "--name-only", "-z", "--", *paths], None)
+            status = git.run(top, "--no-optional-locks", "status", "--porcelain", "-z",
+                             "--untracked-files=all", "--", *paths)
+            log = git.run(top, "--no-optional-locks", "log",
+                          f"--max-count={LOG_COMMITS_MAX}", "--format=%x1e%cI%x1f%s%x00",
+                          "--name-only", "-z", "--", *paths)
         except GitError:
             continue
-        if status.returncode != 0 or log.returncode != 0:
+        if not status.ok or not log.ok:
             continue
-        changed = _status_paths(status.stdout.decode("utf-8", "surrogateescape"))
-        commits = _commits(log.stdout.decode("utf-8", "replace"))
+        changed = _status_paths(status.text)
+        commits = _commits(log.shown)
         for source, relative in pairs:
             item_commits = [commit for commit, names in commits
                             if any(_covers(relative, path) for path in names)]

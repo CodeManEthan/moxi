@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Every warning and failure of `moxi doctor machines` opens with a plain sentence about
+  this computer, with the machines' names left in the detail, and gives its remedy as
+  words and, where there is one, the command apart from them: `moxi doctor turns`,
+  `moxi install machines` and `moxi config set turns start.order --add machines`. The
+  `ssh client` row's words say how to install the client on this system, or to point
+  each machine at one that is here. A check that raises and a skip that an install
+  doesn't mend give a sentence and no remedy. `moxi machines check` prints as it did.
+- The announcement gives the module's short line, `your machines and how to reach each
+  over ssh`, and the watch timer's title and purpose for the Services page; it announces
+  schema 6 for them. The timer's unit file is unchanged.
+- Keep the `start.order` warning and repair in `moxi doctor machines` when an older
+  turns requires machines to be listed for its start line to appear.
+- `moxi doctor machines`' `start line` row no longer warns when `machines` is not on
+  turns' `start.order`: turns asks machines for its start line at every start, and the
+  list only sets the line's place. The row is `ok` there and says so, and its fix
+  `moxi config set turns start.order --add machines` is gone. It warns only when turns'
+  start plan skips machines for another reason, and gives that reason in the plan's
+  words. The README says the same, and names turns' `start.left_out` as the setting
+  that takes the line from every start.
+- Give sessions one start text about the machines. It lists each machine's system and
+  points to `moxi machines list` for ssh commands. The paragraph explains how to run
+  checks with `moxi remote run` when available, or how to connect over ssh. Remote no
+  longer gives its own start text. A preset with `machines` in `start_text_off` now
+  leaves out all start text about the machines.
+- Name Windows in the machines start line and preview without starting a shell.
+- Answer turns' start count: `moxi_machines.start:preview`, in the group
+  `moxi.turns.start_previews`, gives the start line the session's start would get, with a
+  note counting the record's machines, and changes nothing. It needs a turns of interface
+  16 and gives nothing without one.
+
+## 0.1.1 (2026-12-24)
+
+- On Linux and macOS a session from `ssh_argv` starts ssh with SIGHUP ignored, so a
+  session through a ProxyCommand jump closes on the far machine when ssh ends. The jump
+  gets a bounded grace and is ended if it stays stuck; a timeout or terminal interrupt
+  reaches ssh alone first so the jump can still carry its goodbye. A supervisor killed
+  outright, or with its process group, leaves no ssh or jump running.
+- `moxi_machines.api`, interface 2: interface 1 plus `SSH_END_GRACE_S`, how long, in
+  seconds, Moxi lets an ssh it must stop end by itself before anything stronger.
+
 ## 0.1.0 (2026-12-18)
 
 The first version.

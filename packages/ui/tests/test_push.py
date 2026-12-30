@@ -423,7 +423,6 @@ def test_a_dropped_upstream_is_down_then_up_and_retried_after_1_2_5_10_then_30_s
         await asyncio.sleep(0.02)  # Long enough for the stream to send each state.
 
     monkeypatch.setattr(push_mod._Upstream, "_wait", wait)
-    monkeypatch.setattr(push_mod, "STAYED_UP", 0.2)
 
     async def body():
         push, client = fake_push()
@@ -453,7 +452,10 @@ def test_a_dropped_upstream_is_down_then_up_and_retried_after_1_2_5_10_then_30_s
         assert waits == [30.0], "a stream that drops soon after it came up keeps the backoff"
 
         waits.clear()
-        await asyncio.sleep(push_mod.STAYED_UP)
+        # Sleeps past the bound: Windows' clock moves in steps of 16 ms, so a sleep can end
+        # a step before its time.
+        monkeypatch.setattr(push_mod, "STAYED_UP", 0.2)
+        await asyncio.sleep(push_mod.STAYED_UP + 0.1)
         client.live()[0].end("end")
         await reader.until("moxi.state", state("down"))
         await reader.until("moxi.state", state("up"))
@@ -750,7 +752,7 @@ def test_two_topics_and_ui_servers_on_one_stream_current_value_first_down_then_u
         # A fixture act changes a topic, and the stream shows it.
         answer = await rig.push.client.request("pspage", "POST", "/api/bump", act=True,
                                                headers=[(b"content-type", b"application/json")],
-                                               body=b'{"n":7}')
+                                               body=b'{"n":7}', person=False)
         async with answer:
             assert answer.status == 200 and json.loads(await answer.read()) == {"ok": True}
         assert await reader.until("pspage.alpha") == {"n": 7}

@@ -150,6 +150,43 @@ def test_the_model_table_in_effect_gives_r():
     assert thresholds.read_multiplier("claude-opus-5") == (0.1, None)
 
 
+# --- what an estimate needs ------------------------------------------------------------
+
+def folded(model, read=20_000):
+    return thresholds.fold(thresholds.Call(40_000, cache_read=read, model=model)
+                           for _ in range(4))
+
+
+def test_a_point_keeps_what_an_estimate_needs_for_a_model_the_table_cannot_price():
+    found = thresholds.point(folded("claude-new-1"), table=table(), marks=("1x",))
+    state, held = folded("claude-new-1"), found.estimate
+    assert (held.s, held.p, held.g, held.share_1h) == (state.s, state.p, state.growth(),
+                                                       None)
+    assert (held.row, held.words) == (None, None)
+    assert (found.s, found.p, found.g, found.w, found.r) == (None,) * 5
+    assert found.reason == "the model table does not know claude-new-1"
+    assert found.marks["1x"].tokens is None and "estimate" not in found.as_dict()
+    lacking = table(**{"claude-new-1": {"input": 10.0, "output": 50.0}})
+    assert thresholds.point(folded("claude-new-1"), table=lacking).estimate is not None
+    rows = {"claude-new-1": {"input": 10.0, "output": 50.0, "provider": "anthropic"}}
+    filled = models.Table(doc(rows, defaults={"anthropic": {"cache_read": 0.1}}))
+    assert thresholds.point(folded("claude-new-1"), table=filled).estimate is not None
+
+
+def test_a_point_keeps_no_estimate_for_a_price_unstated_reads_no_model_or_no_table():
+    assert thresholds.point(folded("claude-opus-5"), table=table()).estimate is None
+    free = table(**{"claude-free-1": {"input": 0.0, "output": 0.0}})
+    assert thresholds.point(folded("claude-free-1"), table=free).estimate is None
+    zero = table(**{"claude-zero-1": {"input": 10.0, "output": 50.0, "cache_read": 0.0}})
+    assert thresholds.point(folded("claude-zero-1"), table=zero).estimate is None
+    unstated = thresholds.point(folded("claude-new-1", read=None), table=table())
+    assert unstated.estimate is None
+    assert thresholds.point(folded(None), table=table()).estimate is None
+    write_config("[[model]\n")
+    unreadable = thresholds.point(folded("claude-new-1"))
+    assert "cannot be read" in unreadable.reason and unreadable.estimate is None
+
+
 # --- interfaces 1 and 2, from the retired measure ---------------------------------------
 
 @pytest.mark.parametrize("population", ["main", "subagent", "claude"])
@@ -250,3 +287,90 @@ def test_a_multiple_past_2x_gives_a_threshold_past_the_2x_mark():
 def test_mark_exact_refuses_what_is_not_a_mark():
     with pytest.raises(ValueError, match="'soon' is not a mark"):
         thresholds.mark_exact(1.0, 1.0, 1.0, 1.0, 1.0, "soon")
+
+
+# --- percent marks ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("mark,n", [("1%", 1), ("30%", 30), ("90%", 90)])
+def test_a_percent_mark_is_n_percent_from_1_to_90(mark, n):
+    assert thresholds.window_percent(mark) == n
+    assert thresholds.is_mark(mark)
+    assert thresholds.multiple(mark) is None and thresholds.cost_multiple(mark) is None
+
+
+@pytest.mark.parametrize("value", [
+    "030%", "30.0%", " 30%", "30 %", "+30%", "30%\n", "30", "0%", "91%", "٣٠%", "３０%",
+    "100%", "-5%", "%", "off", "", "3x", None, 30, 0.3, ["30%"],
+])
+def test_anything_else_is_no_percent_and_no_mark(value):
+    assert thresholds.window_percent(value) is None
+    assert thresholds.is_mark(value) is False
+
+
+def test_the_named_marks_are_marks_and_no_percent():
+    assert thresholds.MARKS == ("1x", "1.5x", "2x")
+    for mark in thresholds.MARKS:
+        assert thresholds.is_mark(mark)
+        assert thresholds.window_percent(mark) is None
+    assert thresholds.multiple("30%") is None and thresholds.cost_multiple("30%") is None
+    assert api.is_mark is thresholds.is_mark and api.MARKS == ("1x", "1.5x", "2x")
+
+
+def percent_point(model="claude-opus-5-5", calls=4, marks=("30%",)):
+    state = thresholds.fold(thresholds.Call(40_000, cache_read=20_000, model=model)
+                            for _ in range(calls))
+    return thresholds.point(state, table=table(), marks=marks)
+
+
+def test_the_point_leaves_a_percent_to_the_window():
+    found = percent_point(marks=("30%", "1x"))
+    share = found.marks["30%"]
+    assert not share.available
+    assert share.reason == "30% is a share of the context window, not of the restart point"
+    assert found.marks["1x"].available
+    assert "words" not in share.as_dict() and "model_id" not in found.as_dict()
+    assert percent_point(calls=0).marks["30%"].reason == thresholds.NO_CONTEXT
+    assert found.model_id == "claude-opus-5-5"
+    dated = percent_point(model="claude-opus-5-5-20260101[1m]")
+    assert (dated.model, dated.model_id) == ("claude-opus-5-5", "claude-opus-5-5-20260101[1m]")
+
+
+@pytest.mark.parametrize("mark,window,tokens", [
+    ("30%", 1_000_000, 300_000), ("7%", 200_000, 14_000), ("30%", 200_001, 60_001),
+    ("90%", 1_000_000, 900_000), ("1%", 200_000, 2_000),
+])
+def test_a_percent_threshold_is_the_least_whole_count_at_or_above_its_share(
+        mark, window, tokens):
+    from moxi_usage import mark as listener
+
+    found = percent_point(marks=(mark,))
+    assert listener.bound_thresholds(found, hard_mark=None, reported_window=window) is None
+    share = found.marks[mark]
+    assert (share.tokens, share.reason, share.words) == (tokens, None, None)
+    assert share.exact == window * thresholds.window_percent(mark) / 100
+    assert share.tokens >= share.exact > share.tokens - 1
+
+
+def test_a_percent_is_worked_out_in_whole_numbers():
+    assert math.ceil(200_000 * 0.07) == 14_001          # the float runs one token high
+    assert -(-200_000 * 7 // 100) == 14_000
+
+
+def test_a_percent_has_no_mark_before_a_call():
+    from moxi_usage import mark as listener
+
+    found = percent_point(calls=0)
+    listener.bound_thresholds(found, hard_mark=None, reported_window=1_000_000)
+    assert found.marks["30%"].tokens is None
+    assert found.marks["30%"].reason == thresholds.NO_CONTEXT
+
+
+def test_a_percents_floor_is_the_lower_of_halfway_and_its_threshold():
+    state = thresholds.fold(thresholds.Call(310_000, cache_read=300_000, model="m")
+                            for _ in range(4))
+    below = thresholds.Threshold("m", "30%", None, 300_000, None, 300_000.0)
+    assert thresholds.floor_of(below, state) == 300_000          # halfway is 305,000
+    above = thresholds.Threshold("m", "50%", None, 500_000, None, 500_000.0)
+    assert thresholds.floor_of(above, state) == 405_000          # halfway
+    named = thresholds.Threshold("m", "2x", None, 300_000, None, 300_000.0)
+    assert thresholds.floor_of(named, state) == 305_000          # as it was

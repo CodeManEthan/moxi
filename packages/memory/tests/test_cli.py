@@ -1,6 +1,8 @@
 """`moxi memory`: the search lines and the read line under them, exit codes and the
 incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`."""
 
+import codecs
+import contextlib
 import io
 import json
 import os
@@ -9,13 +11,12 @@ import time
 
 import pytest
 from moxi import files
+from moxi import config as core_config
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_sessions import api as sessions
 
-from moxi_memory import clock, cli, index, ingest, links, start, state, weigh as weighing
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
+from moxi_memory import clock, cli, index, ingest, links, old_sessions, roots, start, state
+from moxi_memory import weigh as weighing
 
 T = sessions.testing
 START = 1_700_000_000.0
@@ -86,19 +87,38 @@ def test_no_match_exits_0_and_says_how_many_rows(capsys):
     assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
 
 
-def test_a_missing_index_exits_1_naming_status_and_reindex(capsys):
+def test_a_missing_index_before_setup_names_setup(capsys):
     code, out, err = memory(capsys, "search", "anything")
     assert code == 1 and out == ""
-    assert "moxi memory status" in err and "moxi memory reindex" in err
-    assert "starts a detached rebuild; this search can't wait for it" in err
+    assert "Memory isn't set up yet" in err
+    assert "moxi install memory --setup-only" in err
     code, out, _ = memory(capsys, "search", "anything", "--json")
-    assert code == 1 and json.loads(out)["error"] == "missing"
+    doc = json.loads(out)
+    assert code == 1 and doc["error"] == "missing"
+    assert doc["old_sessions"] == {"state": "reading", "before": None}
+
+
+def test_a_missing_index_after_setup_names_ingest_and_the_cutoff(capsys):
+    core_config.set_value("memory", old_sessions.KEY, value=False, by="test")
+    moment = old_sessions.settle(from_setup=True)
+    code, out, err = memory(capsys, "search", "anything", "--json")
+    doc = json.loads(out)
+    assert code == 1 and "moxi memory ingest" in err and "reindex" not in err
+    assert f"Sessions from before {clock.show(moment)}" in doc["message"]
+    assert doc["old_sessions"] == {"state": "off", "before": moment}
+
+
+def test_a_missing_imported_index_names_the_export(capsys, tmp_path):
+    core_config.set_value("memory", "import.from", str(tmp_path), by="test")
+    code, _, err = memory(capsys, "search", "anything")
+    assert code == 1 and "The imported index is gone" in err
+    assert f"moxi memory import {tmp_path}" in err and "ingest" not in err
 
 
 def test_a_missing_index_during_a_rebuild_says_the_rebuild_runs(capsys):
     with files.lock(index.rebuild_lock_path()):
         code, _, err = memory(capsys, "search", "anything")
-    assert code == 1 and "a rebuild is running" in err and "moxi memory status" in err
+    assert code == 1 and "A rebuild has been running" in err and "moxi memory status" in err
     assert "reindex" not in err
 
 
@@ -139,8 +159,9 @@ def test_a_filling_index_and_a_running_rebuild_each_add_one_line(capsys):
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "listed.claude", 7)
-        conn.execute("INSERT INTO sources (harness, source) VALUES ('claude', 'a'), "
-                     "('claude', 'b')")
+        conn.execute("INSERT INTO sources (harness, source, cursor, reuse) VALUES "
+                     "('claude', 'a', '{}', NULL), ('claude', 'b', NULL, ?), "
+                     "('claude', 'reset', NULL, NULL)", (json.dumps(ingest.COMPRESSED),))
         conn.close()
     with files.lock(index.rebuild_lock_path()):
         sc = state.connect()
@@ -150,14 +171,74 @@ def test_a_filling_index_and_a_running_rebuild_each_add_one_line(capsys):
         _, json_out, _ = memory(capsys, "search", "anything", "--json")
     doc = json.loads(json_out)
     assert doc["filling"] == {"sources_read": 2, "listed": 7}
+    assert doc["old_sessions"] == {"state": "reading", "before": None}
     assert doc["rebuild_started_at"] == START
     assert code == 0
     assert out.splitlines() == [
         "no match in 0 rows",
-        "index still filling: 2 of 7 sources read",
+        "Memory hasn't finished reading your past sessions (2 of 7 so far), "
+        "so some may be missing.",
         f"rebuild running since {clock.show(START)}; sessions since then are not in "
         "these results",
     ]
+
+
+def test_search_names_a_blocked_live_root_even_when_every_listed_source_was_read(capsys,
+                                                                                tmp_path):
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        index.meta_set(conn, "listed.codex", 0)
+        roots.write(conn, "claude", [roots.Root(str(tmp_path), why=roots.OFFLINE)])
+    code, out, _ = memory(capsys, "search", "anything")
+    assert code == 0 and f"couldn't list the folder {tmp_path}" in out
+    assert "0 of 0" not in out
+
+
+def test_switch_off_search_explains_a_miss_and_still_finds_earlier_hits(capsys):
+    chat = claude()
+    chat.user("okapi")
+    chat.write()
+    run()
+    memory(capsys, "old-sessions", "disable")
+    code, out, _ = memory(capsys, "search", "okapi", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["hits"][0]["session_id"] == chat.session_id
+    assert doc["notes"] == []
+    moment = old_sessions.read_moment()
+    assert doc["old_sessions"] == {"state": "off", "before": moment}
+    code, out, _ = memory(capsys, "search", "anything")
+    assert code == 0 and f"Sessions from before {clock.show(moment)}" in out
+    assert old_sessions.ENABLE_LINE in out
+
+
+def test_search_says_progress_restarts_when_the_finished_index_left_old_sessions_out(capsys):
+    with index.writer() as w:
+        conn = w.connect()
+        try:
+            index.meta_set(conn, "first_read", 1)
+            index.meta_set(conn, "listed.claude", 5)
+            old_sessions.mark(conn, START)
+        finally:
+            conn.close()
+    code, out, _ = memory(capsys, "search", "anything", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["old_sessions"] == {"state": "reading", "before": None}
+    assert doc["filling"] == {"sources_read": 0, "listed": None}
+    assert "Memory still needs to read the past sessions that were left out" in doc["notes"][0]
+
+
+def test_search_still_finds_rows_when_the_reread_has_reset_its_cursors(capsys):
+    chat = claude()
+    chat.user("okapi")
+    chat.write()
+    run()
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        old_sessions.mark(conn, START)
+        old_sessions.take_in_again(conn)
+    code, out, _ = memory(capsys, "search", "okapi", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["hits"][0]["session_id"] == chat.session_id
+    assert doc["filling"] == {"sources_read": 0, "listed": None}
+    assert "Memory hasn't finished reading your past sessions" in doc["notes"][0]
 
 
 def test_json_carries_the_hits_the_states_and_the_read_line(capsys):
@@ -168,6 +249,7 @@ def test_json_carries_the_hits_the_states_and_the_read_line(capsys):
     code, out, _ = memory(capsys, "search", "okapi", "--json")
     doc = json.loads(out)
     assert code == 0 and doc["rows"] == 1 and doc["tokens"] == ["okapi"]
+    assert doc["old_sessions"] == {"state": "read", "before": None}
     hit, = doc["hits"]
     assert hit["session_id"] == t.session_id and hit["kind"] == "user"
     assert hit["at"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(START))
@@ -328,7 +410,7 @@ def test_weigh_empty_standard_input_is_a_usage_error(capsys, monkeypatch):
 
 def test_weigh_a_missing_index_exits_1_as_search_does(capsys):
     code, out, err = memory(capsys, "weigh", "heron", "--json")
-    assert code == 1 and "moxi memory status" in err and "moxi memory reindex" in err
+    assert code == 1 and "moxi install memory --setup-only" in err
     assert json.loads(out)["error"] == "missing"
 
 
@@ -348,9 +430,20 @@ def test_weigh_an_unreadable_glue_file_exits_1(capsys, monkeypatch):
 @pytest.fixture
 def slow_child(tmp_path, monkeypatch):
     done = tmp_path / "done"
-    script = tmp_path / "slow-child"
-    script.write_text(f"#!/bin/sh\nsleep 2\necho \"$@\" > {done}\n")
-    script.chmod(0o755)
+    child = tmp_path / "slow_child.py"
+    child.write_text("import os, sys, time\n"
+                     "time.sleep(2)\n"
+                     f"part = {str(done)!r} + '.part'\n"
+                     "with open(part, 'w') as fh:\n"
+                     "    fh.write(' '.join(sys.argv[1:]))\n"
+                     f"os.replace(part, {str(done)!r})\n")
+    if sys.platform == "win32":
+        script = tmp_path / "slow-child.cmd"
+        script.write_text(f'@"{sys.executable}" "{child}" %*\n')
+    else:
+        script = tmp_path / "slow-child"
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{child}" "$@"\n')
+        script.chmod(0o755)
     import moxi.paths
     monkeypatch.setattr(moxi.paths, "script", lambda name: script)
     return done
@@ -367,7 +460,7 @@ def test_ingest_and_reindex_return_before_their_child_finishes(capsys, slow_chil
     assert code == 0 and time.monotonic() - began < 1 and not slow_child.exists()
     assert out.splitlines()[-1] == "watch it with: moxi memory status"
     wait_for(slow_child.exists, timeout=PROC_WAIT_S)
-    assert slow_child.read_text().strip() == args
+    assert slow_child.read_text() == args
 
 
 def test_reindex_says_what_a_rebuild_drops_before_it_starts_the_child(capsys, monkeypatch):
@@ -474,6 +567,7 @@ def test_status_shows_every_field(capsys):
     assert doc["rows"]["2"] == {"claude": 1} and doc["rows"]["subagents"] == {}
     assert doc["sources_read"] == 2 and doc["sources_not_read"] == 0
     assert doc["first_read"] is True and doc["filling"] is None
+    assert doc["old_sessions"] == {"state": "read", "before": None, "kept": 0}
     assert doc["rebuild_started_at"] is None and doc["tokenizer"] == index.TOKENIZER
     assert doc["dropped"] == 0 and doc["rebuilt"] is not None
     assert doc["waiting"] is None
@@ -484,7 +578,7 @@ def test_status_shows_every_field(capsys):
     code, out, _ = memory(capsys, "status")
     assert code == 0
     for start_ in ("index: generation", "rows: tier 1 claude 3, codex 1", "sources: 2 read",
-                   "last ingest: ", "backlog: ", "first full read: finished",
+                   "last ingest: ", "backlog: ", "old sessions: read",
                    "rebuild: none running", "last rebuild: started ",
                    "sessions: 2 (by launch kind: none 2); 0 with an identity"):
         assert any(line.startswith(start_) for line in out.splitlines()), start_
@@ -496,14 +590,215 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
     t.write()
     run()                              # the Codex and OpenCode roots are not there
     code, out, _ = memory(capsys, "status", "--json")
-    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0}
+    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0,
+                                          "grok": 0, "muse": 0, "antigravity": 0,
+                                          "copilot": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
+    # with no store here, `--json` alone names Grok, Muse, Antigravity and Copilot
+    assert "pi 0" in out
+    assert not any(name in out.lower() for name in ("grok", "muse", "antigravity", "copilot"))
+    os.makedirs(sessions.root("grok"))
+    run(config=config(harnesses=["claude", "grok"]))
+    code, out, _ = memory(capsys, "status")
+    assert code == 0 and "grok 0" in out and "muse" not in out.lower()
 
 
 def test_status_with_no_index_exits_1_and_says_what_to_run(capsys):
     code, out, _ = memory(capsys, "status")
     assert code == 1 and out.startswith("index: none")
-    assert "moxi memory reindex" in out
+    assert "moxi install memory --setup-only" in out
     code, out, _ = memory(capsys, "status", "--json")
-    assert code == 1 and json.loads(out)["index"] == "missing"
+    doc = json.loads(out)
+    assert code == 1 and doc["index"] == "missing"
+    assert doc["old_sessions"] == {"state": "reading", "before": None, "kept": 0}
+    with contextlib.closing(state.connect()) as conn:
+        state.write_moment(conn, START)
+    assert "Run moxi memory ingest." in memory(capsys, "status")[1]
+
+
+def test_status_preserves_the_completed_newer_read_as_old_sessions_reopen(capsys):
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        index.meta_set(conn, "first_read", 1)
+        old_sessions.mark(conn, START)
+    code, out, _ = memory(capsys, "status")
+    assert code == 0
+    assert "old sessions: still to read the sessions left out earlier" in out
+    assert "first full read:" not in out
+    _, out, _ = memory(capsys, "status", "--json")
+    doc = json.loads(out)
+    assert doc["first_read"] is True and doc["filling"] is None
+    assert doc["old_sessions"] == {"state": "reading", "before": None, "kept": 0}
+
+
+# -- auto-memory --------------------------------------------------------------------------
+
+@pytest.fixture
+def claude_settings():
+    """Claude Code's user settings file in the test's own home; nothing is there yet."""
+    return os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "settings.json")
+
+
+def write_claude_settings(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(data if isinstance(data, str) else json.dumps(data))
+    os.chmod(path, mode)
+
+
+def test_auto_memory_disable_and_enable_set_the_one_key(capsys, claude_settings):
+    import stat
+
+    data = {"theme": "dark", "nested": {"a": [1, 2.5, None]}, "autoMemoryEnabled": True,
+            "zeta": "z"}
+    write_claude_settings(claude_settings, data, mode=0o640)
+    code, out, err = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and not err
+    assert out == ("Claude Code's auto memory is off: autoMemoryEnabled is false in "
+                   f"{os.path.realpath(claude_settings)}.\n")
+    assert json.load(open(claude_settings)) == dict(data, autoMemoryEnabled=False)
+    code, out, err = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and not err
+    assert out == ("Claude Code's auto memory is on: autoMemoryEnabled is true in "
+                   f"{os.path.realpath(claude_settings)}.\n")
+    assert json.load(open(claude_settings)) == data
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(claude_settings).st_mode) == 0o640
+
+
+def test_auto_memory_verbs_keep_a_utf8_bom(capsys, claude_settings):
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    with open(claude_settings, "wb") as fh:
+        fh.write(codecs.BOM_UTF8 + b'{"theme":"dark"}')
+
+    for verb, on in (("disable", False), ("enable", True)):
+        code, out, err = memory(capsys, "auto-memory", verb)
+        assert code == 0 and not err
+        assert f"autoMemoryEnabled is {str(on).lower()} in " in out
+        with open(claude_settings, "rb") as fh:
+            written = fh.read()
+        assert written.startswith(codecs.BOM_UTF8)
+        assert json.loads(written.decode("utf-8-sig")) == {
+            "theme": "dark", "autoMemoryEnabled": on,
+        }
+
+
+@pytest.mark.usefixtures("needs_symlinks")
+def test_auto_memory_writes_the_target_of_a_link(capsys, claude_settings, tmp_path):
+    target = tmp_path / "dotfiles" / "claude-settings.json"
+    write_claude_settings(str(target), {"theme": "dark"})
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    os.symlink(target, claude_settings)
+    for verb, value in (("disable", False), ("enable", True)):
+        assert memory(capsys, "auto-memory", verb)[0] == 0
+        assert os.path.islink(claude_settings)
+        assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": value}
+
+
+@pytest.mark.usefixtures("needs_symlinks")
+def test_auto_memory_writes_the_target_it_read(capsys, claude_settings, tmp_path, monkeypatch):
+    from moxi_memory import setup
+
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    write_claude_settings(str(first), {"theme": "dark"})
+    write_claude_settings(str(second), {"theme": "light"})
+    before = second.read_bytes()
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    os.symlink(first, claude_settings)
+    load = setup._load
+
+    def retarget(path):
+        data = load(path)
+        if os.path.samefile(claude_settings, first):
+            os.unlink(claude_settings)
+            os.symlink(second, claude_settings)
+        return data
+
+    monkeypatch.setattr(setup, "_load", retarget)
+    assert memory(capsys, "auto-memory", "disable")[0] == 0
+    assert json.loads(first.read_bytes()) == {"theme": "dark", "autoMemoryEnabled": False}
+    assert second.read_bytes() == before
+
+
+@pytest.mark.parametrize("verb, text", [
+    ("disable", '{"autoMemoryEnabled":false,   "theme": "dark"}'),
+    ("enable", '{"autoMemoryEnabled":true,   "theme": "dark"}'),
+    ("enable", '{  "theme": "dark"}')])
+def test_auto_memory_leaves_a_file_that_says_so_already(capsys, claude_settings, verb, text):
+    write_claude_settings(claude_settings, text)
+    before = (open(claude_settings, "rb").read(), os.stat(claude_settings).st_mtime_ns)
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 0 and not err
+    assert f"is {'off' if verb == 'disable' else 'on'} already" in out
+    assert "Nothing was changed" in out
+    assert (open(claude_settings, "rb").read(),
+            os.stat(claude_settings).st_mtime_ns) == before
+
+
+def test_auto_memory_where_claude_codes_dir_exists_without_settings(
+        capsys, claude_settings):
+    os.makedirs(os.path.dirname(claude_settings))
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and "on already" in out and not os.path.lexists(claude_settings)
+    code, out, _ = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and "auto memory is off" in out
+    assert json.load(open(claude_settings)) == {"autoMemoryEnabled": False}
+
+
+@pytest.mark.parametrize("verb", ["disable", "enable"])
+def test_auto_memory_without_claude_code_makes_no_dir(capsys, claude_settings, verb):
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 1 and not out
+    assert f"moxi memory auto-memory {verb}: nothing was changed" in err
+    assert "Claude Code isn't here" in err and claude_settings in err
+    assert not os.path.lexists(os.path.dirname(claude_settings))
+
+
+@pytest.mark.parametrize("verb", ["disable", "enable"])
+def test_auto_memory_refuses_a_file_it_cant_parse(capsys, claude_settings, verb):
+    write_claude_settings(claude_settings, '{"autoMemoryEnabled": false,')
+    before = open(claude_settings, "rb").read()
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 1 and not out
+    assert "nothing was changed" in err and "can't be parsed" in err
+    assert open(claude_settings, "rb").read() == before
+
+
+def test_auto_memory_says_why_a_file_was_not_written(capsys, claude_settings, monkeypatch):
+    write_claude_settings(claude_settings, {"theme": "dark"})
+    before = open(claude_settings, "rb").read()
+
+    def refused(*args, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(files, "atomic_write", refused)
+    code, out, err = memory(capsys, "auto-memory", "disable")
+    assert code == 1 and not out
+    assert "nothing was changed" in err and "Permission denied" in err
+    assert open(claude_settings, "rb").read() == before
+
+
+def test_auto_memory_enable_says_that_the_variable_keeps_it_off(capsys, claude_settings,
+                                                                monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    write_claude_settings(claude_settings, {"autoMemoryEnabled": False})
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and json.load(open(claude_settings)) == {"autoMemoryEnabled": True}
+    assert "stays off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set" in out
+    assert "autoMemoryEnabled is true in" in out and "auto memory is on" not in out
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and "stays off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set" in out
+    assert "nothing was changed" in out
+    # disable still writes its key: the variable may go tomorrow.
+    code, out, _ = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and json.load(open(claude_settings)) == {"autoMemoryEnabled": False}
+
+
+def test_auto_memory_asks_nobody_and_works_where_claude_is_no_harness_of_memorys(
+        capsys, claude_settings, monkeypatch):
+    core_config.set_value("memory", "harnesses", ["codex"], by="test")
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("it asked"))
+    write_claude_settings(claude_settings, {"theme": "dark"})
+    assert memory(capsys, "auto-memory", "disable")[0] == 0
+    assert json.load(open(claude_settings)) == {"theme": "dark", "autoMemoryEnabled": False}

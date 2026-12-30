@@ -51,6 +51,8 @@ write_imports = sessions.testing.write_imports
 
 HOUR = 3600.0
 DAY = 86_400.0
+#: The core's own table in every store it opens, outside each package's numbered schema.
+OWNER_TABLE = "_moxi_store_owner"
 
 #: The corpus: Claude main transcripts, their subagent files, one long session (below),
 #: Codex rollouts (of which some are imported), and the Claude requests spread over the
@@ -630,11 +632,12 @@ def to_version_1() -> None:
 
 
 def _shape(conn) -> dict[tuple[str, str], list[str]]:
-    """Each table, index and view of `conn` by type and name, with its columns."""
+    """Each table, index and view of `conn` by type and name, with its columns; the core's
+    `OWNER_TABLE` left out."""
     names = conn.execute("SELECT type, name FROM sqlite_master "
                          "WHERE name NOT LIKE 'sqlite_%'").fetchall()
     return {(kind, name): [row[1] for row in conn.execute(f'PRAGMA table_info("{name}")')]
-            for kind, name in names}
+            for kind, name in names if name != OWNER_TABLE}
 
 
 def _version_1_shape() -> dict[tuple[str, str], list[str]]:
@@ -987,8 +990,11 @@ class LongSession:
         self.child.flush()
 
     def event(self, *, env: dict[str, str], agent_id: str | None = None):
+        """An after-tool event of the session, its environment this process's with `env`
+        over it, as a real event carries its process's whole environment."""
         return types.SimpleNamespace(
-            event="after-tool", harness="claude", session_id=HOOK_SESSION, env=env,
+            event="after-tool", harness="claude", session_id=HOOK_SESSION,
+            env={**os.environ, **env},
             agent_id=agent_id, tool="Read", tool_use_id="toolu_1", is_error=False,
             point="after", record_path=str(self.t.path), cwd="/work/project")
 

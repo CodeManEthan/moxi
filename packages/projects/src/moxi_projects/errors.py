@@ -16,10 +16,13 @@ Each is a `moxi_projects.api.ProjectsError`, carrying `reason`, `fix` and `exit_
   place. Nothing was moved and no row was written.
 
 The read API's `NotFound` (3), `Unreadable` (1), `TooNew` (3) and `Busy` (75) are raised
-by the acts too.
+by the acts too. `UpgradeRefused` (3) is a migration the core refused: `reason` and
+`fix` are that refusal's own text.
 """
 
 from __future__ import annotations
+
+import moxi.store
 
 from .api import Busy, NotFound, ProjectsError, TooNew, Unreadable
 
@@ -69,5 +72,28 @@ class MoveFailed(ProjectsError):
     exit_code = 1
 
 
+class UpgradeRefused(Unreadable, moxi.store.StoreUpgradeRefused):
+    """The core refused to move this store forward. `reason` and `fix` are that
+    refusal's own text, so a caller that reads either one has the whole of it, and a
+    caller that would print both prints it once. `exit_code` is the refusal's 3. A
+    reader that catches `Unreadable` catches it, and so does one that catches
+    `moxi.store.StoreUpgradeRefused` or `moxi.store.StoreTooNew`."""
+
+    exit_code = 3
+
+    def __init__(self, refused: moxi.store.StoreUpgradeRefused):
+        text = str(refused)
+        self.path = refused.path
+        self.version = refused.version
+        self.known = refused.known
+        self.source = refused.source
+        self.checkout = refused.checkout
+        self.owner = refused.owner
+        self.owner_root = refused.owner_root
+        self.reason = text
+        self.fix = text
+        Exception.__init__(self, text)
+
+
 __all__ = ["ProjectsError", "NotFound", "Unreadable", "TooNew", "Busy", "Refused", "NoGit",
-           "Broken", "Usage", "MintFailed", "MoveFailed"]
+           "Broken", "UpgradeRefused", "Usage", "MintFailed", "MoveFailed"]

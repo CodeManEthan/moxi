@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import terminal
 
-from moxi_launcher import api, catalog, job, pagehandlers, presets, store, targets
+from moxi_launcher import api, catalog, job, pagehandlers, presets, scratch, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.presets import Preset, Request
 
@@ -74,11 +74,17 @@ def row(rid: str = "r1") -> store.LaunchRow:
         conn.close()
 
 
+def bare(rid: str = "r1", first: str = "agy") -> tuple[str, ...]:
+    """agy with nothing but the launch's own scratch folder added."""
+    return (first, "--add-dir", str(scratch.place_of(rid)))
+
+
 def started(result, seen, agy: Path) -> bool:
     """Whether the launch started bare agy once, with `exec` on Linux and macOS."""
     [(kind, command, started_argv, _)] = seen
-    return (result.state == "started" and result.argv == ("agy",)
-            and kind == "exec" and command == str(agy) and started_argv == ("agy",))
+    return (result.state == "started" and result.argv == bare(result.request_id)
+            and kind == "exec" and command == str(agy)
+            and started_argv == bare(result.request_id))
 
 
 def test_no_shipped_catalog_has_a_launched_by_field():
@@ -120,7 +126,7 @@ def test_a_filled_launch_starts(work, agy, no_exec, an_agent, monkeypatch):
     monkeypatch.setattr(targets, "WINDOWS", False)
     result = api.launch(request(work, typed={"model": "gemini-3-pro"}, filled=("model",)))
     assert result.state == "started"
-    assert no_exec[0][2] == ("agy", "--model", "gemini-3-pro")
+    assert no_exec[0][2] == ("agy", "--model", "gemini-3-pro", *bare()[1:])
 
 
 def test_a_declared_seat_launch_starts(work, agy, no_exec, an_agent, monkeypatch):
@@ -148,7 +154,7 @@ def test_a_replay_starts_again(work, agy, no_exec, monkeypatch):
     monkeypatch.setattr(terminal, "agent", lambda: "claude")
     replayed = api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2",
                                         actor="alice"))
-    assert replayed.state == "started" and replayed.argv == ("agy",)
+    assert replayed.state == "started" and replayed.argv == bare("r2")
     assert row("r2").harness == "antigravity"
 
 
@@ -215,8 +221,8 @@ def test_the_persons_typed_terminal_launch_composes_bare_agy(
     result = api.launch(request(work))
     [(kind, command, started_argv, _)] = no_exec
     assert kind == ("child" if windows else "exec") and command == str(agy)
-    assert started_argv == ((str(agy),) if windows else ("agy",))
-    assert result.state == "started" and result.argv == ("agy",)
+    assert started_argv == (bare(first=str(agy)) if windows else bare())
+    assert result.state == "started" and result.argv == bare()
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["exec", "windows-child"])
@@ -226,9 +232,9 @@ def test_the_page_path_starts_with_no_person_at_the_keyboard(
     monkeypatch.setattr(terminal, "keyboard", lambda: False)
     monkeypatch.setattr(terminal, "agent", lambda: None)
     result = api.launch(request(work))
-    assert result.state == "started" and result.argv == ("agy",)
+    assert result.state == "started" and result.argv == bare()
     assert no_exec[0][0] == ("child" if windows else "exec")
-    assert no_exec[0][2] == ((str(agy),) if windows else ("agy",))
+    assert no_exec[0][2] == (bare(first=str(agy)) if windows else bare())
 
 
 def test_the_job_launches_the_page_request(work, monkeypatch):

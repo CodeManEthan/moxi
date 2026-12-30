@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 
 from .bindings import stamp
 from .scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
+from .secrets import KeyringUnavailable, keyring_pass
 
 log = logging.getLogger("comms.scoped")
 
@@ -538,6 +539,8 @@ def _mint(conn, chain, word: str, module: str, description: str, clock, result, 
     try:
         step = chain.put(secret_id(word), token, owner=owner(module))
     except SecretError as exc:
+        if isinstance(exc, KeyringUnavailable):
+            result.keyring_failures["scoped", word] = exc
         result.word_failed.append((word, module, str(exc)))
         result.lines.append(f"{module}: the scoped sender word {word} isn't declared: its "
                             f"token couldn't be written. {exc}")
@@ -589,6 +592,7 @@ def release_all(conn, chain, clock, result) -> None:
             _remove_token(chain, word, module, result)
 
 
+@keyring_pass()
 def token_rows(conn, chain, context: str) -> list:
     """A doctor row for each active word whose token this process's chain can't read,
     or reads with a hash that doesn't match."""
@@ -604,14 +608,20 @@ def token_rows(conn, chain, context: str) -> list:
             continue
         try:
             got = chain.get(secret_id(word), owner=owner(row["module"]))["value"]
+        except KeyringUnavailable as exc:
+            out.append(exc.doctor_row())
+            continue
         except SecretError:
             got = None
         if got is None or token_hash(got) != row["token_hash"]:
+            problem = ("Comms could not read a scoped sender token" if got is None
+                       else "Comms read a stale token for a scoped sender")
             out.append(Row(MODULE, "scoped", "warn",
                            f"comms can't read {row['module']}'s token for the scoped "
-                           f"sender word {word} from {context} environment",
-                           f"moxi comms reserved renew --word {word}"))
-    return out
+                           f"sender word {word} from {context} environment", problem=problem,
+                           fix_words="Renew the scoped sender's token",
+                           fix_command=["moxi", "comms", "reserved", "renew", "--word", word]))
+    return list(dict.fromkeys(out))
 
 
 def renew(conn, chain, word: str, clock, result) -> None:
@@ -644,6 +654,7 @@ def trace_send(module: str, word: str, *, credential: bool, sent: bool) -> None:
     import sys
 
     from moxi import doctor
+    from moxi.terminal import pasted_line
 
     from .release import MODULE
 
@@ -651,11 +662,14 @@ def trace_send(module: str, word: str, *, credential: bool, sent: bool) -> None:
         if credential:
             prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "python"
             where = f"the environment of {prog} (pid {os.getpid()})"
+            command = pasted_line(["moxi", "comms", "reserved", "renew", "--word", word])
             doctor.record(MODULE, f"comms can't read {module}'s token for the scoped "
                           f"sender word {word} from {where}, where {module} sends under "
                           "it; renew it from that environment if the shell you run this "
                           "in reads it fine", key=record_key(word),
-                          fix=f"moxi comms reserved renew --word {word}")
+                          problem="A process could not send because it has no usable "
+                                  "scoped sender token",
+                          fix_words=f"From the environment that sends under {word}, run {command}")
         elif sent:
             doctor.clear(MODULE, record_key(word))
     except Exception as exc:                                       # noqa: BLE001

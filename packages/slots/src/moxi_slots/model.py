@@ -152,6 +152,21 @@ class RunEnd:
 
 
 @dataclass(frozen=True)
+class PaneScope:
+    """The cap and process that a slot started at the time in its `Last` record.
+
+    A Windows job has an empty `unit` and no `cgroup`. Its swap figure records the
+    setting, since the job enforces only the memory figure.
+    """
+
+    unit: str
+    cgroup: str | None
+    pid: int
+    max_mib: int | None
+    swap_mib: int
+
+
+@dataclass(frozen=True)
 class Last:
     """The last launch placed in the slot: when, its label, and the caller's meta.
 
@@ -159,7 +174,8 @@ class Last:
     (`<boot id>:<tmux pid>`); both are None for a launch placed by an older slots, and
     `server` is None where the boot id can't be read. `status_trusted` is the caller's
     word that the command's exit status tells a clean end from a kill. `ended` is how the
-    run ended, None until its pane-died hook wrote it."""
+    run ended, None until its pane-died hook wrote it. `scope` names a capped run's
+    own scope and process."""
 
     at: float
     label: str
@@ -168,6 +184,7 @@ class Last:
     server: str | None = None
     status_trusted: bool = True
     ended: RunEnd | None = None
+    scope: PaneScope | None = None
 
 
 @dataclass(frozen=True)
@@ -337,7 +354,9 @@ class Seen:
     `screen` is the first of them whose phrases are in its region (the `Screen`), or
     None; `full` whether it fully matches; `why` why not (or why no screen is there);
     `rows` the region read; `dead` whether the pane has ended (a dead pane's last frame
-    never fully matches); `pane_id` the run pane read, None when the slot has none."""
+    never fully matches); `pane_id` the run pane read, None when the slot has none;
+    `names_own`, for a screen bound to a directory (`Screen.for_dir`), whether it names
+    exactly that one, None for every other."""
 
     screen: object | None
     full: bool
@@ -345,11 +364,12 @@ class Seen:
     rows: tuple[str, ...] = ()
     dead: bool = False
     pane_id: str | None = None
+    names_own: bool | None = None
 
     def to_json(self) -> dict:
         return {"screen": None if self.screen is None else self.screen.name,
                 "full": self.full, "why": self.why, "rows": list(self.rows),
-                "dead": self.dead, "pane_id": self.pane_id}
+                "dead": self.dead, "pane_id": self.pane_id, "names_own": self.names_own}
 
 
 @dataclass(frozen=True)

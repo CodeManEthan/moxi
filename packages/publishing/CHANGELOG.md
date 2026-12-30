@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- The release workflow's `build` and `siblings` jobs each have 120 minutes, where they
+  had 60, and `ci siblings` gives the suite 6000 s, where it gave 3600 s, so a package
+  whose suite takes about an hour is no longer cut short. Run `moxi publishing
+  workflows write` to take the new `release.yml`.
+- Doctor warnings and failures say what is wrong in one sentence, and separate the
+  instructions from the command. A remedy that needs a value of yours, or two steps in
+  order, is in the words with no command to copy. The module has a short summary, and
+  says its git hook pieces show on repo's Git hooks page.
+
+- publishing's link with projects offers `mark_public(project, github)`: it marks a
+  project's repo public as `moxi publishing enable PATH --github OWNER/REPO` does and
+  gives back the lines that command prints. A repo left out of project add stays
+  unmarked, with a line that says why and names the command.
+- The two workflow files put uv in with setup-uv v10.4.2, which asks Astral's mirror for
+  uv's version list before GitHub, so a job no longer fails because GitHub can't serve
+  that list. The step now fails when it holds no checksum for the uv it downloads. Run
+  `moxi publishing workflows write` to take the new files.
+- Hook history records incomplete scans as `unchecked` or `unscannable`.
+- The content, message, push and approval pieces name a declared reason for each
+  refusal, which repo's git hooks' history keeps, and hand it no file and no line.
+
+## 0.1.1 (2026-12-24)
+
+- The push piece asks the address the push goes to which branches and tags it has, at each
+  push. Having no tracking refs for the remote, as in a push to a bare URL, is no longer a
+  refusal by itself; deleting a branch, moving one whose remote tip isn't here, and pushing
+  a release tag still need a named remote you have fetched. The question may ask you to sign
+  in a second time. An address that doesn't answer within 90 s refuses the push, unless
+  every ref pushed moves on from a tip this repo holds. A long push is judged 200 commits at
+  a time and says how far it is. With a moxi-repo that lacks `outgoing`, the push piece and
+  push approval refuse, naming the command that updates it.
+- The release workflow's build takes its build tools from `.github/build-constraints.txt`
+  when the repo has it (`uv build --build-constraints FILE --require-hashes`), so each is
+  the version the file names, checked against its hashes; without the file it builds as
+  before and warns that the build tools aren't pinned. `ci siblings` builds the tagged
+  tree's siblings with the same file. The README gives the one command that makes it.
+  Run `moxi publishing workflows write` to take the new `release.yml`.
+- The release workflow's `siblings` job runs the published-siblings test at each
+  resolution in a job of its own, side by side (`ci siblings --resolution highest` and
+  `--resolution lowest-direct`), where one job used to run both in turn within one
+  60-minute limit. Neither stops the other when it fails, each has its own 60 minutes,
+  and `verify` waits for both. A repo with the older `release.yml` keeps working as it
+  is; the doctor says it differs from the template, and `moxi publishing workflows
+  write` brings the new text.
+- `ci notes` keeps the release notes within GitHub's limit on a release's text, where a
+  long CHANGELOG section used to make the release job's `gh release create` fail: the
+  section is cut after its last whole entry that fits and closed by a line linking the
+  package's CHANGELOG at the tag (named without a link when no GitHub repo is known).
+  The excused jobs and the siblings built from the tagged tree after it stay whole.
+  Notes that fit print as before.
+
 ## 0.1.0 (2026-12-18)
 
 - `ci siblings` installs an extra whose sibling is ready in the tagged tree at a

@@ -260,7 +260,8 @@ def test_a_tagged_homes_task_gives_its_gate_the_home(tasks, tmp_path, monkeypatc
         [(_path, text)] = group.files
         root = ET.fromstring(text.encode("utf-16"))
         args = root.find("t:Actions/t:Exec/t:Arguments", ns).text
-        assert args.startswith(subprocess.list2cmdline(["-m", "moxi", "run", "--home", home]))
+        assert args.startswith(subprocess.list2cmdline(["-P", "-m", "moxi", "run", "--home",
+                                                        home]))
     [group] = tasks.render(spec())
     assert "--home" not in group.files[0][1]
 

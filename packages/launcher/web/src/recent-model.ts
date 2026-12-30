@@ -21,8 +21,8 @@ import type { LaunchBody } from "./panel.ts";
 import { rowLabel } from "./options-model.ts";
 import type { PanelField, Word } from "./options-model.ts";
 import { fillText } from "./fill-model.ts";
-import { chipFace, tilde } from "./prompt-model.ts";
-import type { Pick, Run, Targets } from "./prompt-model.ts";
+import { ACP, SESSIONS_PAGE, chipFace, runWords, tilde } from "./prompt-model.ts";
+import type { LaunchRun, Pick, Run, Targets } from "./prompt-model.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -80,6 +80,7 @@ export function ranWhere(recent: Ran): string {
   if (recent.target === "slot") return recent.slot === null ? "Ran in a slot" : `Ran in slot ${recent.slot}`;
   if (recent.target === "headless") return "Ran headless";
   if (recent.target === "terminal") return "Ran in your terminal";
+  if (recent.target === ACP) return `Ran on the ${SESSIONS_PAGE}`;
   return "Ran";
 }
 
@@ -124,7 +125,7 @@ export interface CantRun {
 
 /** `/api/recent`'s answer: the request and what it runs, or why it can't run. */
 export type RecentAnswer =
-  | { request: RecentRequest; shows: Shows; refused: null }
+  | { request: RecentRequest; shows: Shows; refused: null; resolution?: string }
   | { request: null; shows: null; refused: CantRun };
 
 function valueRow(row: unknown): RecentValue | null {
@@ -154,6 +155,7 @@ export function parseRecent(data: unknown, why = "the launcher's page server sen
       off_posture: texts(shows.off_posture), danger: texts(shows.danger), not_offered: texts(shows.not_offered),
     },
     refused: null,
+    ...(typeof data.resolution === "string" ? { resolution: data.resolution } : {}),
   };
 }
 
@@ -165,10 +167,31 @@ export function recentQuery(id: string, run: Run): string {
   return query.toString();
 }
 
-/** Where a recent runs again: the button's default, a slot asked for by number when the
- * default names one, since the card was read for that slot. */
-export function againRun(run: Run): Run {
-  return run.target === "slot" && run.slot !== null ? { ...run, named: true } : run;
+/** Where the answer read with the button's default `run` places the launch: that default, or
+ * the Sessions page when the request says so, since a launch that ran there and that the
+ * default refuses is resolved there again. */
+function placed<T extends Run>(run: T, request: RecentRequest): T | { target: "acp" } {
+  return request.values.some((row) => row.name === "target" && row.value === ACP) ? { target: ACP } : run;
+}
+
+/** Where a recent runs again: the place its answer's `request` has, a slot asked for by number
+ * when the button's default `run` names one, since the card was read for that slot. */
+export function againRun(run: Run, request: RecentRequest): Run {
+  const at = placed(run, request);
+  return at.target === "slot" && at.slot !== null ? { ...at, named: true } : at;
+}
+
+/** The button's words on an earlier launch's address, for where a press runs it (`againRun`):
+ * `Run again in slot 3`, `Run again in a new slot`, `Run again headless`, `Run again on the
+ * Sessions page`, or `Copy command` for the user's terminal. */
+export function againWords(run: Run): string {
+  return run.target === "terminal" ? "Copy command" : `${RUN_AGAIN} ${runWords(run)}`;
+}
+
+/** Whether two of `/api/recent`'s answers say the same: the same request, what it runs, or
+ * the same refusal. */
+export function sameAnswer(a: RecentAnswer, b: RecentAnswer): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** Whether two defaults are the same place. */
@@ -272,18 +295,20 @@ function sentence(problem: string, hint: string): string {
 
 /**
  * The card's last line for an answer read with the default `run`: in slot N, with `slot M is in
- * use` beside it when the slot the recent ran in (`ran`) is taken; in a new slot; the command
- * copied; or why it can't run again.
+ * use` beside it when the slot the recent ran in (`ran`) is taken; in a new slot; on the
+ * Sessions page, where the answer places it; the command copied; or why it can't run again.
  */
-export function cardAct(answer: RecentAnswer, run: Run, ran: Ran,
+export function cardAct(answer: RecentAnswer, run: LaunchRun, ran: Ran,
                         targets: Targets | null): Act {
   if (answer.refused !== null) {
     return { text: `Can't run again: ${sentence(answer.refused.problem, answer.refused.hint)}`, beside: "", runs: false };
   }
-  if (run.target === "terminal") return { text: "Click to copy its command", beside: "", runs: true };
-  if (run.target === "headless") return { text: "Click to run again headless", beside: "", runs: true };
-  if (run.slot === null) return { text: "Click to run again in a new slot", beside: "", runs: true };
-  const taken = ran.target === "slot" && ran.slot !== null && ran.slot !== run.slot
+  const at = placed(run, answer.request);
+  if (at.target === "acp") return { text: `Click to run again ${runWords(at)}`, beside: "", runs: true };
+  if (at.target === "terminal") return { text: "Click to copy its command", beside: "", runs: true };
+  if (at.target === "headless") return { text: "Click to run again headless", beside: "", runs: true };
+  if (at.slot === null) return { text: "Click to run again in a new slot", beside: "", runs: true };
+  const taken = ran.target === "slot" && ran.slot !== null && ran.slot !== at.slot
     && (targets?.slots ?? []).some((slot) => slot.number === ran.slot && slot.state === "occupied");
-  return { text: `Click to run again in slot ${run.slot}`, beside: taken ? `slot ${ran.slot} is in use` : "", runs: true };
+  return { text: `Click to run again in slot ${at.slot}`, beside: taken ? `slot ${ran.slot} is in use` : "", runs: true };
 }

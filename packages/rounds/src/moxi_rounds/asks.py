@@ -11,9 +11,20 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
   sender, from `comms:<message id>`, holding no stage, with no options and with the
   send's references; and writes a `question.put` event on each question put by ref,
   with the same pointer.
-- `replied(reply)`, after a person's reply posts: finds the questions the message it
-  replies to put, and marks them (`answering`). A question that was moved counts once,
-  as the record it is now.
+- `replied(reply)`, after a person's reply posts: finds the open questions the message
+  it replies to put, and with none answers nothing and asks comms nothing. Else it asks
+  comms about the reply, the person mark first (`attributed`) and the operator's words
+  second (`operator_words`), and marks the questions (`answering`) when either holds. A
+  question that was moved counts once, as the record it is now.
+
+**A reply that marks nothing.** A reply with neither the person mark nor words that
+count marks no question and messages nobody. Its sender gets one line: the open
+questions' ids, newest first, at most `SHOWN` and then how many more, the cause once and
+its cure, worded by `heard.unmarked` for the door in the reply's `cures`. A comms or a
+daemon that keeps no person mark gives none, and the words decide. When comms can't be
+asked (not installed or older than `heard.INTERFACE`, its daemon offline or failing, its
+config unreadable, no such message), nothing is marked: the answer fails with the
+reason and gives the `rule` command for each question, at most `SHOWN` of them.
 
 **The target** is `on` when given, a round `<project>/<slug>` or a project's key, and a
 target that doesn't exist refuses the send. Else the sender's own folder, resolved to the
@@ -49,7 +60,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import answering, asking, corrections, ending, folders, log, pointers, questions, write
+from . import (answering, asking, corrections, ending, folders, heard, log, pointers,
+               questions, write)
 from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError, UnfencedTest
@@ -67,6 +79,10 @@ SEE = "See:"
 REF = re.compile(r"(?P<holder>[^\s:]+):(?P<id>[QP][1-9][0-9]*)")
 
 _NOT_WORD = re.compile(r"[\W_]+")
+
+#: The most questions a reply that marks nothing names, and the most `rule` commands a
+#: reply comms can't be asked about gives.
+SHOWN = 5
 
 
 def folded(sentence: str) -> str:
@@ -482,9 +498,66 @@ def _canonical(listed: list[tuple[str, states.Question, states.State, str | None
     return kept
 
 
+class _Unasked(Exception):
+    """comms can't be asked about a reply: `reason` says why."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _unmarked(reply_id, *, cures) -> heard.Unmarked | None:
+    """None when comms marks the reply `reply_id` as the person's own or it carries
+    words that count; else why it marks nothing, with its cure for the door `cures`.
+    The person mark is asked first, and the words only without it. Raises `_Unasked`
+    when comms can't be asked."""
+    from moxi.config import ConfigError
+
+    number = pointers.number(f"{pointers.COMMS}:{reply_id}")
+    api, missing = heard.comms_api()
+    if api is None:
+        raise _Unasked(missing)
+    try:
+        message = api.attributed(number)
+        if message is None:
+            raise _Unasked(f"comms holds no message {number}")
+        if message.get("person") is True:
+            return None
+        got = api.operator_words(number)
+    except (api.DaemonOffline, api.DaemonError) as exc:
+        raise _Unasked(str(exc)) from exc
+    except ConfigError as exc:
+        raise _Unasked(f"comms' config can't be read ({exc})") from exc
+    if not got.found:
+        raise _Unasked(f"comms holds no message {number}")
+    if got.said is not None:
+        return None
+    return heard.unmarked(got, cures=cures)
+
+
+def _newest(listed):
+    """The questions `listed` names, newest first: by when each was asked, then by its
+    number."""
+    def key(entry):
+        question = entry[1]
+        return (question.at or "", int(question.id[1:]))
+
+    return sorted(listed, key=key, reverse=True)
+
+
+def _still_open(listed) -> str:
+    """The ids of the questions `listed`, newest first, at most `SHOWN`, then how many
+    more."""
+    ids = ", ".join(_ref(holder, question.id) for holder, question, *_rest in listed[:SHOWN])
+    more = len(listed) - SHOWN
+    return ids + (f" and {more} more" if more > 0 else "")
+
+
 def replied(reply: Mapping) -> dict:
-    """Mark the questions the message a person's reply answers put: answered when it put
-    one, replied to when it put several. See `answering`."""
+    """Mark the questions the message a person's reply answers put, when comms marks the
+    reply as the person's own or it carries words that count: answered when the message
+    put one question, replied to when it put several. See `answering`, and the module's
+    text for a reply that marks nothing."""
     from . import telling
 
     reply_id, referent = reply.get("reply_id"), reply.get("referent_id")
@@ -498,6 +571,19 @@ def replied(reply: Mapping) -> dict:
                                          answered=True) is None]
     if not open_ones:
         return {"lines": [], "failed": None, "commands": []}
+    shown = _newest(_canonical(open_ones))
+    cures = reply.get("cures")
+    try:
+        unmarked = _unmarked(reply_id, cures=cures if isinstance(cures, str) else None)
+    except _Unasked as exc:
+        return {"lines": [], "failed": f"rounds can't ask comms about this reply: "
+                                       f"{exc.reason}",
+                "commands": [answering.wording(holder, question.id, pointer)
+                             for holder, question, *_rest in shown[:SHOWN]]}
+    if unmarked is not None:
+        return {"lines": [f"Still open: {_still_open(shown)}. This reply marked nothing: "
+                          f"{unmarked.cause}. {unmarked.cure}."],
+                "failed": None, "commands": []}
     comms = telling.comms_api()
     by = str(reply.get("by") or "comms")
     keyed = {f"{holder} {question.id}": (holder, question, held, lead)
@@ -535,7 +621,7 @@ def _written(marks: Mapping[str, list[dict]], *, answered: bool, by: str, settin
         except UnfencedTest:
             raise
         except RoundsError as exc:
-            failed.append(f"{holder}: {exc.reason}. {answering.COPIED}")
+            failed.append(f"{holder}: {exc.reason}{answering.about_said(pointer)}")
             commands += [answering.wording(holder, one["id"], pointer) for one in listed]
             continue
         for event in done.events:
@@ -557,5 +643,5 @@ class _Provider:
 #: What comms' `moxi.comms.asks` group loads.
 PROVIDER = _Provider()
 
-__all__ = ["PUT", "KEPT", "NEW", "REF", "folded", "prepare", "record", "put", "replied",
-           "PROVIDER"]
+__all__ = ["PUT", "KEPT", "NEW", "REF", "SHOWN", "folded", "prepare", "record", "put",
+           "replied", "PROVIDER"]

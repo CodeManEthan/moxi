@@ -1,5 +1,6 @@
-"""`proc.run`'s options that name a run and end all of it: `tag`, `on_start` and
-`end_leftovers`. Real processes, in the test's own folder."""
+"""`proc.run`'s options that name a run and end all of it, `tag`, `on_start` and
+`end_leftovers`, and the one that has a timeout ask the first process to end before the
+rest, `leader_grace_s`. Real processes, in the test's own folder."""
 
 from __future__ import annotations
 
@@ -198,6 +199,105 @@ def test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace(tmp_
 
 
 @POSIX
+def test_a_leftover_whose_env_stops_reading_is_still_ended(tmp_path, monkeypatch):
+    """A process found by its tag stays in the set until it has ended. One being killed
+    reads an empty environment once it has let go of its memory, while it still runs;
+    here every read after the first reads so."""
+    marker = tmp_path / "left.pid"
+    reads: dict[int, int] = {}
+    real = proc.process_env
+
+    def env_once(pid):
+        reads[pid] = reads.get(pid, 0) + 1
+        return real(pid) if reads[pid] == 1 else {}
+
+    monkeypatch.setattr(proc, "process_env", env_once)
+    proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
+              script(tmp_path, "sleeper.py", SLEEPER), str(marker), "setsid", "ignore"],
+             timeout_s=60, tag=a_tag(), end_leftovers=True, grace_s=0.2)
+    left = read_pid(marker)
+    try:
+        assert reads.get(left), "the leftover's environment was never read"
+        assert ended(left), "the run returned while the leftover still ran"
+    finally:
+        kill(left)
+
+
+def group_unread(monkeypatch, *pids: int) -> None:
+    """From here on `os.getpgid` fails for `pids`, as macOS has it for a killed process
+    that the process list still shows."""
+    real = os.getpgid
+
+    def getpgid(pid):
+        if pid in pids:
+            raise ProcessLookupError(pid)
+        return real(pid)
+
+    monkeypatch.setattr(os, "getpgid", getpgid)
+
+
+@POSIX
+@pytest.mark.parametrize("how", ["group", "tag"])
+def test_a_process_found_stays_in_the_set_while_its_group_cannot_be_read(monkeypatch, how):
+    """A leftover that still runs is not taken as gone because its group stops reading;
+    its end, which the process list shows, takes it out."""
+    tag = a_tag() if how == "tag" else None
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            env={**os.environ, **({proc.RUN_TAG_ENV: tag} if tag else {})},
+                            start_new_session=True)
+    try:
+        # A tagged one is looked for under another group than its own.
+        members = proc._run_members(os.getpgid(0) if tag else left.pid, tag)
+
+        def found():
+            return left.pid in [process.pid for process in members()]
+
+        assert wait_for(found), "the leftover was never found"
+        group_unread(monkeypatch, left.pid)
+        monkeypatch.setattr(proc, "process_env", lambda pid: None)
+        assert found(), "a process that still runs was taken as gone"
+        left.kill()
+        assert wait_for(lambda: not found()), "a process that ended stayed in the set"
+    finally:
+        left.kill()
+        left.wait()
+
+
+@POSIX
+def test_a_process_whose_group_never_read_is_not_taken_into_the_set(monkeypatch):
+    other = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    try:
+        group_unread(monkeypatch, other.pid)
+        members = proc._run_members(other.pid, a_tag())
+        assert other.pid not in [process.pid for process in members()]
+    finally:
+        other.kill()
+        other.wait()
+
+
+@POSIX
+def test_a_process_whose_status_cannot_be_read_leaves_the_set(monkeypatch):
+    import psutil
+
+    left = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"],
+                            start_new_session=True)
+    try:
+        members = proc._run_members(left.pid, None)
+        assert left.pid in [process.pid for process in members()]
+        group_unread(monkeypatch, left.pid)
+
+        def unread(process):
+            raise psutil.AccessDenied(process.pid)
+
+        monkeypatch.setattr(psutil.Process, "status", unread)
+        assert members() == []
+    finally:
+        left.kill()
+        left.wait()
+
+
+@POSIX
 def test_without_end_leftovers_a_normal_end_leaves_the_group_as_today(tmp_path):
     marker = tmp_path / "left.pid"
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
@@ -318,6 +418,156 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
+# -- leader_grace_s ----------------------------------------------------------------------
+
+# An ssh and the jump it goes through, in one group. Each appends the time it got SIGTERM
+# to its mark. The jump (argv: pid file, mark, seconds) ends that many seconds after the
+# ssh has, or at SIGTERM. The ssh (argv: jump script, pid file, mark, the jump's three,
+# "ends" or "deaf", "own" or "shared") starts the jump, the stderr its own or the ssh's,
+# and ends at SIGTERM unless it is deaf.
+JUMP = """
+    import os, signal, sys, time
+    pid_file, mark, after_s = sys.argv[1:4]
+    def heard(signum, frame):
+        with open(mark, "a") as fh:
+            fh.write(f"{time.monotonic()}\\n")
+        os._exit(0)
+    signal.signal(signal.SIGTERM, heard)
+    ssh = os.getppid()
+    with open(pid_file + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(pid_file + ".tmp", pid_file)
+    while os.getppid() == ssh:
+        time.sleep(0.02)
+    time.sleep(float(after_s))
+"""
+SSH = """
+    import os, signal, subprocess, sys, time
+    jump, pid_file, mark, jump_pid_file, jump_mark, after_s, ear, stderr = sys.argv[1:9]
+    def heard(signum, frame):
+        with open(mark, "a") as fh:
+            fh.write(f"{time.monotonic()}\\n")
+        if ear == "ends":
+            os._exit(0)
+    signal.signal(signal.SIGTERM, heard)
+    subprocess.Popen([sys.executable, jump, jump_pid_file, jump_mark, after_s],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=None if stderr == "shared" else subprocess.DEVNULL)
+    while not os.path.exists(jump_pid_file):
+        time.sleep(0.02)
+    with open(pid_file + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(pid_file + ".tmp", pid_file)
+    while True:
+        time.sleep(1)
+"""
+
+
+class SshRun:
+    """One run of the stand-in ssh to its timeout: `due`, the earliest the timeout can
+    have come, `returned`, when `run` raised, each one's marks, and the two pids."""
+
+    TIMEOUT_S = 0.3
+
+    def __init__(self, tmp_path: Path, *, after_s: float, ear: str = "ends",
+                 stderr: str = "own", raises=subprocess.TimeoutExpired, **options):
+        self.pid_file, self.mark = tmp_path / "ssh.pid", tmp_path / "ssh.mark"
+        self.jump_pid_file, self.jump_mark = tmp_path / "jump.pid", tmp_path / "jump.mark"
+        self.due = 0.0
+        argv = [PY, script(tmp_path, "ssh.py", SSH), script(tmp_path, "jump.py", JUMP),
+                str(self.pid_file), str(self.mark), str(self.jump_pid_file),
+                str(self.jump_mark), str(after_s), ear, stderr]
+        with pytest.raises(raises):
+            proc.run(argv, timeout_s=self.TIMEOUT_S, on_start=self.started, **options)
+        self.returned = time.monotonic()
+
+    def started(self, _ident) -> None:
+        # Both run and hear signals before the run's time starts.
+        self.pid, self.jump_pid = read_pid(self.pid_file), read_pid(self.jump_pid_file)
+        self.due = time.monotonic() + self.TIMEOUT_S
+
+    @staticmethod
+    def marks(path: Path) -> list[float]:
+        return [float(line) for line in path.read_text().split()] if path.exists() else []
+
+    @property
+    def ssh_heard(self) -> list[float]:
+        return self.marks(self.mark)
+
+    @property
+    def jump_heard(self) -> list[float]:
+        return self.marks(self.jump_mark)
+
+    def all_ended(self) -> bool:
+        return ended(self.pid) and ended(self.jump_pid)
+
+
+@POSIX
+@pytest.mark.parametrize("stderr", ["own", "shared"])
+def test_a_jump_that_ends_by_itself_after_its_ssh_is_never_signalled(tmp_path, stderr):
+    done = SshRun(tmp_path, after_s=0.3, stderr=stderr, leader_grace_s=PROC_WAIT_S)
+    assert len(done.ssh_heard) == 1
+    assert done.jump_heard == []
+    assert done.all_ended()
+    assert done.returned - done.due < PROC_WAIT_S  # not held for the whole grace
+
+
+@POSIX
+@pytest.mark.parametrize("stderr", ["own", "shared"])
+def test_a_jump_that_outlives_the_grace_is_signalled_after_it(tmp_path, stderr):
+    done = SshRun(tmp_path, after_s=120, stderr=stderr, leader_grace_s=1)
+    assert len(done.ssh_heard) == 1
+    [heard] = done.jump_heard
+    assert heard >= done.due + 1
+    assert wait_for(done.all_ended)
+
+
+@POSIX
+def test_an_ssh_that_ignores_the_signal_is_killed_after_both_graces(tmp_path):
+    done = SshRun(tmp_path, after_s=120, ear="deaf", leader_grace_s=1, grace_s=1)
+    first, second = done.ssh_heard  # alone, then with its group
+    assert first >= done.due and second >= done.due + 1
+    [heard] = done.jump_heard
+    assert heard >= done.due + 1
+    assert 2 <= done.returned - done.due < 2 + PROC_WAIT_S
+    assert wait_for(done.all_ended)
+
+
+@POSIX
+def test_without_leader_grace_s_the_group_is_signalled_at_once(tmp_path):
+    done = SshRun(tmp_path, after_s=120)
+    [ssh], [jump] = done.ssh_heard, done.jump_heard
+    assert abs(jump - ssh) < proc.KILL_GRACE
+    assert wait_for(done.all_ended)
+
+
+@POSIX
+@pytest.mark.parametrize("stderr", ["own", "shared"])
+def test_an_interrupt_while_the_jump_is_waited_for_ends_it_at_once(tmp_path, stderr):
+    """With the ssh's stderr held by the jump the interrupt lands in `communicate`, which
+    reaps the ended ssh on its way out; without it, in the wait for the group."""
+    def interrupt():
+        pid = read_pid(tmp_path / "ssh.pid")
+        wait_for(lambda: ended(pid))
+        proc._interrupt_main()
+
+    threading.Thread(target=interrupt, daemon=True).start()
+    done = SshRun(tmp_path, after_s=120, stderr=stderr, raises=KeyboardInterrupt,
+                  leader_grace_s=100)
+    assert done.returned - done.due < 100
+    assert done.jump_heard == []
+    assert wait_for(done.all_ended)
+
+
+@pytest.mark.parametrize("option", ["terminal", "leave_tree", "end_leftovers"])
+def test_leader_grace_s_is_refused_where_a_run_ends_by_other_rules(option):
+    began = []
+    with pytest.raises(ValueError, match=f"leader_grace_s.*takes no {option}=True"):
+        proc.run([PY, "-c", "pass"], timeout_s=60, leader_grace_s=1,
+                 on_start=began.append, **{option: True})
+    assert began == []
+
+
 def test_proc_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
                             "ENDED_EXIT", "ENDED_WATCH", "ENDED_DEADLINE", "TerminalRun",
@@ -325,9 +575,12 @@ def test_proc_public_names_are_these():
                             "lifeline_kind", "last_interrupt", "identity", "alive", "children",
                             "end_tree",
                             "process_env",
-                             "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
-                             "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
-                             "capped_argv", "capped_here", "reap"]
+                             "cmdline", "lower_priority",
+                             "status", "parent", "Cap", "CapError", "CapPlan",
+                             "HeldCap", "KillLog", "MemoryKill", "MemoryKills", "Policy",
+                             "Reaped", "SuggestedCap", "cap_plan", "cap_policy",
+                             "capped_argv", "capped_here", "memory_kills", "reap",
+                             "suggested_cap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 
@@ -550,6 +803,34 @@ def test_on_windows_a_forced_end_returns_with_the_child_and_its_child_gone(tmp_p
         for ident in began:
             if proc.alive(ident):
                 kill(ident.pid)
+
+
+@WINDOWS
+def test_on_windows_leader_grace_s_still_ends_the_whole_job_at_once(tmp_path):
+    marker = tmp_path / "left.pid"
+    seen = []
+
+    def on_start(_ident):
+        seen.append(running(read_pid(marker)))
+
+    keeps_on = """
+        import subprocess, sys, time
+        subprocess.Popen([sys.executable, *sys.argv[1:3]])
+        time.sleep(120)
+    """
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.run([PY, script(tmp_path, "keeps.py", keeps_on),
+                  script(tmp_path, "sleeper.py", SLEEPER), str(marker)],
+                 timeout_s=0.3, on_start=on_start, leader_grace_s=100)
+    took = time.monotonic() - began
+    [left] = seen
+    try:
+        assert took < 100
+        assert wait_for(lambda: not proc.alive(left)), f"{left.pid} still runs"
+    finally:
+        if proc.alive(left):
+            kill(left.pid)
 
 
 @WINDOWS

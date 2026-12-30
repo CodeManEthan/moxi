@@ -37,9 +37,25 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    brings the handoff up to date and asks again. A turn no delivery opened holds until
    `relaunch.person_s` after its end; for the turn the agent asked in, which may have ended
    before the job started, the arm's `asked-in` event says whether it is one, and one
-   turns couldn't tell yet counts as one. Then, for
-   every run, the model the relaunch comes back on (`pin.choose`), read on each pass, a
-   `model` event when it changed.
+   turns couldn't tell yet counts as one. The session's `code` (turns' `session` answer,
+   `oldcode.session_code`) is read at each pass that reads anything; once it reads `old`
+   the run records an `old-code` event and stays old, a move to a new endpoint included:
+   a person then holds it `oldcode.OLD_PERSON_S` from the end of their turn, and it waits
+   up to `oldcode.OLD_WAIT_S` after the arm, each unless the setting is longer. While the
+   session's answer is `unknown` because an update is being written or compared, the run
+   holds `code-unsettled`. Whatever else the session says, a quiet one's run then looks at
+   the job's own held code (`oldcode.Own`, made as a self run's job starts): unsettled
+   the same way it holds `code-unsettled`, and `old` ends the run `stopped`, word
+   `job-old`, untouched. A read that fails, or no `code`, says nothing.
+   At each read a self run also asks turns for its session's standing ask, the person's
+   `/relaunch` (`person_ask`): while one stands the run is asked for by the person, and
+   neither sign of the person holds it (a client's activity at the pane, a turn no
+   delivery opened within the window, and so an old session's longer window of either);
+   copy mode and every other hold stay. It records an `asked` event for each ask it reads,
+   and `ask-ended` when a later read finds none. An ask turns can't give (an older turns,
+   one unreachable, a read that fails) is no ask, and the run waits as it would without.
+   Then, for every run, the model the relaunch comes back on (`pin.choose`), read on each
+   pass, a `model` event when it changed.
 2. Hold the slot for the run (`slots.hold`, holder the run id) for 510 s. A hold left by
    a dead run of the same launch (its job gone) is released under that run's id and the
    hold taken again, once. Refused: `not-held`.
@@ -47,7 +63,10 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    word `warm`. Then the launch check (`launch_check`): the relaunch's own launch, on its
    pin, would be accepted now, the session's own name and slot not counted against it;
    one that would be refused ends the run `refused`, word the refusal's code, with the
-   session untouched.
+   session untouched. A self run then reads its session's `code` once more and looks at
+   its own held code (`end_if_old_code`): its own `old` ends it `stopped`, word `job-old`;
+   either unsettled sends it back to step 1 with the hold released, or past its waiting
+   time ends it `expired`, word `code-unsettled`.
 3. Exit, through turns, with the turn number the last quiet read saw. turns checks the
    launch's consent, idleness and the number again. `Ran`, any `Failed` and turns' `gone`
    go on to the pane; a refusal that clears by itself (`busy-turn`, `draft`,
@@ -59,8 +78,11 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    has fully matched on two reads at least 0.5 s apart, the last checks (turns' facts show
    the same turn number and no open turn; the pane shows no person) and then at once the
    answer, with no other read between. The pane check is the quiet read's person signs:
-   copy mode, or a client active within `relaunch.person_s`; the pane's own output (the
-   dialog drawing itself) never holds. A failed check presses nothing: `exit-pending`. A
+   copy mode, or a client active within the run's person window (`relaunch.person_s`, an
+   old session's longer one); the pane's own output (the
+   dialog drawing itself) never holds. A self run reads its session's ask again right
+   before the answer, after the pane: while it stands a client's activity does not hold,
+   copy mode still does; an ask that ended since the wait counts no more. A failed check presses nothing: `exit-pending`. A
    turns that answers `gone` at the dialog leaves the pane check alone, recorded
    `turns-gone`. The answer: `ended` goes on, `mismatch` or `not-ended` end the run
    `not-exited`, `gone` or `no-pane` end it `relaunch-failed`. No dialog and no end of the
@@ -130,10 +152,12 @@ original run's: the pin from the original's last `model` event, or read from the
 session's transcript when it wrote none.
 
 Each run ends with its outcome and tells whom `notices` says. A self run a later turn
-called off ends at once, its hold released, so the agent can ask again in that same turn;
-its job then waits, up to `relaunch.wait_s` from the run's end, to send its note while no
-turn is open, and sends none once the agent has asked again (`note_when_idle`). As it
-starts, each job deletes ended runs older than `records.keep_days`.
+called off, or one that gave up waiting (`expired`), ends at once, its hold released, so
+the agent can ask again in that same turn; its job then waits, up to `relaunch.wait_s` from
+the run's end, to send its note while no turn is open, and sends none once the agent has
+asked again (`note_when_idle`). A self run whose session runs old code sends it no message
+at an end before the exit but a later turn's note (`notices.quiet_end`). As it starts,
+each job deletes ended runs older than `records.keep_days`.
 
 An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
 turns exit, makes the last safety reads, and closes the launch's checked process tree
@@ -180,6 +204,8 @@ from moxi import files
 from moxi import times
 
 from . import catalog, notices, parks, quiet, slots, store, stuck, targets
+from . import oldcode
+from .first import TURNS_ENV
 
 log = logging.getLogger("moxi.launcher.job")
 
@@ -200,6 +226,8 @@ TRANSIENT = ("busy-turn", "draft", "busy-agents", "stale-turn", "rate", "in-flig
 TERMINAL = ("not-allowed", "unsupported")
 #: turns' word for an endpoint that is gone or could not be reached.
 GONE = "gone"
+#: The turns interface that offers `Session.relaunch_ask`, the person's standing ask.
+ASK_INTERFACE = 22
 #: How often the wait re-reads the person's signs between the watch's events, seconds;
 #: a self run also waits this long after a refusal before it reads the session again.
 POLL_S = 2.0
@@ -416,10 +444,10 @@ class LaunchCheckFailed(catalog.Refused):
 
 def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.Refused | None:
     """Whether the launch `request` makes would be accepted now: `api.check`, then
-    `api.preview`, then its target's `prepare` (the harness command found on the child's
-    `PATH`). None when it would; else the first refusal. Starts and writes nothing. A
-    request whose `replacing` names the session it takes over is not refused for that
-    session's own comms name or slot."""
+    `api.preview`, then `api.prepare` (no credential over the settings' `apiKeyHelper`,
+    and the harness command found on the child's `PATH`). None when it would; else the
+    first refusal. Starts and writes nothing. A request whose `replacing` names the
+    session it takes over is not refused for that session's own comms name or slot."""
     from . import api
 
     try:
@@ -436,6 +464,35 @@ def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.
                                  "send this, with its session or run id and moxi "
                                  "doctor's output, to the launcher's owner")
     return None
+
+
+def person_ask(session: Any, session_id: str) -> float | None:
+    """The time, in epoch seconds, of the person's standing relaunch ask turns gives for
+    `session_id` (`Session.relaunch_ask`), or None: a turns older than `ASK_INTERFACE`, a
+    session that has no such read, or a read that fails or answers anything else, all
+    read as no ask."""
+    if not _ask_offered():
+        return None
+    read = getattr(session, "relaunch_ask", None)
+    if not callable(read):
+        return None
+    try:
+        at = read(session_id)
+    except Exception:  # noqa: BLE001  (an ask turns can't give is no ask)
+        return None
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    return float(at)
+
+
+def _ask_offered() -> bool:
+    """Whether the turns the launcher reads offers the ask: one stood in for through
+    `TURNS_ENV` says so by its sessions alone."""
+    from moxi import modules
+
+    if os.environ.get(TURNS_ENV):
+        return True
+    return modules.load("turns", interface=ASK_INTERFACE).ok
 
 
 # -- the runs ---------------------------------------------------------------------------
@@ -460,8 +517,17 @@ class RelaunchJob:
                  settings: Mapping[str, Any] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep,
+                 own_code: Any | None = None):
         self.conn, self.run_id = conn, run_id
+        #: The job's own held code (`oldcode.Own`), looked at for a self run; None: no
+        #: look, as for every other run.
+        self.own_code = own_code
+        #: What the session's `code` said once it read old (`oldcode.old_detail`), else
+        #: None; never unset.
+        self.code_old: dict[str, Any] | None = None
+        #: Whether the session's last `code` read was an unsettled `unknown`.
+        self.code_unsettled = False
         self._turns, self._slots, self._comms = turns, slots_api, comms
         self._sessions, self._cache = sessions, cache
         self._check = check
@@ -493,6 +559,8 @@ class RelaunchJob:
         self.person_turn_at: float | None = None
         #: The ids of the entries turns judged stale that the wait went past, recorded.
         self.passed: set[str] = set()
+        #: The time of the person's standing ask the last read found, else None.
+        self.ask_at: float | None = None
         self.holder = run_id
         self.held: str | None = None
         self.acting = False
@@ -583,8 +651,15 @@ class RelaunchJob:
                 self.end("error", type(exc).__name__, _words(exc))
             except _Ended:
                 pass
+            except Exception:  # noqa: BLE001  (a launch log a newer launcher moved on)
+                log.exception("run %s could not be ended in the launch log", self.run_id)
         finally:
-            if self.later_turn is None:    # the note of a run called off waits on the watch
+            try:
+                waits = self.note_waits()
+            except Exception:  # noqa: BLE001  (a log that can't be read: no note waits)
+                log.exception("run %s could not read its run", self.run_id)
+                waits = False
+            if not waits:    # a note that waits for no turn open uses the watch
                 self._close_watch()
             self._release()
         try:
@@ -622,6 +697,7 @@ class RelaunchJob:
                 if run.mode == "director":
                     self.end_if_warm()
                 self.end_if_refused(self.request())
+                self.end_if_old_code()
                 self.guard()
                 self.acting = True
                 self.exit(number)
@@ -797,16 +873,14 @@ class RelaunchJob:
 
     def wait(self, wait_s: float | None = None, expired: str = "expired") -> int | None:
         """Step 1: wait for the session to be quiet; return the turn number the last
-        read saw. Past `wait_s` after the run's insert (`relaunch.wait_s` when None) the
-        run ends with the outcome `expired`, worded by what still held."""
-        person_s = float(self.setting("relaunch.person_s"))
-        if wait_s is None:
-            wait_s = float(self.setting("relaunch.wait_s"))
-        bound = store.parse_time(self.run.created_at).timestamp() + wait_s
+        read saw. Past `wait_s` after the run's insert (`relaunch.wait_s` when None, an old
+        session's `wait_bound`) the run ends with the outcome `expired`, worded by what
+        still held. Each read reads the session's `code` first (`read_code`), so the
+        person window it judges by is the run's own (`person_window`); a quiet session
+        whose code is not settled holds `code-unsettled` (`code_hold`)."""
         watch = self._watch()
-        read = dict(slot=self.slot, slots_api=self.slots_api, person_s=person_s)
         seen = watch.events
-        reading = watch.read(**read)
+        reading = self._read_whole(watch)
         said: str | None = None
         while True:
             if watch.gone is not None:
@@ -816,12 +890,12 @@ class RelaunchJob:
                 # A new endpoint: its own watch, read whole.
                 watch = self._watch()
                 seen = watch.events
-                reading = watch.read(**read)
+                reading = self._read_whole(watch)
                 continue
             self.check_stop()
             self.end_if_later_turn(reading.facts)
             first = reading.first
-            holds = first or self.paced()
+            holds = first or self.paced() or self.code_hold()
             if holds is not None and holds.word != said:
                 said = holds.word
                 self.event("wait", {"word": holds.word, "detail": holds.detail})
@@ -829,23 +903,134 @@ class RelaunchJob:
                 self.facts = reading.facts
                 self.note_passed(reading)
                 return reading.turn_number
-            left = bound - self.wall()
+            left = self.wait_bound(wait_s) - self.wall()
             if left <= 0:
                 self.end(expired, holds.word, holds.detail)
             now = watch.wait(seen, min(POLL_S, left))
             if now > seen or watch.gone is not None or first is None:
                 # A quiet session held by turns' pace alone is read whole again too.
                 seen = max(seen, now)
-                reading = watch.read(**read)
+                reading = self._read_whole(watch)
             elif first.word == "turn":
                 # An open turn ends with a watch event; nothing to read on the clock.
                 continue
             elif set(reading.words) <= {"person"}:
-                reading = watch.reread_person(reading, **read)
+                self.read_code()
+                reading = self._asked(watch.reread_person(reading, **self._read_args()))
             else:
                 # A draft cleared, a subagent done or a read that failed again may come
                 # with no event: the whole read again.
-                reading = watch.read(**read)
+                reading = self._read_whole(watch)
+
+    def _read_args(self) -> dict[str, Any]:
+        return dict(slot=self.slot, slots_api=self.slots_api, person_s=self.person_window())
+
+    def _read_whole(self, watch: quiet.Watch) -> quiet.Reading:
+        """The session's `code`, then the whole quiet read by the run's person window,
+        then the person's ask (`_asked`)."""
+        self.read_code()
+        return self._asked(watch.read(**self._read_args()))
+
+    def _asked(self, reading: quiet.Reading) -> quiet.Reading:
+        """`reading`, judged again with no sign of the person (`quiet.asked`) when the
+        person's ask stands. The ask is read after the read, so a line of the person's
+        that the read saw has ended it."""
+        if not self.read_ask():
+            return reading
+        return quiet.asked(reading, person_s=self.person_window())
+
+    def read_ask(self) -> bool:
+        """Whether a self run is asked for by the person now: turns gives its session a
+        standing ask (`person_ask`). Records `asked` when it reads an ask other than the
+        last one it read, and `ask-ended` when the ask it last read is gone. Any other run
+        reads none."""
+        from . import relaunch
+
+        at = None
+        if self.run.mode == "self" and self.target is not None:
+            at = person_ask(self.target.session, self.run.session_id)
+        if at is not None and at != self.ask_at:
+            self.event(relaunch.ASKED, {"asked_at": at})
+        elif at is None and self.ask_at is not None:
+            self.event(relaunch.ASK_ENDED, {"asked_at": self.ask_at})
+        self.ask_at = at
+        return at is not None
+
+    def read_code(self) -> None:
+        """Read a self run's session's `code` (`oldcode.session_code`), until it reads
+        `old`: then the run records an `old-code` event, once, with the changed `packages`
+        and `since`, and stays old. Else it notes whether the answer is unsettled. A read
+        that fails, or a session with no `code`, changes nothing."""
+        if self.run.mode != "self" or self.code_old is not None or self.target is None:
+            return
+        found = oldcode.session_code(self.target.session)
+        if found is None:
+            return
+        if oldcode.is_old(found):
+            self.code_old = oldcode.old_detail(found)
+            self.code_unsettled = False
+            self.event(oldcode.OLD_CODE, self.code_old)
+            return
+        self.code_unsettled = oldcode.unsettled(found)
+
+    def person_window(self) -> float:
+        """How long a person's turn or a client's activity holds the run, in seconds:
+        `relaunch.person_s`, at least `oldcode.OLD_PERSON_S` once the session read old."""
+        return oldcode.person_s(float(self.setting("relaunch.person_s")),
+                                old=self.code_old is not None)
+
+    def wait_bound(self, wait_s: float | None = None) -> float:
+        """The wall time a self run's wait ends: `wait_s` (`relaunch.wait_s` when None)
+        after the run's insert, at least `oldcode.OLD_WAIT_S` once the session read old."""
+        if wait_s is None:
+            wait_s = float(self.setting("relaunch.wait_s"))
+        return (store.parse_time(self.run.created_at).timestamp()
+                + oldcode.wait_s(wait_s, old=self.code_old is not None))
+
+    def code_hold(self) -> quiet.Hold | None:
+        """What a self run's code holds it by: `code-unsettled` while the session's answer
+        is unsettled, else the job's own look (`own_hold`), whatever the session says: an
+        update can change the job's code and leave the session's as it was."""
+        if self.run.mode != "self":
+            return None
+        if self.code_unsettled:
+            return quiet.Hold(oldcode.CODE_UNSETTLED,
+                              "a Moxi update is being written or compared under the "
+                              "session, so whether it runs old code is not known yet")
+        return self.own_hold()
+
+    def own_hold(self) -> quiet.Hold | None:
+        """The job's own held code, looked at now (`own_code`): `old` ends the run
+        `stopped`, word `job-old`, the session untouched, since this job might not start
+        it again; unsettled holds `code-unsettled`; any other answer, or no look, holds
+        nothing."""
+        found = self.own_code.look() if self.own_code is not None else None
+        if oldcode.is_old(found):
+            self.end("stopped", oldcode.JOB_OLD,
+                     "Moxi was updated while this relaunch's job waited, so the job runs "
+                     "old code and might not start the session again; the session was not "
+                     "touched")
+        if oldcode.unsettled(found):
+            return quiet.Hold(oldcode.CODE_UNSETTLED,
+                              "a Moxi update is being written or compared under this "
+                              "relaunch's job, so whether it can start the session again "
+                              "is not known yet")
+        return None
+
+    def end_if_old_code(self) -> None:
+        """A self run's last look before the exit, after its hold and launch check: the
+        session's `code` read again, and the job's own (`code_hold`).
+        A run held there goes back to its wait (`_Again`) with its hold released, or, past
+        its waiting time (`wait_bound`), ends `expired` with the hold's word."""
+        if self.run.mode != "self":
+            return
+        self.read_code()
+        hold = self.code_hold()
+        if hold is None:
+            return
+        if self.wall() >= self.wait_bound():
+            self.end("expired", hold.word, hold.detail)
+        raise _Again(hold.word, hold.detail)
 
     def note_passed(self, reading: quiet.Reading) -> None:
         """One `passed-stale` event for each entry turns judged stale that the quiet read
@@ -1162,9 +1347,12 @@ class RelaunchJob:
         except api.SlotsError as exc:
             self.end("exit-pending", "unreadable", f"the pane could not be read at the "
                                                    f"exit dialog: {_words(exc)}")
+        # The ask is read after the pane, right before the answer: one that ended since
+        # the wait counts no more.
         person = quiet.judge(None, None, pane, now=self.wall(),
-                             person_s=float(self.setting("relaunch.person_s")),
-                             count_activity=self.count_activity).hold("person")
+                             person_s=self.person_window(),
+                             count_activity=self.count_activity,
+                             person_asked=self.read_ask()).hold("person")
         if person is not None:
             self.end("exit-pending", "person", f"{person.detail}; the exit dialog was left "
                                                "for them")
@@ -1314,10 +1502,13 @@ class RelaunchJob:
             return
         told = notices.settings_of(self.settings)
         events = store.run_events(self.conn, self.run_id)
-        if notices.waits_for_idle(run) and run.mode == "self":
+        if notices.waits_for_idle(run, events):
             if self.note_when_idle(run) is not False:
                 return
             outcome = notices.NOTE_NOT_TAKEN
+        elif notices.quiet_end(run, outcome, events):
+            notices.note_not_sent(self.conn, run, notices.OLD_QUIET)
+            return
         elif notices.owes_note(run, outcome, events):
             if self.target is not None and self.endpoint_gone():
                 self.follow_move("the endpoint ended before the note")
@@ -1332,10 +1523,18 @@ class RelaunchJob:
                        repairable=repairable(run, events), clock=self.clock,
                        sleep=self.sleep, **told)
 
+    def note_waits(self) -> bool:
+        """Whether the run ended here and its note waits until no turn is open
+        (`notices.waits_for_idle`)."""
+        run = store.get_run(self.conn, self.run_id) if self.ended_here else None
+        return run is not None and notices.waits_for_idle(
+            run, store.run_events(self.conn, self.run_id))
+
     def note_when_idle(self, run: store.Run) -> bool | None:
-        """Send the note of the self run `run`, which a later turn called off, while no
-        turn is open: True when it was taken, False when it was tried and not taken, None
-        when it was not sent (`note_off`), which its `note` event says with the reason.
+        """Send the note of the self run `run`, which a later turn called off or which gave
+        up waiting, while no turn is open: True when it was taken, False when it was tried
+        and not taken, None when it was not sent (`note_off`), which its `note` event says
+        with the reason.
 
         While a turn is open the session is read at the watch's events alone; otherwise
         every `POLL_S`, as a turn that came first refuses the note. Whether the agent asked
@@ -1556,12 +1755,26 @@ class CompactJob(RelaunchJob):
 JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJob,
                                       "compact": CompactJob}
 #: The outcomes a job exits 0 with.
-DONE = ("relaunched", "cleared", "compacted", "nudged")
+DONE = (
+    "cleared",
+    "compacted",
+    "nudged",
+    "prompted",
+    "relaunched",
+)
 
 #: The classes an expiry or keep-warm ask's verdict falls in (`ask_class`).
 ACT, BLOCK, FAULT, QUIET = "act", "block", "fault", "quiet"
 #: The outcomes of an ask that acted, or tried to.
-ACT_OUTCOMES = ("nudged", "cleared", "compacted", "failed", "unconfirmed", "error")
+ACT_OUTCOMES = (
+    "cleared",
+    "compacted",
+    "error",
+    "failed",
+    "nudged",
+    "prompted",
+    "unconfirmed",
+)
 #: The words an ask with no outcome ends quietly with, each resting on reads that
 #: succeeded and say there is nothing to do now: the launch log and turns (no launch holds
 #: the session), the launch row (its act is off), turns (the session ended), the launch's
@@ -1601,8 +1814,7 @@ def ask_writes(verdict: Any, *, quiet_lines: Callable[[], bool]) -> bool:
 
 
 def ask_exit(verdict: Any) -> int:
-    """An ask's exit status: 0 for a quiet end and for `nudged`, `cleared` and
-    `compacted`; 1 for every other end, faults included."""
+    """An ask's exit status: 0 for a quiet end or a successful act, else 1."""
     return 0 if ask_class(verdict) == QUIET or verdict.outcome in DONE else 1
 
 
@@ -1641,10 +1853,14 @@ def write_request(request_id: str, data: Mapping[str, Any],
     """Write a page launch's request file, 0600, and return its path. Raises
     `FileExistsError` when one is there already: a ticket starts one job. The file is
     written whole beside its name and then linked to it, which fails when the name is
-    taken, so it is made only if it is not there, and is never seen half written."""
+    taken, so it is made only if it is not there, and is never seen half written. The
+    file written beside it is named `.<8 hex>.tmp`, without the request id, so that it
+    and `files.atomic_write`'s own temp beside it stay shorter than the request file's
+    name: on Windows a deep folder meets the 260-character path limit at the request
+    file itself, not at a temp name."""
     path = targets.request_file(request_id, env)
     files.private_dir(path.parent)
-    written = path.with_name(f".{request_id}.{uuid.uuid4().hex}.tmp")
+    written = path.with_name(f".{uuid.uuid4().hex[:8]}.tmp")
     files.atomic_write(written, json.dumps(dict(data), sort_keys=True, ensure_ascii=False),
                        mode=0o600)
     try:
@@ -1659,8 +1875,8 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     """The `api.LaunchRequest` a request file holds: its preset, the values the page set,
     typed as `catalog.parse` gives them, the flags passed on, the rows left out and the
     rows filled in from an earlier launch (none when the file names none) and
-    `off_posture`, under `request_id`. It names no caller's directory: a page launch
-    names its own place."""
+    `off_posture`, under `request_id`, marked `from_page`. It names no caller's
+    directory: a page launch names its own place."""
     from . import api
 
     def text(key: str) -> str | None:
@@ -1677,19 +1893,19 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                             "launcher wrote", "preview the launch again and launch it")
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
-                             extra_source="the page",
+                             extra_source="the page", from_page=True,
                              off_posture=bool(data.get("off_posture")),
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
-                             request_id=request_id)
+                             request_id=request_id, resolution=text("resolution"))
 
 
 def resume_request(request_id: str, data: Mapping[str, Any], *,
                    launch: Callable[..., Any] | None = None):
     """Resume the session a request file names, into a slot, as the launch `request_id`
-    (`resume.resume`), and return its `Result`. Raises `resume`'s refusals, and `not-run`
-    when the launch it resumes ran in a terminal or the file names no session. `launch`
-    stands in for `api.launch`."""
+    (`resume.resume`, marked `from_page`), and return its `Result`. Raises `resume`'s
+    refusals, and `not-run` when the launch it resumes ran in a terminal or the file names
+    no session. `launch` stands in for `api.launch`."""
     from . import api, resume
 
     session = data.get("session")
@@ -1714,17 +1930,19 @@ def resume_request(request_id: str, data: Mapping[str, Any], *,
                          brief=brief if isinstance(brief, str) else None,
                          brief_file=brief_file if isinstance(brief_file, str) else None,
                          plain=data.get("plain") is True,
-                         request_id=request_id, launch=in_slot)
+                         request_id=request_id, launch=in_slot, from_page=True)
 
 
-def placed(request, env: Mapping[str, str] | None = None):
+def placed(request, env: Mapping[str, str] | None = None, *, preset_book=None,
+           read_only_log: bool = False):
     """`request`'s values resolved (`presets.resolve`), refused `no-cwd` when no layer of
     them names where the session starts, the rows left out counted as unnamed: a page
-    launch has no caller's directory to fall back on. Raises the resolver's own refusals
-    too."""
+    launch has no caller's directory to fall back on. Passes `read_only_log` to the
+    resolver and raises its own refusals too."""
     from . import presets
 
-    resolved = presets.resolve(request, env=env)
+    resolved = presets.resolve(request, env=env, read_only_log=read_only_log,
+                               presets=preset_book)
     if resolved.sources.get("cwd") in (presets.SHIPPED, presets.LEFT_OUT):
         raise NoPlace("cwd", "a launch from the page names no directory, project or scratch "
                              "to start in", "choose a directory, a project or scratch, or a "
@@ -1736,8 +1954,25 @@ def placed(request, env: Mapping[str, str] | None = None):
 #: `--off-posture` flag, only its checkbox.
 OFF_POSTURE_HINT = ('tick "Allow a permission posture off your default" to allow it, or '
                     "set it in [defaults]")
+#: The same on an ACP launch, for a mode row that takes fewer values there or a file the
+#: harness reads.
+ACP_OFF_POSTURE_HINT = 'tick "Allow a permission posture off your default" to allow it'
 #: What a refusal record says for an error with no words of its own.
 UNEXPECTED_JOB = "the launch job hit an unexpected error ({}); its log has the details"
+
+
+def _off_posture_hint(error: catalog.Refused) -> str:
+    """An `off-posture` refusal's hint in the page's words. A mode row that takes fewer
+    values over ACP (the refusal's `taken`), or a file the harness reads, isn't told of
+    `[defaults]`, and a value the mode doesn't take keeps the refusal's own hint."""
+    from . import presets
+
+    taken = getattr(error, "taken", None)
+    if taken is not None and error.value not in taken:
+        return str(error.hint)
+    if taken is not None or isinstance(error, presets.OffPostureFile):
+        return ACP_OFF_POSTURE_HINT
+    return OFF_POSTURE_HINT
 
 
 def refused_detail(error: BaseException) -> dict[str, Any]:
@@ -1752,7 +1987,7 @@ def refused_detail(error: BaseException) -> dict[str, Any]:
     from .cli import _OTHER_ERRORS
 
     if isinstance(error, catalog.Refused):
-        hint = OFF_POSTURE_HINT if error.code == "off-posture" else str(error.hint)
+        hint = _off_posture_hint(error) if error.code == "off-posture" else str(error.hint)
         return {"code": error.code, "row": error.row, "problem": str(error.problem),
                 "hint": hint}
     if isinstance(error, ConfigError):
@@ -1861,6 +2096,9 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
                 from .outside import OutsideJob
 
                 job_class = OutsideJob
+            elif recorded is not None and recorded.mode == "self":
+                # Only a self run's waiting job holds a look at its own code.
+                seams.setdefault("own_code", oldcode.Own.make())
         job = job_class(conn, run_id, **seams)
         if signals:
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
@@ -1897,8 +2135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.kind in ASKS:
         from . import keepwarm, recycle
 
-        asked = recycle.ask_expiry if args.kind == "expiry" else keepwarm.ask
-        verdict = asked(args.arg)
+        verdict = (recycle.ask_expiry(args.arg, from_timer=True) if args.kind == "expiry"
+                   else keepwarm.ask(args.arg))
         if ask_writes(verdict, quiet_lines=quiet_lines_on):
             print(f"session {args.arg}: {verdict.line}", flush=True)
         return ask_exit(verdict)
@@ -1918,15 +2156,16 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ACT", "ACT_OUTCOMES", "ACTED", "ACTS", "ASKS", "BLOCK", "DONE", "FAULT",
-           "QUIET", "QUIET_LINES", "QUIET_WORDS", "ask_class", "ask_exit", "ask_writes",
-           "quiet_lines_on", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
+__all__ = ["ACP_OFF_POSTURE_HINT", "ACT", "ACT_OUTCOMES", "ACTED", "ACTS",
+           "ASK_INTERFACE", "ASKS", "BLOCK", "DONE", "FAULT", "QUIET", "QUIET_LINES", "QUIET_WORDS",
+           "ask_class", "ask_exit", "ask_writes", "quiet_lines_on",
+           "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
            "POLL_S", "REPAIRABLE",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",
            "LaunchCheckFailed", "NoPlace", "NotHere", "RelaunchJob", "RepairJob", "chain_of",
            "choose_slot", "gone", "job_name", "launch_check", "launch_request", "main",
-           "placed", "recorded_pin", "record_refused", "refused_detail", "repairable",
+           "person_ask", "placed", "recorded_pin", "record_refused", "refused_detail", "repairable",
            "replay_request", "resume_request", "root_run", "run", "run_request", "write_request"]
 
 if __name__ == "__main__":  # pragma: no cover

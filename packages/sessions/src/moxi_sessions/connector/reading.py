@@ -5,7 +5,8 @@ It reads sessions' records, not view rows, since only a record says who wrote a 
 `agent` names one of the session's subagents at any depth, as search_memory names a
 subagent's hit beside its main session, and is read under the same rules. It is looked
 for in the session's subagent listing (`find.subagents`) and, where a harness's listing
-holds direct children only (Codex, OpenCode), down each child's listing in turn. The
+holds direct children only (Codex, OpenCode, Copilot), down each child's listing in turn.
+A Copilot helper is read from its session's file, its own lines alone. The
 turns come from `view.turns_last`, or `view.turns_around` when `around` names a time.
 
 Each record becomes at most one row, but for a Pi message that carries text Pi put
@@ -70,7 +71,7 @@ from typing import Any
 
 from moxi import times
 
-from .. import view
+from .. import cloud, view
 from ..claude import SAFE_ID_RE
 from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
@@ -120,7 +121,7 @@ _PI_SKILL_OPEN, _PI_SKILL_CLOSE = '<skill name="', "\n</skill>"
 _PI_FILES = re.compile(r'(?<=</file>\n)(?=<file name=")')
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
 WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
-                  "grok": False, "antigravity": False, "pi": False}
+                  "grok": False, "antigravity": False, "pi": False, "copilot": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
 #: The refusals the provider's `Limit` answers with.
@@ -128,7 +129,8 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Muse Code, Grok Build, Antigravity, Pi): the last turns, or the turns "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi, Copilot CLI): the last turns, or the "
+    "turns "
     "around a time. What the person "
     "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
@@ -185,6 +187,7 @@ READ_OUTPUT = {
         "folder": _NULLABLE_STR,
         "heading": _NULLABLE_STR,
         "source": {"type": "string"},
+        "lacks": {"type": "array", "items": {"type": "string"}},
         "around": _NULLABLE_STR,
         "around_shown": _NULLABLE_STR,
         "turns": {"type": "integer", "minimum": 0},
@@ -210,7 +213,7 @@ READ_OUTPUT = {
         }},
     },
     "required": ["session", "harness", "agent", "kind", "title", "folder", "earlier",
-                 "later", "harness_label", "heading", "source", "around",
+                 "later", "harness_label", "heading", "source", "lacks", "around",
                  "around_shown", "turns", "unscanned", "cut", "rows"],
 }
 
@@ -251,6 +254,7 @@ def render_read_session(value: Mapping[str, Any]) -> str:
         lines.append(value["heading"])
     if value["folder"]:
         lines.append(f"folder: {value['folder']}")
+    lines.extend(value["lacks"])
     what = (f"up to {value['turns']} turns around "
             f"{value['around_shown'] or '(no time)'}" if value["around"] is not None
             else f"the last {value['turns']} turns")
@@ -702,13 +706,15 @@ class Reader:
         if heading == UNSCANNED:
             heading = None
 
+        lacks = cloud.lacks_of(session) if harness == CLAUDE else []
+
         def value_of(kept: list[tuple[int, list[_Row]]], *, earlier: bool, later: bool,
                      cut: bool) -> dict[str, Any]:
             return {
                 "session": session, "harness": harness, "harness_label": label,
                 "agent": agent, "kind": kind,
                 "title": title, "folder": work_dir, "heading": heading,
-                "source": READ_SOURCE, "around": iso_time(at),
+                "source": READ_SOURCE, "lacks": lacks, "around": iso_time(at),
                 "around_shown": shown_time(at), "turns": len(groups),
                 "unscanned": redact.unscanned, "earlier": earlier, "later": later,
                 "cut": cut, "rows": [row.shown() for _, rows in kept for row in rows],

@@ -6,8 +6,8 @@ Against the daemon's `agents` answer:
 with the queue; these tests hand the renderers a fake answer of that shape, except the
 tests that ask the daemon itself.
 
-The default view (the verb and the snapshot) is one row per live binding, then one row
-per reserved send-only name, and nothing else. `--seats` is the operator's view: the same
+The default CLI view has one row per live binding, then one row per reserved send-only
+name. The start text lists the live bindings a session can write to. `--seats` is the operator's view: the same
 rows, one waiting block, and the unanswered rows. The operator is a row like any other.
 """
 
@@ -70,8 +70,7 @@ def test_a_roster_of_no_bindings_is_the_empty_roster():
 
 
 def test_the_default_view_reads_bindings_alone():
-    """The snapshot and the delta render the default view, which needs nothing but
-    `bindings`: an answer with no other key renders."""
+    """A CLI answer with only `bindings` renders."""
     assert roster_view.render_agents({"bindings": [OPERATOR]}) == (
         "operator                 standing   adapter claude-shim")
 
@@ -130,18 +129,24 @@ CODER = {"qualified": "coder@proj-a", "name": "coder", "scope": "proj-a",
          "tier": "chosen", "adapter": "opencode"}
 
 
-def test_seats_says_an_opencode_name_takes_interrupt_mail_at_idle():
-    """OpenCode's adapter posts only when the session reads idle, so `--seats` says the
-    interrupt flag waits for idle there; the default view, which the snapshot renders,
-    says nothing of it."""
-    info = answer(bindings=(REVIEWER, CODER), waiting={}, unanswered=[])
+def test_seats_says_a_name_whose_session_takes_no_steer_takes_interrupt_mail_at_idle():
+    """A binding whose adapter told the daemon its session takes no message mid-turn
+    (OpenCode's posts only when the session reads idle) reads `interrupt delivers at
+    idle` on `--seats`; the default view, which the snapshot renders, says nothing of
+    it. An OpenCode binding from an adapter that told nothing reads as it always did."""
+    told = {**CODER, "takes_steer": False}
+    info = answer(bindings=(REVIEWER, told), waiting={}, unanswered=[])
     assert roster_view.render_agents(info, seats=True, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
-        "coder@proj-a             chosen     adapter opencode, interrupt delivers at idle")
+        "coder@proj-a             chosen     adapter opencode, takes no message mid-turn")
     assert roster_view.render_agents(info, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
         "coder@proj-a             chosen     adapter opencode")
-    assert roster_view.OPENCODE == opencode_hosted.ADAPTER_KIND
+    older = answer(bindings=(REVIEWER, CODER), waiting={}, unanswered=[])
+    assert roster_view.render_agents(older, seats=True, now=NOW) == (
+        "reviewer@proj-b          chosen     adapter codex\n"
+        "coder@proj-a             chosen     adapter opencode")
+    assert opencode_hosted.ADAPTER_KIND == CODER["adapter"]
 
 
 def test_seats_reads_waiting_and_not_pending():
@@ -152,40 +157,13 @@ def test_seats_reads_waiting_and_not_pending():
 
 # ------------------------------------------------------------------- the snapshot
 
-def test_the_snapshot_body_is_the_default_view():
-    envelope, online = shim_roster.render_snapshot(answer(), env={})
+def test_the_snapshot_and_codex_list_writable_names():
+    info = answer(standing=[HERALD, CONSOLE, RELAY])
+    expected = "You can write to: agent-3, operator, reviewer@proj-b"
+    envelope, online = shim_roster.render_snapshot(info, env={})
     assert online
-    assert envelope.split("\n\n", 2)[2] == f"{shim_roster.LABEL}\n{DEFAULT}"
-
-
-def test_codex_layer_one_carries_the_same_view():
-    text = codex.layer_one_text(answer())
-    assert text.endswith(f"{shim_roster.LABEL}\n{DEFAULT}")
-
-
-def test_the_race_line_follows_an_empty_roster():
-    """A stamped session that finds no binding at all gets the race line."""
-    env = {"MOXI_COMMS_NAME": "rev"}
-    envelope, _ = shim_roster.render_snapshot(answer(bindings=()), env=env)
-    assert envelope.endswith(shim_roster.OWN_BINDING_RACE.format(name="rev"))
-    envelope, _ = shim_roster.render_snapshot(answer(bindings=(OPERATOR,)), env=env)
-    assert "may not have completed registration" not in envelope
-
-
-def test_the_verb_and_the_snapshot_print_the_same_from_one_answer(rig, monkeypatch):
-    """Snapshot equals verb, through the real CLI path and the real hook, both handed
-    the same answer."""
-    real = DaemonClient.call
-
-    def query(self, kind, params=None, **kw):
-        return answer() if kind == "agents" else real(self, kind, params, **kw)
-
-    monkeypatch.setattr(DaemonClient, "call", query)
-    code, out = rig.cli(["agents"])
-    assert code == 0
-    envelope, online = shim_roster.snapshot(daemon_socket(), env={})
-    assert online and envelope.split("\n\n", 2)[2] == f"{shim_roster.LABEL}\n{out.rstrip()}"
-    assert out.rstrip("\n") == DEFAULT
+    assert envelope.split("\n\n", 2)[2] == expected
+    assert codex.layer_one_text(info).endswith(expected)
 
 
 # ------------------------------------------------------------------- usable
@@ -233,13 +211,12 @@ def fake_fetch(monkeypatch, info):
     monkeypatch.setattr(shim_roster, "fetch", lambda *a, **k: info)
 
 
-def test_an_operator_join_and_leave_ride_the_delta_like_any_name(monkeypatch, tmp_path):
-    """The operator's join and leave ride the delta as any name's do."""
+def test_only_writable_names_join_and_leave(monkeypatch, tmp_path):
     state = tmp_path / "roster.json"
     shim_roster.write_state(state, {})
-    fake_fetch(monkeypatch, answer(bindings=(OPERATOR,)))
+    fake_fetch(monkeypatch, answer(bindings=(OPERATOR,), standing=[CONSOLE]))
     envelope, _ = shim_roster.delta(None, state, env={})
-    assert envelope == ("(comms roster update: operator [standing] is now reachable — "
+    assert envelope == ("(comms roster update: operator is now reachable — "
                         "`moxi comms agents` is always current.)")
     fake_fetch(monkeypatch, answer(bindings=()))
     envelope, _ = shim_roster.delta(None, state, env={})

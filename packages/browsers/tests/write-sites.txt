@@ -1,0 +1,8 @@
+# The places in src/ that write a file themselves rather than through moxi.files or
+# moxi.store. `moxi-dev contract` (check 8) fails on a write site not listed here, and on a line
+# that no longer matches one, so this list only shrinks. One line per site:
+# <path> <enclosing scope> <call>.
+#
+# browsers writes its settings and state through moxi.files; the one site of its own is the
+# log a separate display's Xvfb writes into.
+src/moxi_browsers/display_linux.py _start open

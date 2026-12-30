@@ -5,6 +5,9 @@ details a list shows of one.
 (`sources(harness, heads=False)`) and keeps one `Entry` per main session:
 
 * Claude Code: each main transcript, with the number of subagent files under its session.
+  Its roots are each live root, each Cowork root and the store of pulled cloud sessions; a
+  stored copy's entry carries its claude.ai/code link and its newest line's time, both
+  from the cloud list, read once a gather.
 * OpenCode: each session row with no parent, with the number of rows naming it as parent.
 * Codex: each rollout that is not compressed and that no thread spawned, with the number
   of rollouts whose spawn link names its thread. A forked thread is a main session. The
@@ -12,6 +15,16 @@ details a list shows of one.
   not read before. A rollout whose line 1 could not be read is listed: a fact that was not
   read hides no session. Compressed rollouts are not read, and are counted in
   `Gathered.unreadable`.
+* Antigravity: each conversation that no other listed conversation's tracking files name,
+  with the number of listed conversations its own name. No transcript is opened for it. A
+  child whose parent is not listed is a main session.
+* Grok Build: each session that no listed session's `subagents` folder ties to it as a
+  helper, with the number of helpers its own folder ties (a helper's helper among them,
+  since Grok ties it in the top session's folder).
+* Muse Code: each session, with the number of helpers its file binds that have a file.
+* Pi: each session, with no subagents.
+* Copilot: each session, with its helpers not counted (`subagents` None): their lines are
+  in the session's own file, which a gather doesn't open.
 
 Entries are ordered by their last change, newest first, then by harness and session id
 (`Entry.order`). One gather runs at a time, callers that arrive meanwhile take its result,
@@ -30,10 +43,11 @@ be listed, is an `Unread` with the reason; the other roots still answer.
 loses its sessions, so the counts are no longer of every session. The gather says so: that
 harness has an `Unread` with no reason and `parts`, how many such folders and files there
 were. For Codex a rollout whose head could not be opened is one of them: it is listed, but
-whether a thread spawned it is not known. A Claude Code session whose subagents folder
-could not be listed has `subagents` None, not 0. Of the folders and files, `lost` names
-those that may hold a main session, with why each could not be listed: all but the ones
-under a Claude Code session's subagents folder, which holds no main session.
+whether a thread spawned it is not known. A Claude Code or Antigravity session whose
+subagents folder could not be listed has `subagents` None, not 0. Of the folders and
+files, `lost` names those that may hold a main session, with why each could not be
+listed: all but the ones under a Claude Code or Antigravity session's subagents folder,
+which holds no main session.
 
 **Through a cut list.** While sessions' config names a cut list (`cut_list`), the roots
 a gather lists are its folders, so the entries are its entries alone, each with its byte
@@ -46,7 +60,8 @@ the entry's byte (`_bounded`), and one whose entry no longer checks out reads no
 `Details`. A fact that was not read is None; nothing is filled in for it.
 
 * From the head of the file (`Head`; an OpenCode session's come from its row): `folder`,
-  `started`, `by_program` and, for Claude Code, the name its first lines give.
+  `started`, `by_program` and, for Claude Code, the name its first lines give, for
+  Copilot the name its `workspace.yaml` gives.
   `by_program` is True where a Claude head's `entrypoint` was read and starts with `sdk`,
   False where it was read and does not (a person started the session), and None where
   it was not read and for every Codex and OpenCode session: a session is listed with the
@@ -144,6 +159,7 @@ name, so finds that overlap read each name once.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -162,11 +178,11 @@ from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
-                    UNKNOWN, Marker, Message, Request)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+                    PI, UNKNOWN, Malformed, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
-from .source import (ARCHIVE, LIVE, Source, claude_header, claude_named_head, codex_head,
+from .source import (ARCHIVE, CLOUD, LIVE, Source, claude_header, claude_named_head, codex_head,
                      codex_header, configured_cut, file_header, plain_unpack, root_origin,
                      roots as harness_roots, unpack)
 
@@ -229,13 +245,21 @@ class Entry:
 
     * `harness`, `session`: whose it is and the harness's own id for it.
     * `path`: the transcript, the rollout, or OpenCode's database.
-    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, or an OpenCode
-      row's `time_updated`; None where the row has none. `changed` is the same in seconds.
+    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, an OpenCode
+      row's `time_updated`, or for a stored copy of a cloud session its newest line's time
+      as the cloud list records it (the file's mtime where it records none); None where an
+      OpenCode row has none. `changed` is the same in seconds.
     * `size`: the file's size when it was listed, a cut-list entry's byte; None for an
       OpenCode session.
-    * `subagents`: how many subagent files, child rows or spawned threads it has; None
-      for a Claude Code session whose subagents folder could not be listed.
+    * `subagents`: how many subagent files, child rows, spawned threads or child
+      conversations it has; None for a Claude Code or Antigravity session whose
+      subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
+    * `held_in`: the kind of root that holds it (`source.HELD_IN`).
+    * `link`: a stored copy's claude.ai/code link, from the cloud list; None for any
+      other session and for a copy the list does not name.
+    * `gaps`: the turns a stored copy is known to miss, from the cloud list
+      (`moxi_sessions.cloud`, "Gaps"); empty for any other session.
     """
 
     harness: str
@@ -246,6 +270,13 @@ class Entry:
     subagents: int | None
     listed: Listed = field(compare=False, repr=False)
     held_in: str = LIVE
+    link: str | None = None
+    gaps: tuple[dict, ...] = field(default=(), compare=False)
+
+    @property
+    def is_cloud(self) -> bool:
+        """Whether it is a stored copy of a cloud session (held in the cloud store)."""
+        return self.held_in == CLOUD
 
     @property
     def changed(self) -> float | None:
@@ -269,7 +300,7 @@ class Unread:
       harness's counts leave their sessions out; None when the root was not listed.
     * `lost`: `(path, reason)` under the root for each of those folders and files that
       may hold a main session, so a main session may be in no entry: every one but those
-      under a Claude Code session's `subagents` folder. A Codex rollout whose head could
+      under a Claude Code or Antigravity session's `subagents` folder. A Codex rollout whose head could
       not be opened is not one: it is an entry.
     """
 
@@ -303,7 +334,8 @@ class Head:
     * `started`: when it started, in epoch seconds.
     * `by_program`: True where a Claude head's `entrypoint` starts with `sdk`, False
       where it is another value, None where it was not read and for the other harnesses.
-    * `name`: the name a Claude file's first lines give the session.
+    * `name`: the name a Claude file's first lines give the session, or a Copilot
+      session's `workspace.yaml` (`copilot.workspace_name`).
     * `spawn`: a Codex rollout's spawn link (`Header.spawn`): None for a thread no thread
       spawned, `UNKNOWN` where line 1 was not read. None for the other harnesses.
     * `dev`, `ino`, `size`: the file the head was read from and its size then; None for an
@@ -347,8 +379,10 @@ class Details:
     * `folder`, `started`, `by_program`: the head's (`Head`).
     * `name`: a name the person or a launcher gave the session in the harness: the newest
       `custom` title marker in the last turn, else the head's name. A title Claude Code
-      made up is not a name. None for Codex, which writes no title, and for OpenCode,
-      whose title does not say who wrote it.
+      made up is not a name. A Copilot session's is the head's: the name its
+      `workspace.yaml` gives, as Copilot names the session, whether Copilot or the person
+      chose it. None for Codex, which writes no title, and for OpenCode, whose title does
+      not say who wrote it.
     * `model`: the newest model the last turn names, Claude Code's `<synthetic>` left out.
     * `activity`: the newest message of the last turn that is a user message with text or
       the model's reply, its text cut to `ACTIVITY_BYTES` bytes at a character boundary.
@@ -480,9 +514,11 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
                 header = file_header(source, fh, end)
                 name, spawn, settled = None, None, True
+                if source.harness == COPILOT and isinstance(header.title, str):
+                    name = header.title
             else:
                 raise ValueError(f"{source.harness!r} is not a harness sessions reads")
     except (OSError, Unreadable):
@@ -498,12 +534,14 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
 class Tail:
     """What a session's last turn says, `name` (the newest `custom` title marker),
     `model` and `activity`, each as in `Details`, read for a session whose `by_program`
-    was `program`."""
+    was `program`. `last_at` is the time on the last record, if it has one."""
 
     program: bool | None = None
     name: str | None = None
     model: str | None = None
     activity: Said | None = None
+    last_at: float | None = None
+    complete: bool = True
 
 
 def _spoken(record: Any) -> bool:
@@ -551,9 +589,12 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
         records = window(listed, turns=1).records
     except (Unreadable, OSError, ValueError):
         return None
+    last = records[-1] if records else None
     return Tail(program=program,
                 name=typed_title(records) if listed.source.harness == CLAUDE else None,
-                model=_model(records), activity=_activity(records, program=program))
+                model=_model(records), activity=_activity(records, program=program),
+                last_at=_time(last.time) if last is not None else None,
+                complete=not (isinstance(last, Malformed) and last.unterminated))
 
 
 # --- the bytes before a kept offset ----------------------------------------------------------
@@ -891,13 +932,6 @@ _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
 #: The same for a Cowork `audit.jsonl`, which names a tool result's `tool_use_result`.
 _AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
 
-#: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
-#: own the Codex call because it also returns the count of unopened compressed rollouts.
-GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
-             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi"}
-SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
-                 GROK: None, ANTIGRAVITY: None, PI: None}
-
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
 
@@ -973,6 +1007,64 @@ def _notices(text: Any, *, anywhere: bool = False) -> list[str]:
     return notices
 
 
+def _notice(notice: str) -> tuple[str | None, str | None, str | None, bool]:
+    """What one task notification says, as `(task_id, tool_use_id, status, interim)`,
+    read from its part before `<result>`, so a notification quoted in its result says
+    nothing here: each id and the status as its first tag of that name has it, stripped,
+    None where it has none or it is empty; `interim` when its note holds `INTERIM_NOTE`
+    or its status is `INTERIM_STATUS`. The callers judge what an end is."""
+    tags: dict[str, str] = {}
+    for name, value in _TAG.findall(notice.split("<result>", 1)[0]):
+        tags.setdefault(name, value.strip())
+    status = tags.get("status") or None
+    return (tags.get("task-id") or None, tags.get("tool-use-id") or None, status,
+            INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS)
+
+
+def ended_tasks(text: Any) -> tuple[str, ...]:
+    """The task ids whose end the Claude Code task notifications of a prompt tell, in
+    the order of the notifications, each id once.
+
+    `text` is a prompt as Claude Code's `UserPromptSubmit` hook gives it. It counts only
+    when it opens with a notification (after its opening characters and white space);
+    then each that follows the one before with only white space between is read too. A
+    notification quoted in another's result is part of that one, and one after other
+    text tells nothing. A notification tells an end when it has a task id and a status
+    that is neither empty nor `INTERIM_STATUS`, and its note does not hold
+    `INTERIM_NOTE`: any other status word is an end. Of two that name the same id the
+    later decides, and the id stands at its place. The id is the `<task-id>`, never the
+    `<tool-use-id>`, which can differ from the call a subagent's listing names.
+
+    Whether an id is a subagent's (`subagents`) or a background shell's is not said
+    here. Only Claude Code's notifications are read: text from another harness gives
+    `()`, and so does anything that is not text. Never raises."""
+    ends: dict[str, None] = {}
+    for notice in _notices(text):
+        task_id, _call, status, interim = _notice(notice)
+        if task_id is None:
+            continue
+        ends.pop(task_id, None)
+        if status is not None and not interim:
+            ends[task_id] = None
+    return tuple(ends)
+
+
+def ended_subagent(tool_response: Any) -> str | None:
+    """The agent id a Claude Code `Agent` tool call's result (older name `Task`) tells
+    the end of, else None.
+
+    `tool_response` is the object Claude Code's `PostToolUse` hook gives as
+    `tool_response`, which a transcript line holds as `toolUseResult`. A finished
+    subagent's result and a background start's both name it in `agentId`; a start's
+    `status` is `LAUNCHED`, and that is no end. A result with no `status` is an end. A
+    result of any other shape (no `agentId`, one that is not a non-empty string, not an
+    object) gives None, and so does another harness's. Never raises."""
+    if not isinstance(tool_response, dict) or tool_response.get("status") == LAUNCHED:
+        return None
+    agent_id = tool_response.get("agentId")
+    return agent_id if isinstance(agent_id, str) and agent_id else None
+
+
 def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     """What a Claude Code line tells of its subagents' ends, kept in `found` under the
     ids a subagent is matched on (`Ends.found`); the newest line under an id replaces
@@ -992,7 +1084,10 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     * A stop: `TaskStop`'s result, whose `toolUseResult` names the `task_id` it stopped
       and its `task_type`, kept under that id with the status `STOPPED`.
     * A subagent's tool result that is not a background launch's acknowledgement
-      (`LAUNCHED`), kept under its call with `toolUseResult.status`.
+      (`ended_subagent`), kept under its call with `toolUseResult.status`.
+
+    A notification is read by `_notice`, as `ended_tasks` reads it; this keeps an
+    interim one and one with no status, which `ended_tasks` leaves out.
     """
     kind = entry.get("type")
     at = claude.parse_timestamp(entry.get("timestamp"))
@@ -1020,13 +1115,9 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
         elif digest in queued:
             queued.remove(digest)        # the delivery of one already read
             continue
-        tags: dict[str, str] = {}
-        for name, value in _TAG.findall(notice.split("<result>", 1)[0]):
-            tags.setdefault(name, value.strip())
-        status = tags.get("status") or None
-        told = ("note", at, status,
-                INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS, position)
-        for key in (tags.get("tool-use-id"), tags.get("task-id")):
+        task_id, call, status, interim = _notice(notice)
+        told = ("note", at, status, interim, position)
+        for key in (call, task_id):
             if key:
                 found[key] = told
     if not isinstance(result, dict):
@@ -1040,8 +1131,7 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     if isinstance(stopped, str) and stopped and isinstance(result.get("task_type"), str):
         found[stopped] = ("stop", at, STOPPED, False, position)
         return
-    if "agentId" not in result or result.get("status") == LAUNCHED \
-            or not isinstance(content, list):
+    if ended_subagent(result) is None or not isinstance(content, list):
         return
     status = result.get("status") if isinstance(result.get("status"), str) else None
     for block in content:
@@ -1224,7 +1314,9 @@ def _lost(listing: Listing) -> tuple[tuple[str, str], ...]:
     """The folders and files under a listed root that could not be listed and may hold a
     main session (`Unread.lost`)."""
     return tuple((path, reason) for path, reason in _outermost(listing).items()
-                 if not (listing.harness == CLAUDE and _in_subagents(path)))
+                 if not (listing.harness == CLAUDE and _in_subagents(path))
+                 and not (listing.harness == ANTIGRAVITY
+                          and _antigravity_session(path) is not None))
 
 
 def _subagent_session(path: str) -> str | None:
@@ -1245,6 +1337,16 @@ def _in_subagents(path: str) -> bool:
     return _subagent_session(path) is not None
 
 
+def _antigravity_session(path: str) -> str | None:
+    """The conversation whose subagents folder `path` is under Antigravity's root
+    (`brain/<id>/.system_generated/subagents`), else None."""
+    parts = path.split("/")
+    if (len(parts) == 4 and parts[0] == "brain"
+            and parts[2:] == [".system_generated", "subagents"]):
+        return parts[1]
+    return None
+
+
 def _claude_entries(listing: Listing) -> list[Entry]:
     agents = Counter(e.source.session_id for e in listing if e.kind == "subagent")
     # A part under `<project>/<session>/subagents` that could not be listed leaves that
@@ -1254,6 +1356,28 @@ def _claude_entries(listing: Listing) -> list[Entry]:
     return [_entry(e, None if e.source.session_id in unknown
                    else agents[e.source.session_id], held_in=listing.held_in)
             for e in listing if e.kind == "main"]
+
+
+def _cloud_entries(entries: list[Entry]) -> list[Entry]:
+    """A cloud store's entries with each one's link, gaps and newest line's time from the
+    cloud list (`cloud.by_store_id`), read once; an entry the list doesn't name keeps its
+    mtime and has no link."""
+    from . import cloud
+
+    if not entries:
+        return entries
+    listed = cloud.by_store_id()
+    out = []
+    for entry in entries:
+        item = listed.get(entry.session)
+        if item is None:
+            out.append(entry)
+            continue
+        newest = cloud.stamp_seconds(item.get("newest_line_at"))
+        out.append(dataclasses.replace(
+            entry, link=cloud.link(item["key"]), gaps=cloud.gaps_of(item),
+            changed_ns=entry.changed_ns if newest is None else round(newest * 1e9)))
+    return out
 
 
 def _opencode_entries(listing: Listing) -> list[Entry]:
@@ -1274,8 +1398,20 @@ def _opencode_entries(listing: Listing) -> list[Entry]:
     return out
 
 
+def _antigravity_entries(listing: Listing) -> list[Entry]:
+    children = Counter(e.parent_id for e in listing if e.kind == "subagent")
+    unknown = {_antigravity_session(path) for path, _ in listing.unreadable}
+    return [_entry(e, None if e.source.session_id in unknown
+                   else children[e.source.session_id], held_in=listing.held_in)
+            for e in listing if e.kind == "main"]
+
+
 def _grok_entries(listing: Listing) -> list[Entry]:
-    return [_entry(listed, 0) for listed in listing if listed.kind == "main"]
+    """The main sessions of a Grok, Muse or Pi listing, each with the number of its
+    helpers the listing holds (`Listed.parent_id`)."""
+    children = Counter(e.parent_id for e in listing if e.kind == "subagent")
+    return [_entry(listed, children[listed.source.session_id])
+            for listed in listing if listed.kind == "main"]
 
 
 class _Flight:
@@ -1404,7 +1540,8 @@ class Catalog:
                     continue
                 targets = [
                     (hr.path,
-                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     (origin.configured if position == 0 and hr.held_in == LIVE
+                      else hr.held_in != CLOUD),
                      hr.held_in)
                     for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
             harness_seen: set[str] = set()
@@ -1422,6 +1559,8 @@ class Catalog:
                 parts = _unlisted(listing)
                 if harness == CLAUDE:
                     root_entries = _claude_entries(listing)
+                    if listing.held_in == CLOUD:
+                        root_entries = _cloud_entries(root_entries)
                 elif harness == OPENCODE:
                     root_entries = _opencode_entries(listing)
                 elif harness == CODEX:
@@ -1429,8 +1568,13 @@ class Catalog:
                     unreadable = compressed if unreadable is None else unreadable + compressed
                     root_entries, unopened = self._codex_entries(listing)
                     parts += unopened
-                elif harness in (MUSE, GROK, ANTIGRAVITY, PI):
+                elif harness == ANTIGRAVITY:
+                    root_entries = _antigravity_entries(listing)
+                elif harness in (MUSE, GROK, PI):
                     root_entries = _grok_entries(listing)
+                elif harness == COPILOT:
+                    root_entries = [_entry(listed, None) for listed in listing
+                                    if listed.kind == "main"]
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")
                 # Within one root, newest file wins; across roots, earlier root shadows later.
@@ -1586,6 +1730,8 @@ class Catalog:
         name = None
         if entry.harness == CLAUDE:
             name = self._name(entry) or head.name
+        elif entry.harness == COPILOT:
+            name = head.name
         return Facts(name=name, work_dir=head.work_dir, started=head.started)
 
     # -- the details ------------------------------------------------------------------------
@@ -1784,7 +1930,8 @@ class Catalog:
         kept = self._prompt(entry, program=head.by_program)
         return Details(work_dir=head.work_dir, started=head.started,
                        by_program=head.by_program,
-                       name=(tail.name or head.name) if entry.harness == CLAUDE else None,
+                       name=((tail.name or head.name) if entry.harness == CLAUDE
+                             else head.name if entry.harness == COPILOT else None),
                        model=tail.model, activity=tail.activity,
                        prompt=None if kept is None else kept.prompt,
                        prompts=None if kept is None else kept.prompts)

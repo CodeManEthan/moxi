@@ -5,6 +5,17 @@
 
 /** The component contract version this script speaks. */
 export declare const CONTRACT: number;
+/** What the right side can be asked for: `needs`, `live` or `all`. */
+export type PanelSection = "needs" | "live" | "all";
+/** Home's right side, as a page asks it. */
+export interface Panels {
+    /** True only while the right side is docked open on Home and has `section` drawn. */
+    shows(section: PanelSection): boolean;
+    /** Opens the right side at `section` and moves the focus there. False, and nothing done,
+     * where the side can't show it. */
+    open(section: PanelSection): boolean;
+}
+export declare const panels: Panels;
 /** One attribute a component declares; a host passes it as an HTML attribute. */
 export interface AttributeInfo {
     name: string;
@@ -29,18 +40,29 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
-     * place for a component that reports facts about things another row draws. Null for a
-     * block of the modules view and for a component that is no home block. */
-    home_as: "main" | "row" | "facts" | null;
-    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
-     * thing it draws and takes facts about: a session (by launch id) or a harness (by
-     * name). Null on any other component, and on a row that takes no facts. */
-    about: "session" | "harness" | null;
+    /** Where Home places a `home` block: its one main spot, a row under it, a hidden place
+     * for a component that reports facts about things another row draws, or one of the
+     * desk's sections. Null for a block placed on the Modules page and for a component that
+     * is no home block. */
+    home_as: "main" | "row" | "facts" | "agents" | "projects" | "tools" | "log" | null;
+    /** On a `facts` component, the kinds of thing its facts are about; on a `row` or section
+     * component, the kinds of thing it draws and takes facts about: a session (by claim)
+     * or a harness (by name). Null on any other component, and on one that takes no facts. */
+    about: Array<"session" | "harness"> | null;
+    /** The side panel on Home a block takes a place in; null on any other component. */
+    panel: "left" | "right" | null;
+    /** On a panel block, the glyph its section's heading and strip item show; on a block
+     * with `pin_kind`, the glyph of its kind; null for none. */
+    icon: string | null;
+    /** The kind of pin a block draws a pin's row of: with its attribute `key` set it draws
+     * the row of that one pin, and with `find` set and no `key` it is asked what can be
+     * pinned that fits the text in `find`. Null on any other component. */
+    pin_kind: string | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
-    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
-     * row's place among rows. Null on any other component. */
+    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank, a
+     * row's place among rows or a panel block's place in its side. Null on any other
+     * component. */
     order: number | null;
     /** The modules whose presence takes a page's entry out of the band; its address still
      * opens it. Null on a component that is no page. */
@@ -260,8 +282,9 @@ export interface FormElement extends HTMLElement {
  * `<moxi-ui-row>`, the two-line row of a list, defined by this script. It draws what its
  * attributes carry and nothing for one that is unset:
  *
- * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, or in the text
- *   colour at weight 600 with `fact-heavy`. When the line is too narrow the name and
+ * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, in the text
+ *   colour with `fact-strong`, or in the text colour at weight 600 with `fact-heavy`
+ *   (which wins over `fact-strong`). When the line is too narrow the name and
  *   where are cut before the fact is.
  * - line two, a middle dot between each two phrases: `lead` (dim, or weight 600 with
  *   `lead-heavy`); `lead-more`; `time` and `rest` as one phrase, with `You:` before the
@@ -273,6 +296,21 @@ export interface FormElement extends HTMLElement {
  *   `moxi-row-toggle`, which bubbles and carries no detail. Line one is the tab stop, a
  *   button whose `aria-expanded` follows `open`; Enter or Space on it sends the event
  *   too. The row does not open itself: the page sets `open`.
+ *
+ * With `layout="table"` it is a row of a table instead, and reads only `name`, `note`,
+ * `toggles` and `open`:
+ *
+ * - its cells are the page's children with `slot="cell"` and `role="cell"`, one per
+ *   column, in order, on the grid of `--moxi-row-columns` (each column a fixed length or
+ *   `minmax(0, <n>fr)`), which the page sets on its table; the row adds a 36 px column.
+ * - with `toggles`, that column holds the chevron, a button and the row's one control,
+ *   named `Open <name>` or `Close <name>`, its `aria-expanded` following `open`. It and a
+ *   click on the line send `moxi-row-toggle`; a click that starts on a link, button or
+ *   field in a cell, or ends a selection, sends nothing.
+ * - its line is a `role="row"`; `note`, the problem line under it, and the default slot's
+ *   content while `open`, are each a row of one cell across the columns.
+ * - at 720 px and under the line stacks into a card, a cell a line, the chevron at the
+ *   right of the first.
  */
 export interface RowElement extends HTMLElement {
 }
@@ -282,8 +320,9 @@ export interface RowElement extends HTMLElement {
  * carry and reads nothing:
  *
  * - a mark's `state` is one of `done`, `none`, `yours`, `failed`, `owed`, `waiting`,
- *   `todo` and `child`, each its own shape; unset, the cell draws no marker and the line
- *   passes through. `word` is written under the marker, `count` at its corner, and
+ *   `todo` and `child`, and the row states `running`, `scheduled`, `idle`, `held` and
+ *   `off`, each its own shape; unset, the cell draws no marker and the line passes
+ *   through. `word` is written under the marker, `count` at its corner, and
  *   `label` is its accessible name and hover title, used as given (else the state in
  *   words). `key` is opaque and comes back in the event.
  * - a mark's flags: `settled`, `here` (`▼` over the marker), `open` (a ring and
@@ -302,7 +341,9 @@ export interface RowElement extends HTMLElement {
 export interface RailElement extends HTMLElement {
 }
 /** `<moxi-ui-mark>`, one cell of `<moxi-ui-rail>`; its attributes are listed there. Its
- * `focus()` focuses its marker. */
+ * `focus()` focuses its marker. With the flag `plain` it stands alone, in a row's state
+ * cell before the state word: its state's shape, inline in an 11 px box, no button, line,
+ * word or count, hidden from assistive tech. */
 export interface MarkElement extends HTMLElement {
 }
 /** The detail of `moxi-rail-mark`: the pressed mark's `key`, null when it has none. */
@@ -451,6 +492,46 @@ export interface HarnessElement extends HTMLElement {
 export interface SparkElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-icon>`, one small line glyph, defined by this script. `name` is one of
+ * `ICON_NAMES`, or `chevron`, the arrow of a disclosure, which points down and is turned
+ * by whoever places it. It is drawn on a 16 px grid in a 1.6 px stroke of `currentColor`,
+ * `--moxi-icon-size` (16px) square, and is always hidden from assistive tech: an icon
+ * never carries a meaning alone, so the word beside it says it. A name it doesn't know
+ * draws nothing and takes no room.
+ */
+export interface IconElement extends HTMLElement {
+}
+/** The names of `<moxi-ui-icon>`'s set, in the order the kit page shows them. */
+export declare const ICON_NAMES: readonly string[];
+/**
+ * `<moxi-ui-empty>`, what a section with nothing in it draws, defined by this script: one
+ * box on `--moxi-bg-sunken`, the `icon` (a name of `ICON_NAMES`) in a 40 px ring, the bold
+ * `line` saying what is empty, the dim `detail` saying what shows here and when, and the
+ * page's act in the `act` slot, drawn only when the page puts one there. For empty data
+ * only: a missing module or fact draws nothing.
+ */
+export interface EmptyElement extends HTMLElement {
+}
+/**
+ * `<moxi-ui-notice>`, one framed notice, defined by this script. `kind` is `failure` (the
+ * problem icon in `--moxi-state-failed`) or `waiting` (the amber diamond); the box is
+ * neutral and only that mark takes a colour. Then the bold `summary` and the dim `cause`.
+ * What the page puts in the `detail` slot is folded behind a button reading `more`
+ * ("Show the detail" when unset; "Show" becomes "Hide" while unfolded), beside a Copy
+ * button that copies the detail's text, each child of a slotted element a line.
+ */
+export interface NoticeElement extends HTMLElement {
+}
+/**
+ * The kit's stylesheet, for a page to add to its own shadow root (first in a Lit page's
+ * `static styles`): the page's column, header and toolbar, sections and their box, the
+ * table frame, its label row and group rows, chips, buttons, tiles and links, each a class
+ * starting `moxi-`. It draws only with the theme's tokens. On the stacked card at 720 px
+ * and under, a cell's `data-label` is shown before its content: the page sets it, the row
+ * knows nothing of it.
+ */
+export declare const kitStyles: CSSStyleSheet;
+/**
  * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
  * by this script. It shows while it is in the document and decides nothing:
  *
@@ -503,6 +584,28 @@ export interface SegmentElement extends HTMLElement {
 export interface SwitchChange {
     value: string;
 }
+/**
+ * `<moxi-ui-toggle>`, an on/off switch, defined by this script; for one choice of a few,
+ * take `<moxi-ui-switch>`. It draws what it carries and decides nothing:
+ *
+ * - the element itself is the switch: `role="switch"`, `aria-checked`, its name and its
+ *   one tab stop are on it, beside the page's own attributes.
+ * - `on` present, it is on: its ground and edge `--moxi-text`, its knob at the right;
+ *   absent, it is off, edged in `--moxi-text-dim`, its knob at the left. With
+ *   `tone="danger"` it is `--moxi-danger` while on; any other tone draws as unset.
+ * - `label` names it, as `aria-label`; unset or blank, the name the page gave it stands.
+ *   `disabled` takes its tab stop away, marks it `aria-disabled` and sends nothing.
+ * - a click, or Space or Enter pressed once with no modifier, sends `moxi-toggle-change`
+ *   with the state asked for, bubbling and crossing shadow roots. The page sets or takes
+ *   away `on`; the toggle never changes by itself. Space does not scroll the page.
+ * - it is 36 by 20 px; `hidden` hides it.
+ */
+export interface ToggleElement extends HTMLElement {
+}
+/** The detail of `moxi-toggle-change`: the state a press asked for. */
+export interface ToggleChange {
+    on: boolean;
+}
 declare global {
     interface HTMLElementTagNameMap {
         "moxi-ui-markdown": MarkdownElement;
@@ -515,10 +618,14 @@ declare global {
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
         "moxi-ui-harness": HarnessElement;
+        "moxi-ui-icon": IconElement;
+        "moxi-ui-empty": EmptyElement;
+        "moxi-ui-notice": NoticeElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;
         "moxi-ui-segment": SegmentElement;
+        "moxi-ui-toggle": ToggleElement;
     }
 }
 /** What a list key does: `next` (`j`), `previous` (`k`), `read` (Enter), `popOut` (`o`),
@@ -543,6 +650,23 @@ export interface ToastAction {
 export interface ToastHandle {
     close(): void;
 }
+/** One of the shell's pins, as `pins` gives it. */
+export interface Pin {
+    /** Lower-case words joined by hyphens: the kind of thing pinned. */
+    kind: string;
+    /** The thing's id within its kind. */
+    key: string;
+    /** The words a page shows for it. */
+    label: string;
+    /** When it was pinned, UTC, `YYYY-MM-DDTHH:MM:SSZ`. */
+    at: string;
+}
+/** What `pin` and `unpin` resolve with: `ok`, or the refusal's words in `text` ("" when
+ * `ok`). */
+export interface PinAnswer {
+    ok: boolean;
+    text: string;
+}
 /** Whether this page came through the gateway, on the phone. A component hides there what
  * the phone can't reach, such as a desk-only act. */
 export declare function gateway(): boolean;
@@ -564,6 +688,16 @@ export declare function components(module: string): ComponentInfo[];
  * `confirm` sends, after the user confirms it.
  */
 export declare function api(module: string, path: string, body?: object): Promise<ApiResult>;
+/**
+ * Sends `file` whole as the body of `module`'s upload route at `path` (relative to
+ * `/m/<module>/`, its query included: `"api/files?n=1"`), with the session key and
+ * `Content-Type: application/octet-stream`, which an upload route asks for. `onProgress`
+ * hears the bytes sent so far and the body's size as it goes. Like `api`, it never retries
+ * and never throws for an answer: it resolves with the status and the answer's JSON, and
+ * a network failure is status 0. It throws a TypeError for a path that leaves
+ * `/m/<module>/`.
+ */
+export declare function upload(module: string, path: string, file: Blob, onProgress?: (sent: number, total: number) => void): Promise<ApiResult>;
 /**
  * Runs `module`'s confirmed act at `path` (relative to `/m/<module>/`) with `body`, once
  * the user confirms it. It shows `<moxi-ui-confirm>`, a sheet with the module's title,
@@ -741,3 +875,25 @@ export declare class WaitClock {
     stop(): void;
     waitedMs(): number;
 }
+/**
+ * Calls `fn` with the shell's pins, `[{kind, key, label, at}]` in their order: now, when
+ * the tab has heard them, and at every change from the push topic or an act. Gives the
+ * function that ends it; call it in `disconnectedCallback`. Every caller of a tab shares
+ * one subscription to `ui.pins`, open while at least one listens. It shows nothing. Throws
+ * a TypeError when `fn` is no function.
+ */
+export declare function pins(fn: (pins: Pin[]) => void): () => void;
+/**
+ * Pins the thing of `kind` and `key` under `label`, at the end of the shell's pins; one
+ * pinned already keeps its place and takes `label`. Labels over 200 characters end with
+ * an ellipsis in place of the 200th character. Any kind is kept. Resolves with
+ * `{ok, text}`. If the result is unknown, `text` asks you to check the pin before trying
+ * again, as in `No answer from the shell. Look whether it is pinned before you try again.`
+ * A refusal gives its words in `text`. Callers of `pins` hear the act's list if no push
+ * came in while the request was out. It shows nothing. Throws a TypeError for an argument
+ * that is not a string, or is blank.
+ */
+export declare function pin(kind: string, key: string, label: string): Promise<PinAnswer>;
+/** Unpins the thing of `kind` and `key`; one that is not pinned is no error. Resolves and
+ * throws as `pin` does. */
+export declare function unpin(kind: string, key: string): Promise<PinAnswer>;

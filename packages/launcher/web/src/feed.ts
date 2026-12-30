@@ -58,15 +58,23 @@ export interface KeepWarmState {
   window: string | null;
 }
 
+/** Whether the launch took `handoff_before_expiry` on, and when the prompt whose mark
+ * stands went: null before a prompt and once new work has lifted the mark. */
+export interface HandoffPromptState {
+  on: boolean;
+  prompted_at: string | null;
+}
+
 /** A launched session's state, as `/api/state` and the topic `sessions` send it. `red`
  * says it needs a look, `word` is then `blocked` or `failed`. When the server couldn't
- * read one launch's state, `unreadable` says why and the three parts are null. */
+ * read one launch's state, `unreadable` says why and the four parts are null. */
 export interface SessionState {
   session_id: string;
   request_id: string;
   relaunch: RelaunchState | null;
   recycle: RecycleState | null;
   keep_warm: KeepWarmState | null;
+  handoff_before_expiry: HandoffPromptState | null;
   red: boolean;
   since: string | null;
   why: string | null;
@@ -113,6 +121,12 @@ export interface LaunchRow {
   /** Its run as `moxi launcher log` reads it: `running`, `ended`, `gone` (its process went
    * with no end written) or `-` (not known yet); null when it could not be read. */
   run?: string | null;
+  /** The title the user gave its session; null for none, absent from a launcher that sends
+   * none. */
+  title?: string | null;
+  /** The reader may run this launch again from Home's box; absent from a launcher that
+   * sends none, which reads as false. */
+  again?: boolean;
 }
 
 /** The value of `/api/launches` and of the topic `launches`. */
@@ -350,4 +364,9 @@ export class Feed<V> {
     }
     this.#onChange();
   }
+}
+
+/** A feed's value while its last read was good, else null. */
+export function goodValue<V>(feed: Feed<V> | null): V | null {
+  return feed === null || feed.loading || feed.failure !== null || feed.gone ? null : feed.value;
 }

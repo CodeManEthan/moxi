@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import html
 import json
 import os
 import re
@@ -54,6 +55,23 @@ GENERATED_MARKER = "<!-- moxi loadout: from {}; sha256 {}; edit there -->"
 _GENERATED_RE = re.compile(r"<!-- moxi loadout: from (.+); sha256 ([0-9a-f]{64}); "
                            r"edit there -->")
 END = "<!-- moxi loadout end -->"
+
+_MUSE_UNTRUSTED_BYTES = 31_727
+_MUSE_TRUSTED_BYTES = 65_263
+
+
+def muse_trim(text: str) -> str:
+    """Explain when the whole file exceeds Muse's escaped text budget."""
+    escaped = html.escape(text).replace("&#x27;", "&apos;")
+    size_bytes = len(escaped.encode("utf-8"))
+    if size_bytes > _MUSE_TRUSTED_BYTES:
+        return (f"{size_bytes:,} bytes after escaping. Muse cuts it after "
+                f"{_MUSE_UNTRUSTED_BYTES:,} bytes in untrusted folders and "
+                f"{_MUSE_TRUSTED_BYTES:,} bytes in trusted folders")
+    if size_bytes > _MUSE_UNTRUSTED_BYTES:
+        return (f"{size_bytes:,} bytes after escaping. Muse cuts it after "
+                f"{_MUSE_UNTRUSTED_BYTES:,} bytes in untrusted folders")
+    return ""
 
 
 def part_path(shared: str | os.PathLike, harness: str) -> Path:
@@ -135,6 +153,12 @@ def is_generated(path: str | os.PathLike) -> bool:
 
     root = os.path.realpath(stores.generated_dir() / "global")
     return os.path.dirname(os.path.realpath(path)) == root
+
+
+def generated_with(text: str, part: Path) -> bool:
+    """Whether the generated file's header names this part alongside the shared file."""
+    match = _GENERATED_RE.fullmatch(text.partition("\n")[0])
+    return match is not None and match[1].endswith(" and " + str(part))
 
 
 # -- a file that looks like a mistyped part ------------------------------------------------
@@ -236,7 +260,7 @@ def instructions(shared: str | os.PathLike, home: str | os.PathLike,
     for name in OPENCODE_CONFIGS:
         config = Path(home) / name
         try:
-            data = json.loads(_plain_json(config.read_text(encoding="utf-8")))
+            data = json.loads(plain_json(config.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         entries = data.get("instructions") if isinstance(data, dict) else None
@@ -257,7 +281,7 @@ def _named(entry: str, home, user_home) -> set[str]:
     return {os.path.realpath(path)}
 
 
-def _plain_json(text: str) -> str:
+def plain_json(text: str) -> str:
     """`text` with JSONC's comments and trailing commas taken out, strings kept as they
     are."""
     out: list[str] = []
@@ -299,4 +323,4 @@ def _plain_json(text: str) -> str:
 __all__ = ["MARKER", "GENERATED_MARKER", "END", "part_path", "parts", "reads", "read", "assemble",
            "named", "block", "generated_path", "generated_bytes", "generated_state", "state_of",
            "is_generated", "mistyped", "Crossing", "crossed", "OPENCODE_CONFIGS",
-           "instructions"]
+           "instructions", "plain_json"]

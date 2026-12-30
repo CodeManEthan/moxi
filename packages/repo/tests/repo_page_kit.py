@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -73,15 +74,21 @@ SMALL_INSTALL = ("ui", "repo", "demo")
 
 
 def small_options(tmp_path_factory, hook_env: dict) -> dict:
-    """`shell_options` for the small install, the core, ui and repo: the shell's snapshot
-    leaves every other module of this environment out, and a site first on its
-    `PYTHONPATH` holds a distribution of each such name that declares no module, so repo,
-    its page server and every `moxi` command the shell runs find none of them, as on a
-    machine without them."""
+    """`shell_options` for the small install, the core, ui and repo: every other module of
+    this environment is left out (`options_without`)."""
     from moxi import modules
 
     gone = sorted(found.name for found in modules.scan() if found.name not in SMALL_INSTALL)
-    site = tmp_path_factory.mktemp("small-site")
+    return options_without(tmp_path_factory, hook_env, gone)
+
+
+def options_without(tmp_path_factory, hook_env: dict, gone) -> dict:
+    """`shell_options` for an install without the modules `gone`: the shell's snapshot
+    leaves them out, and a site first on its `PYTHONPATH` holds a distribution of each
+    such name that declares no module, so repo, its page server and every `moxi` command
+    the shell runs find none of them, as on a machine without them."""
+    gone = sorted(gone)
+    site = tmp_path_factory.mktemp("without-site")
     for name in gone:
         info = site / f"moxi_{name}-0.0.0.dist-info"
         info.mkdir()
@@ -251,10 +258,20 @@ def row(panel, root: Path):
     return panel.locator(f'[data-group=repos] moxi-ui-row[data-key="{root}"]')
 
 
+def cell(one, column: str):
+    """A row's cell of `column`: `repo`, `pieces`, `state`, `latest` or `act`."""
+    return one.locator(f"[slot=cell].c-{column}")
+
+
+def chevron(one):
+    """A row's chevron, its one control for opening: `Open <name>` or `Close <name>`."""
+    return one.get_by_role("button", name=re.compile(r"^(?:Open|Close) "))
+
+
 def opened(panel, root: Path):
-    """The repo's row opened with its `Open`; returns its opened part."""
+    """The repo's row opened with its chevron; returns its opened part."""
     one = row(panel, root)
-    one.locator("button[data-action=open]").click()
+    chevron(one).click()
     expect(one).to_have_attribute("open", "")
     return one.locator("[data-part=opened]")
 

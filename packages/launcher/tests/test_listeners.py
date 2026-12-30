@@ -19,8 +19,11 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
-                           listeners, store)
+from moxi_launcher import (
+    firing, first, handoff_prompt, handoffs, keepwarm, listen_acp, listen_children,
+    listen_codex, listen_handoff, listen_ready, listeners, notices, previous, queue_store,
+    round_step, store, tick,
+)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -214,7 +217,10 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
         (("start",), "moxi_launcher.listen_codex:answer"),
         (("start",), "moxi_launcher.listen_handoff:answer"),
+        (("stop",), "moxi_launcher.listen_handoff:hold"),
+        (("ready", "load", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
         (("start",), "moxi_launcher.listen_children:start"),
+        (("prompt",), "moxi_launcher.handoff_prompt:on_prompt"),
         (("prompt",), "moxi_launcher.listen_children:prompt",
          {"wait_ms": "moxi_launcher.listen_children:wait_ms",
           "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
@@ -229,12 +235,157 @@ def test_the_registration_names_its_rows_in_answer_order():
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
         (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
+        (("ready",), "moxi_launcher.writing_rules:on_ready"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):
             module_name, _, attr = named.partition(":")
             module = __import__(module_name, fromlist=[attr])
             assert callable(getattr(module, attr))
+
+
+def handoff_mark(conn, *, at="2026-01-01T01:00:00.000000Z"):
+    run = store.insert_run(conn, kind=keepwarm.KIND, mode=handoff_prompt.MODE,
+                           request_id="r1", session_id=CLAUDE_ID, by=store.LAUNCHER,
+                           turn_number=4, at=at)
+    store.add_run_event(conn, run.run_id, handoff_prompt.PROMPT, at=run.created_at)
+    store.end_run(conn, run.run_id, handoff_prompt.PROMPTED)
+    return store.get_run(conn, run.run_id)
+
+
+@pytest.mark.parametrize("own,by,senders,opens,lifts", [
+    (True, None, None, True, True),
+    (True, None, None, False, True),
+    (False, "notes", (), True, True),
+    (False, "comms", ("worker@scope",), True, True),
+    (False, "comms", ("console", "worker@scope"), True, True),
+    (False, "comms", ("console", "console"), True, False),
+    (False, "comms", (), True, False),
+    (False, "launcher", ("worker@scope",), True, False),
+    (False, None, (), True, False),
+    (False, None, None, True, False),
+], ids=["own", "own-during-handoff", "other-module", "mail-after-handoff",
+        "mixed-mail", "launcher-notices", "mail-without-senders", "launcher",
+        "unnamed-delivery", "harness-turn"])
+def test_handoff_prompt_mark_lifts_once_for_new_work(
+        conn, endpoint, own, by, senders, opens, lifts):
+    launch_claude(conn)
+    mark = handoff_mark(conn)
+    event = SimpleNamespace(event="prompt", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=own, delivery_by=by,
+                            delivery_senders=senders, opens=opens)
+    handoff_prompt.on_prompt(event)
+    handoff_prompt.on_prompt(event)
+    recorded = [event for event in store.events(conn, "r1")
+                if event.kind == handoff_prompt.LIFTED]
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == (None if lifts else mark)
+    assert [event.detail for event in recorded] == ([{"run_id": mark.run_id}] if lifts else [])
+    if lifts:
+        assert recorded[0].session_id == CLAUDE_ID
+
+
+def test_steered_mail_lifts_only_if_it_opens_a_later_prompt(conn, endpoint):
+    launch_claude(conn)
+    mark = handoff_mark(conn)
+    event = SimpleNamespace(event="turn", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=False, delivery_by="comms",
+                            delivery_senders=("worker@scope",))
+    # An in-turn steer raises no prompt event. Held-over mail raises its own.
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    event.event = "prompt"
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+
+
+def test_a_lift_does_not_apply_to_the_next_mark(conn, endpoint, monkeypatch):
+    launch_claude(conn)
+    handoff_mark(conn)
+    monkeypatch.setattr(store, "now", lambda: "2026-01-01T02:00:00.000000Z")
+    handoff_prompt.on_prompt(SimpleNamespace(event="prompt", harness="claude",
+                                            session_id=CLAUDE_ID, env=stamp("r1"), own=True))
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+    mark = handoff_mark(conn, at="2026-01-01T03:00:00.000000Z")
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+
+
+def test_a_prompt_without_a_mark_or_from_a_nested_endpoint_writes_no_lift(conn, endpoint):
+    launch_claude(conn)
+    event = SimpleNamespace(event="prompt", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=True)
+    handoff_prompt.on_prompt(event)
+    mark = handoff_mark(conn)
+    endpoint(NESTED)
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    assert all(event.kind != handoff_prompt.LIFTED for event in store.events(conn, "r1"))
+
+
+def test_handoff_mark_follows_the_session_id(conn, endpoint):
+    row = launch_claude(conn, at="2026-01-01T00:00:00.000000Z")
+    mark = handoff_mark(conn)
+    listen_ready.observe(ready("claude", CLAUDE_ID, row.request_id, source="compact"))
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    listen_ready.observe(ready("claude", CLEARED_ID, row.request_id, source="clear"))
+    assert handoff_prompt.standing_mark(conn, CLEARED_ID) is None
+    launch_claude(conn, "r2", session_id=NESTED_ID, relaunch_of=row.request_id,
+                  brief="Continue.")
+    assert handoff_prompt.standing_mark(conn, NESTED_ID) is None
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+
+
+def test_a_later_plain_resume_does_not_restore_a_mark_lifted_by_a_brief(conn):
+    launch_claude(conn, at="2026-01-01T00:00:00.000000Z")
+    handoff_mark(conn)
+    launch_claude(conn, "r2", resume_of="r1", brief="New work.",
+                  at="2026-01-01T02:00:00.000000Z")
+    launch_claude(conn, "r3", resume_of="r2", at="2026-01-01T03:00:00.000000Z")
+    assert store.resolve(conn, CLAUDE_ID).request_id == "r3"
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+
+
+def test_real_work_also_ends_the_keep_warm_nudge_count(conn, endpoint):
+    launch_claude(conn)
+    run = store.insert_run(conn, kind=keepwarm.KIND, mode="ask", request_id="r1",
+                           session_id=CLAUDE_ID, by=store.LAUNCHER, turn_number=4,
+                           at="2026-01-01T00:00:00.000000Z")
+    store.end_run(conn, run.run_id, "nudged", word="director")
+    handoff_mark(conn)
+    assert [r.run_id for r in keepwarm.run_of_nudges(conn, "r1", CLAUDE_ID, 5)] == [run.run_id]
+    handoff_prompt.on_prompt(SimpleNamespace(event="prompt", harness="claude",
+                                            session_id=CLAUDE_ID, env=stamp("r1"), own=True))
+    assert keepwarm.run_of_nudges(conn, "r1", CLAUDE_ID, 6) == []
+
+
+def test_launcher_deliveries_leave_the_mark_and_start_no_helper(conn, endpoint, monkeypatch):
+    results = pytest.importorskip("moxi_turns.results")
+    row = launch_claude(conn, values={"children": [
+        {"name": "helper", "trigger": "prompt-submit", "trigger_prompts": "own-and-deliveries"},
+    ]})
+    mark = handoff_mark(conn)
+    started = []
+    monkeypatch.setattr(firing, "start", lambda job, **kw: started.append(job))
+
+    class Session:
+        def deliver(self, text, *, by=None, senders=(), **options):
+            event = results.SessionEvent("prompt", "claude", CLAUDE_ID, env=stamp(row.request_id),
+                                         text=text, own=False, delivery_by=by,
+                                         delivery_senders=tuple(senders), opens=True)
+            handoff_prompt.on_prompt(event)
+            assert listen_children.prompt(event) is None
+            return SimpleNamespace(wait_started=lambda timeout_s: SimpleNamespace(KIND="started"))
+
+    session = Session()
+    assert keepwarm.delivered(session, "nudge", 4, ref="nudge").outcome == "nudged"
+    assert notices.note(conn, mark, session, wait_s=1)
+    verdict, refused = handoff_prompt._deliver(session, mark, "handoff prompt")
+    assert verdict.outcome == handoff_prompt.PROMPTED and not refused
+    assert started == []
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    own = results.SessionEvent("prompt", "claude", CLAUDE_ID, env=stamp(row.request_id),
+                               text="new work", own=True, opens=True)
+    listen_children.prompt(own)
+    assert len(started) == 1
 
 
 def test_the_registration_module_imports_only_the_standard_library():
@@ -269,12 +420,83 @@ def test_the_endpoint_parent_is_read_once_by_its_pid_and_start_time(monkeypatch)
 # -- the claim and the ready recorder ------------------------------------------------------
 
 
+def takeovers(conn, request_id="r1"):
+    return [(event.session_id, event.detail) for event in store.events(conn, request_id)
+            if event.kind == "session-took-over"]
+
+
 def test_a_claude_ready_claims_its_launch_and_records_ready(conn, endpoint):
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     row = store.get(conn, "r1")
     assert (row.endpoint, row.state) == (PARENT, "ready")
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": True})]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("recorder_first", [True, False], ids=["recorder-first", "sender-first"])
+def test_a_launch_with_a_brief_records_one_start_in_either_ready_order(
+        conn, endpoint, target, recorder_first):
+    launch_claude(conn, target=target, brief="Read the brief.")
+    store.set_state(conn, "r1", "started")
+    assert takeovers(conn) == []
+    event = ready("claude", CLAUDE_ID, "r1")
+    delivery = SimpleNamespace(wait_started=lambda timeout: SimpleNamespace(KIND="started"))
+    session = SimpleNamespace(session_id=CLAUDE_ID, deliver=lambda *a, **k: delivery)
+    turns = SimpleNamespace(wait_ready=lambda **kwargs: session)
+
+    def send():
+        outcome = first.send(conn, "r1", turns=turns, ready_wait_s=0, first_wait_s=0)
+        assert outcome.outcome == "sent"
+
+    expected = [(CLAUDE_ID, {"left": None, "start": True})]
+    if recorder_first:
+        listen_ready.observe(event)
+        assert takeovers(conn) == expected
+        send()
+    else:
+        send()
+        assert takeovers(conn) == expected
+        listen_ready.observe(event)
+    assert takeovers(conn) == expected
+
+
+def test_ready_records_id_changes_including_resumes_to_known_ids(conn, endpoint):
+    launch_claude(conn)
+    launch_claude(conn, "other", session_id=NESTED_ID)
+    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+    assert takeovers(conn) == []
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    listen_ready.observe(load("claude", CLEARED_ID, "r1"))
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": True})]
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1", source="resume"))
+    listen_ready.observe(ready("claude", NESTED_ID, "r1", source="resume"))
+    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
+    assert takeovers(conn) == [
+        (CLAUDE_ID, {"left": None, "start": True}),
+        (CLEARED_ID, {"left": CLAUDE_ID, "start": False}),
+        (CLAUDE_ID, {"left": CLEARED_ID, "start": False}),
+        (NESTED_ID, {"left": CLAUDE_ID, "start": False}),
+    ]
+    assert takeovers(conn, "other") == []
+
+
+def test_a_ready_that_cannot_record_its_event_rolls_back_the_id_and_state(
+        conn, endpoint, monkeypatch):
+    launch_codex(conn)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("event write failed")
+
+    monkeypatch.setattr(store, "add_event", fail)
+    with pytest.raises(RuntimeError, match="event write failed"):
+        listen_ready.observe(ready("codex", THREAD_ID, "c1"))
+    row = store.get(conn, "c1")
+    assert (row.session_id, row.state) == (None, "spawning")
+    assert store.session_ids(conn, "c1") == []
 
 
 def test_a_clear_and_a_compaction_add_their_ids_to_the_launch(conn, endpoint):
@@ -309,6 +531,7 @@ def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoin
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     store.set_state(conn, "r1", "sending")
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", NESTED_ID, "r1"))
     listen_ready.observe(Event("gone", "claude", NESTED_ID, stamp("r1"), reason="exited"))
@@ -316,7 +539,7 @@ def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoin
     assert (row.endpoint, row.state) == (PARENT, "sending")
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
     assert store.resolve(conn, NESTED_ID) is None
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_nested_session_cannot_claim_even_before_the_parent(conn, endpoint):
@@ -334,12 +557,13 @@ def test_a_second_endpoint_with_the_minted_id_does_not_take_the_launch_while_the
     launch_claude(conn)
     endpoint(LIVE)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1", source="resume"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == LIVE
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_replaced_endpoint_then_a_clear_moves_the_claim_by_parent(conn, endpoint, dead):
@@ -352,7 +576,8 @@ def test_a_replaced_endpoint_then_a_clear_moves_the_claim_by_parent(conn, endpoi
     endpoint(NEW, parent=SEAT)
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == NEW
-    [moved] = store.events(conn, "r1")
+    [started, moved, cleared] = store.events(conn, "r1")
+    assert started.kind == cleared.kind == store.SESSION_TOOK_OVER
     assert (moved.kind, moved.session_id) == (store.RECLAIMED, CLEARED_ID)
     assert moved.detail == {"endpoint": NEW, "was": dead, "by": "parent"}
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
@@ -384,12 +609,13 @@ def test_a_nested_endpoint_never_takes_a_held_launch_whatever_id_it_names(
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    before = store.events(conn, "r1")
     endpoint(NESTED, parent=proc.identity(os.getppid()))
     listen_ready.observe(load("claude", session_id, "r1"))
     listen_ready.observe(ready("claude", session_id, "r1", source="resume"))
     listen_ready.observe(ready("claude", NESTED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
     assert store.resolve(conn, NESTED_ID) is None
 
@@ -410,11 +636,12 @@ def test_a_reused_pid_never_moves_the_claim(conn, endpoint, dead):
     seated(conn)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NEW, parent=proc.ProcId(SEAT.pid, SEAT.started + 30))
     listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_row_with_no_pid_started_never_moves(conn, endpoint, dead):
@@ -422,11 +649,12 @@ def test_a_row_with_no_pid_started_never_moves(conn, endpoint, dead):
     store.set_facts(conn, "r1", pid=SEAT.pid)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NEW, parent=SEAT)
     listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_the_launch_parent_is_compared_by_pid_and_start_time(conn):
@@ -447,10 +675,11 @@ def test_an_id_recorded_for_another_launch_does_not_reclaim(conn, endpoint, dead
     launch_claude(conn)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="startup"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_codex_launch_is_reclaimed_only_by_its_thread_id(conn, endpoint, dead):
@@ -465,7 +694,8 @@ def test_a_codex_launch_is_reclaimed_only_by_its_thread_id(conn, endpoint, dead)
     endpoint(NESTED)
     listen_ready.observe(ready("codex", THREAD_ID, "c1", source="resume"))
     assert store.get(conn, "c1").endpoint == NESTED
-    [moved] = store.events(conn, "c1")
+    [started, moved] = store.events(conn, "c1")
+    assert (started.kind, moved.kind) == (store.SESSION_TOOK_OVER, store.RECLAIMED)
     assert moved.detail == {"endpoint": NESTED, "was": dead}
 
 
@@ -528,18 +758,32 @@ def test_an_old_endpoint_alive_past_the_wait_keeps_the_claim_until_the_next_read
 
 def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
         conn, endpoint, sibling, monkeypatch):
-    # A long step, so the old endpoint ends and a third event arrives before the wait
-    # looks again.
-    monkeypatch.setattr(listen_ready, "OVERLAP_STEP_S", 1.0)
-    held_by(conn, sibling.name)
-    endpoint(NEW, parent=SEAT)
-    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
-    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
-    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
-    sibling.end()
-    assert store.endpoint_gone(sibling.name)
-    listen_ready.observe(ready("claude", COMPACTED_ID, "r1", source="compact"))
-    assert len(listen_ready._queue) == 3
+    # The wait doesn't look again until the test lets it, and its clock stands still until
+    # then, so the old endpoint ends and a third event arrives while the first two are
+    # still queued, however slow the machine.
+    waiting, look_again = threading.Event(), threading.Event()
+
+    def step(_step_s):
+        waiting.set()
+        look_again.wait(PROC_WAIT_S)
+
+    def clock():
+        return float("inf") if look_again.is_set() else 0.0
+    monkeypatch.setattr(listen_ready, "time",
+                        SimpleNamespace(monotonic=clock, sleep=step))
+    try:
+        held_by(conn, sibling.name)
+        endpoint(NEW, parent=SEAT)
+        listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+        listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+        assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
+        assert waiting.wait(PROC_WAIT_S), "the wait never looked at the old endpoint"
+        sibling.end()
+        assert store.endpoint_gone(sibling.name)
+        listen_ready.observe(ready("claude", COMPACTED_ID, "r1", source="compact"))
+        assert len(listen_ready._queue) == 3
+    finally:
+        look_again.set()
     drained()
     row = store.get(conn, "r1")
     assert (row.endpoint, row.state) == (NEW, "ready")
@@ -547,7 +791,12 @@ def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
         (CLAUDE_ID, "minted"), (CLEARED_ID, "clear"), (COMPACTED_ID, "compact")]
     found = store.resolve(conn, CLEARED_ID)
     assert found.request_id == "r1" and found.newest_session_id == COMPACTED_ID
-    assert [e.kind for e in store.events(conn, "r1")] == [store.RECLAIMED]
+    assert [e.kind for e in store.events(conn, "r1")] == [
+        store.RECLAIMED, store.SESSION_TOOK_OVER, store.SESSION_TOOK_OVER]
+    assert takeovers(conn) == [
+        (CLEARED_ID, {"left": None, "start": True}),
+        (COMPACTED_ID, {"left": CLEARED_ID, "start": False}),
+    ]
 
 
 def test_a_queued_clear_alone_is_the_newest_id(conn, endpoint, sibling):
@@ -595,7 +844,8 @@ def test_a_load_and_a_ready_of_one_endpoint_arriving_at_once(
             listen_ready._drainer = None
         row = store.get(conn, request_id)
         assert (row.endpoint, row.state) == (NEW, "ready")
-        assert [e.kind for e in store.events(conn, request_id)] == [store.RECLAIMED]
+        assert [e.kind for e in store.events(conn, request_id)] == [
+            store.RECLAIMED, store.SESSION_TOOK_OVER]
         assert store.session_ids(conn, request_id) == [(minted, "minted"), (cleared, "clear")]
 
 
@@ -711,7 +961,7 @@ def test_gone_adds_an_event_for_the_held_launch(conn, endpoint):
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(Event("gone", "claude", CLAUDE_ID, stamp("r1"), reason="exited"))
-    [event] = store.events(conn, "r1")
+    [event] = [event for event in store.events(conn, "r1") if event.kind == "gone"]
     assert (event.kind, event.session_id, event.detail) == ("gone", CLAUDE_ID,
                                                             {"reason": "exited"})
 
@@ -722,6 +972,15 @@ def test_ready_never_moves_a_row_back(conn, endpoint):
     store.set_state(conn, "r1", "first-sent")
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     assert store.get(conn, "r1").state == "first-sent"
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": False})]
+
+
+def test_the_first_recorded_ready_of_a_launch_already_ready_is_a_baseline(conn, endpoint):
+    launch_claude(conn)
+    assert store.set_state(conn, "r1", "ready")
+    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    assert takeovers(conn) == [(CLEARED_ID, {"left": None, "start": False})]
 
 
 def test_without_a_stamp_or_a_store_nothing_is_written(endpoint):
@@ -876,6 +1135,25 @@ def test_an_acp_startup_ready_without_an_id_only_moves_the_state(conn, endpoint)
     row = store.get(conn, "a1")
     assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", None)
     assert store.session_ids(conn, "a1") == []
+    assert takeovers(conn, "a1") == []
+    store.learn_session(conn, "a1", ACP_ID, "acp")
+    row = store.get(conn, "a1")
+    assert previous.replaced(conn, row, ACP_ID).reason == "order-unknown"
+
+
+def test_an_acp_first_turn_can_find_an_id_before_the_idless_ready_is_recorded(
+        conn, endpoint):
+    launch_acp(conn, "claude", brief="Read the brief.")
+    seated(conn, "a1")
+    delivery = SimpleNamespace(wait_started=lambda timeout: SimpleNamespace(KIND="started"))
+    session = SimpleNamespace(session_id=ACP_ID, deliver=lambda *a, **k: delivery)
+    turns = SimpleNamespace(wait_ready=lambda **kwargs: session)
+    assert first.send(conn, "a1", turns=turns, ready_wait_s=0, first_wait_s=0).outcome == "sent"
+    listen_ready.observe(ready("claude", None, "a1"))
+    assert takeovers(conn, "a1") == []
+    row = store.get(conn, "a1")
+    assert (row.session_id, row.state) == (ACP_ID, "first-sent")
+    assert previous.replaced(conn, row, ACP_ID).reason == "order-unknown"
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -1015,12 +1293,12 @@ def test_with_notes_and_no_notes_dir_a_seat_is_pointed_to_nothing(conn, endpoint
 def test_the_lines_answer_at_a_clear_and_not_at_a_compaction(conn, endpoint):
     launch_claude(conn)
     waiting = handoff("lead")
-    other = handoff("planner", "2026-10-28")
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is not None
+    handoff("planner", "2026-10-28")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == pointer(
+        waiting, "2026-10-29")
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     cleared = listen_handoff.answer(start("claude", CLEARED_ID, "r1", source="clear"))
-    assert cleared == (pointer(waiting, "2026-10-29") + "\n"
-                       + f"Another seat's handoff: {other} (planner, 2026-10-28)")
+    assert cleared == pointer(waiting, "2026-10-29")
     assert listen_handoff.answer(start("claude", CLEARED_ID, "r1", source="compact")) is None
     assert store.picked(conn, "lead") == []
 
@@ -1036,40 +1314,54 @@ def test_a_clear_in_a_session_that_did_not_claim_the_launch_gets_nothing(conn, e
 def test_a_resume_of_a_held_launch_is_pointed_and_marks_nothing(conn, endpoint):
     launch_claude(conn)
     waiting = handoff("lead")
-    other = handoff("planner", "2026-10-28")
+    handoff("planner", "2026-10-28")
     text = listen_handoff.answer(start("claude", CLAUDE_ID, "r1", source="resume"))
-    assert text == (pointer(waiting, "2026-10-29") + "\n"
-                    + f"Another seat's handoff: {other} (planner, 2026-10-28)")
+    assert text == pointer(waiting, "2026-10-29")
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
     assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1", source="resume")) == text
 
 
-def test_other_seats_lines_follow_the_pointer_newest_first_and_mark_nothing(conn, endpoint):
+def test_each_seat_gets_its_own_pointer_and_start_leaves_the_files_alone(conn, endpoint):
     launch_claude(conn)
     own = handoff("lead", "2026-10-20")
-    others = [handoff(f"seat{n}", f"2026-10-2{n}") for n in range(7, 0, -1)]
-    lines = listen_handoff.answer(start("claude", CLAUDE_ID, "r1")).split("\n")
-    assert lines[0] == pointer(own, "2026-10-20")
-    assert lines[1:6] == [f"Another seat's handoff: {path} (seat{n}, 2026-10-2{n})"
-                          for path, n in zip(others, range(7, 2, -1))]
-    assert lines[6:] == ["\u2026 and 2 more"]
-    assert all(store.picked(conn, f"seat{n}") == [] for n in range(1, 8))
-
-
-def test_a_seat_with_nothing_of_its_own_still_gets_other_seats_lines(conn, endpoint):
-    launch_claude(conn)
     other = handoff("planner")
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == (
-        f"Another seat's handoff: {other} (planner, 2026-10-29)")
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (own, other)}
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == pointer(
+        own, "2026-10-20")
+    event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "planner"},
+                  source="startup")
+    assert listen_handoff.answer(event) == pointer(other, "2026-10-29")
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in own.parent.iterdir()} == before
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
-def test_a_relaunch_gets_no_pointer(conn, endpoint):
+def test_a_seat_with_only_other_seats_handoffs_gets_no_pointer(conn, endpoint):
     launch_claude(conn)
-    handoff("lead")
     handoff("planner")
-    event = start("claude", CLAUDE_ID, "r1", MOXI_LAUNCHER_RELAUNCH="1")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is None
+    event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "lead"},
+                  source="startup")
     assert listen_handoff.answer(event) is None
+    assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
+
+
+def test_a_relaunch_gets_its_waiting_handoff_after_a_clear_and_a_resume(conn, endpoint):
+    carried = handoff("lead", "2026-10-28")
+    launch_claude(conn, handoff_path=str(carried), handoff_key="lead")
+    waiting = handoff("lead")
+    relaunch = {"MOXI_LAUNCHER_RELAUNCH": "1"}
+
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1", **relaunch)) is None
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1", **relaunch))
+
+    cleared = start("claude", CLEARED_ID, "r1", source="clear", **relaunch)
+    assert listen_handoff.answer(cleared) == pointer(waiting, "2026-10-29")
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear", **relaunch))
+
+    resumed = start("claude", CLEARED_ID, "r1", source="resume", **relaunch)
+    assert listen_handoff.answer(resumed) == pointer(waiting, "2026-10-29")
+    assert store.picked(conn, "lead") == [str(carried)]
 
 
 def test_a_headless_launch_gets_no_pointer(conn, endpoint):
@@ -1118,14 +1410,12 @@ def test_a_session_started_by_hand_is_shown_its_handoff_and_never_marks_it(conn,
     assert store.picked(conn, "planner") == []
 
 
-def test_a_session_started_by_hand_gets_other_seats_lines_at_a_resume(conn, endpoint):
+def test_a_session_started_by_hand_gets_its_own_pointer_at_a_resume(conn, endpoint):
     waiting = handoff("planner")
-    other = handoff("lead", "2026-10-28")
+    handoff("lead", "2026-10-28")
     event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "planner"},
                   source="resume")
-    assert listen_handoff.answer(event) == (
-        pointer(waiting, "2026-10-29") + "\n"
-        + f"Another seat's handoff: {other} (lead, 2026-10-28)")
+    assert listen_handoff.answer(event) == pointer(waiting, "2026-10-29")
     assert store.picked(conn, "planner") == [] and store.picked(conn, "lead") == []
 
 
@@ -1137,16 +1427,13 @@ def test_a_session_by_hand_reads_no_store_it_would_have_to_make(endpoint):
     assert not store.path().exists()
 
 
-def test_a_session_without_a_key_gets_every_waiting_handoff_as_another_seats(conn,
-                                                                            endpoint):
+def test_a_session_without_a_key_gets_no_pointer_in_a_shared_handoff_dir(conn, endpoint):
     launch_claude(conn, preset_kind=None, preset_name=None)
-    lead = handoff("lead")
-    planner = handoff("planner", "2026-10-28")
-    lines = [f"Another seat's handoff: {lead} (lead, 2026-10-29)",
-             f"Another seat's handoff: {planner} (planner, 2026-10-28)"]
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == "\n".join(lines)
+    handoff("lead")
+    handoff("planner", "2026-10-28")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is None
     assert listen_handoff.answer(Event("start", "claude", "x", {"PWD": "/work"},
-                                       source="resume")) == "\n".join(lines)
+                                       source="resume")) is None
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
@@ -1217,3 +1504,444 @@ def test_a_codex_seat_gets_both_answers(conn, endpoint):
 
 def test_the_own_dir_is_the_handoffs_store():
     assert handoffs.own_handoffs_dir() == Layout("launcher").data_dir() / "handoffs"
+
+
+# -- the hold at a build job's Stop --------------------------------------------------------
+
+
+#: The marks a marked queue run records.
+RUN_MARKS = {"warn_at": "1x", "stop_at": "1.5x"}
+
+
+def build_brief(tmp_path, role: str) -> str:
+    """A rounds brief whose fixed line names `role`."""
+    round_name = "proj/r"
+    return (f"Brief for round {round_name}, stage B1, role {role}; lead planner; "
+            f"round folder {tmp_path / 'round'}.\n\nDo the work.\n")
+
+
+def queued(conn, tmp_path, *, role: str = "build", hand_in_root: bool = True,
+           runs=None, request_id: str = "r1", job_id: str = "j", **settings):
+    """A running agent job whose brief names `role`, with its own `hand_in_root` when
+    asked, and `runs` (one marked run launched as `request_id` by default)."""
+    if hand_in_root:
+        settings["hand_in_root"] = str(tmp_path)
+    job = queue_store.add(conn, job_id=job_id, by="someone", work="build",
+                          harness="claude", chain=job_id, notify=None, cwd=str(tmp_path),
+                          brief=build_brief(tmp_path, role), settings=settings)
+    if runs is None:
+        runs = [{"n": 1, "request_id": request_id, "entry": "a1", "marks": RUN_MARKS}]
+    return queue_store.update(conn, job.seq, state="running", request_id=request_id,
+                              runs=runs)
+
+
+def run_env(job, n: int = 1, request_id: str = "r1", **more) -> dict[str, str]:
+    """A marked queue run's session environment: this process's, with the launch's stamp,
+    the notice mark, the queue's way out and run `n`'s own hand-off file."""
+    return {**os.environ, "MOXI_LAUNCHER_REQUEST": request_id,
+            "MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x",
+            "MOXI_USAGE_STOP_WAY_OUT": "queue",
+            "MOXI_USAGE_STOP_HANDOFF": str(tick.handoff_path(job, {"n": n})), **more}
+
+
+def launched_run(conn, job, *, n: int = 1, request_id: str = "r1",
+                 session_id: str = CLAUDE_ID, target: str = "headless"):
+    """The launch row of run `n` of `job` and its Stop event."""
+    env = run_env(job, n, request_id)
+    launch_claude(conn, request_id, env=env, target=target, session_id=session_id)
+    return Event("stop", "claude", session_id, env)
+
+
+def held_text(job, n: int = 1) -> str:
+    return listen_handoff.HOLD_TEXT.format(path=tick.handoff_path(job, {"n": n}))
+
+
+def write_handoff(job, text: str, n: int = 1, *, newline: str | None = None) -> None:
+    path = tick.handoff_path(job, {"n": n})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline=newline) as handoff_fh:
+        handoff_fh.write(text)
+
+
+class FakeUsage:
+    """usage's API as the hold reads it: the stamps' names, and `fired_purposes` and
+    `stop_state` answering what the test set, each call recorded."""
+
+    STOP_HANDOFF_ENV = "MOXI_USAGE_STOP_HANDOFF"
+    STOP_WAY_OUT_ENV = "MOXI_USAGE_STOP_WAY_OUT"
+    QUEUE_STOP_WAY_OUT = "queue"
+
+    def __init__(self):
+        self.notice_at = None
+        self.past_mark = True
+        self.calls = []
+
+    def fired_purposes(self, session_id, *, harness=None, env=None):
+        self.calls.append(("fired_purposes", session_id))
+        times = {"notice": self.notice_at, "queue-stop": None}
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(fired_at=times[name]))
+
+    def stop_state(self, session_id, *, harness, stamps=None, record_path=None, env=None,
+                   session_roots=None):
+        self.calls.append(("stop_state", session_id, record_path))
+        return SimpleNamespace(past_mark=self.past_mark)
+
+
+@pytest.fixture
+def usage_stand_in(monkeypatch):
+    """usage loaded as `FakeUsage`; `.loads` counts each load of usage."""
+    fake = FakeUsage()
+    fake.loads = 0
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name == "usage":
+            fake.loads += 1
+            return SimpleNamespace(ok=True, api=fake, state="ok")
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    return fake
+
+
+@pytest.fixture
+def real_usage(monkeypatch):
+    """usage's own stop and mark readers, the stop's latch forgotten around the test, and
+    usage's growth weight held still so the mark stays where a record's first requests put
+    it."""
+    stop = pytest.importorskip("moxi_usage.stop")
+    thresholds = pytest.importorskip("moxi_usage.thresholds")
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    stop.reset()
+    yield stop
+    stop.reset()
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_jobs_marked_run_past_its_mark_with_no_hand_off_is_held(
+        role, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, role=role)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) == held_text(job)
+    assert str(tick.handoff_path(job, {"n": 1})) in listen_handoff.hold(event)
+
+
+@pytest.mark.parametrize("text", ["", "Done the work.\nstate: done\n", "state:\n",
+                                  "state: finished\n", "status: done\n"])
+def test_a_hand_off_whose_first_line_names_no_state_is_held(
+        text, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    write_handoff(job, text)
+    assert listen_handoff.hold(launched_run(conn, job)) == held_text(job)
+
+
+@pytest.mark.parametrize("text,newline", [
+    ("state: left\ndone: a\n", None), ("state: done\n", None),
+    ("state: blocked: why\n", None), ("state: blocked\n", None),
+    ("\ufeffstate: left\n", None), ("state: done\nleft: none\n", "\r\n"),
+])
+def test_a_hand_off_whose_first_line_names_a_state_is_not_held(
+        text, newline, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    write_handoff(job, text, newline=newline)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_notice_that_fired_is_the_mark_and_the_record_is_not_read(
+        conn, endpoint, usage_stand_in, tmp_path):
+    usage_stand_in.past_mark = False
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    usage_stand_in.notice_at = time.time()
+    assert listen_handoff.hold(event) == held_text(job)
+    assert [call[0] for call in usage_stand_in.calls] == ["fired_purposes"]
+
+
+def test_a_run_under_its_mark_is_not_held(conn, endpoint, usage_stand_in, tmp_path):
+    usage_stand_in.past_mark = False
+    job = queued(conn, tmp_path)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert [call[0] for call in usage_stand_in.calls] == ["fired_purposes", "stop_state"]
+
+
+def test_the_record_a_ready_kept_is_the_one_read(conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": "/records/one.jsonl"},
+                    request_id="r1", session_id=CLAUDE_ID)
+    assert listen_handoff.hold(event) == held_text(job)
+    assert usage_stand_in.calls[-1] == ("stop_state", CLAUDE_ID, "/records/one.jsonl")
+
+
+def test_a_session_without_the_launchers_stamp_loads_nothing(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job)
+    del env["MOXI_LAUNCHER_REQUEST"]
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.loads == 0
+
+
+@pytest.mark.parametrize("unset", ["MOXI_USAGE_STOP_WAY_OUT", "MOXI_USAGE_STOP_HANDOFF"])
+def test_a_run_without_the_queues_way_out_or_its_file_is_not_held(
+        unset, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job)
+    del env[unset]
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_stamped_file_that_is_not_the_runs_own_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=str(tick.handoff_path(job, {"n": 2})))
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_the_runs_own_file_in_another_spelling_is_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    own = tick.handoff_path(job, {"n": 1})
+    stamped = os.path.join(own.parent, "x", os.pardir, own.name)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=stamped)
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) \
+        == listen_handoff.HOLD_TEXT.format(path=stamped)
+
+
+def test_a_launch_that_is_no_queue_jobs_is_not_held(conn, endpoint, usage_stand_in,
+                                                     tmp_path):
+    job = queued(conn, tmp_path, request_id="other")
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+@pytest.mark.parametrize("role", ["check", "merge", "plan", "review"])
+def test_a_job_of_another_role_is_not_held(role, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, role=role)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_build_job_without_a_hand_in_root_of_its_own_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, hand_in_root=False)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_round_job_with_the_tick_stamped_round_dir_and_no_hand_in_root_row_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, hand_in_root=False)
+    env = run_env(job, MOXI_USAGE_STOP_ROOT=str(tmp_path / "round"))
+    launch_claude(conn, "r1", env=env, target="headless")
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_run_whose_marks_were_missing_is_not_held(conn, endpoint, usage_stand_in,
+                                                     tmp_path):
+    job = queued(conn, tmp_path, runs=[{"n": 1, "request_id": "r1", "entry": "a1",
+                                        "marks_missing": "usage"}])
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_kept_open_slot_run_is_not_held_and_a_slot_run_is(conn, endpoint, usage_stand_in,
+                                                             tmp_path):
+    kept = queued(conn, tmp_path, keep_open=True)
+    assert listen_handoff.hold(launched_run(conn, kept, target="slot")) is None
+    assert usage_stand_in.calls == []
+    other = queued(conn, tmp_path, request_id="r2", job_id="k")
+    event = launched_run(conn, other, request_id="r2", session_id=NESTED_ID, target="slot")
+    assert listen_handoff.hold(event) == held_text(other)
+
+
+def test_a_session_started_from_inside_the_run_gets_nothing(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) == held_text(job)
+    endpoint(NESTED)
+    nested = Event("stop", "claude", NESTED_ID, event.env)
+    assert listen_handoff.hold(nested) is None
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, event.env)) is None
+
+
+def test_a_later_run_reads_its_own_file_and_its_own_marks(conn, endpoint, usage_stand_in,
+                                                          tmp_path):
+    runs = [{"n": 1, "request_id": "r1", "entry": "a1", "marks": RUN_MARKS,
+             "end": {"outcome": "context"}},
+            {"n": 2, "request_id": "r2", "entry": "a1", "marks": RUN_MARKS}]
+    job = queued(conn, tmp_path, runs=runs, request_id="r2")
+    write_handoff(job, "state: left\n", n=1)
+    event = launched_run(conn, job, n=2, request_id="r2")
+    assert listen_handoff.hold(event) == held_text(job, 2)
+    write_handoff(job, "state: done\n", n=2)
+    assert listen_handoff.hold(event) is None
+
+
+def test_a_later_run_without_marks_is_not_held_for_the_first_runs(
+        conn, endpoint, usage_stand_in, tmp_path):
+    runs = [{"n": 1, "request_id": "r1", "entry": "a1", "marks": RUN_MARKS},
+            {"n": 2, "request_id": "r2", "entry": "a1", "marks_missing": "usage"}]
+    job = queued(conn, tmp_path, runs=runs, request_id="r2")
+    assert listen_handoff.hold(launched_run(conn, job, n=2, request_id="r2")) is None
+
+
+@pytest.mark.parametrize("state", ["missing", "too-old"])
+def test_without_usage_or_its_stop_hand_in_nothing_is_held(state, conn, endpoint, tmp_path,
+                                                            monkeypatch):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name == "usage":
+            return SimpleNamespace(ok=False, api=None, state=state)
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert listen_handoff.hold(event) is None
+
+
+def test_with_no_launch_log_nothing_is_held(endpoint, usage_stand_in, tmp_path):
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID,
+                                     {**os.environ, "MOXI_LAUNCHER_REQUEST": "r1",
+                                      "MOXI_USAGE_STOP_WAY_OUT": "queue",
+                                      "MOXI_USAGE_STOP_HANDOFF": str(tmp_path / "1.md")})
+                               ) is None
+    assert usage_stand_in.calls == []
+
+
+def test_another_event_is_not_held(conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    event.event = "turn"
+    assert listen_handoff.hold(event) is None
+
+
+# -- the hold, with usage's own readers ----------------------------------------------------
+
+
+def fire_notice(at: float) -> None:
+    """usage's record of this session's notice, fired at `at`."""
+    mark = pytest.importorskip("moxi_usage.mark")
+    path = mark.state_file("claude", CLAUDE_ID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(__import__("json").dumps({
+        "schema": mark.SCHEMA,
+        "readers": {mark.MAIN_READER: {mark.NOTICE: {"mark": "1x", "fired_at": at}}}}),
+        encoding="utf-8")
+
+
+def transcript(tmp_path, contexts):
+    """A Claude record of this session, one request at each of `contexts`, in tokens."""
+    sessions = pytest.importorskip("moxi_sessions.api")
+    usage = sessions.testing.usage
+    t = sessions.testing.ClaudeTranscript(tmp_path / "projects", session_id=CLAUDE_ID)
+    for context in contexts:
+        t.user("go")
+        t.assistant("ok", usage=usage(input_tokens=context - 1000, cache_read=1000,
+                                      cache_write=0), model="claude-opus-5-5")
+    return str(t.write())
+
+
+def recorded(conn, path: str) -> None:
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": path},
+                    request_id="r1", session_id=CLAUDE_ID)
+
+
+def mark_tokens(job, path: str) -> int:
+    """The 1x mark in tokens for the record at `path`, as usage reads it."""
+    stop = pytest.importorskip("moxi_usage.stop")
+    found = stop.stop_state(CLAUDE_ID, harness="claude", stamps=run_env(job),
+                            record_path=path, env=run_env(job))
+    assert found.threshold is not None, found.reason
+    return found.threshold
+
+
+def test_a_fired_notice_alone_is_past_the_mark(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) is None
+    fire_notice(time.time())
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_notice_that_fired_before_the_launch_is_not_counted(conn, endpoint, real_usage,
+                                                              tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    fire_notice(time.time() - 3600)
+    assert listen_handoff.hold(event) is None
+
+
+def test_a_queue_stops_latch_alone_is_past_the_mark(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert real_usage.latch("claude", CLAUDE_ID, mark="1.5x", tokens=300_000,
+                            threshold=290_000, model="claude-opus-5-5",
+                            at=time.time(), purpose=real_usage.QUEUE)
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_request_at_the_mark_in_the_record_alone_is_past_it(conn, endpoint, real_usage,
+                                                              tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    under = (40_000,) * 4
+    path = transcript(tmp_path, under)
+    recorded(conn, path)
+    assert listen_handoff.hold(event) is None
+    limit = mark_tokens(job, path)
+    assert limit > 40_000
+    transcript(tmp_path, (*under, limit))
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_record_that_cannot_be_found_holds_nothing(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+
+
+def test_turns_asks_the_row_and_gets_the_text_at_a_stop(conn, endpoint, usage_stand_in,
+                                                        tmp_path):
+    turns_listeners = pytest.importorskip("moxi_turns.listeners")
+    results = pytest.importorskip("moxi_turns.results")
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    [row] = [one for one in listeners.LISTENERS if one[0] == ("stop",)]
+    registry = turns_listeners.Registry(listeners=(
+        turns_listeners.Listener("launcher", frozenset(row[0]), row[1]),))
+    asked = results.SessionEvent("stop", "claude", CLAUDE_ID, env=event.env, turn_id="t1")
+    assert turns_listeners.ask(registry, asked, 10.0) == held_text(job)
+
+
+# -- what a build job is -------------------------------------------------------------------
+
+
+def a_job(tmp_path, role: str | None = "build", *, hand_in_root: bool = True,
+          command: bool = False):
+    brief = build_brief(tmp_path, role) if role else "Do the work.\n"
+    settings = {"hand_in_root": str(tmp_path)} if hand_in_root else {}
+    return SimpleNamespace(is_command=command, settings=settings, brief=brief)
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_or_fix_job_with_its_own_hand_in_root_is_a_build_job(role, tmp_path):
+    assert round_step.is_build_job(a_job(tmp_path, role)) is True
+
+
+@pytest.mark.parametrize("found", [
+    {"role": "check"}, {"role": "merge"}, {"role": "plan"}, {"role": "review"},
+    {"role": None}, {"hand_in_root": False}, {"command": True},
+])
+def test_any_other_job_is_no_build_job(found, tmp_path):
+    assert round_step.is_build_job(a_job(tmp_path, **found)) is False

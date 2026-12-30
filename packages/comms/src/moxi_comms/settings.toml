@@ -26,12 +26,12 @@ line = "Empty: comms.db in comms' state folder."
 
 [local.retain_days]
 type = "int"
-default = 90
-doc = "How many days the local record keeps a message body; 0 keeps every one."
+default = 0
+doc = "0 keeps every message. Set a positive number of days to trim older messages once nobody is waiting for them."
 read = "start"
 env = "MOXI_COMMS_LOCAL_RETAIN_DAYS"
-label = "Keep message bodies for"
-line = "0 keeps every one."
+label = "Keep messages for"
+line = "0 keeps every message."
 unit = "days"
 
 [threads.reply_cap]
@@ -168,10 +168,18 @@ label = "Port for agents' tools"
 [connector.identity]
 type = "string"
 default = "claude-app"
-doc = "The global comms name comms' tools in the Claude apps send and receive as, through the connector. Provisioned as a standing name when the connector starts them."
+doc = "The default global comms name comms' tools in a chat app send and receive as, through the connector. Provisioned as a standing name when the connector starts them."
 read = "start"
-label = "The name the Claude apps send as"
-line = "The global comms name comms' tools in the Claude apps use, through the connector."
+label = "The name a chat app sends as by default"
+line = "The default global comms name comms' tools in a chat app use, through the connector."
+
+[connector.identities]  # noqa: MX4 -- the connector's list of names; archive.identities is an older record's file path, a different table's key
+type = "list"
+default = []
+doc = "More global comms names comms' tools in a chat app act for, each a Moxi identifier a chat passes to startup; at most 7, beside connector.identity."
+read = "start"
+label = "More names chat apps act for"
+line = "Each a Moxi identifier, beside the default name; empty acts for that name alone."
 
 [connector.wait_default_s]
 type = "int"
@@ -193,15 +201,15 @@ unit = "seconds"
 [connector.ring_chat]
 type = "bool"
 default = true
-doc = "Ring the chat's recorded address when a verified agent's mail reaches comms' identity in the Claude apps: a turn starts in that chat with the mail, at most one a minute. Off, the mail waits for check_messages."
+doc = "Ring a connector name's chat when a verified agent's mail reaches it, at most once every ten seconds: by claude to the address the chat recorded, or, for a name with a wake route (moxi comms wake set), by its webhook. Off, the mail waits for check_messages."
 read = "start"
 label = "Ring the chat with agents' mail"
-line = "A ring is a turn of the chat, counted toward your usage; at most 60 an hour per chat."
+line = "A ring is a turn of the chat, or a run of a webhook's app, counted toward your usage; at most 360 an hour per name."
 
 [connector.ring_text]
 type = "bool"
 default = true
-doc = "A ring carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice and the chat reads the mail with check_messages."
+doc = "A ring, by claude or by webhook, carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice and the chat reads the mail with check_messages."
 read = "start"
 label = "A ring carries the mail's text"
 line = "On, an agent's text reaches the chat as a turn; off, only a fixed notice does."
@@ -214,6 +222,14 @@ read = "start"
 label = "The claude command a ring runs"
 line = "Empty: claude on PATH."
 
+[connector.account]
+type = "string"
+default = ""
+doc = "The id of the Claude account, from the core's accounts list (moxi config moxi), whose sign-in owns the chat a ring rings: the ring runs claude as that account. Empty: the default Claude account. An id that names no listed Claude account stops every ring until it does."
+read = "start"
+label = "The Claude account a ring runs as"
+line = "Empty: the default Claude account."
+
 [connector.ring_alert_to]
 type = "list"
 default = []
@@ -221,6 +237,22 @@ doc = "Names told, besides policy.queue_owner, when mail can no longer wake the 
 read = "use"
 label = "Also told when the chat can't be woken"
 line = "Comms names, beside the queue notice owner."
+
+[connector.steer_words]
+type = "bool"
+default = true
+doc = "A message the connector's send carries the operator's own words in (its words input) goes into the recipient agent's running turn, between two of its tool calls, as mail sent with --steer does. Off, it waits until that turn ends, as every other message from the chat does. Read at each send."
+read = "use"
+label = "Your words from the Claude app reach an agent while it works"
+line = "Between two tool calls. Off, they wait until its turn ends. What the app writes by itself always waits."
+
+[words.from]  # noqa: MX4 -- the names whose messages may carry the operator's words; memory's import.from is an export folder's path
+type = "list"
+default = []
+doc = "Names, besides the connector's (connector.identity and connector.identities), whose messages may carry the operator's own words on a ::words line. A name counts only for a message it sent while bound as a standing identity. A bare name is global, name@scope names that scope."
+read = "use"
+label = "Who else relays your exact words"
+line = "Comms names, beside the connector's own. Each counts only while it is a standing identity."
 
 [block]
 type = "bool"

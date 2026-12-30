@@ -211,8 +211,33 @@ def test_only_claude_and_codex_may_have_accounts_and_only_claude_reads_its_sign_
     assert [name for name, facts in rows.items() if facts.accounts] == ["claude", "codex"]
     assert {name for name, facts in rows.items() if facts.signin_status} == {"claude"}
     status = rows["claude"].signin_status
-    assert (status.args, status.signed_in, status.tier, status.plan_id) == (
-        ("auth", "status"), "loggedIn", "subscriptionType", "planTier")
+    assert (status.args, status.signed_in, status.tier, status.plan_id, status.who) == (
+        ("auth", "status"), "loggedIn", "subscriptionType", "planTier", "email")
+
+
+def test_claudes_sign_in_names_its_account_by_email_and_no_other_row_reads_one():
+    rows = harnesses.built_in()
+    assert rows["claude"].signin_status.who == "email"
+    assert all(facts.signin_status is None for name, facts in rows.items()
+               if name != "claude")
+
+
+def test_a_setting_row_gives_no_sign_in_command_nor_its_who():
+    rows, _ = harnesses.table(settings={"harnesses": [
+        {"name": "mine", "display_name": "Mine", "programs": ["mine"],
+         "signin_status": {"args": ["whoami"], "signed_in": "ok", "tier": "t",
+                           "plan_id": "p", "who": "email"}},
+        {"name": "claude", "display_name": "CC",
+         "signin_status": {"args": ["x"], "signed_in": "y", "tier": "z", "plan_id": "w",
+                           "who": "name"}}]})
+    assert rows["mine"].signin_status is None
+    assert rows["claude"].signin_status.who == "email"
+    assert rows["claude"].signin_status.args == ("auth", "status")
+
+
+def test_a_sign_in_command_built_without_who_names_nobody():
+    status = harnesses.SigninStatus(("status",), "signedIn", "tier", "plan")
+    assert status.who is None
 
 
 def test_a_setting_row_gives_no_harness_accounts():
@@ -380,6 +405,16 @@ def test_the_doctor_says_nothing_of_accounts_with_no_rows():
     assert _run._account_rows() == []
 
 
+def test_the_doctor_names_an_account_home_it_cannot_place(monkeypatch):
+    set_accounts(row("personal", "default"))
+    monkeypatch.setattr(accounts, "_home_dir", lambda *args: None)
+    [found] = _run._account_rows()
+    assert found.state == "warn"
+    assert found.problem == "Moxi could not find where to look for the Personal account"
+    assert found.fix_words.startswith("Edit that row of accounts in ")
+    assert found.fix_command is None
+
+
 def test_the_doctor_names_a_gone_account_dir_and_never_fails(home):
     (home / ".claude").mkdir()
     set_accounts(row("work", "default"),
@@ -389,6 +424,9 @@ def test_the_doctor_names_a_gone_account_dir_and_never_fails(home):
         ("moxi", "account personal", "warn")]
     assert rows[0].detail == (f"account personal's folder {home / '.claude-personal'} is "
                               "gone, so it is skipped")
+    assert rows[0].problem == "The Personal account's home folder is missing"
+    assert rows[0].fix_command is None
+    assert rows[0].fix_words.startswith(f"Recreate {home / '.claude-personal'}, or edit")
 
 
 def test_the_doctor_names_an_account_path_that_is_a_file(home):
@@ -396,6 +434,9 @@ def test_the_doctor_names_an_account_path_that_is_a_file(home):
     set_accounts(row("personal", "~/.claude-personal"))
     [found] = _run._account_rows()
     assert found.state == "warn" and "is not a folder" in found.detail
+    assert found.problem == "The Personal account has a home path that does not lead to a folder"
+    assert found.fix_command is None
+    assert found.fix_words.startswith(f"Recreate {home / '.claude-personal'}, or edit")
 
 
 @pytest.mark.skipif(WINDOWS, reason="a folder's mode bits don't refuse a read on Windows")
@@ -409,6 +450,9 @@ def test_the_doctor_names_an_unreadable_account_dir(home):
         set_accounts(row("personal", "~/.claude-personal"))
         [found] = _run._account_rows()
         assert found.state == "warn" and "can't be read" in found.detail
+        assert found.problem == "Moxi could not read the home folder for the Personal account"
+        assert found.fix_command is None
+        assert found.fix_words.startswith(f"Give this account read access to {locked}")
     finally:
         locked.chmod(0o700)
 
@@ -418,4 +462,6 @@ def test_the_doctor_warns_of_a_refused_setting(home):
     [found] = _run._account_rows()
     assert (found.name, found.state) == ("accounts", "warn")
     assert "claude has several accounts (one, two) and none is the default" in found.detail
-    assert found.fix.startswith("set default = true on one of them in ")
+    assert found.problem == "Moxi could not load the configured accounts"
+    assert found.fix_command is None
+    assert found.fix_words.startswith("Set default = true on one of them in ")

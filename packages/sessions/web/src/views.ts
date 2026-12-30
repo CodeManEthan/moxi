@@ -6,7 +6,7 @@ import { displayName } from "./harness-names.ts";
 import type { Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
-export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
@@ -18,6 +18,7 @@ export const HARNESS_LABELS: Record<Harness, string> = {
   get grok() { return displayName("grok"); },
   get antigravity() { return displayName("antigravity"); },
   get pi() { return displayName("pi"); },
+  get copilot() { return displayName("copilot"); },
 };
 
 export const harnessLabel = (name: string): string => displayName(name);
@@ -58,12 +59,16 @@ export type PageRoute =
 export const UNKNOWN_ROUTE = "There is no such view here. Find the session in the list by its name, id or folder.";
 /** The line for a route that names an agent under a harness whose subagents are sessions
  * of their own. */
-export const AGENT_ONLY_CLAUDE = "Only a Claude Code subagent opens under its parent's session. "
-  + "An OpenCode or Codex subagent is a session of its own: open it by its own id. "
-  + "Grok Build subagents are not supported yet.";
+export const AGENT_OWN_SESSION = "Only a Claude Code, Muse Code or Copilot subagent opens under its "
+  + "parent's session. An OpenCode, Codex or Grok Build subagent is a session of its own: open it "
+  + "by its own id.";
+
+/** The harnesses whose subagent opens under its parent's session, by its agent id. */
+export const UNDER_PARENT: readonly string[] = ["claude", "muse", "copilot"];
 
 /** The route `route` (the part of the URL after `/m/sessions/`) names: `""` for the
- * list, `<harness>/<session>`, or `claude/<session>/<agent>`. Each part is
+ * list, `<harness>/<session>`, or `<harness>/<session>/<agent>` for a harness in
+ * `UNDER_PARENT`. Each part is
  * percent-decoded. */
 export function parseRoute(route: string): PageRoute {
   const path = route.split(/[?#]/)[0].replace(/^\/+|\/+$/g, "");
@@ -80,7 +85,7 @@ export function parseRoute(route: string): PageRoute {
   }
   const [harness, session, agent] = decoded;
   if (!isHarness(harness)) return { view: "unknown", line: UNKNOWN_ROUTE };
-  if (agent !== undefined && harness !== "claude") return { view: "unknown", line: AGENT_ONLY_CLAUDE };
+  if (agent !== undefined && !UNDER_PARENT.includes(harness)) return { view: "unknown", line: AGENT_OWN_SESSION };
   return { view: "session", target: { harness, session, agent: agent ?? null } };
 }
 

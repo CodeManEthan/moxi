@@ -18,7 +18,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_page import PORT, TOKEN, get, served
 
-from moxi_launcher import first, page, pagehandlers, slots, store
+from moxi_launcher import first, handoff_prompt, page, pagehandlers, slots, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 OLD = "2026-01-01T00:00:00.000000Z"
@@ -216,11 +216,32 @@ def test_one_launchs_failed_state_read_marks_only_its_entry(conn, monkeypatch):
     new, old = said["sessions"]
     assert (new["request_id"], new["red"], new["unreadable"]) == ("new", True, None)
     assert new["relaunch"] is not None and new["keep_warm"] is not None
+    assert new["handoff_before_expiry"] == {"on": False, "prompted_at": None}
     assert (old["request_id"], old["session_id"]) == ("old", SID)
     assert old["unreadable"] == pagehandlers.UNREADABLE.format("RuntimeError")
     assert old["red"] is False
     assert (old["relaunch"], old["recycle"], old["keep_warm"]) == (None, None, None)
+    assert old["handoff_before_expiry"] is None
     assert b"someone" not in raw
+
+
+def test_the_state_carries_the_handoff_prompt_setting_and_when_the_prompt_went(conn):
+    """The page's line is built from what `moxi launcher show` prints from."""
+    sid = living(conn, "asked")
+    store.add_values(conn, "asked", handoff_before_expiry="on")
+    living(conn, "plain")
+    [entry] = state_of(sid)["sessions"]
+    assert entry["handoff_before_expiry"] == {"on": True, "prompted_at": None}
+    ident = me()
+    run = store.insert_run(conn, kind="keep-warm", mode=handoff_prompt.MODE,
+                           request_id="asked", session_id=sid, by="launcher",
+                           state="acting", job=f"proc:{ident.pid}@{ident.started:.6f}")
+    store.add_run_event(conn, run.run_id, handoff_prompt.PROMPT, at=OLD)
+    store.end_run(conn, run.run_id, handoff_prompt.PROMPTED)
+    by_request = {entry["request_id"]: entry for entry in state_of()["sessions"]}
+    assert by_request["asked"]["handoff_before_expiry"] == {"on": True, "prompted_at": OLD}
+    assert by_request["asked"]["red"] is False
+    assert by_request["plain"]["handoff_before_expiry"] == {"on": False, "prompted_at": None}
 
 
 # --- /api/sessions --------------------------------------------------------------------------
@@ -519,7 +540,7 @@ def test_the_poller_outlives_a_gather_and_a_version_read_that_raise(conn, monkey
     quick(monkeypatch, regather=0.1)
     gathers, reads = [], []
 
-    def gather():
+    def gather(live_rows=None):
         gathers.append(1)
         if len(gathers) <= 2:
             raise RuntimeError("the gather broke")

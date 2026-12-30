@@ -10,7 +10,10 @@ calls it needs when first called, so importing this module costs nothing anywher
   default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
-- `user_sid()` is the current user's SID as text, `S-1-5-21-...`.
+- `open_shared(path)` opens a file to read it, as a descriptor, letting other processes
+  rename, replace and delete it meanwhile.
+- `user_sid()` is the current user's SID as text, `S-1-5-21-...`; `account_sid(name)` is
+  the SID of the account a name stands for, or None when Windows can't resolve it.
 - `known_folder(name)` is one of the user's own folders (roaming and local application
   data, the profile), asked of the shell and not read from the environment;
   `hold_known_folders()` asks for them all at once and keeps the answers.
@@ -32,7 +35,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   environment to carry; and `cap_job_limit(ancestors, root_name)` finds the nearest job
   that holds the calling process with a memory limit: a cap's job found through that
   cell, or named for the process or an ancestor, or its own job.
-- `is_below_normal()` says whether this process runs below the normal priority class.
+- `is_below_normal()` says whether this process runs below the normal priority class, and
+  `lower_priority()` puts it in the class below normal.
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
 - `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
@@ -56,7 +60,12 @@ _ERROR_INVALID_PARAMETER = 87
 _ERROR_LOCK_VIOLATION = 33
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
+_GENERIC_READ = 0x80000000
+_FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
 _CREATE_NEW = 1
+_OPEN_EXISTING = 3
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x1
@@ -77,7 +86,6 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _SYNCHRONIZE = 0x00100000
 _WAIT_OBJECT_0 = 0
 _WAIT_TIMEOUT = 0x102
-_WAIT_FAILED = 0xFFFFFFFF
 _INFINITE = 0xFFFFFFFF
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -252,6 +260,7 @@ def _bind():
     api.OpenThread = bind(kernel32, "OpenThread", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
     api.ResumeThread = bind(kernel32, "ResumeThread", w.DWORD, w.HANDLE)
     api.GetPriorityClass = bind(kernel32, "GetPriorityClass", w.DWORD, w.HANDLE)
+    api.SetPriorityClass = bind(kernel32, "SetPriorityClass", w.BOOL, w.HANDLE, w.DWORD)
     api.OpenProcessToken = bind(advapi32, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD,
                                 ctypes.POINTER(w.HANDLE))
     api.GetTokenInformation = bind(advapi32, "GetTokenInformation", w.BOOL, w.HANDLE,
@@ -271,6 +280,10 @@ def _bind():
                                      w.LPCWSTR, ctypes.c_int, w.DWORD, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer)
     api.SetNamedSecurityInfoW = bind(advapi32, "SetNamedSecurityInfoW", w.DWORD,
                                      w.LPWSTR, ctypes.c_int, w.DWORD, void_pointer, void_pointer, void_pointer, void_pointer)
+    api.LookupAccountNameW = bind(advapi32, "LookupAccountNameW", w.BOOL, w.LPCWSTR,
+                                  w.LPCWSTR, void_pointer, ctypes.POINTER(w.DWORD),
+                                  w.LPWSTR, ctypes.POINTER(w.DWORD),
+                                  ctypes.POINTER(ctypes.c_int))
     api.GetAce = bind(advapi32, "GetAce", w.BOOL, void_pointer, w.DWORD, void_pointer_pointer)
     api.EqualSid = bind(advapi32, "EqualSid", w.BOOL, void_pointer, void_pointer)
     api.GetNamedPipeClientProcessId = bind(kernel32, "GetNamedPipeClientProcessId", w.BOOL,
@@ -333,6 +346,25 @@ def _token_sid(kind: int) -> _Sid:
 def user_sid() -> str:
     """The current user's SID as text, read from this process's token."""
     return _token_sid(_TOKEN_USER).text()
+
+
+def account_sid(name: str) -> str | None:
+    """The SID, as text, of the account `name` stands for (`DOMAIN\\user`, `user@domain`
+    or a bare name), or None when Windows can't resolve it."""
+    api = _bind()
+    ctypes, w = api.ctypes, api.w
+    size, domain_size, use = w.DWORD(), w.DWORD(), ctypes.c_int()
+    # The first call fails and gives the two sizes; for an unknown name both stay 0.
+    api.LookupAccountNameW(None, name, None, ctypes.byref(size), None,
+                           ctypes.byref(domain_size), ctypes.byref(use))
+    if not size.value:
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    domain = ctypes.create_unicode_buffer(domain_size.value or 1)
+    if not api.LookupAccountNameW(None, name, buffer, ctypes.byref(size), domain,
+                                  ctypes.byref(domain_size), ctypes.byref(use)):
+        return None
+    return _sid_text(ctypes.addressof(buffer))
 
 
 def _sid_text(pointer: int) -> str:
@@ -587,6 +619,32 @@ def private_file(path: str | os.PathLike) -> None:
         api.CloseHandle(handle)
     finally:
         api.LocalFree(descriptor)
+
+
+def open_shared(path: str | os.PathLike) -> int:
+    """A read-only descriptor of the file `path`, opened with every share mode, delete
+    included, so another process may rename or delete the file while it is open
+    (Python's own `open` leaves delete out, and a rename of the file then fails). A
+    replace of another file over `path` still fails while it is open.
+    Raises `FileNotFoundError` when nothing is at `path`, `OSError` for any other
+    failure."""
+    import errno
+    import msvcrt
+
+    api = _bind()
+    ctypes = api.ctypes
+    handle = api.CreateFileW(str(path), _GENERIC_READ, _FILE_SHARE_ALL, None,
+                             _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        code = ctypes.get_last_error()
+        if code in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
+            raise FileNotFoundError(errno.ENOENT, "no such file", str(path))
+        raise _error(f"opening {path}", code)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        api.CloseHandle(handle)
+        raise
 
 
 def _descriptor(sddl: str):
@@ -1205,6 +1263,18 @@ def is_below_normal() -> bool:
     if not priority:
         raise _error("GetPriorityClass")
     return priority in (_BELOW_NORMAL_PRIORITY_CLASS, _IDLE_PRIORITY_CLASS)
+
+
+def lower_priority() -> bool:
+    """Put this process in the below-normal priority class, unless it already runs below
+    normal. Returns whether it runs below normal now, read back: a job that sets the class
+    of its processes keeps its own, and the call still succeeds."""
+    if is_below_normal():
+        return True
+    api = _bind()
+    if not api.SetPriorityClass(api.GetCurrentProcess(), _BELOW_NORMAL_PRIORITY_CLASS):
+        raise _error("SetPriorityClass")
+    return is_below_normal()
 
 
 # -- pseudo-consoles ----------------------------------------------------------------------

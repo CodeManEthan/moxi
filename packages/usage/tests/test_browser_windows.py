@@ -3,32 +3,63 @@ real page server: the heading that names the leading window's periods; a bar a p
 the open one picked and its percent over it, the measure switch and the bars' table; the
 calendar of the last windows, a cell picking its window; the inspector on the period
 picked, its figures, models and dearest sessions, each opening its own tab; and the
-53-week map under them, a day opening Sessions over that day.
+53-week map under them, a day opening Sessions over that day. One test reads Overview's
+head and lines: a window that reset ahead of schedule says so.
 
-The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
-so the tests hold under pytest-xdist in any order.
+The shell is `tab_shells`' (see there for what it holds), but that last test's, which
+holds `EARLY_RESET`'s readings instead. No test changes what a shell holds, so the tests
+hold under pytest-xdist in any order.
 """
 
 from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime, timezone
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Route, expect
 
-from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
+from tab_shells import DEAREST, SESSIONS, open_tab, seed_readings, seed_shell, view_of
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
+
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
-DAY = r"[A-Z][a-z]{2} \d{1,2}"
+DAY = r"(?:[A-Z][a-z]{2} \d{1,2}|\d{4}-\d{2}-\d{2})"
+OPEN_COST_LABEL = re.compile(rf"^{DAY} to {DAY}: {MONEY}, 60% so far$")
 #: How many hours ago the session of the window before this one started.
 LAST_WEEKS = 24 * 9
+
+#: Stores Codex readings filed under its account: a week at 88% that reset two days ago,
+#: ahead of its schedule, its new reset time moving 2 h 01 m later since, and a 5-hour
+#: window that had no such reset.
+EARLY_RESET = """
+import time
+from moxi_usage import accounts, readings
+from moxi_usage.readings import Reading
+now = time.time()
+account = accounts.compatibility("codex").id
+seen = now - 2 * 86400
+def reading(minutes, slot, used, reset, at):
+    return Reading("codex", "codex", minutes, slot, used, reset, at, "rollout", "thread-1",
+                   usage_account_id=account)
+found = [reading(10080, "secondary", 88.0, seen + 3 * 86400, seen - 600)] + [
+    reading(10080, "secondary", float(n), seen + 7 * 86400 + n * 7260 / 4,
+            seen + n * (2 * 86400 - 60) / 4) for n in range(5)
+] + [reading(300, "primary", 12.0, now + 4 * 3600, now - 60)]
+conn = readings.open_store()
+try:
+    readings.store(conn, found, now=now, days=8)
+finally:
+    conn.close()
+"""
 
 
 @pytest.fixture(scope="module")
@@ -82,13 +113,32 @@ def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(times_page
     # The open period is picked and carries its plan percent; the others are not.
     last = bars.nth(12)
     expect(last).to_have_attribute("aria-pressed", "true")
-    expect(last).to_have_attribute("aria-label", re.compile(rf"^{DAY} to {DAY}: {MONEY}, 60% so far$"))
+    expect(last).to_have_attribute("aria-label", OPEN_COST_LABEL)
     expect(last.locator("text.pc")).to_have_text("60% so far")
     expect(bars.nth(0)).to_have_attribute("aria-pressed", "false")
     expect(view.locator("[data-part=percent-note]")).to_have_text(
         "Plan percent only for this window: readings are kept 8 days.")
     expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
     ui_times.check(page.locator("#moxi-panel"))
+
+
+def test_the_open_window_names_its_january_day_with_the_year(shell, ui_contexts):
+    page = ui_contexts(shell, timezone_id="UTC").pages[0]
+    page.clock.set_fixed_time(datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
+
+    def periods(route: Route) -> None:
+        answer = fetch_read(route)
+        body = answer.json()
+        opened = next(period for period in body["periods"] if period["open"])
+        body["periods"] = [{**opened, "opened": "2026-12-26T00:00:00Z",
+                            "resets_at": "2027-01-02T00:00:00Z"}]
+        route.fulfill(response=answer, json=body)
+
+    page.route("**/m/usage/api/periods?*", periods)
+    _panel, view = windows(page)
+    expect(view.locator("[data-part=inspector]").get_by_role("heading", level=3)).to_have_text(
+        "Dec 26 to 2027-01-01", timeout=5_000)
+    expect(bars_of(view)).to_have_attribute("aria-label", OPEN_COST_LABEL, timeout=5_000)
 
 
 def test_each_windows_column_uses_the_palettes_full_series_colours_and_the_picked_one_is_outlined_clear_of_its_words(page):
@@ -248,3 +298,17 @@ def test_the_53_week_map_opens_sessions_over_the_day_picked(page):
     expect(tab).to_have_attribute("data-tab", "sessions")
     expect(tab.locator("[data-part=sentence]")).to_have_text(re.compile(r"^1 session "))
     expect(tab.locator("table[data-table=sessions-tab] tbody tr")).to_have_count(1)
+
+
+def test_a_window_that_reset_ahead_of_schedule_says_so_on_overview(
+        ui_shells, ui_shell_options, ui_contexts):
+    shell = seed_shell(ui_shells, SESSIONS[:1], readings=False, **ui_shell_options)
+    seed_readings(shell, EARLY_RESET)
+    view = view_of(open_tab(ui_contexts(shell).pages[0]))
+    when = rf"(?:\w+ )*{TIME}"
+    head = view.locator('[data-part=head][data-limit="codex/codex/10080"]')
+    expect(head.locator("[data-part=sub]")).to_contain_text(
+        re.compile(rf"Reset early {when} from 88% used, ahead of {when}\. Read "))
+    five_hour = view.locator('[data-part=others] [data-limit="codex/codex/300"]')
+    expect(five_hour).to_contain_text("88% left of the 5-hour")
+    expect(five_hour).not_to_contain_text("reset early")

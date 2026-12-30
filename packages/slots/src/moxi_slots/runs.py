@@ -49,14 +49,19 @@ import shlex
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import registry, tmux
 from .errors import TmuxError
 from .model import OCCUPIED, Last, RunEnd
 from .panes import ServerNow
+
+if TYPE_CHECKING:
+    from moxi.proc import CapPlan, KillLog
 
 #: The run window's `pane-died` hook that records how the run ended.
 HOOK = "pane-died[65]"
@@ -74,6 +79,13 @@ BOOT_ID_TIMEOUT_S = 5.0
 WINDOW_S = 120.0
 #: Seconds `journalctl --list-boots` gets.
 JOURNAL_TIMEOUT_S = 10.0
+#: Time an interactive memory journal read gets apart from the wait for a new record.
+MEMORY_JOURNAL_TIMEOUT_S = 2.0
+#: The journal stamps when it receives a line, which can be after the process ends.
+MEMORY_END_GRACE_S = 5.0
+MEMORY_JOURNAL_RETRY_S = 0.2
+#: Exit status the Windows job sets when its memory limit ends the whole job.
+JOB_MEMORY_EXIT = 0xC0000017
 #: The size at which the hooks log moves to `hooks.log.1` and starts again.
 HOOKS_LOG_BYTES = 100_000
 
@@ -358,6 +370,107 @@ def ended_by_itself(last: Last) -> bool:
             and ended.signal is None and last.status_trusted)
 
 
+def planned_cgroup(plan: CapPlan, env: Mapping[str, str]) -> str | None:
+    """The pane scope's cgroup path, from the user manager's root and the plan's slice."""
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "show", "--property=ControlGroup", "--value"],
+            capture_output=True, text=True, errors="replace", env=env,
+            timeout=MEMORY_JOURNAL_TIMEOUT_S, stdin=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    root = done.stdout.strip()
+    if not root.startswith("/"):
+        return None
+    parts = plan.slice_name.removesuffix(".slice").split("-")
+    slices = "/".join("-".join(parts[:n]) + ".slice" for n in range(1, len(parts) + 1))
+    return f"{root.rstrip('/')}/{slices}/{plan.unit}"
+
+
+def _memory_journal(deadline: float, *args: str) -> tuple[int, str]:
+    import subprocess
+
+    left_s = deadline - time.monotonic()
+    if left_s <= 0:
+        return 124, ""
+    try:
+        done = subprocess.run(["journalctl", "--no-pager", "--quiet", *args],
+                              capture_output=True, text=True, errors="replace",
+                              timeout=min(left_s, MEMORY_JOURNAL_TIMEOUT_S),
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    except OSError:
+        return 127, ""
+    return done.returncode, done.stdout
+
+
+def _memory_limit_words(last: Last, figure: str, *, windows_job: bool = False) -> str:
+    from .shell import MAX_KEY
+
+    session = (last.meta or {}).get("session_id")
+    resume = (f" Go on with it: moxi launcher run --resume {shlex.quote(session)}."
+              if last.label.startswith("launcher:") and isinstance(session, str)
+              and session else "")
+    whole_job = " Windows ended the whole session." if windows_job else ""
+    return (f"ended: it reached its memory limit{figure}.{whole_job}"
+            f"{resume} Change the limit: moxi config set slots {MAX_KEY} N")
+
+
+def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
+    """Explain a pane's end using its job's exit status or its scope's journal evidence."""
+    from moxi import proc
+
+    scope, ended = last.scope, last.ended
+    if scope is None or ended is None or ended.settled is not None:
+        return None
+    if scope.unit == "":
+        if scope.max_mib and ended.signal is None and ended.status == JOB_MEMORY_EXIT:
+            return _memory_limit_words(last, f" ({scope.max_mib} MiB)", windows_job=True)
+        return None
+    if (ended.signal not in (None, 9)
+            or (ended.signal is None and ended.status is not None)):
+        return None
+    until = ended.at + MEMORY_END_GRACE_S
+    if ended.at == int(ended.at):
+        # Include the last microsecond of the whole second tmux gives as pane_dead_time.
+        until = max(until, ended.at + 0.999999)
+    wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time()))
+    if log is None:
+        journal_deadline = time.monotonic() + wait_s + MEMORY_JOURNAL_TIMEOUT_S
+        log = proc.KillLog(journal=lambda *args: _memory_journal(journal_deadline, *args))
+    deadline = log.clock() + wait_s
+
+    def journal(*args: str) -> tuple[int, str]:
+        if "--user" in args:
+            args += (f"--since=@{last.at:.6f}",)
+        if "short-unix" in args:
+            args += (f"--until=@{until:.6f}",)
+        return log.journal(*args)
+
+    bounded_log = replace(log, journal=journal)
+    while True:
+        found = proc.memory_kills(scope.cgroup or "", last.at, unit=scope.unit, log=bounded_log)
+        kill = next((item for item in reversed(found.kills)
+                     if item.pid == scope.pid and item.task_memcg == scope.cgroup
+                     and item.at is not None and last.at <= item.at <= until), None)
+        left_s = deadline - log.clock()
+        if kill is not None or found.by_oomd or found.log != "read" or left_s <= 0:
+            break
+        log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
+    if kill is not None:
+        if kill.cap == "own":
+            figure = (f" ({scope.max_mib} MiB and {scope.swap_mib} MiB of swap)"
+                      if scope.max_mib is not None else "")
+            return _memory_limit_words(last, figure)
+        return "ended: the computer ran out of memory. Its own limit wasn't the cause."
+    if found.by_oomd:
+        return "ended by the system because memory was short."
+    return None
+
+
 def crashed(state: str, last: Last | None, current: ServerNow | None) -> bool:
     """Whether a slot in `state` with last launch `last` reads crashed against
     `current`, the server answering now (None: none answers, and nothing is crashed)."""
@@ -424,8 +537,6 @@ def write_ended(number: int, token: str, status: int | None, signal: int | None,
 
 
 def _with_ended(last: Last, ended: RunEnd, *, trust: bool | None = None) -> Last:
-    from dataclasses import replace
-
     if trust is False:
         return replace(last, ended=ended, status_trusted=False)
     return replace(last, ended=ended)

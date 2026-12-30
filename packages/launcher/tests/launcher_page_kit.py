@@ -44,6 +44,10 @@ HARNESSES = ("claude", "codex")
 
 FAKE = """
 import json, os, sys, time
+if sys.argv[1:2] == ["plugin"]:
+    if sys.argv[2:] == ["list", "--json"]:
+        print("[]", flush=True)
+    sys.exit(0)
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 pid = os.getpid()
 with open(os.path.join({seen!r}, "%d.json" % pid), "w") as fh:
@@ -65,7 +69,12 @@ class Harness:
     an empty `<pid>.done` mark beside it (never renaming the record), prints one line and
     exits 0: at once, or with `stay` after `STAY_S` or when killed, as a session in a real
     slot must keep running past the launcher's startup watch. `runs` lists `*.done` and
-    reads only the record beside each mark."""
+    reads only the record beside each mark.
+
+    A `plugin` command is no session: it exits 0 at once, `stay` or not, and records
+    nothing, so `runs` holds sessions alone. `plugin list --json`, which turns' setup reads
+    before a session starts, prints an empty list. turns runs it in a session of its own,
+    so one that stayed would outlive the test's shell."""
 
     def __init__(self, root: Path, *, stay: bool = False):
         self.bin = root / "bin"
@@ -134,7 +143,9 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
     id as `endpoint_pid`. `values` are added to the row's values (`keep_warm`, ...). The
     row records `project_key` and `identity` when given, `resume_of`, the launch it
     resumes, which may hold the same `session_id`, and the preset it was made from
-    (`preset_kind`, `preset_name`). Returns its session id."""
+    (`preset_kind`, `preset_name`). The next launch seeded gets a later millisecond, the
+    finest time a page reads: two in one would be drawn by their ids. Returns its session
+    id."""
     sid = session_id or str(uuid.uuid4())
     base_env = None if config_dir is None else {"CLAUDE_CONFIG_DIR": str(config_dir)}
     me = proc.identity(os.getpid())
@@ -154,6 +165,7 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
         if claimed:
             conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
                          (f"{me.pid}@{me.started:.6f}", request_id))
+    time.sleep(0.002)
     return sid
 
 
@@ -231,6 +243,52 @@ def published(shell: Any, topic: str, check: Callable[[dict], bool]) -> dict:
         assert events.status == 200, f"the push channel answered {events.status}"
         name = f"launcher.{topic}"
         return events.until(lambda got, data: got == name and check(data))[1]
+
+
+SPLIT_CLAIM = "claude/split-session"
+
+
+def split_running(context: Any, row_script: str) -> None:
+    """Give each Home reader its own running snapshot for a single resumed session."""
+    context.add_init_script(script="""(() => {
+      const rowScript = ROW_SCRIPT;
+      const claim = CLAIM;
+      const read = window.fetch;
+      window.runningSnapshots = { row: "planner", facts: "planner" };
+      window.fetch = (target, init) => {
+        const url = new URL(target, location.href);
+        if (url.pathname === "/m/ui/api/push" && rowScript === "tools") {
+          const topics = url.searchParams.get("topics").split(",");
+          // The snapshots come from separate route reads in this test.
+          const others = topics.filter((topic) => topic !== "launcher.running");
+          if (others.length !== topics.length) {
+            if (others.length === 0) return Promise.resolve(new Response("", {
+              headers: {"Content-Type": "text/event-stream"},
+            }));
+            url.search = `?topics=${others.join(",")}`;
+            return read(url, init);
+          }
+        }
+        if (url.pathname !== "/m/launcher/api/running") return read(target, init);
+        const stack = new Error().stack;
+        const from = stack.includes("/m/launcher/launch-names.js:") ? "facts"
+          : stack.includes(`/m/launcher/${rowScript}.js:`) ? "row" : null;
+        if (from === null) return read(target, init);
+        const name = window.runningSnapshots[from];
+        return Promise.resolve(Response.json({state: "up", sessions: [{
+          name, has_recorded_name: true, request_id: name,
+          harness: "claude", harness_name: "Claude Code", session_id: claim.split("/")[1],
+          started_at: "2026-03-01T10:00:00Z", where: {folder: "kestrel"},
+        }]}));
+      };
+    })()""".replace("ROW_SCRIPT", json.dumps(row_script)).replace("CLAIM", json.dumps(SPLIT_CLAIM)))
+
+
+def expect_handed_name(component: Any, name: str) -> None:
+    """Wait for Home to hand this name to the component and for its render to finish."""
+    component.page.wait_for_function("([el, claim, name]) => el.facts?.[claim]?.name === name",
+                                     arg=[component.element_handle(), SPLIT_CLAIM, name], timeout=5_000)
+    component.evaluate("el => el.updateComplete")
 
 
 def holding_launch(request_id: str) -> Callable[[dict], bool]:
@@ -458,6 +516,41 @@ def clock_text(at: Any, times: Any) -> str:
     return f"{local.hour:02d}:{local.minute:02d}"
 
 
+def wait_for_day(zone: str | None = None) -> None:
+    """Wait out a near midnight in the shell's zone, within the running test's bound."""
+    days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
+    days.wait_out_midnight(zone=ZoneInfo(zone) if zone is not None else None)
+
+
+def _month_day(local: datetime) -> str:
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{months[local.month - 1]} {local.day}"
+
+
+def near_text(at: Any, times: Any, page: Any, *, say_today: bool = False) -> str:
+    """The exact words for `at` as ui's `near` writes them on the page's current day."""
+    local = _local(at, times)
+    now = _local(page.evaluate("Date.now() / 1000"), times)
+    clock = clock_text(local, times)
+    ahead = (local.date() - now.date()).days
+    if ahead == 0:
+        return f"today {clock}" if say_today else clock
+    if 1 <= ahead <= 6:
+        weekdays = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        return f"{weekdays[local.weekday()]} {_month_day(local)} {clock}"
+    day = _month_day(local) if local.year == now.year else local.date().isoformat()
+    return f"{day} {clock}"
+
+
+def place_time_text(at: Any, times: Any, page: Any) -> str:
+    """A launch's clock time on the page's current day, or its date on another day."""
+    local = _local(at, times)
+    now = _local(page.evaluate("Date.now() / 1000"), times)
+    if local.date() == now.date():
+        return clock_text(local, times)
+    return _month_day(local) if local.year == now.year else local.date().isoformat()
+
+
 def moment_text(at: Any, times: Any) -> str:
     """`at` in full as ui's `moment` writes it under `times`: `2026-11-08 7:12 PM`."""
     return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
@@ -535,6 +628,67 @@ def home_prompt(page: Any) -> Any:
 REVIEW = "/m/ui/api/settings/review"
 
 
+def without_cloud(where: Any) -> None:
+    """Answers the reads of `/api/targets` in `where`, a page or a browser context, with
+    `cloud_offered` and `cloud_notes_offered` false, so the button's menu lists the same
+    places whether cloud is installed and loads on this machine or not. The launcher's
+    `ui_contexts` does this to every context it opens; a test that wants the Cloud row
+    answers the read on its page, and a page's route is taken before its context's. The
+    read goes on through ui's `fetch_read`, so a kept connection the shell closes as idle
+    just as the read goes out on it does not fail the test."""
+    fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
+    def targets(route: Any) -> None:
+        answer = fetch_read(route)
+        route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False,
+                                             "cloud_notes_offered": False})
+    where.route("**/m/launcher/api/targets", targets)
+
+
+def unroute_context(context: Any) -> None:
+    """Drops every route on `context` and its open pages, ignoring errors from fetches
+    still in flight when the context closes so none raise into teardown or the next test."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    for page in list(context.pages):
+        if not page.is_closed():
+            try:
+                page.unroute_all(behavior="ignoreErrors")
+            except PlaywrightError:
+                pass
+    if not context.is_closed():
+        try:
+            context.unroute_all(behavior="ignoreErrors")
+        except PlaywrightError:
+            pass
+
+
+@contextmanager
+def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
+    """Wraps `open_context` so every context it opens answers `/api/targets` with
+    `cloud_offered` false (`without_cloud`), and unroutes each context and its open pages
+    before `open_context`'s teardown closes the context."""
+    opened: list[Any] = []
+
+    def open_wrapped(*args: Any, **kwargs: Any) -> Any:
+        context = open_context(*args, **kwargs)
+        without_cloud(context)
+        opened.append(context)
+        return context
+
+    try:
+        yield open_wrapped
+    finally:
+        for context in opened:
+            unroute_context(context)
+
+
+def close_home_left(page: Any) -> None:
+    """Save the left side closed before Home opens."""
+    page.add_init_script("""localStorage.setItem('moxi-ui-panels',
+        JSON.stringify({left: {open: false, width: 280}}))""")
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and
@@ -547,6 +701,41 @@ def open_home(page: Any) -> Any:
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece
+
+
+#: Whether the page, or the shell's panel, scrolls sideways.
+SIDEWAYS = """() => [document.documentElement, document.querySelector('#moxi-panel')]
+  .filter(Boolean).some((box) => box.scrollWidth > box.clientWidth + 1)"""
+#: A control that is shown and can be pressed.
+PRESSABLE = ("button:visible:not([disabled]), input:visible:not([disabled]), "
+             "select:visible:not([disabled]), textarea:visible:not([disabled])")
+
+
+def fits_narrow(page: Any, scope: Any, width: int = 390, *, covered: bool = False) -> None:
+    """At `width`, the page doesn't scroll sideways, the clipped-text check passes, and every
+    control in `scope` that is shown and on can be brought into view and pressed. `covered`:
+    a sheet fills the page, so the check leaves the shell's band as it is, its button under
+    the sheet, and reads a page tall enough to show the whole sheet: its frame hides what
+    its body holds past the fold, which the check would count as cut."""
+    check_clipped = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").check_clipped
+    assert not page.evaluate(SIDEWAYS)
+    controls = scope.locator(PRESSABLE).all()
+    assert controls, "no control to press"
+    for control in controls:
+        control.scroll_into_view_if_needed()
+        box = control.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (control, box)
+        control.click(trial=True)
+    # Back at the top, so nothing the presses scrolled past is read as cut.
+    scope.evaluate("(top) => [top, ...top.querySelectorAll('*')].forEach((box) => { box.scrollTop = 0; })")
+    height = 900
+    if covered:
+        # What the sheet's scrolling boxes hold past their fold, on top of the window now.
+        hidden = scope.evaluate("(top) => [top, ...top.querySelectorAll('*')]"
+                                ".reduce((sum, box) => sum + Math.max(0, box.scrollHeight - box.clientHeight), 0)")
+        height = page.viewport_size["height"] + hidden + 50
+    check_clipped(page, widths=(width,), toggle_band=not covered, height=height)
+    assert not page.evaluate(SIDEWAYS)
 
 
 def expect_chip(chip: Any, words: str | re.Pattern[str]) -> None:
@@ -693,6 +882,107 @@ def left_out(root: Path, *modules_: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     names = sorted(f"moxi_{name}" for name in modules_)
     (root / "sitecustomize.py").write_text(_LEFT_OUT.format(names=set(names)))
+    return root
+
+
+#: What `toy_site` writes: the `toy` harness shipped beside the real ones at start.
+_TOY = '''"""The launcher's page kit wrote this: each process started with this directory and the
+launcher's tests folder on its path ships the test harness `toy` (`launcher_plain_kit`),
+its slot launches in a mode of their own, with a mode for the `acp` target; those two
+modes' `links` add comms, and its rows pass their flags in them as in its first mode. turns' ACP profile, command and checks for `toy` are stood in
+for, and the plain composer carries the comms rows on a `toy` target whose links name
+comms."""
+
+import launcher_plain_kit as kit
+from moxi_launcher import catalog, presets
+from moxi_launcher.compose import plain
+
+COMMS_ROWS = frozenset({{"director", "identity", "scope"}})
+
+
+class _Set:
+    """`kit.install`'s one use of pytest's monkeypatch, for the life of the process."""
+
+    def setattr(self, target, name, value):
+        setattr(target, name, value)
+
+
+def _not_carried(harness, name, target=None, _real=plain.not_carried):
+    if (harness == kit.NAME and target is not None and name in COMMS_ROWS
+            and "comms" in (catalog.linked(harness, target) or ())):
+        return None
+    return _real(harness, name, target)
+
+
+def _acp_profile(harness, _real=presets.acp_profile):
+    return object() if harness == kit.NAME else _real(harness)
+
+
+def _acp_host(_real=presets.acp_host):
+    return _real() or "acp-host"
+
+
+def _acp_command(harness, env=None, _real=presets.acp_command):
+    return ("acp-host",) if harness == kit.NAME else _real(harness, env)
+
+
+def _posture_files(harness, cwd, env, _real=presets.check_posture_files):
+    return None if harness == kit.NAME else _real(harness, cwd, env)
+
+
+def _acp_guards(harness, cwd, env, _real=presets.check_acp_guards):
+    return () if harness == kit.NAME else _real(harness, cwd, env)
+
+
+_set = _Set()
+_meta = kit.META
+for _old, _new in {split!r}:
+    _meta = _meta.replace(_old, _new, 1)
+_set.setattr(kit, "META", _meta)
+_set.setattr(kit, "ROWS", kit.ROWS.replace({modes!r}, {all_modes!r}))
+kit.install(_set, meta={meta!r})
+_set.setattr(presets, "acp_profile", _acp_profile)
+_set.setattr(presets, "acp_host", _acp_host)
+_set.setattr(presets, "acp_command", _acp_command)
+_set.setattr(presets, "check_posture_files", _posture_files)
+_set.setattr(presets, "check_acp_guards", _acp_guards)
+_set.setattr(plain, "not_carried", _not_carried)
+'''
+
+#: The toy harness's mode for the `acp` target, whose `links` add comms.
+TOY_ACP_MODE = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+                'links = ["slots", "projects", "comms"]\n'
+                '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+#: What `toy_site` changes in the toy catalog: its terminal and slot mode becomes a mode for
+#: the terminal and one for a slot whose `links` add comms, which its help covers too.
+_TOY_SPLIT = (
+    ('targets = ["terminal", "slot"]\nprompt = "argv"\n',
+     'targets = ["terminal"]\nprompt = "argv"\n\n[catalog.modes.slotted]\nwords = "toy"\n'
+     'args = []\ntargets = ["slot"]\nprompt = "argv"\nlinks = ["slots", "projects", "comms"]\n'),
+    ('modes = ["interactive", "single"]\nothers', 'modes = ["interactive", "single", "slotted"]\nothers'),
+)
+
+#: The modes the toy's rows name, and what `toy_site` names in their place: every mode but
+#: the headless one's own (`output_format` keeps naming it alone).
+_TOY_MODES = 'modes = ["interactive", "single"]'
+_TOY_ALL_MODES = 'modes = ["interactive", "single", "slotted", "acp"]'
+
+
+def toy_site(root: Path) -> Path:
+    """A directory that, put first on a test shell's `site` with the tests folder after it
+    (`FakeSlots.options`), ships the plain test harness `toy` in the shell and every page
+    server it starts: its `sitecustomize.py` installs it with a mode for the `acp` target
+    (`TOY_ACP_MODE`) and its slot launches in a mode of their own, those two modes'
+    `links` adding comms, so the comms rows are offered on `acp` and on a slot and not on
+    the terminal or headless. turns' ACP profile, command and checks for it are stood in
+    for, so the form names its `acp` mode and a preview there reads none of turns, and the
+    plain composer carries the comms rows on those targets.
+    Returns the directory."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "sitecustomize.py").write_text(
+        _TOY.format(meta=TOY_ACP_MODE, split=_TOY_SPLIT, modes=_TOY_MODES,
+                    all_modes=_TOY_ALL_MODES))
     return root
 
 

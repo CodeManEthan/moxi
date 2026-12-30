@@ -112,10 +112,9 @@ def test_more_than_the_route_bound_is_cut_and_incomplete(roots):
 
 
 def test_the_announcement_declares_the_private_kept_tail_store():
-    assert module.STORES == {
-        "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
-                        "private": True, "retention": "8M", "rebuildable": False,
-                        "lazy": True}}
+    assert module.STORES["shell-tails"] == {
+        "root": "state", "path": "shell-tails.jsonl", "kind": "jsonl", "private": True,
+        "retention": "8M", "rebuildable": False, "lazy": True}
 
 
 def test_the_shell_shape_is_the_exported_shape():

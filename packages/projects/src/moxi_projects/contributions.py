@@ -1,5 +1,5 @@
 """What other modules contribute to projects: kinds, field defaults, remove refusals and
-the questions an add puts.
+questions about an add or a set.
 
 A module that depends on projects declares one entry in the entry-point group
 `moxi.projects`, named by the module and pointing at a small module of its own:
@@ -8,20 +8,21 @@ A module that depends on projects declares one entry in the entry-point group
     notes = "moxi_notes.projects_link"
 
 That module declares `INTERFACE`, the version of this contract it implements; this code
-reads versions 1 to 3. Interface 1 offers either or both of:
+reads versions 1 to 4. Interface 1 offers either or both of:
 
 - `KINDS`: a mapping of kind name to `(doc, check)`. `check(fields)` gets the proposed row
-  as a dict (`key`, `root`, `kind`, `lead`, `notes_root`) and returns a sentence refusing
-  it, or None.
+  as a dict (`key`, `root`, `kind`, `lead`, `notes_root`, `dirs`) and returns a sentence
+  refusing it, or None.
 - `refuse_remove(project)`: gets the `moxi_projects.api.Project` about to be removed and
   returns one sentence naming what still holds it and the command that frees it, or None.
 
 Interface 2 is interface 1 plus, each optional:
 
 - `prepare(fields)`: gets the fields `add` was given by the user (always `key` and `kind`,
-  and whichever of `root`, `lead` and `notes_root` the user passed; never another
-  module's defaults) and returns a dict of defaults, or None. It may default only `root`
-  and `notes_root`; each value is a string, an absolute path, or None for no default.
+  and whichever of `root`, `lead`, `notes_root` and `dirs` the user passed; never another
+  module's defaults) and returns a dict of defaults, or None. Under interfaces 2 and 3 it
+  may default only `root` and `notes_root`; each value is a string, an absolute path, or
+  None for no default.
 - a `KINDS` value of three, `(doc, check, mint)`, where `mint` says how `add --create`
   makes a root of that kind: `"git"` (a directory, then `git init`), `"dir"` (a directory
   only) or `"refuse"`. A value of two means `"git"`. Under interface 1 a value of three is
@@ -29,21 +30,38 @@ Interface 2 is interface 1 plus, each optional:
 
 Interface 3 is interface 2 plus, offered both or neither:
 
-- `questions(fields)`: gets the project just added as a dict (`key`, `root`, `kind`,
-  `lead`, `notes_root`, and `mint`, the mint `add --create` makes, or None) and returns a
-  list of the questions the add should put, or None. Each is a dict: `key` (a name unique
+- `questions(fields)`: gets the project as a dict (`key`, `root`, `kind`, `lead`,
+  `notes_root`, and `mint`, the mint `add --create` makes, or None). A page read can ask
+  before the write, so `lead` may be a name typed so far. At a set, an opted-in link also
+  gets `changed`, a list of field names that changed (or would change on a page read).
+  The function returns a list of questions, or None. Each is a dict: `key` (a name unique
   within the module: a lower-case letter, then lower-case letters, digits and `_`),
   `text` (one plain sentence), `later` (the command that sets it later), and, each
   optional, `choices` (a list of answers; none means any text),
   `suggested` (the answer offered as the default), `preset` (an answer already settled,
-  say by a setting: the add asks nothing and acts on it) and `after` (`[key, value]`: put
+  say by a setting: projects acts on it without asking) and `after` (`[key, value]`: put
   only once the module's earlier question `key` is answered `value`). A `suggested` or
   `preset` must be one of the choices, where there are choices. Read as a
   `moxi_projects.api.Question`.
 - `answer(project, key, value)`: acts on the answer `value` to the question `key` after
   the row is written. It may return one sentence saying what it did, or None. It may
-  write: it runs after the add, outside the store's lock. If it raises, the project
-  stays added, and the add's answer names the failure and the question's `later`.
+  write: it runs after the add or set, outside the store's lock. If it raises, the project
+  keeps the written row and the reply names the failure and the question's `later`.
+
+A link can also declare `ASKS_ON_SET = True` to receive set questions. Projects checks
+it as a bool from interface 3 onward. Omit it or set it to False to ask only on add.
+
+A link can also offer `on_removed(project)`, read from interface 3 onward, as
+`ASKS_ON_SET` is: it gets the `moxi_projects.api.Project` a remove just took away, after
+the row is gone and outside the store's lock, so that the module lets go of what it keeps
+under the project's key. It may write. It returns None, or one sentence naming what it
+could not let go of and the command that does. A remove that has deleted the row stands
+whatever this does: a sentence it returns, and one that names the module when it raises
+or answers other than a sentence or None, goes into the remove's answer.
+
+Interface 4 is interface 3 and lets `prepare(fields)` also default `dirs`, a mapping of
+directory name (valid by `rules.check_dir_name`) to a path string (absolute, or relative
+with no `..` part) or None for no default.
 
 Every other contribution function does local reads only: no subprocess, no network, no writes.
 
@@ -54,9 +72,9 @@ read it.
 A broken contribution blocks only the acts it bears on, and every block names the module
 and the fix (repair it or uninstall it):
 
-- An entry that won't load (its import fails, its `INTERFACE` is not 1 to 3, its `KINDS`
-  is not a mapping, a function it offers is not callable, or it offers one of
-  `questions` and `answer` without the other) blocks `remove`, since it
+- An entry that won't load (its import fails, its `INTERFACE` is not 1 to 4, its `KINDS`
+  is not a mapping, its `ASKS_ON_SET` is not a bool, a function it offers is not callable,
+  or it offers one of `questions` and `answer` without the other) blocks `remove`, since it
   can't say whether it holds the project, and `add` or `set` of a kind no loaded entry
   declares, since it may be that kind's home (for a `set`, whether the set names the kind
   or the row keeps it).
@@ -68,7 +86,7 @@ and the fix (repair it or uninstall it):
   and `set` of any field on a row of that kind. A blocked kind is not among the kinds
   found; it is named among the broken ones.
 - A `questions` that raises or answers out of shape puts none of its module's questions:
-  the add goes ahead and its answer carries a warning naming the module and the fix.
+  the written row stays and the reply carries a warning naming the module and the fix.
 """
 
 from __future__ import annotations
@@ -83,16 +101,22 @@ import moxi.modules
 from . import api
 from .api import DEFAULT_KIND, Kind, Kinds, Project, Question
 from .errors import Broken, Refused, Usage
-from .rules import check_agent, check_key, check_kind_name, check_root
+from .rules import (check_agent, check_dir_name, check_dir_path, check_key,
+                    check_kind_name, check_root)
 
 #: The entry-point group other modules contribute through.
 GROUP = "moxi.projects"
 #: The versions of the contract this code reads.
-INTERFACES = frozenset({1, 2, 3})
+INTERFACES = frozenset({1, 2, 3, 4})
 #: How `add --create` may make a root.
 MINTS = ("git", "dir", "refuse")
-#: The fields a `prepare` may default.
-DEFAULTABLE = ("root", "notes_root")
+#: The fields a `prepare` may default (interface 4 adds `dirs`).
+DEFAULTABLE = (
+    "dirs",
+    "notes_root",
+    "root",
+)
+_DEFAULTABLE_V2 = ("root", "notes_root")
 #: The kinds projects itself declares: labels, with no rule on their roots.
 BUILT_IN = {
     "project": "a code project: a directory, usually a git repository",
@@ -157,12 +181,13 @@ class Contribution:
     """One entry of the group that loaded: its module, interface and offerings."""
 
     __slots__ = ("module", "name", "interface", "kinds", "bad_kinds", "refuse_remove",
-                 "prepare", "questions", "answer")
+                 "prepare", "questions", "answer", "asks_on_set", "on_removed")
 
     def __init__(self, module: str, name: str, interface: int,
                  kinds: dict[str, Declared], bad_kinds: dict[str, str],
                  refuse_remove: Callable | None, prepare: Callable | None,
-                 questions: Callable | None = None, answer: Callable | None = None):
+                 questions: Callable | None = None, answer: Callable | None = None, *,
+                 asks_on_set: bool = False, on_removed: Callable | None = None):
         self.module = module
         self.name = name
         self.interface = interface
@@ -172,6 +197,8 @@ class Contribution:
         self.prepare = prepare
         self.questions = questions
         self.answer = answer
+        self.asks_on_set = asks_on_set
+        self.on_removed = on_removed
 
 
 def _kind_value(module: str, name: str, value: object, interface: int
@@ -221,7 +248,12 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
         raise ValueError("its prepare is not callable")
     questions = getattr(target, "questions", None) if interface >= 3 else None
     answer = getattr(target, "answer", None) if interface >= 3 else None
-    for name, offered in (("questions", questions), ("answer", answer)):
+    asks_on_set = getattr(target, "ASKS_ON_SET", False) if interface >= 3 else False
+    if not isinstance(asks_on_set, bool):
+        raise ValueError("its ASKS_ON_SET is not a bool")
+    on_removed = getattr(target, "on_removed", None) if interface >= 3 else None
+    for name, offered in (("questions", questions), ("answer", answer),
+                          ("on_removed", on_removed)):
         if offered is not None and not callable(offered):
             raise ValueError(f"its {name} is not callable")
     if (questions is None) != (answer is None):
@@ -239,7 +271,8 @@ def _read(ext: moxi.modules.Extension) -> Contribution:
         else:
             bad[name] = reason
     return Contribution(ext.module, ext.name, interface, kinds, bad, refuse_remove, prepare,
-                        questions, answer)
+                        questions, answer, asks_on_set=asks_on_set,
+                        on_removed=on_removed)
 
 
 class Contributions:
@@ -351,25 +384,33 @@ class Contributions:
     def defaults(self, fields: Mapping[str, object], *,
                  notes_installed: bool | None = None) -> dict[str, tuple[str, str]]:
         """The defaults the contributions supply for an `add` given `fields`, as
-        `{field: (value, module)}`.
+        `{field: (value, module)}` (directory entries keyed as `dirs.<name>`).
 
-        Every loaded interface 2 entry's `prepare` is called with a copy of the user's
-        `fields`; an entry that won't load is skipped (`skipped` says so). A default fills only a field the user left unset: a default for a field
-        in `fields` is neither merged nor compared. A value of None is no default. A
-        default may name only `root` and `notes_root`, each an absolute path, given as a
-        string; it is returned normalized. A `notes_root` default is dropped unchecked
-        while notes is not installed (`notes_installed` overrides that test). Any other name, a
-        value that isn't a string, a relative path, or a `prepare` that raises or answers
-        other than a dict or None is `Broken` naming the module. Two modules defaulting
-        one field to different values is `Broken` naming both; the user settles it by
-        passing the field.
+        Every loaded interface 2+ entry's `prepare` is called with a copy of the user's
+        `fields`; an entry that won't load is skipped (`skipped` says so). A default fills
+        only a field (or `dirs` entry) the user left unset: a default for a field in
+        `fields` is neither merged nor compared. A value of None is no default. Under
+        interfaces 2 and 3 a default may name only `root` and `notes_root`, each an
+        absolute path given as a string; interface 4 also takes `dirs`, a mapping of
+        directory name to a path string (absolute, or relative with no `..` part) or None.
+        A `notes_root` default is dropped unchecked while notes is not installed
+        (`notes_installed` overrides that test). Any other name, a value of the wrong
+        shape, an invalid path, or a `prepare` that raises or answers other than a dict
+        or None is `Broken` naming the module. Two modules defaulting one field or `dirs`
+        entry to different values is `Broken` naming both; the user settles it by passing
+        the field.
         """
         proposals: dict[str, list[tuple[str, str]]] = {}
+        dir_proposals: dict[str, list[tuple[str, str]]] = {}
+        user_dirs = fields.get("dirs") or {}
         for c in self.loaded:
             if c.prepare is None:
                 continue
+            call_fields = dict(fields)
+            if "dirs" in call_fields:
+                call_fields["dirs"] = dict(call_fields["dirs"])
             try:
-                said = c.prepare(dict(fields))
+                said = c.prepare(call_fields)
             except Exception as exc:  # noqa: BLE001 - a raising prepare is the module's
                 raise Broken(c.module, f"{c.module}'s prepare raised {_describe(exc)}",
                              _fix(c.module)) from exc
@@ -379,12 +420,46 @@ class Contributions:
                 raise Broken(c.module, f"{c.module}'s prepare answered "
                                        f"{type(said).__name__}, not a dict or None",
                              _fix(c.module))
+            allowed = DEFAULTABLE if c.interface >= 4 else _DEFAULTABLE_V2
             for name, value in said.items():
-                if name not in DEFAULTABLE:
+                if name not in allowed:
+                    allowed_words = ("root, notes_root and dirs" if c.interface >= 4
+                                     else "root and notes_root")
                     raise Broken(c.module, f"{c.module}'s prepare defaults {name!r}; a "
-                                           "default may name only root and notes_root",
+                                           f"default may name only {allowed_words}",
                                  _fix(c.module))
                 if value is None:
+                    continue
+                if name == "dirs":
+                    if not isinstance(value, Mapping):
+                        raise Broken(c.module, f"{c.module}'s prepare defaults dirs to "
+                                               f"{value!r}, not a dict or None",
+                                     _fix(c.module))
+                    for dir_name, dir_path in value.items():
+                        try:
+                            checked_name = check_dir_name(dir_name)
+                        except Refused as exc:
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{dir_name!r}: {exc.reason}",
+                                         _fix(c.module)) from exc
+                        if dir_path is None:
+                            continue
+                        if not isinstance(dir_path, str):
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{checked_name!r} to {dir_path!r}, "
+                                                   "not a string", _fix(c.module))
+                        if checked_name in user_dirs:
+                            continue
+                        try:
+                            checked_path = check_dir_path(dir_path, checked_name)
+                        except Refused as exc:
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{checked_name!r} to {dir_path!r}: "
+                                                   f"{exc.reason}",
+                                         f"{_fix(c.module)}, or pass --dir "
+                                         f"{checked_name}=PATH yourself") from exc
+                        dir_proposals.setdefault(checked_name, []).append(
+                            (checked_path, c.module))
                     continue
                 if name == "notes_root":
                     if notes_installed is None:
@@ -412,6 +487,15 @@ class Contributions:
                                       f"{spelled}",
                              f"pass --{name.replace('_', '-')} yourself to settle it")
             out[name] = said[0]
+        for dir_name, said in dir_proposals.items():
+            values = {os.path.normcase(value) for value, _m in said}
+            if len(values) > 1:
+                modules = tuple(dict.fromkeys(module for _v, module in said))
+                spelled = "; ".join(f"{module} says {value}" for value, module in said)
+                raise Broken(modules, f"the modules disagree on the default dir "
+                                      f"{dir_name!r}: {spelled}",
+                             f"pass --dir {dir_name}=PATH yourself to settle it")
+            out[f"dirs.{dir_name}"] = said[0]
         return out
 
     def remove_refusals(self, project: Project) -> list[tuple[str, str]]:
@@ -450,15 +534,46 @@ class Contributions:
                 out.append((c.module, said, None))
         return out
 
+    def tell_removed(self, project: Project) -> list[str]:
+        """Tell every loaded entry that offers `on_removed` that `project` was removed,
+        in load order, each whatever the one before it did. Returns the sentences for the
+        remove's answer: each one an entry returned, and, for an entry that raised or
+        answered other than a sentence or None, one naming the module, what it said and
+        the fix. Never raises: the row is gone already. Call it after the delete's write,
+        outside any write transaction, since an entry may write."""
+        said: list[str] = []
+        for c in self.loaded:
+            if c.on_removed is None:
+                continue
+            try:
+                answer = c.on_removed(project)
+            except Exception as exc:  # noqa: BLE001 - a raising link never undoes a remove
+                fix = getattr(exc, "fix", None)
+                said.append(f"{c.module} could not be told that project {project.key!r} "
+                            f"was removed ({_describe(exc)}), so what it keeps under "
+                            f"that name stays; fix: "
+                            f"{fix if isinstance(fix, str) and fix else _fix(c.module)}")
+                continue
+            if answer is None:
+                continue
+            if not isinstance(answer, str) or not answer.strip():
+                said.append(f"{c.module}'s on_removed answered {answer!r}, not a sentence "
+                            f"or None, so what it keeps under the name "
+                            f"{project.key!r} may stay; fix: {_fix(c.module)}")
+                continue
+            said.append(_one_line(answer))
+        return said
+
     def questions(self, fields: Mapping[str, object]
                   ) -> tuple[tuple[Question, ...], list[str]]:
-        """The questions the loaded contributions put to an add, given `fields` (the row
-        as written, and `mint`), in the order the entries loaded; and a warning for each
-        module whose `questions` raised or answered out of shape, which puts none."""
+        """The questions for `fields` in load order. If `changed` is in `fields`, only
+        links that opt into set questions are asked. A module whose questions raise or
+        answer out of shape gets a warning and contributes no questions."""
         found: list[Question] = []
         warnings: list[str] = []
+        on_set = "changed" in fields
         for c in self.loaded:
-            if c.questions is None:
+            if c.questions is None or (on_set and not c.asks_on_set):
                 continue
             try:
                 said = c.questions(dict(fields))
@@ -473,15 +588,16 @@ class Contributions:
 
     def settle(self, questions: Sequence[Question], project: Project, *,
                given: Mapping[tuple[str, str], str] | None = None,
-               ask: Callable[[Question], str | None] | None = None) -> Settled:
-        """Answer `questions` for `project`, just added, and act on each answer.
+               ask: Callable[[Question], str | None] | None = None,
+               on_set: bool = False) -> Settled:
+        """Answer `questions` for the project just written and act on each answer.
 
         In order, each question whose `after` is met (its earlier question answered that
         value; else it is passed over) takes its `preset`, else the answer in `given`
         (keyed by `(module, key)`), else what `ask` returns (None for no answer). One
         with no answer is not asked: `Settled.asked` gets a line naming the command that
         sets it later. An answer that isn't one of the choices (matched ignoring case and
-        surrounding spaces), or an `answer` that raises, leaves the project added and
+        surrounding spaces), or an `answer` that raises, keeps the written row and
         puts a warning naming the failure and that command."""
         by_module = {c.module: c for c in self.loaded if c.answer is not None}
         settled = Settled()
@@ -506,9 +622,10 @@ class Contributions:
             values[(q.module, q.key)] = value
             try:
                 said = by_module[q.module].answer(project, q.key, value)
-            except Exception as exc:  # noqa: BLE001 - a failing answer leaves the add as it is
+            except Exception as exc:  # noqa: BLE001 - a failing answer leaves the row as it is
+                act = "updated" if on_set else "added"
                 settled.warnings.append(f"{q.module}'s answer to {q.key!r} failed "
-                                        f"({_describe(exc)}), so the project is added "
+                                        f"({_describe(exc)}), so the project is {act} "
                                         f"without it; to set it: {q.later}")
                 continue
             settled.answered.append({"module": q.module, "key": q.key, "value": value})
@@ -533,7 +650,7 @@ class Settled:
 
 
 def asked_line(q: Question) -> str:
-    """The line an add prints for question `q` when it doesn't ask it."""
+    """The line naming how to answer question `q` later."""
     suggested = f" (suggested: {q.suggested})" if q.suggested is not None else ""
     return f"{q.module} asks: {q.text}{suggested}; to set it later: {q.later}"
 
@@ -726,17 +843,19 @@ class Planned:
 
 def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
              lead: str | None = None, notes_root: str | None = None,
+             dirs: Mapping[str, str] | None = None,
              contributions: Contributions | None = None,
              notes_installed: bool | None = None) -> Planned:
     """Check an `add` against every rule before anything is made or written.
 
-    In order: the key's rules; a typed `notes_root` only while notes is installed (`notes_installed`
-    overrides that test); while some entry won't load, a kind some module declares (else
-    `Broken`, since that entry may be the kind's home); the defaults the loaded
-    contributions supply for fields the user left unset, merged; a root, typed or
-    defaulted (else `Usage`, exit 2); the root, notes root and lead rules; the kind,
-    usable (`Contributions.kind`); then the kind's check on the merged row. Typed paths
-    must already be absolute (`rules.absolutize` makes a command line's so).
+    In order: the key's rules; a typed `notes_root` only while notes is installed
+    (`notes_installed` overrides that test); while some entry won't load, a kind some
+    module declares (else `Broken`, since that entry may be the kind's home); the
+    defaults the loaded contributions supply for fields (and `dirs` entries) the user
+    left unset, merged; a root, typed or defaulted (else `Usage`, exit 2); the root,
+    notes root, dirs and lead rules; the kind, usable (`Contributions.kind`); then the
+    kind's check on the merged row. Typed paths must already be absolute
+    (`rules.absolutize` or `rules.expand_dir_path` makes a command line's so).
 
     An entry that won't load is skipped otherwise: the plan carries the warning
     `Contributions.skipped` gives.
@@ -747,6 +866,14 @@ def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
     kind = check_kind_name(kind)
     if notes_root is not None:
         _notes_gate(notes_installed=notes_installed)
+    checked_dirs: dict[str, str] = {}
+    if dirs is not None:
+        if not isinstance(dirs, Mapping):
+            raise Refused("dirs must be a mapping of name to path",
+                          "pass --dir NAME=PATH")
+        for dir_name, dir_path in sorted(dirs.items()):
+            checked_name = check_dir_name(dir_name)
+            checked_dirs[checked_name] = check_dir_path(dir_path, checked_name)
     contributions = contributions if contributions is not None else load()
     if contributions.unloadable and kind not in contributions.names():
         contributions.kind(kind, "add")
@@ -758,12 +885,18 @@ def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
         fields["lead"] = lead
     if notes_root is not None:
         fields["notes_root"] = check_root(notes_root, "notes_root")
+    if checked_dirs:
+        fields["dirs"] = dict(checked_dirs)
     supplied = contributions.defaults(fields, notes_installed=notes_installed)
-    row = {"key": key, "root": fields.get("root"), "kind": kind,
-           "lead": None if lead is None else check_agent(lead, "lead"),
-           "notes_root": fields.get("notes_root")}
+    row_dirs = dict(checked_dirs)
+    row: dict[str, object] = {"key": key, "root": fields.get("root"), "kind": kind,
+                              "lead": None if lead is None else check_agent(lead, "lead"),
+                              "notes_root": fields.get("notes_root"), "dirs": row_dirs}
     for name, (value, _module) in supplied.items():
-        row[name] = value
+        if name.startswith("dirs."):
+            row_dirs[name[len("dirs."):]] = value
+        else:
+            row[name] = value
     if row["root"] is None:
         unloadable = tuple(dict.fromkeys(module for module, _r in contributions.unloadable))
         maybe = (f" ({', '.join(unloadable)} won't load, and may be the one that would)"
@@ -780,8 +913,9 @@ def plan_set(key: str, *, contributions: Contributions | None = None,
     """Check a `set` of `changes` on project `key` before it is written; return the kind
     whose check passed, or None when none ran.
 
-    `changes` holds the fields named (`root`, `kind`, `lead`, `notes_root`; None clears
-    `lead` and `notes_root`). A `set` never takes defaults. A typed `notes_root` needs
+    `changes` holds the fields named (`root`, `kind`, `lead`, `notes_root`, `dirs`; None
+    clears `lead` and `notes_root`, and a `dirs` mapping maps each directory name to a
+    path or None to clear it). A `set` never takes defaults. A typed `notes_root` needs
     notes installed. The row's kind, named or kept, must be usable (`Contributions.kind`)
     and has its check run on the row as it would stand. A blocked kind is `Broken`. An
     unknown kind is `Broken` while some entry won't load, since that entry may be its home
@@ -789,18 +923,32 @@ def plan_set(key: str, *, contributions: Contributions | None = None,
     module is gone, stays as a label with no check. A set of a usable kind goes ahead past
     an entry that won't load. Raises `NotFound` for an unknown key.
     """
-    unknown = set(changes) - {"root", "kind", "lead", "notes_root"}
+    unknown = set(changes) - {"root", "kind", "lead", "notes_root", "dirs"}
     if unknown:
         raise Usage(f"set can't change {', '.join(sorted(unknown))}",
-                    "it changes root, kind, lead and notes_root")
+                    "it changes root, kind, lead, notes_root and dirs")
     if changes.get("notes_root") is not None:
         _notes_gate(notes_installed=notes_installed)
     current = api.get(key)
     contributions = contributions if contributions is not None else load()
-    row = {"key": current.key, "root": current.root, "kind": current.kind,
-           "lead": current.lead, "notes_root": current.notes_root}
+    row: dict[str, object] = {"key": current.key, "root": current.root,
+                              "kind": current.kind, "lead": current.lead,
+                              "notes_root": current.notes_root,
+                              "dirs": dict(current.dirs)}
     for name, value in changes.items():
-        if value is None:
+        if name == "dirs":
+            if not isinstance(value, Mapping):
+                raise Refused("dirs must be a mapping of name to path or None",
+                              "pass --dir NAME=PATH or --no-dir NAME")
+            updated_dirs = dict(current.dirs)
+            for dir_name, dir_value in sorted(value.items()):
+                checked_name = check_dir_name(dir_name)
+                if dir_value is None:
+                    updated_dirs.pop(checked_name, None)
+                else:
+                    updated_dirs[checked_name] = check_dir_path(dir_value, checked_name)
+            row["dirs"] = updated_dirs
+        elif value is None:
             row[name] = None
         elif name in ("root", "notes_root"):
             row[name] = check_root(value, name)

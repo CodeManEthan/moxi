@@ -3,11 +3,16 @@
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
 // again, and under them `Open`, the link to the session's page, `Resume` into Home's box
-// where launcher can resume the session, and `Copy id`.
+// where launcher can resume the session (for a stored copy of a cloud session, `Open in
+// Claude`, its claude.ai/code link, in that place), and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// `Open` and `Copy id` come from the row itself, so they are there
-// while the answer is on its way and when it does not come. `Resume` comes from launcher's
+// `Open` and `Copy id` come from the row itself, so they are there while the answer is on
+// its way and when it does not come. So does a running launch's model, on the `Session`
+// line, where the answer gives none: the Running table leaves it out of its line. So does the row's own message (`said`), which the
+// table leaves out of its line: as `You` where it was typed, else as `Reply`, until the
+// answer comes, when the read fails, and when the answer has no such piece; the answer's
+// own message of that kind replaces it. `Resume` comes from launcher's
 // answer, not this one: it is absent without launcher and where launcher can't resume the
 // session, and nothing stands in its place. The harness command line stays; on a row that
 // links `Resume` its label reads `Resume command`, so the two read apart.
@@ -19,7 +24,7 @@ import type { FeedState } from "./views.ts";
 import type { ListRow, Message, Root, SessionAnswer, SessionSubagent } from "./list-feed.ts";
 import { CACHE_LABEL, CACHE_LINK } from "./clocks.ts";
 import { folderWords, GONE, noticeOf, startWords, timeWords } from "./list.ts";
-import type { RowView, StatusLine } from "./list.ts";
+import type { RowSaid, RowView, StatusLine } from "./list.ts";
 import type { Times } from "/m/ui/client.js";
 
 /** A message is shown up to this many characters; the transcript has the rest. */
@@ -39,6 +44,8 @@ export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPY_ID = "Copy id";
 export const OPEN_PAGE = "Open";
+/** The link a stored cloud copy's opened row shows where another row shows `Resume`. */
+export const OPEN_IN_CLAUDE = "Open in Claude";
 /** What an opened row says before its answer. */
 export const OPENED_WAITING = "Reading the session…";
 
@@ -104,6 +111,9 @@ export interface OpenedView {
   transcript: { text: string; route: string } | null;
   /** The link that opens Home's box on this session. Null where launcher can't resume it. */
   box: { text: string; route: string } | null;
+  /** A stored cloud copy's claude.ai/code link, `Open in Claude`, drawn where `box` is;
+   * null on every other row. */
+  cloud: { text: string; href: string } | null;
   copyId: { text: string; id: string };
 }
 
@@ -122,6 +132,11 @@ export function saidText(message: Message | null | undefined): string | null {
   if (text === "") return null;
   if (charCount(text) > OPENED_MAX) return `${cutAt(text, OPENED_MAX).trimEnd()}…`; // noqa: MX7 -- cutAt cuts text
   return message.truncated === true ? `${text}…` : text;
+}
+
+/** The row's own message as the opened row shows it, under `label`. */
+function rowSaid(label: string, message: RowSaid, on: string, today: string, times: Times): SaidView | null {
+  return said(label, { at: message.at, text: message.text, truncated: false }, on, today, times);
 }
 
 function said(label: string, message: Message | null | undefined, on: string, today: string, times: Times): SaidView | null {
@@ -191,12 +206,20 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * `You` is the session's newest typed message and `Reply` the model's newest message
  * after it; a session a program started shows no `You`. `Subagents` lists the ones the
  * answer carries and says nothing of how many more there are: the transcript lists them
- * all. A row that had one line when closed shows what its answer carries all the same,
- * which is then the reply, the `Session` line and the command.
+ * all.
+ *
+ * The row's own message (`row.said`) stands as `You` when it was typed, else as `Reply`,
+ * before the answer, when the read fails, and when the answer carries no message of that
+ * kind. A session a program started has no message of the row's own.
+ *
+ * The `Session` line names the model the answer gives, else the launch's (`row.model`);
+ * with no answer, it stands for a running launch with its model alone, as the harness
+ * and the model.
  *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
  * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
- * into Home's box.
+ * into Home's box. A stored copy of a cloud session has no `Resume` and no command: its
+ * link, from the answer or else the row, is `Open in Claude`.
  *
  * `roots` are the list's harnesses whose sessions were not all read. A Codex session's
  * subagents are found by reading every Codex session, so when part of those could not be
@@ -209,6 +232,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   const answer = feed?.value ?? null;
   const heldIn = answer?.held_in ?? row.heldIn ?? "live";
   const canBox = resumable && heldIn === "live";
+  const link = typeof answer?.link === "string" && answer.link !== "" ? answer.link : row.link ?? null;
   const view: OpenedView = {
     status: openedStatus(feed),
     prompt: null,
@@ -220,11 +244,23 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     resume: null,
     transcript: row.route !== null ? { text: OPEN_PAGE, route: row.route } : null,
     box: canBox ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
+    cloud: heldIn === "cloud" && link !== null ? { text: OPEN_IN_CLAUDE, href: link } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
-  if (answer === null) return view;
-  view.prompt = answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times);
-  view.reply = said(REPLY, answer.reply, row.on, today, times);
+  const own = row.said;
+  const ownPrompt = own !== null && own.you ? rowSaid(YOU, own, row.on, today, times) : null;
+  const ownReply = own !== null && !own.you ? rowSaid(REPLY, own, row.on, today, times) : null;
+  view.prompt = ownPrompt;
+  view.reply = ownReply;
+  if (answer === null) {
+    if (row.model !== null) {
+      const launch = { harness: row.harness, model: row.model, started: null, changed: null };
+      view.session = { label: SESSION, ...sessionLine(launch, today, times) };
+    }
+    return view;
+  }
+  view.prompt = (answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times)) ?? ownPrompt;
+  view.reply = said(REPLY, answer.reply, row.on, today, times) ?? ownReply;
   if (answer.subagents !== null && answer.subagents.length > 0) {
     const unread = answer.harness === "codex"
       ? roots.find((root) => root.harness === "codex" && root.reason === null
@@ -236,7 +272,8 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       notice: unread !== undefined ? noticeOf(unread).line : null,
     };
   }
-  view.session = { label: SESSION, ...sessionLine(answer, today, times) };
+  const model = label(answer.model) ?? row.model;
+  view.session = { label: SESSION, ...sessionLine({ ...answer, model }, today, times) };
   if (heldIn === "live" && answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {

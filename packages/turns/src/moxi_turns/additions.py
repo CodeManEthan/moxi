@@ -17,8 +17,10 @@ their caller passed `additions=`, which then replaces that call.
 
 What turns itself adds, per harness:
 
-- Claude: `--plugin-dir` for the runner and for the gate, and `MOXI_TURNS_ENDPOINT`, the
-  absolute endpoint command the runner spawns, so a launch loads both plugins and gets
+- Claude: `--plugin-dir` for the runner and for the gate, a third for `/previous`'s
+  plugin when the `claude` the launch's `PATH` finds has panes (2.1.351 or newer; one
+  whose version can't be read counts as older), and `MOXI_TURNS_ENDPOINT`, the
+  absolute endpoint command the runner spawns, so a launch loads the plugins and gets
   an endpoint with no user-scope install. The folders are the copy turns' setup placed
   in its data dir when this environment owns that copy and it is current, else the
   package's own. The command is the one turns' config and this Python environment give,
@@ -132,6 +134,7 @@ import json
 import logging
 import os
 import re
+import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -305,7 +308,10 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
     options and notes. `cwd` and `env` are the launch's as composed so far; `session_id`
     is the id the launcher minted and gives the harness, when it has one; `commands` the
     session commands this launch grants, bound to `session_id` when there is one. `env`
-    goes to the contributors only; turns' own additions read no variable from it.
+    goes to the contributors; turns' own additions read only its `PATH`, for Claude, to
+    find the `claude` the launch runs: its argv names the runner's and the gate's
+    folders, and `/previous`'s third when that Claude Code has panes
+    (`moxi_turns.claude_setup.claude_plugin_dirs`).
 
     For Claude and Pi, `env` of the result always holds `MOXI_TURNS_ENDPOINT`, the
     endpoint command the runner or extension spawns, and `MOXI_TURNS_GUARDS_SEEN`, the
@@ -348,8 +354,8 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
         from .claude_setup import ENDPOINT_ENV, claude_plugin_dirs, launch_endpoint
         from .guards import seen as guards_seen
 
-        runner, gate = claude_plugin_dirs()
-        argv += ["--plugin-dir", str(runner), "--plugin-dir", str(gate)]
+        for plugin_dir in claude_plugin_dirs(_launch_claude(env)):
+            argv += ["--plugin-dir", str(plugin_dir)]
         out_env[ENDPOINT_ENV] = launch_endpoint()
         out_env[guards_seen.GUARDS_SEEN_ENV] = str(guards_seen.record_path())
     if harness == "pi":
@@ -400,6 +406,12 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
     out_env.update(server_env)
     options = merge_options(options, server_options)
     return LaunchAdditions(harness, tuple(argv), out_env, options, tuple(notes))
+
+
+def _launch_claude(env: Mapping[str, str]) -> str | None:
+    """The `claude` a launch with `env` runs: the one its `PATH` finds, else this
+    process's."""
+    return shutil.which("claude", path=env.get("PATH") or os.environ.get("PATH"))
 
 
 def _pi_extension():
@@ -684,6 +696,11 @@ def _entry(harness: str, spec: McpServer) -> dict[str, object]:
     return entry
 
 
+def codex_server(spec: McpServer) -> dict[str, object]:
+    """One server as Codex's config takes it, its token as the name of its variable."""
+    return _entry("codex", spec)
+
+
 def opencode_server(spec: McpServer) -> dict[str, object]:
     """One server as OpenCode's config takes it, its token as `{env:VAR}`."""
     return _entry("opencode", spec)
@@ -839,12 +856,14 @@ def rows() -> list:
     out = []
     for b in group.broken:
         out.append(moxi_doctor.Row(MODULE, f"additions {b.module}", "fail", b.reason,
-                                   "reinstall or fix that module"))
+                                   problem="A module's launch additions could not be loaded",
+                                   fix_words="Reinstall or fix that module"))
     cwd = os.getcwd()
     env = MappingProxyType(dict(os.environ))
     owners: dict[str, dict[str, str]] = {harness: {} for harness in HARNESSES}
     reserved = group.modules()
     legacy = codex_legacy_policy(env)
+    legacy_reason = _legacy_why(legacy) if legacy else None
     for contributor in group.contributors:
         adds, skips, notes, serious = [], [], [], False
         left_out: dict[str, list[str]] = {}
@@ -859,8 +878,8 @@ def rows() -> list:
             owner = owners[harness]
             for why in _left_out(rendered, harness, owner, contributor.module, reserved):
                 left_out.setdefault(why, []).append(harness)
-            if harness == "codex" and legacy and rendered.tokened:
-                left_out.setdefault(_legacy_why(legacy), []).append(harness)
+            if harness == "codex" and legacy_reason and rendered.tokened:
+                left_out.setdefault(legacy_reason, []).append(harness)
             for name in rendered.servers:
                 if _taken(name, contributor.module, owner, reserved) is None:
                     owner[name] = contributor.module
@@ -871,20 +890,34 @@ def rows() -> list:
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}", "fail" if serious else "warn",
                 "; ".join(skips) + (f"; adds to {', '.join(adds)}" if adds else "")
-                + noted))
+                + noted,
+                problem="A module's launch additions are skipped on a harness"))
         else:
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}", "ok",
                 (f"adds to {', '.join(adds)}" if adds else "adds nothing here") + noted))
         if left_out:
+            has_legacy = legacy_reason is not None and legacy_reason in left_out
+            has_omission = any(why != legacy_reason for why in left_out)
+            if has_omission:
+                problem = ("Some launches omit an MCP server and a Codex launch replaces "
+                           "the configured environment lists" if has_legacy else
+                           "An MCP server that a module offers is left out of some launches")
+                words = (f"Correct a bad name or URL in {contributor.module}; a launch "
+                         f"through {contributor.module} can supply the token variable")
+                if has_legacy:
+                    words += ("; write Codex's shell_environment_policy exclude and "
+                              "include_only as filters")
+            else:
+                problem = ("A Codex launch with an MCP token replaces the configured "
+                           "environment lists")
+                words = ("Write Codex's shell_environment_policy exclude and "
+                         "include_only as filters")
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}: mcp_servers", "warn",
                 "; ".join(f"{', '.join(harnesses)}: {why}"
                           for why, harnesses in left_out.items()),
-                f"a launch through {contributor.module} stamps a server's token variable; "
-                f"a bad name or URL is {contributor.module}'s to fix"
-                + ("; write Codex's shell_environment_policy exclude and include_only as "
-                   "filters" if legacy and _legacy_why(legacy) in left_out else "")))
+                problem=problem, fix_words=words))
     return out
 
 

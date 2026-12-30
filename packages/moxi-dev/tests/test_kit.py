@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import hashlib
 import json
 import os
 import socket
@@ -119,7 +120,8 @@ def test_every_selection_variable_the_kit_reads_is_in_selection_env(tmp_path):
     changed.write_text("packages/x/a.py\0", encoding="utf-8")
     env = Recording({testing.TIERS_ENV: "all", testing.CHANGED_ENV: str(changed),
                      testing.TIMED_ENV: "hold",
-                     testing.LEAVE_OUT_ENV: "browser", testing.SHARD_ENV: "1/2"})
+                     testing.LEAVE_OUT_ENV: "browser", testing.SHARD_ENV: "1/2",
+                     testing.PART_ENV: "1/3"})
     testing.selection(env)
     # Each variable is read whether or not it is set, a finding's name included.
     read = {name for name in env.read if name.startswith("MOXI_TEST_")}
@@ -137,10 +139,292 @@ def test_selection_env_names_every_collection_choice():
         testing.CHANGED_ENV,
         testing.FINDING_ENV,
         testing.LEAVE_OUT_ENV,
+        testing.PART_ENV,
         testing.SHARD_ENV,
         testing.TIERS_ENV,
         testing.TIMED_ENV,
     )))
+
+
+# --- parts: every nth test of what the selection leaves --------------------------------
+
+def _part_ids(result) -> list[str]:
+    return [line for line in result.outlines if "::" in line]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 7, 9, 12])
+def test_the_parts_of_a_collection_hold_each_test_once_in_collected_order(
+        pytester, monkeypatch, n):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(
+        test_a="\n".join(f"def test_{number}(): pass" for number in range(5)),
+        test_b="\n".join(f"def test_{number}(): pass" for number in range(4)))
+    every = [f"test_a.py::test_{number}" for number in range(5)] + [
+        f"test_b.py::test_{number}" for number in range(4)]
+    parts = []
+    for k in range(1, n + 1):
+        monkeypatch.setenv(testing.PART_ENV, f"{k}/{n}")
+        result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q",
+                                               "--collect-only")
+        parts.append(_part_ids(result))
+        assert result.ret == (pytest.ExitCode.OK if parts[-1]
+                              else pytest.ExitCode.NO_TESTS_COLLECTED)
+    assert parts == [every[k::n] for k in range(n)]
+    # More parts than tests leaves the last ones empty.
+    assert sum(not part for part in parts) == max(0, n - len(every))
+
+
+def test_a_part_splits_what_the_run_s_own_marks_and_keywords_leave(pytester, monkeypatch):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_marked="\n".join([
+        "import pytest",
+        *(f"@pytest.mark.browser\ndef test_page_{number}(): pass" for number in range(6)),
+        *(f"def test_plain_{number}(): pass" for number in range(6)),
+    ]))
+    monkeypatch.setenv(testing.PART_ENV, "2/3")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q", "--collect-only",
+                                           "-m", "browser", "-k", "not page_0")
+    assert _part_ids(result) == ["test_marked.py::test_page_2",
+                                 "test_marked.py::test_page_5"]
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_part_with_no_test_fails_the_run(pytester, monkeypatch, workers):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_two="def test_one(): pass\ndef test_two(): pass\n")
+    monkeypatch.setenv(testing.PART_ENV, "3/3")
+    args = ["-p", "no:cacheprovider", "-q", *(["-n", workers] if workers else [])]
+    assert pytester.runpytest_subprocess(*args).ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    monkeypatch.setenv(testing.PART_ENV, "2/3")
+    result = pytester.runpytest_subprocess(*args)
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("value", ["0/3", "4/3", "1/0", "3", "a/b", "-1/3", "1/3/5"])
+def test_a_bad_part_is_a_usage_error(value):
+    with pytest.raises(pytest.UsageError, match="k from 1 to n"):
+        testing.selection({testing.PART_ENV: value})
+
+
+def test_an_empty_part_is_no_part():
+    assert testing.selection({testing.PART_ENV: ""}).part is None
+    assert testing.selection({testing.PART_ENV: "2/3"}).part == (2, 3)
+
+
+# --- a part's collection: what the receipt of a check's part reads ---------------------
+
+def _part_run(pytester, monkeypatch, part, *args, durations=None):
+    """Run the pytester tree under `part`, its durations to a file of its own; the
+    run's result and its durations file's `part` entry."""
+    where = durations or pytester.path / f"durations-{part.replace('/', '-')}.json"
+    monkeypatch.setenv(testing.PART_ENV, part)
+    monkeypatch.setenv(testing.DURATIONS_ENV, str(where))
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q", *args)
+    body = json.loads(where.read_text(encoding="utf-8"))
+    return result, body
+
+
+def _two_files(pytester, a=5, b=4):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(
+        test_a="\n".join(f"def test_{number}(): pass" for number in range(a)),
+        test_b="\n".join(f"def test_{number}(): pass" for number in range(b)))
+    return [f"test_a.py::test_{number}" for number in range(a)] + [
+        f"test_b.py::test_{number}" for number in range(b)]
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_each_part_of_an_odd_count_names_the_whole_collection_and_its_own_half(
+        pytester, monkeypatch, workers):
+    """The odd count, alone and under xdist: one count however many workers."""
+    every = _two_files(pytester)
+    extra = ["-n", workers] if workers else []
+    halves = []
+    for k in (1, 2):
+        result, body = _part_run(pytester, monkeypatch, f"{k}/2", *extra)
+        assert result.ret == pytest.ExitCode.OK
+        found = body["part"]
+        assert found == {"part": f"{k}/2", "collected": 9,
+                         "digest": testing.collection_digest(every),
+                         "selected": len(every[k - 1::2]), "ran": len(every[k - 1::2]),
+                         "omitted": {}, "agree": True}
+        halves.append(set(body["tests"]))
+    assert [len(half) for half in halves] == [5, 4]
+    assert not halves[0] & halves[1] and halves[0] | halves[1] == set(every)
+
+
+def test_the_digest_is_of_the_ordered_ids_as_compact_utf8_json():
+    ids = ["test_a.py::test_ü", "test_a.py::test_1"]
+    want = hashlib.sha256('["test_a.py::test_ü","test_a.py::test_1"]'.encode("utf-8"))
+    assert testing.collection_digest(ids) == want.hexdigest()
+    assert testing.collection_digest(ids[::-1]) != want.hexdigest()
+
+
+def test_a_collection_that_changed_between_the_parts_reads_another_digest(pytester,
+                                                                         monkeypatch):
+    every = _two_files(pytester)
+    _, first = _part_run(pytester, monkeypatch, "1/2")
+    pytester.makepyfile(test_b="\n".join(f"def test_{number}(): pass" for number in range(5)))
+    _, second = _part_run(pytester, monkeypatch, "2/2")
+    assert first["part"]["digest"] == testing.collection_digest(every)
+    assert second["part"]["digest"] != first["part"]["digest"]
+    assert (first["part"]["collected"], second["part"]["collected"]) == (9, 10)
+    # The same count in another order is another digest too: equal counts prove nothing.
+    pytester.makepyfile(test_b="\n".join(f"def test_{number}(): pass"
+                                          for number in reversed(range(4))))
+    _, moved = _part_run(pytester, monkeypatch, "1/2")
+    assert moved["part"]["collected"] == 9
+    assert moved["part"]["digest"] != first["part"]["digest"]
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_an_empty_half_ends_with_exit_5_and_says_what_it_collected(pytester, monkeypatch,
+                                                                   workers):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_one="def test_it(): pass\n")
+    extra = ["-n", workers] if workers else []
+    result, body = _part_run(pytester, monkeypatch, "2/2", *extra)
+    assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    assert body["part"] == {"part": "2/2", "collected": 1,
+                            "digest": testing.collection_digest(["test_one.py::test_it"]),
+                            "selected": 0, "ran": 0, "omitted": {}, "agree": True}
+    result, body = _part_run(pytester, monkeypatch, "1/2", *extra)
+    assert result.ret == pytest.ExitCode.OK and body["part"]["ran"] == 1
+
+
+def test_a_skip_counts_as_ran_and_a_rerun_counts_once(pytester, monkeypatch):
+    pytester.makeconftest(
+        'import pytest\n'
+        'from _pytest.runner import runtestprotocol\n'
+        'pytest_plugins = ["moxi_dev.testing"]\n'
+        '\n'
+        '@pytest.hookimpl(tryfirst=True)\n'
+        'def pytest_runtest_protocol(item, nextitem):\n'
+        '    # As a rerun plugin does: each phase runs and reports twice.\n'
+        '    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)\n'
+        '    runtestprotocol(item, nextitem=nextitem, log=True)\n'
+        '    runtestprotocol(item, nextitem=nextitem, log=True)\n'
+        '    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)\n'
+        '    return True\n')
+    pytester.makepyfile(test_it="import pytest\n"
+                                "def test_plain(): pass\n"
+                                "def test_other(): pass\n"
+                                "@pytest.mark.skip(reason='not here')\n"
+                                "def test_skipped(): pass\n")
+    result, body = _part_run(pytester, monkeypatch, "1/2")
+    assert result.ret == pytest.ExitCode.OK
+    # test_plain and test_skipped: two tests, each reported twice, counted once.
+    assert body["part"]["selected"] == body["part"]["ran"] == 2
+    assert body["tests"]["test_it.py::test_skipped"]["outcome"] == "skipped"
+
+
+def test_a_part_names_the_tests_of_a_tier_left_out_the_same_in_each_part(pytester,
+                                                                         monkeypatch):
+    """The browser omission: Chromium can't start, so the check leaves the tier out."""
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_page="\n".join([
+        "import pytest",
+        *(f"@pytest.mark.browser\ndef test_page_{number}(): pass" for number in range(3)),
+        *(f"def test_plain_{number}(): pass" for number in range(3)),
+    ]))
+    monkeypatch.setenv(testing.LEAVE_OUT_ENV, "browser")
+    found = []
+    for k in (1, 2):
+        _, body = _part_run(pytester, monkeypatch, f"{k}/2", "-m", "not browser")
+        found.append(body["part"])
+    assert [one["omitted"] for one in found] == [{"browser": 3}, {"browser": 3}]
+    assert found[0]["digest"] == found[1]["digest"] and found[0]["collected"] == 3
+    assert found[0]["selected"] + found[1]["selected"] == 3
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_run_cut_in_the_middle_has_already_said_what_it_collected(pytester, monkeypatch,
+                                                                    workers):
+    """The cut: the entry is written at the cut, before the first test runs, by a run
+    alone and by each xdist worker."""
+    seen = pytester.path / "seen.json"
+    where = pytester.path / "durations.json"
+    # Read once collection is done and before the first test runs, outside the fence; under
+    # xdist in a worker, since the controller collects nothing.
+    pytester.makeconftest(
+        "import pathlib\n"
+        "import pytest\n"
+        'pytest_plugins = ["moxi_dev.testing"]\n'
+        "\n"
+        "@pytest.hookimpl(wrapper=True)\n"
+        "def pytest_runtestloop(session):\n"
+        "    if not session.config.pluginmanager.has_plugin('dsession'):\n"
+        f"        pathlib.Path({str(seen)!r}).write_text(\n"
+        f"            pathlib.Path({str(where)!r}).read_text())\n"
+        "    return (yield)\n")
+    pytester.makepyfile(test_it="def test_one(): pass\ndef test_other(): pass\n")
+    extra = ["-n", workers] if workers else []
+    result, body = _part_run(pytester, monkeypatch, "1/2", *extra, durations=where)
+    assert result.ret == pytest.ExitCode.OK
+    early = json.loads(seen.read_text())
+    assert early["part"]["ran"] is None and early["part"]["selected"] == 1
+    assert early["part"]["digest"] == body["part"]["digest"]
+    assert "tests" not in early and body["part"]["ran"] == 1
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_an_early_write_the_system_refuses_ends_no_collection(pytester, monkeypatch,
+                                                              workers):
+    """Windows can refuse xdist's workers replacing the same file at once: the refused
+    write at the cut passes, and the run's end writes the entry whole."""
+    where = pytester.path / "durations.json"
+    pytester.makeconftest(
+        "import os\n"
+        "import pytest\n"
+        'pytest_plugins = ["moxi_dev.testing"]\n'
+        "real = os.replace\n"
+        "refusing = False\n"
+        "\n"
+        "def replace(src, dst, **kw):\n"
+        "    if refusing:\n"
+        "        raise PermissionError(13, 'Access is denied', str(dst))\n"
+        "    return real(src, dst, **kw)\n"
+        "\n"
+        "os.replace = replace\n"
+        "\n"
+        "@pytest.hookimpl(wrapper=True)\n"
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    global refusing\n"
+        "    refusing = True\n"
+        "    try:\n"
+        "        return (yield)\n"
+        "    finally:\n"
+        "        refusing = False\n")
+    pytester.makepyfile(test_it="def test_one(): pass\ndef test_other(): pass\n"
+                                "def test_third(): pass\n")
+    extra = ["-n", workers] if workers else []
+    result, body = _part_run(pytester, monkeypatch, "1/2", *extra, durations=where)
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str()
+    assert body["part"]["selected"] == body["part"]["ran"] == 2
+    assert body["part"]["agree"] is True and body["part"]["collected"] == 3
+    assert not [path.name for path in pytester.path.iterdir() if path.suffix == ".part"]
+
+
+def test_workers_whose_collections_differ_do_not_agree(pytester):
+    config = pytester.parseconfig("-p", "no:cacheprovider")
+    durations = testing._Durations(config)
+    one = {"part": "1/2", "collected": 3, "digest": "a", "selected": 2, "omitted": {}}
+    for found in (one, {**one, "digest": "b"}):
+        durations.pytest_testnodedown(type("Node", (), {"workeroutput": {
+            testing._PART_KEY: found}})(), None)
+    assert durations.part_found()["agree"] is False
+    durations.parts = [one, dict(one)]
+    assert durations.part_found() == {**one, "ran": 0, "agree": True}
+
+
+def test_a_run_with_no_part_writes_no_part_entry(pytester, monkeypatch):
+    _two_files(pytester)
+    where = pytester.path / "durations.json"
+    monkeypatch.delenv(testing.PART_ENV, raising=False)
+    monkeypatch.setenv(testing.DURATIONS_ENV, str(where))
+    assert pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q").ret == 0
+    assert "part" not in json.loads(where.read_text(encoding="utf-8"))
 
 
 # --- served and wait_for ---------------------------------------------------------------
@@ -161,13 +445,34 @@ class _Echo(socketserver.BaseRequestHandler):
         self.request.sendall(self.request.recv(64))
 
 
+class _Watched:
+    """A server that keeps the poll it is served with and whether its serving had ended
+    when it was closed."""
+
+    poll = None
+    serving = False
+    serving_when_closed = None
+
+    def serve_forever(self, poll_interval=0.5):
+        self.poll = poll_interval
+        self.serving = True
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            self.serving = False
+
+    def server_close(self):
+        self.serving_when_closed = self.serving
+        super().server_close()
+
+
 # Windows has no Unix-socket server class: the name stands on a plain base there, and the
 # row that serves one is skipped.
-class _Unix(getattr(socketserver, "UnixStreamServer", object)):
+class _Unix(_Watched, getattr(socketserver, "UnixStreamServer", object)):
     pass
 
 
-class _Tcp(socketserver.TCPServer):
+class _Tcp(_Watched, socketserver.TCPServer):
     allow_reuse_address = True
 
 
@@ -192,6 +497,9 @@ def _connect(server):
                                                  reason="Unix sockets")),
     _Tcp], ids=param_id)
 def test_served_serves_and_stops_within_its_poll(kind):
+    """Leaving the block stops the serving loop at its next poll, which is the short one,
+    and closes the server after the loop has ended. Checked by the poll and the order,
+    not by a clock: a loaded runner may take longer than a few polls to switch threads."""
     with served(_make(kind)) as server:
         with _connect(server) as c:
             c.sendall(b"ping")
@@ -203,9 +511,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
             # /private/tmp/mx-<6>/<1>/<1>, plus 18 for /mxs-<8>/sock.
             assert len(server.server_address) <= 44
             assert where.is_dir()
-        began = time.monotonic()
-    stopped = time.monotonic() - began
-    assert stopped < 10 * testing.SHUTDOWN_POLL, stopped
+        assert server.serving is True
+    assert server.poll == testing.SHUTDOWN_POLL
+    assert server.serving_when_closed is False, "closed while its loop still served"
     if where is not None:
         assert not where.exists()
 
@@ -234,6 +542,12 @@ def test_short_dir_is_short_and_goes():
             # The bound is for a Unix socket's path, and Python has no Unix sockets here
             # (Windows): the directory is a short name right in the short root.
             assert where.parent == Path(testing.short_root()) and len(where.name) < 16
+    assert not where.exists()
+
+
+def test_short_dir_is_made_in_the_root_it_is_given(tmp_path):
+    with short_dir("m", root=tmp_path) as where:
+        assert where.is_dir() and where.parent == tmp_path and where.name.startswith("m")
     assert not where.exists()
 
 
@@ -865,7 +1179,8 @@ def test_a_test_process_makes_no_wmi_query_through_platform(monkeypatch):
     `win32_ver()` ask WMI on every call unless the kit refuses the query."""
     import platform
 
-    import _wmi
+    # A module of Windows' own Python alone, so no dependency declares it.
+    _wmi = pytest.importorskip("_wmi")
 
     asked = []
 

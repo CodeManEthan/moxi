@@ -15,14 +15,15 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
+from moxi_dev.testing import wait_for
 from moxi_ui.checks import CHECKS_FILE
-from moxi_ui.testing.browser import tab
-from moxi_ui.testing.shell import TestShell
+from moxi_ui.testing import WAIT_S, browser
+from moxi_ui.testing.browser import copied, ready_copying, tab
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -31,8 +32,8 @@ from fixture_kit import CHECK_FIX as FIX
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
-# The doctor runs `moxi doctor --json` in a child; give it longer than a click.
-DOCTOR_MS = 30_000
+# The doctor runs `moxi doctor --json` in a child; a slow machine takes over 30 s for it.
+DOCTOR_MS = 60_000
 
 SENTENCE = "Nothing needs you."
 # A clock time as Health words it, by the clock on the shell's root (`ui_times`).
@@ -111,13 +112,6 @@ def _expect_shown(page, keys: list[str]) -> None:
     assert _shown(page) == keys
 
 
-def _kept(home, run: dict) -> None:
-    """Write `run` as the doctor run the shell under `home` kept."""
-    state = TestShell(home).state_dir("ui")
-    state.mkdir(parents=True, exist_ok=True)
-    (state / CHECKS_FILE).write_text(json.dumps(run))
-
-
 def _others() -> list[str]:
     """Every installed module but ui. A shell that leaves them out shows Home as ui and
     the fixture make it, whatever else this environment holds: another module's main
@@ -144,13 +138,12 @@ def ui_contexts(ui_contexts):
 
 
 @pytest.fixture(scope="module")
-def kept_shell(ui_shells, fixture_site, tmp_path_factory):
+def kept_shell(ui_shells, fixture_site):
     """A shell over the fixture that kept a run with one failing check, one warning and
     one that passes, and runs no doctor. It leaves the other installed modules out too: a
     main piece of theirs could take the focus as it arrives, after a test gave it to a row."""
-    home = tmp_path_factory.mktemp("kept")
-    _kept(home, {"at": _now(), "rows": [PASS, WARN, FAIL], "error": None})
-    return ui_shells(home=home, site=[fixture_site], leave_out=_others())
+    return ui_shells(kept={"at": _now(), "rows": [PASS, WARN, FAIL]}, site=[fixture_site],
+                     leave_out=_others())
 
 
 # --- the spot and the rows ---------------------------------------------------------------
@@ -350,7 +343,7 @@ def test_a_bare_row_held_open_has_no_line_and_its_component_takes_the_full_width
     expect(_line(ui_page, ONE).locator(".fact")).to_have_text("two running")
 
 
-def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules_view(ui_page):
+def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules_page(ui_page):
     ui_page.route(re.compile(r"/m/fixture/.*row-two\.js"), lambda route: route.abort())
     ui_page.reload()
     home = _home(ui_page)
@@ -358,9 +351,9 @@ def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules
     _expect_shown(ui_page, [ONE, HEALTH])
     expect(home.locator("moxi-fixture-row-two")).to_have_count(0)
     expect(home.get_by_text("could not")).to_have_count(0)
-    ui_page.goto("/m/ui/modules")
-    card = ui_page.locator("#moxi-panel > moxi-ui-page .card[data-module=fixture]")
-    expect(card).to_contain_text("Fixture two")
+    ui_page.goto("/m/ui/modules/fixture")
+    row = ui_page.locator("#moxi-panel moxi-ui-modules [data-module=fixture]")
+    expect(row.locator("[data-line=Components]")).to_contain_text("Fixture two")
 
 
 def test_a_main_piece_takes_the_spot_in_place_of_the_sentence(ui_shells, ui_contexts,
@@ -376,9 +369,9 @@ def test_a_main_piece_takes_the_spot_in_place_of_the_sentence(ui_shells, ui_cont
     _say(page, "row-one", {"parts": [{"text": "waits"}], "needs": 20})
     _expect_shown(page, [ONE, HEALTH])
     expect(piece).to_be_visible()
-    # The modules view places blocks only, not the piece and not the rows.
-    page.goto("/m/ui/modules")
-    blocks = page.locator("#moxi-panel > moxi-ui-page #home section[data-block]")
+    # The Modules page's Components `Show` places blocks only, not the piece and not the rows.
+    page.goto("/m/ui/modules/fixture/components")
+    blocks = page.locator("#moxi-panel moxi-ui-modules .blocks section[data-block]")
     expect(blocks.and_(page.locator("[data-block='fixture.block']"))).to_be_visible()
     named = blocks.evaluate_all("all => all.map((one) => one.dataset.block)")
     assert not {"fixture.main", "fixture.row-one", "fixture.row-two", "ui.health"} & set(named)
@@ -527,11 +520,8 @@ def test_under_1100_px_of_window_a_side_panel_moves_nothing(main_shell, ui_conte
     _expect_centre(page, 1099 / 2)
 
 
-def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(
-        ui_shells, ui_contexts, ui_times, tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("small")
-    _kept(home_dir, {"at": "2026-12-01T13:12:30Z", "rows": [PASS], "error": None})
-    shell = ui_shells(home=home_dir, leave_out=_others())
+def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, ui_contexts, ui_times):
+    shell = ui_shells(kept={"at": "2026-12-01T13:12:30Z", "rows": [PASS]}, leave_out=_others())
     ui_times.apply(shell)
     page = ui_contexts(shell, **ui_times.context_args).pages[0]
     home = _home(page)
@@ -546,7 +536,7 @@ def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(
     expect(home.get_by_role("button")).to_have_count(0)
     expect(page.locator("#moxi-pages a")).to_have_text(["Home", "Modules"])
     home.get_by_role("link", name=re.compile("Health")).click()
-    expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
+    expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
 
 
@@ -590,7 +580,7 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     ui_times.check(health)
     expect(foot.get_by_role("button", name="Check again")).to_be_visible()
     foot.get_by_role("link", name="All checks on Modules").click()
-    expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
+    expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
 
 
@@ -610,9 +600,72 @@ def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_tim
     assert page.evaluate("navigator.clipboard.readText()") == FAIL["fix"]
 
 
+#: A failing check that says what is wrong in a sentence, with its fix in words and a command.
+WORDED = {"module": "turns", "name": "guard", "state": "fail",
+          "detail": "guard.py: check_call raised TimeoutError",
+          "problem": "A guard couldn't check a call, so the call ran unchecked.",
+          "fix_words": "Turn strict guards off:", "fix_command": "moxi config set turns guard.strict false",
+          "fix": "Turn strict guards off: moxi config set turns guard.strict false"}
+
+
+def test_health_leads_with_a_checks_sentence_and_copy_takes_its_command_alone(ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(kept={"at": _now(), "rows": [PASS, WORDED]}, site=[fixture_site], leave_out=_others())
+    context = ui_contexts(shell)
+    ready_copying(context)
+    page = context.pages[0]
+    home = _home(page)
+    row = home.get_by_role("button", name=re.compile("Health"))
+    expect(row.locator(".fact")).to_have_text(f"1 check failing · {WORDED['problem']}")
+    row.click()
+    check = home.locator("moxi-ui-health .check")
+    expect(check).to_have_count(1)
+    expect(check.locator(".line").nth(0)).to_have_text(re.compile(re.escape(WORDED["problem"]) + r"\s*failing$"))
+    expect(check.locator(".line").nth(1)).to_have_text(f"turns · guard · {WORDED['detail']}")
+    expect(check.locator("[data-line=fix-words]")).to_have_text(WORDED["fix_words"])
+    expect(check.locator("code")).to_have_text(WORDED["fix_command"])
+    copy = check.get_by_role("button", name=re.compile("Copy"))
+    copy.click()
+    expect(copy).to_have_text("Copied")
+    assert copied(page) == WORDED["fix_command"]
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_home_renders_open_health_with_worded_and_legacy_fixes(
+        ui_shells, ui_contexts, ui_render, fixture_site, monkeypatch):
+    legacy = {**FAIL, "name": "worker guard"}
+    shell = ui_shells(kept={"at": _now(), "rows": [PASS, WORDED, legacy]},
+                      site=[fixture_site], leave_out=_others())
+    page = ui_contexts(shell).pages[0]
+    open_page = browser._open_page
+
+    def open_health(page, module, route):
+        assert route == "#health"
+        open_page(page, module, "")
+        home = _home(page)
+        row = home.get_by_role("button", name=re.compile("Health"))
+        expect(row.locator(".fact")).to_have_text(f"2 checks failing · {WORDED['problem']}")
+        row.click()
+        health = home.locator("moxi-ui-health")
+        worded = health.locator("[data-check='turns.guard']")
+        expect(worded.get_by_text(WORDED["problem"], exact=True)).to_be_visible()
+        expect(worded.get_by_text(WORDED["fix_words"], exact=True)).to_be_visible()
+        expect(worded.locator("code")).to_have_text(WORDED["fix_command"])
+        expect(worded.get_by_role("button", name="Copy the fix for guard")).to_be_visible()
+        old = health.locator("[data-check='turns.worker guard']")
+        expect(old.get_by_text(legacy["detail"], exact=True)).to_be_visible()
+        expect(old.locator("code")).to_have_text(legacy["fix"])
+        expect(old.get_by_role("button", name="Copy the fix for worker guard")).to_be_visible()
+
+    # Each shot opens a fresh Home. Give this view its own shot name and open Health in each one.
+    monkeypatch.setattr(browser, "_open_page", open_health)
+    ui_render(page, module="ui", route="#health")
+
+
+@pytest.mark.timeout(210, method="thread")    # two runs of the doctor
 def test_a_failing_check_of_a_real_run_shows_on_health_and_check_again_runs_the_doctor(
         ui_shells, ui_contexts, fixture_site):
-    shell = ui_shells(site=[fixture_site], checks=True)
+    shell = ui_shells(site=[fixture_site], checks=True, leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     page = ui_contexts(shell).pages[0]
     home = _home(page)
@@ -687,12 +740,12 @@ _SHOW = """(hidden) => {
 }"""
 
 
+@pytest.mark.timeout(150, method="thread")    # one run of the doctor
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
-        ui_shells, ui_contexts, ui_times, fixture_site, tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("old")
+        ui_shells, ui_contexts, ui_times, fixture_site):
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-    _kept(home_dir, {"at": old, "rows": [PASS], "error": None})
-    shell = ui_shells(home=home_dir, site=[fixture_site], checks=True)
+    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True,
+                      leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     ui_times.apply(shell)
     context = ui_contexts(shell, sign_in=False, **ui_times.context_args)
@@ -724,13 +777,10 @@ def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_ne
     assert status == 200 and kept["at"] == answer["at"] and kept["running"] is False
 
 
-def test_a_run_that_could_not_run_says_why_and_offers_check_again(ui_shells, ui_contexts,
-                                                                  ui_times, tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("failed")
+def test_a_run_that_could_not_run_says_why_and_offers_check_again(ui_shells, ui_contexts, ui_times):
     why = "the doctor gave no answer within 60 s"
     at = _now()
-    _kept(home_dir, {"at": at, "rows": [], "error": why})
-    shell = ui_shells(home=home_dir, leave_out=_others())
+    shell = ui_shells(kept={"at": at, "rows": [], "error": why}, leave_out=_others())
     ui_times.apply(shell)
     page = ui_contexts(shell, **ui_times.context_args).pages[0]
     home = _home(page)
@@ -805,3 +855,475 @@ def test_at_360_px_the_label_and_time_share_a_line_and_the_fact_wraps_under(
     assert line.bounding_box()["x"] == 16 and line.bounding_box()["width"] == 328
     inside = home.locator("moxi-ui-health .check").first.bounding_box()
     assert inside["x"] == 18
+
+
+# --- the desk layout ---------------------------------------------------------------------
+
+#: What the desk's fixture adds to the fixture's announcement: a component in three of the
+#: desk's sections, the `tools` one turning the desk layout on, and a row the shell
+#: refuses for its `about`.
+DESK = '''
+COMPONENTS["log"] = {"script": "log.js", "title": "Fixture log", "doc": "Launches",
+                     "contract": 1, "place": "block", "home": True, "home_as": "log", "order": 999}
+COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
+                       "contract": 1, "place": "block", "home": True, "home_as": "tools",
+                       "about": ["harness", "session"], "order": 10}
+COMPONENTS["agents"] = {"script": "agents.js", "title": "Fixture agents", "doc": "Agents",
+                        "contract": 1, "place": "block", "home": True, "home_as": "agents"}
+COMPONENTS["broken"] = {"script": "row-one.js", "title": "Fixture broken", "doc": "Refused",
+                        "contract": 1, "place": "block", "home": True, "home_as": "row",
+                        "about": "project"}
+'''
+
+
+@pytest.fixture(scope="module")
+def desk_shell(ui_shells, tmp_path_factory):
+    """A shell whose fixture declares the desk's sections, each a stand-in drawn by the
+    fixture's rows script (tests/fixture/moxi_fixture/web/rows.js)."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("desk-site"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a") as fh:
+        fh.write(DESK)
+    for name in ("agents", "log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n')
+    return ui_shells(site=[site], leave_out=_others())
+
+
+def _desk(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell).pages[0]
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(_home(page).locator("moxi-fixture-tools")).to_be_attached()
+    return page
+
+
+def _count(page):
+    return _home(page).locator("moxi-ui-home-count").get_by_test_id("count")
+
+
+def test_a_tools_component_turns_on_the_desk_with_the_sections_in_order_and_no_row_lines(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    expect(home.locator("moxi-ui-home-count h1")).to_have_text("Home")
+    expect(_count(page)).to_have_text(re.compile(r"^\s*Nothing running\s*·\s*couldn't read Fixture broken\s*$"))
+    expect(home.locator(".spot moxi-fixture-main").get_by_test_id("main")).to_be_visible()
+    assert home.locator("[data-section]").evaluate_all("all => all.map((one) => one.dataset.section)") == [
+        "agents", "tools", "log"]
+    tops = [home.locator(selector).bounding_box()["y"] for selector in (
+        "moxi-ui-home-count", ".spot", "[data-section=agents]", "[data-section=tools]", "[data-section=log]")]
+    assert tops == sorted(tops)
+    expect(home.locator("[data-section=tools]").get_by_text("Inside tools")).to_be_visible()
+    # Rows are placed and report, and draw no line.
+    expect(home.locator(".rows")).to_have_count(0)
+    expect(home.locator("moxi-fixture-row-one")).to_be_attached()
+    expect(home.locator("moxi-fixture-row-one")).to_be_hidden()
+    _say(page, "row-one", {"parts": [{"text": "quiet"}]})
+    expect(home.get_by_text("quiet")).to_have_count(0)
+    assert home.locator("moxi-ui-home-count").bounding_box()["width"] == 1120
+
+
+def test_the_desks_column_narrows_beside_a_side_panel_and_keeps_clear_of_the_windows_edge(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    side = _home(page).locator("moxi-fixture-main").get_by_test_id("side")
+
+    def column() -> tuple[float, float]:
+        box = _home(page).bounding_box()
+        return box["x"], box["x"] + box["width"]
+
+    for width in (1024, 1280, 1400, 1520, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        room = min(1120, width - 64)
+        centred = ((width - room) / 2, (width + room) / 2)
+        assert column() == centred
+        page.evaluate(_SIDE, {"width": 400})
+        expect(side).to_be_visible()
+        beside = min(1120, width - 400 - 64)
+        assert column() == ((width - 400 - beside) / 2, (width - 400 + beside) / 2)
+        assert column()[0] >= 32 and column()[1] <= side.bounding_box()["x"] - 32
+        page.evaluate(_SIDE, {"width": 0})
+        assert column() == centred
+    # Under 600 px beside the panel the column stays and the panel lies over the page, and
+    # it moves again as the window grows with the panel still shown.
+    page.set_viewport_size({"width": 999, "height": 900})
+    page.evaluate(_SIDE, {"width": 400})
+    assert column() == (32, 967)
+    page.set_viewport_size({"width": 1000, "height": 900})
+    wait_for(lambda: column() == (32, 568), WAIT_S, what=lambda: f"the column beside the panel, not {column()}")
+
+
+def test_the_number_is_the_list_and_also_stands_at_its_end(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    _say(page, "row-one", {"parts": [{"text": "Mail for 2 names", "heavy": True}], "needs": 20})
+    _say(page, "row-two", {"parts": [{"text": "2 questions"}], "needs": 20, "items": [
+        {"key": "q1", "title": "Pick a layout", "words": "waits for an answer", "detail": "home-design",
+         "href": "/m/fixture/"},
+        {"key": "q2", "title": "Pick a colour", "words": "waits for an answer"},
+        {"key": "w", "title": "Codex weekly", "words": "runs out about 3:40 PM", "needs": 40,
+         "harness": "codex"}]})
+    _say(page, "agents", {"parts": [{"text": "2 checks failing", "heavy": True}, {"text": " · detail"}],
+                          "needs": 30})
+    _say(page, "log", {"parts": [{"text": "runs out"}], "needs": 40})
+    _say(page, "tools", {"parts": [], "figures": [
+        {"label": "Claude Code", "value": 9, "harness": "claude"},
+        {"label": "jobs running", "value": 2}, {"label": "waiting", "value": 110}],
+        "also": {"text": "125 jobs also wait on the Fixture page", "href": "/m/fixture/"}})
+    expect(_count(page)).to_have_text(re.compile(
+        r"^\s*9 running\s*·\s*3 need you\s*·\s*2 jobs running, 110 waiting\s*·\s*2 checks failing"
+        r"\s*·\s*couldn't read Fixture broken\s*$"))
+    button = home.get_by_role("button", name="3 need you")
+    expect(button).to_have_attribute("aria-expanded", "false")
+    needs = home.get_by_test_id("needs")
+    expect(needs).to_have_count(0)
+    button.click()
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(needs.locator("[data-item]")).to_have_count(3)
+    assert needs.locator("[data-group]").evaluate_all("all => all.map((one) => one.dataset.group)") == [
+        "fixture.row-one", "fixture.row-two"]
+    expect(needs.locator("[data-group] .gh")).to_have_text(["Fixture one1", "Fixture two2"])
+    expect(needs.locator("[data-item] .title")).to_have_text(["Fixture one", "Pick a layout", "Pick a colour"])
+    expect(needs.locator("[data-item=q1] .detail")).to_have_text("home-design")
+    expect(needs.get_by_text("Codex weekly")).to_have_count(0)
+    # Also is the list's last line, a link, never counted.
+    assert needs.evaluate("list => list.lastElementChild.className") == "also"
+    expect(needs.locator(".also a")).to_have_text("125 jobs also wait on the Fixture page")
+    # The tool box takes the harness's item at 40 as a note, through its facts.
+    expect(home.locator("moxi-fixture-tools").get_by_test_id("facts")).to_contain_text('"notes"')
+    # One fewer item, one fewer in the number and in the list.
+    _say(page, "row-one", None)
+    expect(home.get_by_role("button", name="2 need you")).to_be_visible()
+    expect(needs.locator("[data-item]")).to_have_count(2)
+    home.get_by_role("button", name="2 need you").click()
+    expect(needs).to_have_count(0)
+
+
+def test_the_open_list_is_closed_once_the_count_was_at_none(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    mail = {"parts": [{"text": "Mail for 2 names", "heavy": True}], "needs": 20}
+    _say(page, "row-one", mail)
+    button = home.get_by_role("button", name="1 needs you")
+    button.click()
+    expect(home.get_by_test_id("needs")).to_be_visible()
+    _say(page, "row-one", None)
+    expect(button).to_have_count(0)
+    _say(page, "row-one", mail)
+    expect(button).to_have_attribute("aria-expanded", "false")
+    expect(home.get_by_test_id("needs")).to_have_count(0)
+
+
+def test_failing_words_open_a_row_under_the_line_and_leave_a_section_where_it_stands(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    _say(page, "row-one", {"parts": [{"text": "3 checks failing", "heavy": True}], "needs": 30, "opens": True})
+    _say(page, "agents", {"parts": [{"text": "1 agent down", "heavy": True}], "needs": 30, "opens": True})
+    row, words = home.locator("moxi-fixture-row-one"), home.get_by_role("button", name="3 checks failing")
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    words.click()
+    expect(words).to_have_attribute("aria-expanded", "true")
+    expect(row).to_be_visible()
+    count = home.locator("moxi-ui-home-count").bounding_box()
+    assert count["y"] < row.bounding_box()["y"] < count["y"] + count["height"]
+    words.click()
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    # Open when the failure ends, it is closed when the next one comes.
+    words.click()
+    expect(row).to_be_visible()
+    _say(page, "row-one", {"parts": [{"text": "all good"}], "opens": True})
+    expect(words).to_have_count(0)
+    _say(page, "row-one", {"parts": [{"text": "3 checks failing", "heavy": True}], "needs": 30, "opens": True})
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    # A section's words are a link to its module's page, or plain words with no page.
+    expect(home.get_by_role("button", name="1 agent down")).to_have_count(0)
+    expect(_count(page)).to_contain_text("1 agent down")
+    expect(home.locator("[data-section=agents]").get_by_text("Inside agents")).to_be_visible()
+
+
+def test_the_desks_sections_are_shown_from_the_top_down_as_each_reports_or_fails(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell).pages[0]
+    # The page's clock stands still, so the limit on the wait never passes by itself.
+    page.clock.install()
+    page.clock.pause_at(datetime.now().astimezone() + timedelta(seconds=5))
+    page.reload()
+    home = _home(page)
+
+    def inside(name: str):
+        return home.locator(f"[data-section={name}]").get_by_text(f"Inside {name}")
+
+    def drawn() -> bool:
+        page.clock.run_for(1)  # the shell's own timers of no delay
+        return inside("agents").is_visible() and inside("log").count() == 1
+
+    wait_for(drawn, WAIT_S, what="the desk, drawn")
+    expect(inside("tools")).to_be_hidden()
+    _say(page, "agents", {"parts": []})
+    expect(inside("tools")).to_be_visible()
+    expect(inside("log")).to_be_hidden()
+    # A report of nothing is an answer too.
+    _say(page, "tools", None)
+    expect(inside("log")).to_be_visible()
+
+
+# The fixture serves all three scripts, but the first modules list only announces Tools.
+# Each later announcement goes through the client's usual push subscription.
+_TOOLS_FIRST = r"""(() => {
+  const fetched = window.fetch.bind(window);
+  const names = new Set(["tools"]);
+  const encoder = new TextEncoder();
+  let full, stream;
+  const list = () => ({...full, modules: full.modules.map((mod) => mod.name !== "fixture" ? mod : {
+    ...mod, components: mod.components.filter((comp) =>
+      !["agents", "log", "tools"].includes(comp.name) || names.has(comp.name)),
+  })});
+  const send = () => stream.enqueue(encoder.encode(`event: ui.modules\ndata: ${JSON.stringify(list())}\n\n`));
+  window.fetch = async (input, init) => {
+    const url = new URL(input, location.href);
+    if (url.pathname === "/m/ui/api/modules") {
+      full = await (await fetched(input, init)).json();
+      return Response.json(list());
+    }
+    if (url.pathname === "/m/ui/api/push") {
+      const body = new ReadableStream({start(controller) { stream = controller; send(); }});
+      return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
+    }
+    return fetched(input, init);
+  };
+  window.announceSections = (sections) => {
+    for (const name of sections) names.add(name);
+    send();
+  };
+})()"""
+
+DESK_FILL_MS = 1000
+
+
+@pytest.fixture
+def tools_only_desk(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell).pages[0]
+    page.add_init_script(_TOOLS_FIRST)
+    page.clock.install()
+    page.clock.pause_at(datetime.now().astimezone() + timedelta(seconds=5))
+    page.reload()
+
+    def drawn() -> bool:
+        page.clock.run_for(1)
+        return _home(page).get_by_role("button", name="Act on tools").is_visible()
+
+    wait_for(drawn, WAIT_S, what="Tools on the first desk")
+    return page
+
+
+@pytest.mark.parametrize("ready_by", ["report", "limit"])
+def test_sections_that_join_during_the_first_fill_wait_in_order(tools_only_desk, ready_by):
+    page = tools_only_desk
+    home = _home(page)
+    expect(home.get_by_text("Inside agents")).to_have_count(0)
+    half_ms = DESK_FILL_MS // 2
+    page.clock.run_for(half_ms)
+    page.evaluate("window.announceSections", ["agents", "log"])
+    expect(home.get_by_text("Inside agents")).to_be_visible()
+    expect(home.get_by_text("Inside log")).to_be_attached()
+    expect(home.get_by_text("Inside tools")).to_be_hidden()
+    expect(home.get_by_text("Inside log")).to_be_hidden()
+    if ready_by == "report":
+        _say(page, "agents", None)
+        expect(home.get_by_role("button", name="Act on tools")).to_be_visible()
+        expect(home.get_by_text("Inside log")).to_be_hidden()
+        _say(page, "tools", None)
+    else:
+        page.clock.run_for(half_ms)
+    expect(home.get_by_text("Inside log")).to_be_visible()
+
+
+@pytest.mark.parametrize("ready_by", ["report", "limit"])
+def test_a_section_that_joins_a_filled_home_takes_no_room_until_ready(tools_only_desk, ready_by):
+    page = tools_only_desk
+    home = _home(page)
+    _say(page, "tools", None)
+    tools = home.get_by_role("button", name="Act on tools")
+    before = tools.bounding_box()
+    page.evaluate("window.announceSections", ["agents"])
+    agents = home.get_by_text("Inside agents")
+    expect(agents).to_be_attached()
+    expect(agents).to_be_hidden()
+    expect(tools).to_be_visible()
+    assert tools.bounding_box() == before
+
+    if ready_by == "report":
+        _say(page, "agents", None)
+    else:
+        page.clock.run_for(DESK_FILL_MS - 1)
+        expect(agents).to_be_hidden()
+        assert tools.bounding_box() == before
+        page.clock.run_for(1)
+    expect(agents).to_be_visible()
+    assert tools.bounding_box()["y"] > before["y"]
+
+
+def test_a_press_counts_when_the_page_moves_the_control_and_only_then(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    for name in ("agents", "tools", "log"):
+        _say(page, name, {"parts": []})
+    home = _home(page)
+    act = home.get_by_role("button", name="Act on log")
+    act.evaluate("node => { window.pressed = 0; node.addEventListener('click', () => { window.pressed += 1; }); }")
+    tools = home.locator("moxi-fixture-tools")
+
+    def press(*, grow_px: int, slide_px: int) -> None:
+        """Press the button, make the section above `grow_px` px taller, move the pointer
+        `slide_px` px to the right, and release."""
+        act.hover()
+        box = act.bounding_box()
+        page.mouse.down()
+        if grow_px:
+            tools.evaluate("(node, px) => { node.style.height = `${node.offsetHeight + px}px`; }", grow_px)
+            wait_for(lambda: act.bounding_box()["y"] > box["y"] + box["height"], WAIT_S, what="the button, pushed away")
+        if slide_px:
+            page.mouse.move(box["x"] + box["width"] / 2 + slide_px, box["y"] + box["height"] / 2)
+        page.mouse.up()
+        # A press that counts clicks in a task of its own, after the release.
+        page.evaluate("() => new Promise((done) => setTimeout(done, 50))")
+
+    press(grow_px=0, slide_px=0)
+    assert page.evaluate("window.pressed") == 1
+    press(grow_px=60, slide_px=0)
+    assert page.evaluate("window.pressed") == 2
+    # Pulled off the button by the pointer, whether the page moved or not, it is let go.
+    press(grow_px=0, slide_px=300)
+    press(grow_px=60, slide_px=300)
+    assert page.evaluate("window.pressed") == 2
+
+
+def test_unread_is_said_until_a_good_report_and_a_silent_component_is_never_named(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    _say(page, "tools", {"parts": [], "unread": True})
+    expect(_count(page)).to_contain_text("couldn't read Fixture tools, Fixture broken")
+    link = _home(page).get_by_role("link", name=re.compile("couldn't read"))
+    expect(link).to_have_attribute("href", "/m/ui/modules")
+    _say(page, "tools", {"parts": []})
+    expect(_count(page)).to_have_text(re.compile(r"couldn't read Fixture broken\s*$"))
+    # row-one, row-two, agents and log have reported nothing, and none is named.
+    for title in ("Fixture one", "Fixture two", "Fixture agents", "Fixture log"):
+        expect(_count(page)).not_to_contain_text(title)
+
+
+# --- Home's picture, with data -----------------------------------------------------------
+
+#: Three questions as a module sends them, at needs 20, each counted under its noun.
+_QUESTIONS = {"parts": [{"text": "3 questions"}], "needs": 20, "items": [
+    {"key": f"q{n}", "title": title, "words": "waits for an answer", "href": "/m/fixture/",
+     "noun": {"one": "question", "many": "questions"}}
+    for n, title in enumerate(["Pick a layout for Home", "Pick a colour for the strip", "Pick the panel's width"])]}
+_FIGURES = {"parts": [], "figures": [
+    {"label": "Claude Code", "value": 4, "harness": "claude"}, {"label": "jobs running", "value": 2}]}
+
+#: A right section that sends a tile and three items when it is placed.
+_RENDER_FEED = '''
+COMPONENTS["feed"] = {"script": "feed.js", "title": "Fixture feed", "doc": "The feed's items",
+                      "contract": 1, "place": "block", "panel": "right", "icon": "start", "order": 10}
+'''
+_RENDER_FEED_JS = """customElements.define("moxi-fixture-feed", class extends HTMLElement {
+  connectedCallback() {
+    const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+    this.dispatchEvent(new CustomEvent("moxi-panel-feed", {bubbles: true, composed: true, detail: {
+      tiles: [{key: "live", label: "Live", count: 2, words: "builds", opens: "live"}],
+      items: [
+        {key: "b4", at: at(4), kind: "build", title: "round B4", words: "handed in"},
+        {key: "l1", at: at(12), kind: "launch", title: "planner", words: "launched", harness: "claude"},
+        {key: "b2", at: at(50), kind: "landing", title: "round B2", words: "landed by the queue"}]}}));
+  }
+});
+"""
+
+#: A kind of pin, `round`, whose block draws each pin's row from the things below; a key
+#: it doesn't have reports `gone`.
+_RENDER_PINS = '''
+COMPONENTS["pins"] = {"script": "pins.js", "title": "Fixture rounds", "doc": "A pinned round",
+                      "contract": 1, "place": "block", "pin_kind": "round", "icon": "round",
+                      "attributes": {"key": {"type": "string", "doc": "the round's key"},
+                                     "find": {"type": "string", "doc": "the text to find rounds by"}}}
+'''
+_LONG_ROUND = "orchard-demo/" + "a-round-name-that-runs-on-without-a-break-" * 3
+#: Five pins: a mark of each state colour and a running one, a count waiting on you, one
+#: long name, and one the block can't find.
+_RENDER_ROUNDS = [
+    {"key": "orchard-demo/login-rework", "label": "Login rework", "mark": "yours", "count": 2, "waits": True,
+     "words": "2 questions waiting on you"},
+    {"key": "orchard-demo/harvest-view", "label": "Harvest view", "mark": "running", "words": "building"},
+    {"key": "orchard-demo/seed-catalog", "label": "Seed catalog", "mark": "done", "words": "landed"},
+    {"key": "long", "label": _LONG_ROUND, "mark": "failed", "words": "sent back"},
+]
+_RENDER_PINS_JS = """const things = %s;
+customElements.define("moxi-fixture-pins", class extends HTMLElement {
+  connectedCallback() {
+    const key = this.getAttribute("key");
+    const root = this.shadowRoot ?? this.attachShadow({mode: "open"});
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`:host { display: block; font-size: 14px; line-height: 20px; }
+      .name { overflow-wrap: anywhere; } moxi-ui-mark { margin-right: 6px; }
+      .fact { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }`);
+    root.adoptedStyleSheets = [sheet];
+    const thing = things.find((item) => item.key === key);
+    const send = (detail) => this.dispatchEvent(new CustomEvent("moxi-pin-state", {bubbles: true, composed: true, detail}));
+    if (key === null) return;
+    if (thing === undefined) {
+      send({gone: true});
+      return;
+    }
+    const mark = document.createElement("moxi-ui-mark");
+    mark.setAttribute("plain", "");
+    mark.setAttribute("state", thing.mark);
+    const name = document.createElement("span");
+    name.className = "name";
+    name.append(document.createTextNode(thing.label));
+    const fact = document.createElement("span");
+    fact.className = "fact";
+    fact.append(document.createTextNode(thing.words));
+    root.replaceChildren(mark, name, fact);
+    send(thing);
+  }
+});
+"""
+
+
+@pytest.fixture(scope="module")
+def render_shell(ui_shells, tmp_path_factory):
+    """The desk's sections filled: the tools figures, three questions at needs 20, a right
+    section with its tile and items, and five pins of the fixture's kind on the left."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("render-site"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a") as fh:
+        fh.write(DESK.split('COMPONENTS["broken"]')[0] + _RENDER_FEED + _RENDER_PINS)
+    rows = target / "web" / "rows.js"
+    reports = {"row-two": _QUESTIONS, "tools": _FIGURES}
+    rows.write_text(f"window.moxiFixtureRows = {json.dumps(reports)};\n" + rows.read_text())
+    for name in ("agents", "log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n')
+    (target / "web" / "feed.js").write_text(_RENDER_FEED_JS)
+    (target / "web" / "pins.js").write_text(_RENDER_PINS_JS % json.dumps(_RENDER_ROUNDS))
+    shell = ui_shells(site=[site], leave_out=_others())
+    session = shell.session()
+    for thing in [*_RENDER_ROUNDS, {"key": "gone", "label": "Retired garden calendar"}]:
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": thing["key"],
+                                                   "label": thing["label"]})
+        assert status == 200
+    return shell
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_home_at_the_desk_with_its_count_its_sections_and_the_right_side(render_shell, ui_contexts, ui_render):
+    page = ui_contexts(render_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.evaluate("""() => localStorage.setItem("moxi-ui-panels",
+      JSON.stringify({left: {open: true, width: 280}, right: {open: true, width: 340}}))""")
+    page.reload()
+    expect(_home(page).get_by_role("button", name="3 need you")).to_be_visible()
+    expect(page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"] .moxi-tile-figure')).to_have_text("3")
+    expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
+    expect(page.locator("#moxi-side-left .moxi-pinned-row")).to_have_count(5)
+    expect(page.locator("#moxi-side-left .moxi-pinned-row").get_by_text("not found", exact=True)).to_be_visible()
+    ui_render(page, module="ui")

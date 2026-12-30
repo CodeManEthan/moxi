@@ -1,10 +1,10 @@
-// <moxi-launcher-queue>: the run queue, a block on Home's modules view.
+// <moxi-launcher-queue>: the run queue, a block on the Modules page.
 // It reads `/api/queue` and follows the `queue` topic, showing rotation entries in rotation
 // order, then running jobs, waiting jobs in the exact order `queue list` gives them (never
 // sorted here), and the last ended jobs. Clicking any job opens its settings, brief, runs,
 // hand-offs and events from `/api/queue-job`.
 //
-// On the modules view ui places usage's `limits` card beside it in the grid. A host that
+// On the Modules page ui places usage's `limits` card beside it in the grid. A host that
 // sets `open` on it anywhere else gets usage's own `limits` block placed beside the queue
 // through `place()`, the column staying full width when usage is not installed. No Moxi
 // host sets `open` on it.
@@ -17,10 +17,11 @@ import { api, gateway, installed, navigate, place, subscribe, times } from "./cl
 import { Feed, parseQueue } from "./feed.ts";
 import type { QueueEntry, QueueJob, QueueJobs } from "./feed.ts";
 import {
-  entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
-  placeHref, positionText, runBoundText, sessionLink, shortStamp, wallClockText,
+  countsText, entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail,
+  parseQueueTick, placeHref, positionText, runBoundText, sessionLink, shortStamp,
+  wallClockText,
 } from "./queue-model.ts";
-import type { QueueJobDetail, QueuePlace, QueueRun } from "./queue-model.ts";
+import type { QueueCounts, QueueJobDetail, QueuePlace, QueueRun } from "./queue-model.ts";
 
 const TAG = "moxi-launcher-queue";
 
@@ -53,6 +54,8 @@ export class LauncherQueue extends LitElement {
          text-transform: uppercase; color: var(--moxi-text-dim); }
     .count, .dim { color: var(--moxi-text-dim); }
     .count { margin-left: 8px; font-weight: 400; font-size: 13px; }
+    h3 .count { letter-spacing: normal; text-transform: none; overflow-wrap: anywhere; }
+    .meta [data-field="count"] { min-width: 0; overflow-wrap: anywhere; }
     p { margin: 4px 0 0; overflow-wrap: anywhere; }
     a { color: var(--moxi-accent); text-decoration: none; overflow-wrap: anywhere; }
     a:hover { text-decoration: underline; }
@@ -331,7 +334,7 @@ export class LauncherQueue extends LitElement {
         ${status}
         ${showBody ? html`
           ${this.#entriesPart(entries, value.presets_error)}
-          ${this.#runningPart(grouped.running)}
+          ${this.#runningPart(grouped.running, value.counts)}
           ${this.#waitingPart(grouped.waiting, walked)}
           ${this.#endedPart(grouped.ended)}
         ` : nothing}
@@ -369,10 +372,11 @@ export class LauncherQueue extends LitElement {
     </li>`;
   }
 
-  #runningPart(jobs: QueueJob[]) {
+  #runningPart(jobs: QueueJob[], counts: QueueCounts | null) {
     const sessions = installed("sessions");
+    const counted = countsText(counts);
     return html`<section class="group" data-section="running">
-      <h3>Running</h3>
+      <h3>Running${counted ? html`<span class="count" data-field="counts">${counted}</span>` : nothing}</h3>
       ${jobs.length === 0
         ? html`<p class="dim small" data-line="no-running">No running jobs.</p>`
         : html`<ul>${repeat(jobs, (job) => job.seq, (job) => this.#runningRow(job, sessions))}</ul>`}
@@ -399,11 +403,13 @@ export class LauncherQueue extends LitElement {
         <span class="state">${job.ended_by_hand ? "ending" : job.state}</span>
       </button>
       <div class="meta small dim" data-field="meta">
+        ${job.watcher ? html`<span class="badge" data-badge="watcher">watcher</span>` : nothing}
         ${job.entry ? html`<span>on ${job.entry}</span>` : nothing}
         ${job.model ? html`<span>model ${job.model}</span>` : nothing}
         ${since ? html`<span>since ${since}</span>` : nothing}
         ${boundLine ? html`<span data-field="ends-by">${boundLine}</span>` : nothing}
         ${job.ended_by_hand ? html`<span class="warn">ended by hand; session still runs</span>` : nothing}
+        ${job.count ? html`<span data-field="count">${job.count}</span>` : nothing}
         ${link ? html`<a data-link="session" href=${placeHref(link)}
             @click=${(event: MouseEvent) => this.#go(event, link)}>${link.label}</a>` : nothing}
       </div>

@@ -2,6 +2,166 @@
 
 ## Unreleased
 
+- `moxi-dev check --part K/2 --receipt PATH` runs one of two halves of a check: the
+  same plan, the whole-tree steps, stamps and lint included, with every suite and
+  every session of dependent files under `MOXI_TEST_PART=K/2`, no line-pass reuse and
+  no durations record. The JSON receipt lists every session of the plan before the
+  first runs and completes each as it ends, with its collection before the cut, its
+  digest, the tests it selected and ran, and its exit; a run cut in the middle leaves
+  a receipt that reads incomplete. A part first removes a receipt an earlier run left
+  at PATH, so a check that stops before its pick leaves none. Exit 5 passes only for a
+  session whose collection proves an empty half.
+- Under `MOXI_TEST_PART` the test kit writes a `part` entry into the run's durations:
+  the tests collected before the cut, the SHA-256 of their ids in order, the tests
+  selected and ran (each once under xdist and across reruns), the tests of a tier left
+  out, and whether every xdist worker collected the same. It is written at the cut and
+  again at the run's end; a write at the cut the system refuses passes, as xdist's
+  workers replace the same file at once.
+- `moxi-dev shots --at base` shoots a named page with the test the tip's index names
+  for it, where the base holds that test, so a page several packages' render tests
+  shoot is taken at the base as at the tip. It was shot by its own package's tests.
+- The scoped check adds other packages' browser test files that draw a change, with no
+  dependency between the packages, and runs them with their browser tests: those that
+  show a module's changed declared words (the text with a space in it of a `module.py`,
+  or of a file it takes a value from, where a package's page draws that declaration),
+  and those that name a changed page source's `moxi-<package>-` tags or events, or a
+  changed page server's routes. `--pick` says each added file and why on stderr.
+- The check fails, by name, on a browser test file that reads the change and that
+  `main`'s tip holds while the tree lacks it or holds an older form of it, with the way
+  on: merge `main`, then check again. A tip that can't be read is said and fails
+  nothing.
+- `moxi-dev shots` names a package whose changed test file holds a `render` mark, as
+  a changed page path does, so a new or changed render test is shot.
+- The check's durations records are bounded: each write keeps the newest 50 by their
+  last write and removes the rest. They grew by one per checked commit before.
+- A change to a package's `module.py` picks services as well, in the check's touched
+  pick and with the dependents: services' page and its browser tests draw every
+  installed module's timers and daemons.
+- A temp tree whose own root refuses its removal gets owner read and write on that root
+  alone, no longer on every folder above it.
+- The dev group names every workspace package. A change to any package's setup is
+  checked with that package installed, and settling an install from this environment
+  reaches each package's setup.
+- The identifier table's file is gone. Nothing read it.
+- The module contract check holds a constant `START_LINE` to one line and at most
+  300 characters. The value `row` requires a registered `start` row in turns.
+- The reading of the kernel's memory kill records, and the sorting of one into the
+  run's own cap, a group's or the machine, moved into the core
+  (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap
+  that ended a run from it, in the same words and from the same reads as before.
+- `moxi-dev check` also runs dependent test files that read a touched package. It
+  follows the names each test imports from its helpers and the code that runs when
+  those helpers load. The check prints why each file ran, and `--pick` lists them
+  under `readers`. The merge queue's wider check covers the core's dependents,
+  tests of the core and moxi-dev, other packages' browser tests, and reads that the
+  test source does not show.
+- `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
+  which runs named test files at one commit on GitHub's Windows or macOS and which
+  moxi-dev's tests hold.
+- `moxi-dev check` and `moxi-dev contract` know the core's new public module
+  `moxi.choices`, so a module may import it.
+- The contract check gains check 10, which refuses a failing or warning doctor row in
+  `src/` without `problem=` or with its words in a form they don't take, but in the
+  files a package's `tests/rows-pending.txt` lists, and check 11, which refuses a
+  catalogue row whose `requires` differs from the package's dependencies. Check 7
+  holds a `SHORT_SUMMARY` to 48 characters with no full stop. `moxi-dev new` and the
+  release step name `requires` in the catalogue line they ask for.
+- `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
+  build's new CHANGELOG lines go back under `## Unreleased` where the target has released
+  since the build left it, and the released sections stay as the target has them. A merge
+  queue runs it through rounds' `settled_files` setting.
+- The test fence waits for the writes a module finishes on a thread of its own (turns'
+  record of a start's sizes) before it goes up and before it comes down, so such a write
+  never lands in another test's fence.
+
+## 0.1.3 (2026-12-24)
+
+- `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,
+  `timed show`, `timed take` and `moxi-dev shots` run git through the core, with a limit of
+  ten minutes. A git that gave no answer is said as that, where it could let a package
+  stand on a check rounds recorded, or read as a tree outside git, a tree with no changes,
+  or a base from before the shown-time step. A package git gave no answer about runs its
+  suite, and the output says why. `timed take --record-dir` needs no git.
+- `moxi-dev timed`, `timed show`, `timed take` and the durations record say git's words for a
+  repository git refuses to read, where they took the folder for one outside git.
+- `moxi-dev timed` exits 2 with git's words when git can't list the tree's changes, where
+  it kept the run as the commit's.
+- `moxi-dev check` has a `starts` step (`MX8`): a helper Python starts with `-P` or `-I`.
+  It runs with the static steps and alone as `--only starts`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- `moxi-dev check`, `contract` and `precheck` run git through the core, with a limit of
+  ten minutes where a git that hung held them for good. A git that gave no answer
+  (out of time, ended, or not on PATH) is said as that, where it could read as "not in a
+  git checkout", "no merge base", a `--target` that names no commit, or a tree that moved
+  during a pre-check part. The contract check still walks the folder where there is no git
+  to ask.
+- The core's `github` is one of the core modules another module may import
+  (`CORE_MODULES`).
+- The contract check counts `git` among the core modules another module may import, and
+  the names check reads its surface.
+- The browser jobs' apt retry moves each later try to another of Ubuntu's own archive
+  hosts: after a try that reached its limit or whose fetch failed, the next host goes to
+  the head of the runner's apt mirror list (its own hosts in order, then
+  archive.ubuntu.com and security.ubuntu.com), and the log names the host each try uses.
+  The packages are still checked with the sources' Ubuntu keyring; the limits and the
+  12-minute window are as before.
+- `moxi-dev check` no longer runs the `renames` step, so `--static` and the full check
+  no longer read the whole tree against the identifier table; the summary line has no
+  `renames` field, and `--only renames` is a usage error. A pre-check record that holds
+  a `static:renames` part still reads, and the part is not asked for.
+- `moxi-dev`'s `rename` verb is gone, and the package no longer ships the identifier
+  table.
+- `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
+  would stand under a version already released on the branch it lands on: it merges each
+  CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines
+  included), and the problem names the line, the version and the fix, to move the line
+  under that branch's `## Unreleased`. Correcting or removing a line of a released version
+  passes, and so does a line that could be either. A release commit, a package new there,
+  a merge with a conflict and a check that reads no changed paths (`--full`, `--static`)
+  pass as before.
+- `moxi-dev check` and `moxi-dev precheck show` and `run` take `--target REV`, the branch
+  the change lands on, for a `--base` that names the merge base, where no later release
+  shows. Without it the tip of `--base` is the target. A name that can't be read here, or
+  is an older copy than the base, is said, and the base is used.
+- `--basetemp` refuses the folder of a pytest run still in progress, a numbered
+  `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
+  pytest empties the folder it is given. A test run that a test of that same run starts
+  inside the run's own folder is let through.
+- `moxi-dev timed show` names the error and the location of the same exception, the
+  last of a chain (`raise ... from ...`, or an error raised while handling another),
+  where it used to pair the first exception's error with the last one's line.
+- `moxi-dev precheck settings` holds the Python the project asks for, `3.12`, where it
+  held the version the check's environment had: unknown until lint made that
+  environment, and the patch version after, so each part that passed before lint was
+  owed again. The settings change once with this update: each branch's pre-check owes
+  its parts once more.
+- `moxi_dev.setting_keys.check_setting_keys` runs a module's guards on sample calls, each
+  in a new empty home, and fails a guard that reads a setting its `SETTING_KEYS` entry
+  doesn't name.
+- The pytest kit accepts `MOXI_TEST_PART=k/n`, n of 1 or more: it keeps every nth test
+  of what the rest of the selection and the run's `-m` and `-k` leave, in collected
+  order, from the kth on. `moxi-dev check` clears it from a suite's environment.
+- The contract check counts `mentions` among the core modules another module may import.
+- `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
+  `unittest.SkipTest`, where the package is in no git repository: neither its directory
+  nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there
+  is a `.git` and git fails, it still fails.
+- `moxi-dev shots` screenshots the pages the commits since `--since` change, through each
+  package's render tests (`pytest -m render --ui-shots DIR`), with an empty-shell shot of
+  a changed module that has none and a capped sample when ui's shared kit changes, and
+  writes the `index.json` that `moxi rounds render` reads. The README shows a Moxi
+  checkout's render command.
+- The contract check counts `code` among the core modules another module may import.
+- A tick whose run exits 3 exits 0, so services doesn't read a run with no failures and
+  some tests not measured as failed. Its tick file keeps `run_exit` and `not_measured`.
+  `TICK_VERSION` is 7: run `schedule` again on each machine.
+- Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
+  and says so. The timed record keeps a skip's and an xfail's reason, and
+  `moxi-dev timed show` prints a row's cause after "no reading".
+- `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
+  heading, and its fix says how to add one. Such a file used to pass when its first
+  version heading was the package's version.
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it

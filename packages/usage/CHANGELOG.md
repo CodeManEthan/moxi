@@ -2,6 +2,385 @@
 
 ## Unreleased
 
+- The doctor now explains every Usage problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own; an agent that may not
+  run `moxi usage index` or `moxi usage prices update` is told you run it at your own
+  terminal, and is given no command to copy. The Modules page shows Usage's short line,
+  and the limit-notice timer has a name and says what it is for.
+- Price `claude-opus-5-5-high`, Antigravity's Claude Opus 5.5 at its high thinking
+  level, at Claude Opus 5.5's prices, in the shipped table and in every price update.
+- An opening of a group can carry its repo, a guess and a result, each saved once
+  (`save_guess`, `guess_group`, `save_result`, store step 12); a guess is refused once
+  its opening has closed. `usual_ranges` gives a repo's usual range of the whole and of
+  one part, named by one or more labels, from its newest 40 complete finished openings
+  once it has 20, `held` says whether a result fell inside, above or below its guess, or
+  not known, and `moxi usage points record REPO` lists a repo's builds with the share
+  that held over the last 40 judged and how many were left out. A window whose rate is
+  not steady shows no figure, in `points group` too. Interface 24.
+- Group usage reads openings and runs together and marks figures as lower bounds
+  when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
+  reopened group open.
+- A queue run's usage record can carry a label, the group of work it was made for and
+  its part in it: `begin_job` takes `group` and `part`, and `label_run` gives one later
+  by the run's id. A group is opened and closed with `open_group` and `close_group`,
+  more than once if need be, and a run counts to the opening that was open when it
+  started. `moxi usage points group GROUP` and `group_usage_points` give what an opening
+  used, as a whole and by part, with the runs counted and not counted and whether it is
+  complete. An ended run of an opening that is still open is kept past
+  `points.history_days` until the opening closes. Interface 23.
+- `moxi usage limits` tells a large fall of a Claude window before its reset that was no
+  reset: `7d fell to 19% used at today 7:01 PM, 68% used before, ahead of its reset at Thu Dec
+  31 7:21 PM`, under the account's line, and as `fall` on the row in `--json`. A fall is 20
+  percent points or more between two consecutive readings of one period; a fall to 1% or
+  less stays an early reset.
+- `moxi usage limits` no longer ages an account's line by a window Claude has stopped
+  reporting: the age at the end of the line is the oldest among the windows still
+  reported.
+- The usage-point floor counts a current Claude answer of no window as 100 points left
+  before the job's predicted share. The connector and Usage page explain the absence,
+  and `moxi doctor usage` counts direct answers when it lists the windows read.
+
+- Usage can read an idle Claude account's 5-hour and weekly limits on installs without
+  turns.
+
+- With a core that lists what an install chose, `moxi install usage` no longer asks about
+  the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
+  the notices stay off until you turn them on, and the list at the end of the install
+  gives the command for each.
+- Usage explains when Claude Code got no new limits from Anthropic and keeps any
+  previous reading at its original time.
+
+- With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
+  account without a prompt or model request. Direct answers carry Claude Code's fetch
+  time and stay separate from session history.
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
+
+- Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
+  mentions Grok's own questions, such as the folder trust prompt, when the dashboard
+  does not get ready.
+
+- A words-file write in the message-file folder counts toward hand-in once the session
+  record shows it succeeded, even if its file is still on disk.
+
+- A stopped session may also write a words file for `moxi comms send --message-file` where
+  comms has it go: a new `.json` file directly in the folder comms names for the session's
+  message files, with `Write`, or added with `apply_patch` on Codex. Nothing else may be
+  written, edited or read there. usage asks comms for the folder only when such a write is
+  judged outside the hand-in folders; without comms, with one that names no folder, or
+  where that is the working folder, the stop allows what it did. A refused file write says
+  where a words file may go, and `hand_in` counts such a write, and a words file a Codex
+  patch added, also while the file is still there.
+- A stopped Codex session's patch can add a words file only at a new destination.
+
+- A stopped session may run comms' message verbs as the exact comms command comms
+  stamped for it (`MOXI_COMMS_COMMAND`, from the guard's own environment, compared as
+  text in the shell's own form, POSIX or PowerShell), besides the bare `moxi comms`; a
+  `moxi` by any other path, a second command and any other verb are refused. It may
+  write a `.json` words file for `moxi comms send --message-file` with `Write` under its
+  handoff or round folder, and on Codex add one with `apply_patch`; no other file type,
+  no `Edit` of one, nothing in the project folders. The refusal of another file type
+  there names the words file. `hand_in` counts these steps by the same list.
+
+- usage's doctor rows come in a few seconds on an index of millions of requests that is
+  not in memory. The `index` row counts the requests from two small indexes, and says so
+  when there is no time left for them; the rest of the row is the same.
+  `models.unpriced` looks at the newest 100,000 requests when the last 30 days hold more,
+  and says since when; `points` counts attributed requests up to 100,000, then says `over`.
+- The doctor's `points` row counts the requests with an account from the stored claims, in
+  under a second on an index of millions of requests, where it took longer than the doctor
+  waits and usage showed no rows. Its number and words are the same.
+- Prices, a session's tab and Compare are drawn with the kit too: each part a heading over
+  a box and each table in the kit's look. Prices' models with no price are one notice, its
+  `Add a price` buttons under it, and a refused price is a failure notice. A session's tab
+  names the session in a second heading under the page's title; its ended line past the 2×
+  mark and a cold cache's line lead with the problem mark in heavy words rather than the
+  warning colour, and its subagents' rows carry their models beside their names. `Went to`
+  shades each class as the daily chart does. The page's old table and button styles and
+  its warning colours are gone, and focus takes the accent.
+- Sessions and Projects are drawn with the kit, as Overview and Windows are: Sessions' filters
+  in two toolbar rows and its rows in a box in the kit's table look, one line a row from
+  1280 px, a `codex` chip, `Compare` and `Load more` as small buttons and `No session here.`
+  as an empty state; Projects' charts and places as two sections, each its heading over a
+  box, a long name wrapping whole rather than cut, and `Nothing was used in this range.` as
+  an empty state. Neither tab, nor the strip's meter while its window fills early, takes the
+  warning colour any more: `past 2×` is told in heavy words, and the mark on `Prices` takes
+  the text colour.
+- `session-facts` adds, after a session's `context` figure, `context 1.5x` and `context 2x`
+  with the tokens at those marks, each only when the mark has a number above 0. The marks
+  are not multiples of each other.
+- `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
+  that names a usage command no longer fails, where turns is installed but the part of it
+  that answers which commands a session is refused can't be loaded: nothing is refused
+  then, as where turns lacks it.
+- usage counts GitHub Copilot CLI's sessions. `copilot` joins usage's harness list, last,
+  so the index gains a `copilot` lane after `pi` and every archive lane ranks one on
+  (from 8); the reports, `context`, the marks and the page take `copilot`. A session's one
+  file is read once for all its agents, so a helper's tokens are in the session's sums
+  once, however the file is read, and the `session`, `terms` and `requests` reports show
+  them as the helper's (kind `subagent`, in `subagent_cost`). The session's context fill,
+  cold resume, restart point, turns and compactions are its main agent's alone; a helper's
+  compaction shows on no agent. A Copilot usage line with no `usageId` is a place in one
+  file, a helper's (`<agent>:line:<n>`) too. Every other harness's rows and keys read as
+  before. The allowlist reads a Copilot call by its own fields (`Bash` by `command`, the
+  file tools by `path`), but the worker ceiling still names no Copilot call.
+- The commit switch, the stop's and a ceiling scope's, keeps its `HEAD` reads and baselines
+  on disk: in `STATE/usage/stop/<harness>-<session_id>.heads`, and in `heads` beside an
+  agent's markers. The sweeps that delete latches and markers delete them. A run without
+  the switch gets no file. `heads` also keeps the latch of an agent that made a commit past
+  its `warn_at`: it holds in every folder, in each process and while the record can't be
+  read, with no git started, until the row's `warn_at` changes. The wait for either file's
+  lock takes a part of the check's time at most; then the switch goes on in memory. Each
+  file names the warn mark it was written at, and a run with another mark takes no baseline
+  from it.
+- The stop and a ceiling scope decide the hard mark from the record before `HEAD` is read,
+  and start no git once it is passed. A git asked for `HEAD` answers within the check's own
+  time or is ended: 0.4 s after the stop's check began, 1.6 s after a ceiling scope's. A
+  `HEAD` that isn't known leaves the reads and baselines as they are, and the next call reads
+  it again.
+- The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
+  file), so a check that is a process of its own loads it before the judge's time starts.
+- The stop and a ceiling scope read the model table once for each call they judge, not once
+  for each request the call's record gained.
+
+## 0.2.3 (2026-12-24)
+
+- The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
+  lane, ranked after the live lanes and before the archives. A request a copy shares with
+  another lane's file is counted by that file, so a session teleported by hand counts once
+  and no account's figures move; a schema step claims every request again. An empty
+  listing of the store lets its rows go, and a copy whose folder changed has its project
+  looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
+  that figures counting a copy are a lower bound, with what sessions says a copy lacks.
+- usage's new `session-facts` component tells Home how full each recent session's context
+  is: by session claim, one `context` figure, tokens over the window with the 1x mark as
+  its tick, and no fact where the context or window is not known. It needs the moxi-ui
+  released with it, which reads facts' figures.
+- Overview tells the models with no price as one notice under `Needs a look`, with `Price
+  it` under it (a line a model when there are several); Overview's and Windows' tables take
+  the kit's table look; and where the 13-window grid's first column's month name would
+  touch the next, the first gives way.
+- The page tells reads that failed for one cause once: one failure notice per cause, with the
+  reads' names folded behind `Show the N reads`, over the dim lines, in place of a line for each read.
+- The page opens with a header over its tabs: the title `Usage` and one line saying which
+  window leads, this window's cost so far and when the sessions were last read. The page
+  takes the kit's page width, and the band over the tabs is drawn in the page's own colours.
+- Overview shows one tile per plan window, each with its figure, meter and times and no
+  state colour; the curve and pace sit in one box under them, and each of Overview's and
+  Windows' groups is a section with its heading over a box. Windows keeps no width cap of
+  its own.
+- The 13-window grid leaves out a month's name that would print into the one before it,
+  the pace chart's end labels sit over its lines in a halo, and Token kinds' line wraps
+  rather than cut its words.
+- The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
+  read from its own session, found by its own id over turns' ACP host and through turns'
+  hook in Grok's own folder alike, and its context is the size Grok writes on each tool
+  call, which holds that call's output too; a Grok subagent whose record isn't found, or
+  whose tool calls carry no size, is a failed check, and the sum Grok writes when a turn
+  ends is never read as a context. `ceiling.scopes` don't apply on Grok: a Grok subagent
+  is judged by `ceiling.warn_tokens` and `ceiling.hard_tokens`, and with either at 0 one a
+  scope matches is a failed check. On Grok the ceiling reaches the hook in Grok's own
+  folder once `moxi install turns` runs with it on. A Muse subagent is the child its
+  session binds. Past the hard mark the allowlist reads Muse's `bash` as the shell tool
+  and `write_file` and `edit_file` as the hand-off writes, by their `path`, and Grok's
+  `run_terminal_command` and `Shell` as the shell tool and `write` and `search_replace` as
+  the hand-off writes, by their `file_path`; neither has a hand-off read, Muse's
+  `powershell` is refused (on Windows a latched Muse subagent can't commit), and a tool
+  of either spelled as one of the allowlist's is refused as `Muse's <name>` or
+  `Grok's <name>`. turns' launch line and `moxi doctor turns` no longer say the ceiling
+  covers no Grok or Muse call; they still say so for Copilot and Pi.
+- `moxi usage context` on a Grok Build session shows the size of its newest tool call,
+  where it showed the sum over the last turn, and says "the session has made no tool call
+  yet" before it has one. On any harness, a newest request that gives no input count is
+  reported as a record that can't be read, with sessions' reason.
+- The index's worker processes start the same way from every folder.
+- With this release's sessions, usage counts the tokens of Muse Code's helpers, which it
+  left out, so Muse totals can rise at the next pass. A Grok Build helper is filed as a
+  subagent under its parent session, where it was a session of its own; Grok's totals
+  don't change.
+- The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
+  the same 2 seconds. The folder a tool call runs in now decides which repository is read,
+  where a `GIT_DIR` in the session's environment did before.
+- `moxi usage` reads the launch's `usage_cli` level (`MOXI_USAGE_CLI`) before it runs a
+  command: `off` refuses every one, `own` admits only `context`, `restart-point`, `marks`,
+  `requests` and `terms --session` naming the agent's own session (as the launcher's
+  launch log holds it), and `all` every one; a refusal prints one line and exits 3. A run
+  without the stamp, the user's own terminal included, is not limited. Interface 16 adds
+  `CLI_ENV`, `CLI_OFF`, `CLI_OWN` and `CLI_ALL`. Texts that tell their reader to run
+  `moxi usage index` or `moxi usage prices update` name the user at their own terminal
+  where the reader would be refused it. Once this is installed, an agent the launcher
+  starts is refused `moxi usage` unless its launch sets `usage_cli`.
+- The worker ceiling covers Antigravity's subagents. Past the hard mark its allowlist
+  reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
+  and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
+  refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
+  harness's are refused.
+- `prices.fetch_unknown` (off by default): the launcher's watch has usage fetch the price
+  table, as `moxi usage prices update` does, for a model a session was told has
+  estimated marks, at most once a day per model. Interface 22 adds
+  `fetch_unknown_prices` and its `PriceFetch`: it keeps each try in
+  `STATE/usage/price-fetches.json` under a lock before it fetches, and ends after 60 s
+  in all. With the setting on and the launcher installed, the words of an estimated mark
+  add that Moxi fetches the price table once a day.
+- A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
+  `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
+  the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and
+  says what clears it, uses a window's last known rate in the plan epoch when the last
+  two days give none, and leaves the floor off a window with no rate ever known.
+  `moxi usage room` takes `--min-usage-points-left`, `--when-usage-points-unknown` and
+  `--work`. A share above zero that rounds to 0.0 prints as `under 0.1`.
+- Interface 21 is interface 20 plus the safety limit on context: the setting
+  `marks.safety_limit_percent` (0, no limit, as shipped; 1 to 80, refused outside),
+  `safety_limit_percent`, the stamp's name `SAFETY_AT_ENV` (`MOXI_USAGE_SAFETY_AT`),
+  `session_safety` and `SessionSafety`. A stamped main session is told once per rise past
+  that percent of its window, in one line that says how it hands off; its launch's notice
+  and the safety speak once between them when less than 10 points apart. The marks file of
+  a stamped session holds `safety_armed_at` from its first tool call, and the doctor's
+  `marks` row counts stamped sessions whose size can't be read or whose window is assumed.
+- `finish_job` runs no index pass for a run with no session id: it has nothing to join,
+  and the pass could wait up to `index.wait_s` for another one to end. Its result is
+  the same, and the next pass indexes what the run wrote.
+- Interface 17 is interface 15 plus `observed_account`: the account a launch's own
+  sessions root belongs to, with no home variable, or None when the root is no one
+  account's or the launch stamps another account. The launcher uses it to log a queued
+  run that selects no account under that account, so every queued run of a harness
+  usage reads has a job row.
+- `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
+  `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
+  context` reads that percent, for the main session only (an agent's notice is then at
+  `2x`), and says it is an estimate when the window is borrowed or assumed. Interface 20
+  adds `is_mark`.
+- A session whose context marks are estimated is told so at its first tool call, in one
+  line per model: what the marks go by, how the real numbers get in and the window they
+  are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
+  cache-read price of its own and says what each model's marks would go by, and
+  interface 18 adds `session_estimates`, the models a session was told of.
+- Usage records an unscheduled reset, a window whose share fell from 5% or more to 1% or
+  less before its reset time, in a new `unscheduled_resets` table of the readings store,
+  shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
+  `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
+  row nobody is told.
+- The worker ceiling and the stop raise when they can't check a call, where they let it
+  run with nothing said: turns still runs it, and the session reads nothing of it, since
+  the guards file names both in `LOG_ONLY_BREAKS`; the reason is in turns' log and
+  `moxi doctor turns`. A turns that doesn't read the name tells the model in one line.
+  Each raises when a session's or an agent's record isn't
+  found or doesn't read, when a mark can't be worked out, and when a marker or latch that
+  is there can't be read, and the ceiling also when usage's config doesn't read (the stop
+  keeps its shipped words); the log says so once per kind and process. A refusal already
+  earned stands, a marker or latch that can't be written no longer lets the next call
+  through, and a new subagent whose record isn't written yet still passes. The ceiling
+  waits up to 2 seconds for a check. Each guards file names the settings its guards read,
+  `SETTING_KEYS`.
+- `moxi usage points` counts in points: a point is 1% of one usage account's window. A
+  job's, a burn's and a profile's figure is its cost at the model table's prices, turned
+  into points by the window's rate, the percent the provider moved per cost. The rate
+  collects until 5 complete intervals and 3 percentage points of movement, reads
+  typical, conservative (highest) and optimistic (lowest), and says `changed` when the
+  latest intervals fall outside its bounds; an interval with no use on this machine counts
+  as above any rate. A model with no price makes the figure unknown and is named with its
+  fix, and a job whose requests reported no token count has an unknown cost, not 0; the
+  cost itself is never shown. Text gives one decimal and a table per window length, 5h,
+  then 7d, then any other; JSON keeps full precision. `points jobs` profiles 30 days by
+  label and harness, leaves out runs that failed to launch or ended in a synthetic error
+  unless a model's tokens were recorded, and counts runs with no end beside the profile.
+  An account whose harness has no usage reader (OpenCode, Pi) and an Antigravity group
+  read with no rate and say why. `points.burn_hours` (24) sets the recent burn's window.
+  Python interface 19 exports the shapes, and interfaces 14 and 15 load with them.
+  Doctor's `points` row counts accounts with no usage reader and the evidence the rates
+  collect from.
+- A plan window's `allowance` is refused when usage loads its accounts, naming the row,
+  the window and the fix: remove `allowance` and `unit`. No harness documents a counter
+  they could be measured by.
+- The model table knows Gemini 4 Neon's Standard prices, under every thinking level
+  Antigravity records it with (`gemini-4-neon-low` to `-xhigh`): $3 input, $0.15 cached
+  input and $15 output per million tokens. Before, a cost report counted Antigravity's
+  Neon tokens as unpriced.
+- `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
+  straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from.
+- Usage notes who each account's folder is signed in to, as a digest of the name the
+  sign-in read gives, and when a folder is signed in to another account it files the
+  readings and session files of that time under no account, takes no tier from that
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  store takes a step: an older usage refuses the store once this one has opened it.
+- While a session's crossing stands, each end of one of the main session's subagents asks
+  the crossing handlers again, with a `Crossing` whose new keyword-only `is_reminder` is
+  true and whose other fields are the crossing's own, unless a line already went out and
+  nothing since shows a new request of the main session. usage gives no line of its own,
+  and a handler that knows nothing of reminders sees a crossing it already answered. A
+  prompt that tells a subagent's end reads the record first, so a crossing the turn's
+  last request passed gives its first line there. usage's after-tool row now names the
+  tools `Agent` and `Task`, so turns sends it their input and result, up to 4 MiB, in
+  every Claude Code session, and a new `turn` row notes each main-loop turn's end; no
+  mark or stop changes.
+- A press on a button or a link of the Usage page counts though the page moves it while the
+  press is down. The line about a window that fills early arrives a moment after the page
+  opens and moves everything under it, and a press on `Add a price for it` just then did
+  nothing.
+- The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
+  fast tier and their 1M-token windows. Before, a session on either had no context
+  window and no restart point, so its context warning never came.
+- A session on a model the price table doesn't know is now warned and stopped at an
+  estimated mark, from the prices of the model's previous version in the table (else
+  standing ratios), instead of running until its window is full. The notice, the stop's
+  text and refusals, a scope's warning and refusals and `moxi usage marks` say the mark is
+  an estimate, what it rests on, and that `moxi usage prices update` (or a `[[model]]` row,
+  once the fetched table is fresh) brings the real numbers. `moxi usage restart-point`
+  is unchanged.
+- Home's Usage row sends a meter per plan window, for every harness with a main window
+  read, and an item per window that fills before it resets, in the shape ui's
+  `docs/home.md` sets out; a window of any harness filling early now leads the line and
+  needs you, not only one of the harness reported last. `/api/summary` gains `plans`,
+  every harness's main windows, and each window its `opened`.
+- The index's repair of its carried columns asks the core's store gate first, as a
+  schema step does: a checkout that may not upgrade the index is refused before the
+  repair writes anything.
+- The Usage page's tables draw a line under the header row and between rows, which a sticky
+  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
+  and the Prices tab's unpriced line is edged.
+- `moxi usage accounts` reads each account's sign-in through the status command its
+  harness declares, run via `moxi.proc.run`. Usage keeps the last two results, confirms
+  a changed tier from an existing configured, detected, or confirmed plan only after two
+  agreeing reads an hour apart, keeps the open epoch's windows on sign-in reads, ignores
+  provider-plan-id changes alone for epoch closing, and shows configured-tier mismatches
+  without rejecting job measurements. A stored signed-out read holds room for at most
+  two hours; older reads and unknown sign-ins leave the limits decision unchanged. The
+  notice tick refreshes sign-ins at most hourly, doctor and `/api/limits` (`signin_state`)
+  show the state, and interface 15 exports `signin_state`, `signin_states` and
+  `SigninResult`.
+- Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
+  hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
+  the background, off-screen, on a private terminal with Grok's self-update off. It types
+  `/usage`, reads the weekly percent and reset, and quits Grok. It sends no prompt and
+  starts no session. It starts no Grok process while Grok isn't signed in (no sign-in
+  file and no API key), and it skips the read while `grok leader list` shows a Grok
+  background service. The reading is stored with source `grok-screen` beside the log
+  reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
+  page or `limits.pull_grok = false`. A reader row may now give its own words for any
+  outcome, and a row with `terminal` set reads a screen in place of a command.
+- An Antigravity conversation another one names is indexed as its subagent under its
+  parent: its `parent_session` comes from the listing where its header names none, so
+  the parent's session row shows its cost. A row already indexed under the old kind
+  takes the listing's kind, agent id and parent on the next pass without being read
+  again and without a rebuild, and no request total changes for it.
+- Antigravity totals count each conversation's requests apart. A request's key takes
+  the conversation's id, so two conversations at the same step and line both count, and
+  two copies of one conversation still count once. The first pass after this usage
+  moves the stored rows, and the totals rise by the requests that used to share a key.
+- `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
+  --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
+  with the length Muse gives, or labelled `window` when it gives none. The read turns
+  Muse's self-update off for that call and drops `META_API_KEY`. New settings
+  `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
+  data reads `no-data`.
+- The `skills` report, `moxi usage skills --json` and `GET /api/skill-loads` name the
+  `harnesses` whose skill loads they count: Claude Code, Codex and OpenCode. Pi's requests
+  are in the index and its skill loads are not, so a reader can tell "not counted" from
+  "never loaded".
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,

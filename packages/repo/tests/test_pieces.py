@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 
 import pytest
 
@@ -142,3 +144,106 @@ def test_an_id_declared_twice_is_refused_even_when_one_declaration_is_bad(monkey
     monkeypatch.setattr(pieces, "extensions", lambda: entries)
     good, bad = pieces.declared()
     assert good == {} and bad == {"demo/gate": "two distributions declare demo/gate"}
+
+
+def test_a_time_limit_ends_a_hanging_call_in_time(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    # An ssh stand-in that hangs well past the limit; nothing leaves the machine.
+    hang = tmp_path / "hang.py"
+    hang.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{sys.executable}" "{hang}"'.replace("\\", "/"))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "simple")
+    ctx = HookContext("pre-push")
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        ctx.git("ls-remote", "ssh://example.invalid/r.git", timeout_s=2)
+    assert time.monotonic() - started < 10
+
+
+def test_a_piece_s_git_gets_a_copy_of_this_process_s_env(monkeypatch):
+    import subprocess
+
+    seen = []
+    real = subprocess.run
+
+    def run(argv, *args, **options):
+        seen.append(options.get("env"))
+        return real(argv, *args, **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_PIECE_NOTE", "from-the-hook")
+    assert HookContext("pre-commit").git("--version").returncode == 0
+    assert seen == [dict(os.environ)] and seen[0] is not os.environ
+
+
+# -- on Windows: the runner looks programs up on PATH alone ---------------------------------
+
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32",
+                                reason="the lookup changes on Windows only")
+VAR = "NoDefaultCurrentDirectoryInExePath"
+
+
+def _plain_env(path: str) -> dict[str, str]:
+    """This process's environment less the variable, `PATH` being `path`, git's folder and
+    the system's, with an empty entry at its end."""
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    env = {name: value for name, value in os.environ.items() if name.upper() != VAR.upper()}
+    git = os.path.dirname(shutil.which("git") or "")
+    env["PATH"] = os.pathsep.join([path, git, os.path.join(system, "System32"), system, ""])
+    return env
+
+
+@ON_WINDOWS
+def test_the_git_hook_runner_finds_programs_on_path_alone(tmp_path):
+    import json
+    import subprocess
+
+    work, tools = tmp_path / "work", tmp_path / "tools"
+    work.mkdir()
+    tools.mkdir()
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    shutil.copy(os.path.join(system, "System32", "whoami.exe"), work / "madeupprog.exe")
+    code = (
+        "import atexit, json, os, runpy, shutil, subprocess, sys\n"
+        "def report():\n"
+        "    try:\n"
+        "        subprocess.run(['madeupprog'], capture_output=True)\n"
+        "        bare = 'ran'\n"
+        "    except OSError:\n"
+        "        bare = 'not found'\n"
+        "    print(json.dumps({'which': shutil.which('madeupprog'), 'bare': bare,\n"
+        f"                      'held': {VAR!r} in os.environ,\n"
+        "                      'path': os.environ['PATH']}))\n"
+        "atexit.register(report)\n"
+        "sys.argv = ['run', 'post-commit']\n"
+        "runpy.run_module('moxi_repo.run', run_name='__main__', alter_sys=True)\n")
+    done = subprocess.run([sys.executable, "-I", "-c", code], cwd=work, capture_output=True,
+                          text=True, timeout=60, env=_plain_env(str(tools)))
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    assert (seen["which"], seen["bare"], seen["held"]) == (None, "not found", False)
+    assert "" not in seen["path"].split(os.pathsep)
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize("timeout_s", [None, 30])
+def test_a_piece_s_git_doesn_t_hold_what_the_runner_put_for_itself(tmp_path, timeout_s):
+    import subprocess
+    from pathlib import Path
+
+    holds = tmp_path / "holds.py"
+    holds.write_text(f"import os, sys\nsys.exit(3 if {VAR!r} in os.environ else 0)\n",
+                     encoding="utf-8")
+    alias = f'alias.holds=!"{Path(sys.executable).as_posix()}" -I "{holds.as_posix()}"'
+    code = ("import sys\n"
+            "from moxi_repo import pieces, run\n"
+            "run.path_alone()\n"
+            f"done = pieces.HookContext('pre-commit').git('-c', {alias!r}, 'holds',\n"
+            f"                                            timeout_s={timeout_s!r})\n"
+            "sys.exit(done.returncode)\n")
+    done = subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60,
+                          env=_plain_env(os.path.dirname(sys.executable)))
+    assert done.returncode == 0, done.stderr

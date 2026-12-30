@@ -9,7 +9,7 @@ or shared-memory file is made beside it and nothing in it changes.
 What the archive answers:
 
 * `history`, the verb and a session's tool, lists the archive's `#names` messages before
-  comms.db's, as one record (`timeline`);
+  comms.db's, as one record (`read_back`);
 * a message id comms.db skipped (below) is the archive's, so `reply` and every other
   read of one message by id find it there;
 * `explain` of such an id, once the archive holds it as a `#names` message, reads the
@@ -45,7 +45,7 @@ import logging
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from collections.abc import Iterator
 from urllib.parse import quote
 
 from .record import Message
@@ -113,17 +113,23 @@ class Archive:
             self._conns[role] = connect(path)
         return self._conns[role]
 
-    def messages(self, limit: int | None = None) -> list[Message]:
-        """The record's `#names` messages, ascending by id: the newest `limit`, or all."""
+    def messages(self, limit: int | None = None, *,
+                 before: int | None = None) -> list[Message]:
+        """The record's `#names` messages, ascending by id: the newest `limit`, or all;
+        with `before`, only those whose id is below it."""
         sql = (f"SELECT {_COLUMNS} FROM messages WHERE channel_id = "
                "(SELECT channel_id FROM channels WHERE name = ?)")
+        params: list = [NAMES_ROOM]
+        if before is not None:
+            sql += " AND id < ?"
+            params.append(int(before))
         try:
             if limit is None:
                 rows = self._conn("record").execute(sql + " ORDER BY id",
-                                                    (NAMES_ROOM,)).fetchall()
+                                                    params).fetchall()
             else:
                 rows = self._conn("record").execute(sql + " ORDER BY id DESC LIMIT ?",
-                                                    (NAMES_ROOM, int(limit))).fetchall()
+                                                    params + [int(limit)]).fetchall()
                 rows.reverse()
         except sqlite3.Error as exc:
             raise ArchiveError(f"{self.record} can't be read: {exc}") from None
@@ -260,32 +266,40 @@ def retired(name: str, scope: str) -> bool:
         return False
 
 
-def messages(limit: int | None = None) -> list[Message]:
+def messages(limit: int | None = None, *, before: int | None = None) -> list[Message]:
     """The archive's `#names` messages (`Archive.messages`); none when there is no record
     or it can't be read."""
     found = current()
     if found is None or found.record is None:
         return []
     try:
-        return found.messages(limit)
+        return found.messages(limit, before=before)
     except ArchiveError as exc:
         _warn(exc)
         return []
 
 
-def timeline(record, room_id, limit: int, *,
-             skip: int = 0) -> tuple[list[Message], Callable[[Message], bool]]:
-    """The newest `limit` `#names` messages of the one record `history` reads, after the
-    newest `skip` of it: the archive's first, then comms.db's (`record.history` of
-    `room_id`), ascending. Also a test for whether one of them is the archive's, by the
-    object, since an archive id can be one comms.db also used. `skip` is how a page
-    reaches further back, whichever store it lands in."""
-    want = limit + skip
-    msgs = record.history(room_id, limit=want) if room_id is not None else []
-    older = messages(want - len(msgs)) if len(msgs) < want else []
-    from_archive = {id(m) for m in older}
-    both = older + msgs
-    return both[:max(len(both) - skip, 0)][-limit:], lambda m: id(m) in from_archive
+def read_back(record, room_id, step: int) -> Iterator[tuple[list[Message], bool]]:
+    """The one record `history` reads, from its newest message back, `step` messages at
+    a time: comms.db's (`record.history` of `room_id`, none when it is None) and then the
+    archive's, which come before them. Each step is ascending and comes with whether it is
+    the archive's; the steps end with the record."""
+    before = None
+    while room_id is not None:
+        msgs = record.history(room_id, before=before, limit=step)
+        if msgs:
+            yield msgs, False
+        if len(msgs) < step:
+            break
+        before = msgs[0].id
+    before = None
+    while True:
+        msgs = messages(step, before=before)
+        if msgs:
+            yield msgs, True
+        if len(msgs) < step:
+            return
+        before = int(msgs[0].id)
 
 
 def skipped(conn) -> tuple[int, int] | None:

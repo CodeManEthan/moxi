@@ -114,8 +114,10 @@ def test_the_hand_off_rule_reads_done_as_this_job_s_own_brief(tmp_path):
     assert "`state: done` means this job's own brief is carried out" in words
     assert "a check is done once its report is written, whatever it found" in words
     assert "`state: left` is only for work this job's own brief still asks of it" in words
+    # the test's own path holds the user's name, which may hold one of these words
+    rule = words.replace(str(tmp_path / "1.md"), "").lower()
     for word in ("round", "verdict", "moxi"):
-        assert word not in words.lower()
+        assert word not in rule
 
 
 def test_a_continuing_run_is_told_a_finished_brief_is_done(tmp_path):

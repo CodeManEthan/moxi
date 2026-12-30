@@ -10,7 +10,8 @@ The methods:
 - `status`: what `moxi connector status`, the doctor and `HEALTH` show of the running
   process: its pid and version, the origin's URL and the port row's warning, the loopback
   port, each provider entry with its state and tools, the clashing tool names, the tool
-  names `tools.withheld` lists, the served tools, the sections `startup` reads (module,
+  names `tools.withheld` lists, the served tools (each with its provider and its title,
+  null for a tool without one), the sections `startup` reads (module,
   kind and title), the providers' own status rows, and the modules whose mint gate is
   loaded;
 - `probe_expect`: register a fresh nonce for `moxi connector check`, answered as
@@ -114,8 +115,8 @@ class Control:
                           for e in registry.entries],
             "clashes": registry.clashes(),
             "withheld": sorted(registry.withheld),
-            "tools": [{"name": name, "provider": module}
-                      for name, (module, _) in registry.tools().items()],
+            "tools": [{"name": name, "provider": module, "title": tool.title}
+                      for name, (module, tool) in registry.tools().items()],
             "sections": [{"module": module, "kind": section.kind, "title": section.title}
                          for module, section in registry.sections()],
             "rows": [list(row) for row in registry.status_rows()],

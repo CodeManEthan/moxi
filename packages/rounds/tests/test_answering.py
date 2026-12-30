@@ -5,13 +5,16 @@ back, telling a question's asker of its ruling, and the page's acts that do thes
 from __future__ import annotations
 
 import json
+import shlex
 import sqlite3
 
 import pytest
+from conftest import operator_words
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     PROJECT, ROUND, SAID, kit)
 from test_page_answers import (  # noqa: F401 -- the fixtures
     OTHER, Comms, comms, draft, events_of, rounds, send)
+from test_references import SESSION
 
 from moxi_rounds import (answering, asking, cli, folders, index, marking, pageacts, paths,
                          questions, ruling)
@@ -109,9 +112,11 @@ def test_an_answer_marks_the_question_and_tells_its_asker(asked, comms):
     assert found.state == questions.OPEN
     assert found.answered.record == OPERATOR_SAID and found.answered.told == "asker-1"
     [message] = comms.to("asker-1")
-    assert (f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record "
-            f"{OPERATOR_SAID}") in message
-    assert "SAID is the operator's words, copied unchanged" in message
+    # rule copies the words from the message, so the command holds no --said.
+    assert f"moxi rounds rule {ROUND} Q4 --text TEXT --record {OPERATOR_SAID}" in message
+    assert "--said" not in message and answering.COPIED not in message
+    assert ("Word it and record it, TEXT being your wording; rule copies the operator's "
+            "words from the message:") in message
     assert f"moxi rounds mark {ROUND} Q4 --reopen" in message
 
 
@@ -122,9 +127,90 @@ def test_a_question_marked_answered_already_is_worded_with_the_operators_words(a
     why = answering.unmarkable(question(ROUND, "Q4"), held, "Q4", ROUND, answered=True)
 
     assert why is not None
-    assert why.fix == (f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record "
-                       f"{OPERATOR_SAID}")
-    assert "copied unchanged" in why.reason
+    assert why.fix == f"moxi rounds rule {ROUND} Q4 --text TEXT --record {OPERATOR_SAID}"
+    assert "worded and recorded with rule, which copies the operator's words from the " \
+           "message, or the mark taken back" in why.reason
+    assert "copied unchanged" not in why.reason
+
+
+#: A pointer of each shape whose words no message carries, so rule takes them in --said.
+TYPED_POINTERS = ("page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z",
+                  SESSION, "https://example.com/notes#answer",
+                  "file:design.md#answer")
+
+
+@pytest.mark.parametrize("record", [OPERATOR_SAID, "comms:12", pageacts.THIS_MESSAGE])
+def test_a_command_at_a_message_leaves_said_out(record):
+    command = answering.wording(ROUND, "Q4", record)
+
+    assert command == f"moxi rounds rule {ROUND} Q4 --text TEXT --record {record}"
+    assert answering.from_message(record)
+    assert answering.about_said(record) == f"; {answering.FROM_MESSAGE}"
+
+
+@pytest.mark.parametrize("record", TYPED_POINTERS)
+def test_a_command_at_any_other_pointer_keeps_said(record):
+    command = answering.wording(ROUND, "Q4", record)
+
+    assert command == f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record {record}"
+    assert not answering.from_message(record)
+    assert answering.about_said(record) == f". {answering.COPIED}"
+
+
+def test_the_placeholder_pointer_says_when_said_goes_in():
+    assert answering.wording(ROUND, "Q4", "PTR") == (
+        f"moxi rounds rule {ROUND} Q4 --text TEXT [--said SAID unless PTR is "
+        "comms:<digits>] --record PTR")
+
+
+@pytest.mark.parametrize("record", TYPED_POINTERS)
+def test_an_answer_at_any_other_pointer_tells_the_agent_said_and_copied(asked, comms,
+                                                                       record):
+    answering.mark_answered(ROUND, "Q4", record=record, by="comms", comms=comms,
+                            words="yes, signed")
+    _name, held, _lead = answering.read(ROUND, None)
+
+    [message] = comms.to("asker-1")
+    assert f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record {record}" in message
+    assert f"TEXT being your wording. {answering.COPIED}:" in message
+    why = answering.unmarkable(question(ROUND, "Q4"), held, "Q4", ROUND, answered=True)
+    assert why.fix == f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record {record}"
+    assert f"worded and recorded with rule, {answering.COPIED}, or the mark" in why.reason
+
+
+def test_a_reply_that_may_answer_several_questions_leaves_said_out(asked):
+    listed = [(ROUND, question(ROUND, "Q4")), (PROJECT, question(PROJECT, "P2"))]
+
+    text = answering.replied_text(OPERATOR_SAID, listed)
+
+    assert "--said" not in text and answering.COPIED not in text
+    assert ("TEXT being your wording; rule copies the operator's words from the "
+            "message:") in text
+    assert f"moxi rounds rule {PROJECT} P2 --text TEXT --record {OPERATOR_SAID}" in text
+
+
+def test_the_printed_command_records_the_messages_words(asked, comms, real_heard,
+                                                        monkeypatch):
+    from moxi_rounds import telling
+
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    number = 7654321
+    real_heard.answers[number] = operator_words(number, ("yes, signed",),
+                                                "Is the export signed?")
+    answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=comms)
+    [message] = comms.to("asker-1")
+    [printed] = [line.strip() for line in message.splitlines()
+                 if line.strip().startswith("moxi rounds rule")]
+    argv = ["It is signed." if word == "TEXT" else word for word in shlex.split(printed)]
+
+    assert cli.main([*argv[2:], "--as", "atlas-lead"]) == 0
+
+    _name, held, _lead = answering.read(ROUND, None)
+    made = held.rulings[-1]
+    assert (made.rules, made.text, made.record) == ("Q4", "It is signed.", OPERATOR_SAID)
+    assert (made.said, made.said_from) == ('Asked: "Is the export signed?" Said: '
+                                           '"yes, signed"', "message")
+    assert questions.find(held, "Q4").state != questions.OPEN
 
 
 def test_an_asker_comms_refuses_falls_back_to_the_rounds_lead(asked, comms):

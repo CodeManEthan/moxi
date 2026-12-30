@@ -4,9 +4,9 @@
 // ask, and the session commands.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { ROOT_ARGV, SOCK, commandRow, world } from './world'
+import { CLAUDE_PID, HELLO_MS, LAUNCH_COMMAND, ON_WINDOWS, OTHER_FORM_COMMAND, PID_ARGS, PLUGIN_FILE, ROOT_ARGV, ROOT_COMMAND, SOCK, commandRow, world } from './world'
 import type { World } from './world'
-import { noteReached, noteStands, replyFromMessages, skipsHold, unsent } from '../hooks/register'
+import { absoluteCommand, helloWaitMs, noteReached, noteStands, replyFromMessages, settlesAtEnd, skipsHold, unsent, windowsForm } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -23,7 +23,10 @@ async function attached($: E, w: World): Promise<void> {
 
 const startAs = ($: E, isInteractive: unknown) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
 const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' })
-const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+/** The ready ask of a session whose session.start said it is interactive. */
+const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl', is_interactive: true }
+/** The ready ask of a session whose session.start said it is not interactive. */
+const READY_NOT_INTERACTIVE = { ...READY, is_interactive: false }
 const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => {
   const body = { ...g.body }
   delete body.wait_ms
@@ -36,11 +39,137 @@ const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not inter
 const HEADLESS_ARGV = [...ROOT_ARGV, '--headless']
 /** The late ready's ask. */
 const LATE_READY = { ...READY, late: true }
+const LATE_READY_NOT_INTERACTIVE = { ...READY_NOT_INTERACTIVE, late: true }
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
   session_id: 'S-1', transcript_path: '/p/S-1.jsonl', cwd: '/work', permission_mode: 'bypassPermissions',
   tool_name: 'Bash', tool_input: { command: 'rm -rf build' },
+})
+
+const MOXI = ON_WINDOWS ? 'C:\\env\\Scripts\\moxi.exe' : '/opt/env/bin/moxi'
+const relaunch = ($: E, kind: string, args = '') => $.command.run({
+  command: 'relaunch', args, origin: { kind, ...(kind === 'plugin' ? { name: 'other' } : {}) },
+  presentation: { isFullscreen: false, columns: 80 },
+})
+
+describe('/relaunch', () => {
+  test('only a terminal composer can ask, and it uses the absolute launcher command', async ($: E, on) => {
+    const w = world(on)
+    let command: unknown
+    const calls: string[][] = []
+    let runOpen = true
+    on('command.register', ($, e) => { command = e; return { value: { command: e.name } } })
+    on('process.run', ($, e) => {
+      calls.push([...e.argv])
+      return { value: { exitCode: 0, stdout: JSON.stringify({ outcome: 'dry-run', run_open: runOpen }),
+        stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    w.answers['/report'] = { taken: true }
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect(command).toMatchObject({ name: 'relaunch', immediate: true })
+    for (const kind of ['bridge', 'sdk', 'task-notification', 'scheduled-trigger', 'peer',
+      'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer',
+      'observer-activity', 'auto-continuation', 'unclassified', 'slack-ping', 'plugin']) {
+      expect((await relaunch($, kind)).text).toContain('terminal')
+    }
+    expect((await relaunch($, 'composer', 'now')).text).toContain('without arguments')
+    expect(calls).toEqual([])
+    expect(w.kinds()).toEqual(['session'])
+    await turnStart($, 'T1')
+    expect((await relaunch($, 'composer')).text).toContain('Sending a line of your own takes back the request')
+    expect(calls).toEqual([[MOXI, 'launcher', 'relaunch', '--self', '--dry-run', '--json']])
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'relaunch.asked'])
+    expect(w.reports()[2]).toMatchObject({
+      origin: 'composer', session_id: 'S-1', prompt_agent: false,
+    })
+    runOpen = false
+    expect((await relaunch($, 'composer')).text).toContain('The agent will prepare the handoff')
+    expect(w.reports()[3]).toMatchObject({ prompt_agent: true })
+    expect(w.submits).toEqual([])
+  })
+
+  test("an older launcher and the launcher's refusals post no request", async ($: E, on) => {
+    const w = world(on)
+    let exitCode = 2
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => ({ value: { exitCode, stdout: '', stderr: 'This launch opted out.',
+      isStdoutTruncated: false, isStderrTruncated: false } }))
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect((await relaunch($, 'composer')).text).toContain('needs a version')
+    exitCode = 3
+    expect((await relaunch($, 'composer')).text).toBe('This launch opted out.')
+    expect(w.kinds()).toEqual(['session'])
+  })
+
+  test('a probe timeout or an unreadable answer posts no request', async ($: E, on) => {
+    const w = world(on)
+    let timesOut = true
+    let stdout = 'not JSON'
+    let exitCode = 0
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => {
+      if (timesOut) throw new Error('process.run timed out')
+      return { value: { exitCode, stdout, stderr: '',
+        isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher did not answer in time.")
+    timesOut = false
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    stdout = '{"outcome":"dry-run"}'
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    exitCode = 3
+    expect((await relaunch($, 'composer')).text).toBe("Moxi's launcher returned an unreadable answer.")
+    expect(w.kinds()).toEqual(['session'])
+  })
+
+  test('turns passes its command through both prompt hooks without reporting a submission', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    const text = '/relaunch'
+    await $.prompt.submit({ text, origin: { kind: 'composer' }, command: { name: 'relaunch', args: '' } })
+    expect(w.submits).toEqual([text])
+    expect(w.got.filter(g => g.path === '/ask/context')).toEqual([])
+    expect(w.kinds()).toEqual(['session'])
+    await $.prompt.submit({ text: 'One ordinary line', origin: { kind: 'composer' } })
+    expect(w.got.filter(g => g.path === '/ask/context')).toHaveLength(1)
+  })
+
+  test('/previous and /previous earlier open no turn and leave a standing request', async ($: E, on) => {
+    const w = world(on)
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ outcome: 'dry-run', run_open: true }),
+      stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    w.answers['/report'] = { taken: true }
+    await start($)
+    await w.hello({ moxi_command: MOXI })
+    await turnStart($, 'T1')
+    expect((await relaunch($, 'composer')).text).toContain('Sending a line of your own takes back the request')
+    await turnEnd($, 'T1')
+    const kinds = w.kinds()
+    expect(kinds).toContain('relaunch.asked')
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: text })
+    for (const args of ['', 'earlier']) {
+      const text = args === '' ? '/previous' : `/previous ${args}`
+      await $.prompt.submit({ text, origin: { kind: 'composer' }, command: { name: 'previous', args } })
+    }
+    // No prompt ask: no turn's window is opened, and nothing tells the endpoint a line of
+    // the person's came, which would end the request.
+    expect(w.got.filter(g => g.path === '/ask/context')).toEqual([])
+    expect(w.kinds()).toEqual(kinds)
+    await $.prompt.submit({ text: 'One ordinary line', origin: { kind: 'composer' } })
+    const asks = w.got.filter(g => g.path === '/ask/context')
+    expect(asks).toHaveLength(1)
+    expect(asks[0]!.body).toMatchObject({ event: 'prompt', opens: true })
+    expect(typeof asks[0]!.body.submitted_at).toBe('number')
+  })
 })
 
 /** Whether `p` has settled, once what can run has run. */
@@ -87,7 +216,7 @@ describe('the non-interactive rule', () => {
     const r = sessionStart($)
     await w.hello({ guards: [] })
     expect((await r).additionalContext).toEqual(['DUTY'])
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([READY_NOT_INTERACTIVE])
     await fullAfter($, w)
     expect(w.logs).toContain(NOT_INTERACTIVE)
   })
@@ -121,7 +250,7 @@ describe('the non-interactive rule', () => {
     await w.clock.settle()
     await w.hello({ guards: [] })
     await s
-    expect(readies(w)).toEqual([LATE_READY])
+    expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
     await fullAfter($, w)
   })
 
@@ -176,6 +305,45 @@ describe('the non-interactive rule', () => {
     expect(w.logs.filter(l => l.includes('no boolean isInteractive'))).toEqual([])
   })
 
+  // What session.start carried, the endpoint command it spawns, and what each ready adds.
+  const CARRIED: [string, unknown, string[]][] = [
+    ['true', true, ROOT_ARGV], ['false', false, HEADLESS_ARGV], ['"yes"', 'yes', ROOT_ARGV], ['nothing', undefined, ROOT_ARGV],
+  ]
+  for (const [name, carried, argv] of CARRIED) {
+    const asCame = carried === undefined ? {} : { is_interactive: carried }
+    const startWith = ($: E) => carried === undefined ? $.session.start({ cwd: '/work', surface: 'terminal' }) : startAs($, carried)
+    const BARE = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+    const CLEARED = { ...BARE, source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' }
+    const noField = (w: World) => readies(w).every(body => !('is_interactive' in body))
+
+    test(`isInteractive ${name}: the ready and the ready after a /clear carry it as it came, and the endpoint's arguments stay`, async ($: E, on) => {
+      const w = world(on)
+      await startWith($)
+      expect(w.spawned).toEqual([argv])
+      const r = sessionStart($)
+      await w.hello({ guards: [] })
+      await r
+      await $.classic.SessionStart({ source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
+      expect(readies(w)).toEqual([{ ...BARE, ...asCame }, { ...CLEARED, ...asCame }])
+      expect(noField(w)).toBe(carried === undefined)
+      expect(w.spawned).toEqual([argv])
+    })
+
+    test(`isInteractive ${name}: the late ready carries it as it came`, async ($: E, on) => {
+      const w = world(on)
+      const r = sessionStart($)
+      await w.clock.advance(1_000)
+      await r
+      const s = startWith($)
+      await w.clock.settle()
+      await w.hello({ guards: [] })
+      await s
+      expect(w.spawned).toEqual([argv])
+      expect(readies(w)).toEqual([{ ...BARE, ...asCame, late: true }])
+      expect(noField(w)).toBe(carried === undefined)
+    })
+  }
+
   test('the ask step is live after the race', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
@@ -208,7 +376,7 @@ describe('the non-interactive rule', () => {
     await w.hello({ guards: [ASK_GUARD] })
     await s
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
-    expect(readies(w)).toEqual([LATE_READY])
+    expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -282,7 +450,7 @@ describe('the non-interactive rule', () => {
     await w.hello({ guards: [] })
     expect((await r).additionalContext).toEqual(['DUTY'])
     expect(w.clock.now()).toBe(1_150)
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([READY_NOT_INTERACTIVE])
     expect(w.logs).not.toContain(DROPPED)
   })
 
@@ -300,7 +468,7 @@ describe('the non-interactive rule', () => {
       await w.clock.settle()
       await w.hello({ guards: [] })
       await s
-      expect(readies(w)).toEqual([LATE_READY])
+      expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
       await fullAfter($, w)
     })
 
@@ -392,16 +560,16 @@ describe('the non-interactive rule', () => {
   })
 
   test('MOXI_TURNS_ENDPOINT set and absolute is the command, and a launch never reads endpoint.json', async ($: E, on) => {
-    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint', MOXI_TURNS_GUARDS_SEEN: '/state/turns/guards-seen.json' } })
+    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: LAUNCH_COMMAND, MOXI_TURNS_GUARDS_SEEN: '/state/turns/guards-seen.json' } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint']])
+    expect(w.spawned).toEqual([[LAUNCH_COMMAND, '--plugin-file', PLUGIN_FILE, ...PID_ARGS]])
     expect(w.reads.filter(p => p.endsWith('/endpoint.json'))).toEqual([])
   })
 
   test('MOXI_TURNS_ENDPOINT alone, with no endpoint.json, is enough', async ($: E, on) => {
-    const w = world(on, { endpointJson: null, env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint' } })
+    const w = world(on, { endpointJson: null, env: { MOXI_TURNS_ENDPOINT: LAUNCH_COMMAND } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint']])
+    expect(w.spawned).toEqual([[LAUNCH_COMMAND, '--plugin-file', PLUGIN_FILE, ...PID_ARGS]])
   })
 
   test('MOXI_TURNS_ENDPOINT set but not absolute spawns nothing, even with a good endpoint.json', async ($: E, on) => {
@@ -443,7 +611,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -463,17 +631,21 @@ describe('the report queue', () => {
     expect(done).toBe(true)
   })
 
-  test('a send that keeps failing is dropped after 5 tries, and the next report goes', async ($: E, on) => {
+  test('a report dropped after 5 tries owes even an empty ask set', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
     w.answers['/report'] = 'fail'
     void turnStart($, 't1')
     await w.clock.advance(1000)
-    const tries = w.got.filter(g => g.path === '/report' && g.body.kind === 'turn.start').length
-    expect(tries).toBe(5)
+    const tries = w.reports().filter(r => r.kind === 'turn.start')
+    expect(tries).toHaveLength(5)
+    expect(w.kinds()).not.toContain('asks')
     w.answers['/report'] = {}
     await turnEnd($, 't1')
-    expect(w.kinds().at(-1)).toBe('turn.complete')
+    await w.clock.settle()
+    const [landed, resend] = w.reports().slice(1 + tries.length)
+    expect(landed).toEqual(expect.objectContaining({ kind: 'turn.complete', seq: Number(tries[0]!.seq) + 1 }))
+    expect(resend).toEqual({ kind: 'asks', seq: Number(landed!.seq) + 1, asks: [] })
   })
 })
 
@@ -516,17 +688,88 @@ describe('the context asks', () => {
     await w.hello()
     const out = await r
     expect(out.additionalContext).toEqual(['ROSTER'])
-    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', abandon_ms: 3000, wait_ms: 3000 })
+    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
-  test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
+  test('SessionStart gives up on the first line after 2 s, 12 s on Windows', async ($: E, on) => {
     const w = world(on)
     await start($)
     const r = $.classic.SessionStart({ source: 'startup' })
-    await w.clock.advance(2000)
+    await w.clock.advance(HELLO_MS - 1)
+    expect(await settled(w, r)).toBe(false)
+    await w.clock.advance(1)
     const out = await r
     expect(out.additionalContext ?? []).toEqual([])
     expect(w.got).toEqual([])
+  })
+
+  test('a first line 9 s after SessionStart is taken on Windows, and not elsewhere', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    w.answers['/ask/context'] = { context: 'ROSTER' }
+    const r = $.classic.SessionStart({ source: 'startup' })
+    await w.clock.advance(9000)
+    await w.hello()
+    expect((await r).additionalContext ?? []).toEqual(ON_WINDOWS ? ['ROSTER'] : [])
+  })
+
+  test('the first ready waits first_ready_wait_ms + 1 s, a later one listen_wait_ms + 1 s', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ first_ready_wait_ms: 6000 })
+    w.answers['/ask/context'] = 'hang'
+    const first = sessionStart($)
+    await w.clock.advance(6999)
+    expect(await settled(w, first)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, first)).toBe(true)
+    const second = sessionStart($)
+    await w.clock.advance(2999)
+    expect(await settled(w, second)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, second)).toBe(true)
+    const bounds = w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body.abandon_ms)
+    expect(bounds).toEqual([7000, 3000])
+  })
+
+  for (const [name, extra, want] of [['with first_ready_wait_ms 6000', { first_ready_wait_ms: 6000 }, ['ROSTER']], ['with no first_ready_wait_ms', {}, []]] as const) {
+    test(`the first ready answered at 3 s, ${name}: its context ${want.length ? 'comes' : 'does not come'}`, async ($: E, on) => {
+      const w = world(on)
+      await start($)
+      await w.hello(extra)
+      let answer: () => void = () => {}
+      const answered = new Promise<void>(resolve => { answer = resolve })
+      w.answers['/ask/context'] = async () => {
+        await answered
+        return { context: 'ROSTER' }
+      }
+      const r = sessionStart($)
+      await w.clock.advance(3000)
+      answer()
+      await w.clock.settle()
+      expect((await r).additionalContext ?? []).toEqual([...want])
+    })
+  }
+
+  test('a late ready waits listen_wait_ms + 1 s and leaves the first ready\'s wait to the next', async ($: E, on) => {
+    const w = world(on)
+    const r = sessionStart($)
+    await w.clock.advance(1_000)
+    expect((await r).additionalContext ?? []).toEqual([])
+    w.answers['/ask/context'] = 'hang'
+    const s = start($)
+    await w.clock.settle()
+    await w.hello({ first_ready_wait_ms: 6000 })
+    await w.clock.advance(2999)
+    expect(await settled(w, s)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, s)).toBe(true)
+    expect(readies(w)).toEqual([LATE_READY])
+    const next = sessionStart($)
+    await w.clock.advance(6999)
+    expect(await settled(w, next)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, next)).toBe(true)
   })
 
   test('a context ask that misses listen_wait_ms + 1 s adds nothing', async ($: E, on) => {
@@ -912,7 +1155,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -935,7 +1178,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1004,7 +1247,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.24', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
@@ -1323,7 +1566,7 @@ describe('compact and the shell stop', () => {
       const w = world(on)
       await attached($, w)
       await turnStart($, 't1')
-      hold($, w, 'main')                                      // its frame never returns
+      const main = hold($, w, 'main')                         // stays held across the abort
       const sub = hold($, w, 'sub', 'a1')
       await w.clock.settle()
       await turnEnd($, 't1', 'aborted')                      // the person's interrupt
@@ -1334,6 +1577,7 @@ describe('compact and the shell stop', () => {
       await stop($, [shell('s1')])
       await command(w, 'compact', true, 'r2')
       expect(shellsOf(w)).toEqual({ stopped: ['s1'], left: [], complete: true })
+      await main.end()
     })
   })
 
@@ -1733,5 +1977,148 @@ describe('a synthetic turn', () => {
     await w.clock.settle()
     const report = w.reports().find(r => r.kind === 'turn.complete')
     expect(report).toMatchObject({ synthetic: true, error_kind: null, resets_at: null })
+  })
+})
+
+describe('the system', () => {
+  test('windowsForm: a drive letter and a slash of either kind, or two backslashes first', () => {
+    for (const p of ['C:\\Users\\u\\x.exe', 'c:/Users/u/x.exe', 'D:\\', '\\\\server\\share\\x.exe']) expect(windowsForm(p)).toBe(true)
+    for (const p of ['/opt/env/bin/x', 'C:x.exe', 'x.exe', '', '\\x', '//server/share/x', '1:\\x']) expect(windowsForm(p)).toBe(false)
+  })
+
+  test('absoluteCommand takes the form of the system it runs on, and only that', () => {
+    for (const p of ['C:\\env\\Scripts\\moxi-turns-endpoint.exe', 'D:/env/moxi-turns-endpoint.exe', '\\\\srv\\env\\moxi-turns-endpoint.exe']) {
+      expect(absoluteCommand(p, true)).toBe(true)
+      expect(absoluteCommand(p, false)).toBe(false)
+    }
+    expect(absoluteCommand('/opt/env/bin/moxi-turns-endpoint', false)).toBe(true)
+    expect(absoluteCommand('/opt/env/bin/moxi-turns-endpoint', true)).toBe(false)
+    for (const p of ['moxi-turns-endpoint', 'C:moxi-turns-endpoint.exe', '']) {
+      expect(absoluteCommand(p, true)).toBe(false)
+      expect(absoluteCommand(p, false)).toBe(false)
+    }
+  })
+
+  test('the first line is waited for 2 s, and 12 s on Windows', () => {
+    expect(helloWaitMs(false)).toBe(2000)
+    expect(helloWaitMs(true)).toBe(12000)
+  })
+
+  test('settlesAtEnd: on Windows for every end but clear, resume and unload; never elsewhere', () => {
+    for (const r of ['prompt_input_exit', 'other', 'logout', 'bypass_permissions_disabled', undefined]) {
+      expect(settlesAtEnd(r, true)).toBe(true)
+      expect(settlesAtEnd(r, false)).toBe(false)
+    }
+    for (const r of ['clear', 'resume', 'unload']) {
+      expect(settlesAtEnd(r, true)).toBe(false)
+      expect(settlesAtEnd(r, false)).toBe(false)
+    }
+  })
+
+  test('the runner knows its system by its own root', () => {
+    expect(windowsForm(PLUGIN_FILE)).toBe(ON_WINDOWS)
+  })
+
+  test('endpoint.json naming a command in the other system\'s form spawns nothing', async ($: E, on) => {
+    const w = world(on, { endpointJson: JSON.stringify({ argv: [OTHER_FORM_COMMAND] }) })
+    await start($)
+    expect(w.spawned).toEqual([])
+    expect(w.logs).toContain("moxi-turns: no endpoint: endpoint.json names no absolute command")
+  })
+
+  test('MOXI_TURNS_ENDPOINT in the other system\'s form spawns nothing', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_ENDPOINT: OTHER_FORM_COMMAND } })
+    await start($)
+    expect(w.spawned).toEqual([])
+  })
+
+  test('Claude Code\'s pid goes to the endpoint on Windows alone', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    expect(w.spawned).toEqual([[...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE, ...(ON_WINDOWS ? ['--claude-pid', CLAUDE_PID] : [])]])
+  })
+
+  for (const [named, hookEnv] of [['a CLAUDE_PID that is not a pid', { CLAUDE_PID: 'x12' }], ['no CLAUDE_PID', {}], ['a hook environment that cannot be read', 'fail']] as const) {
+    test(`${named} names no pid, and the endpoint takes its parent`, async ($: E, on) => {
+      const w = world(on, { hookEnv })
+      await start($)
+      expect(w.spawned).toEqual([[...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]])
+    })
+  }
+
+  const ends = (w: World) => w.got.filter(g => g.path === '/report/session-end').map(g => g.body)
+
+  test('session.end at a /clear, a resume or an unload asks nothing, on any system', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    for (const reason of ['clear', 'resume', 'unload']) {
+      expect(await $.session.end({ reason, sessionId: 'S-1' })).toEqual({ sessionId: 'S-1' })
+    }
+    expect(ends(w)).toEqual([])
+  })
+
+  test('session.end at an exit asks the endpoint to settle on Windows alone, and waits for its answer', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let answer: () => void = () => {}
+    w.answers['/report/session-end'] = () => new Promise(resolve => { answer = () => resolve({ settled: true }) })
+    const r = $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    if (!ON_WINDOWS) {
+      expect(await r).toEqual({ sessionId: 'S-1' })
+      expect(ends(w)).toEqual([])
+      return
+    }
+    await w.clock.advance(300)
+    expect(ends(w)).toEqual([{ reason: 'prompt_input_exit' }])
+    expect(await settled(w, r)).toBe(false)
+    answer()
+    expect(await r).toEqual({ sessionId: 'S-1' })
+    expect(w.logs.some(l => l.startsWith('moxi-turns: session.end (prompt_input_exit): the report the session holds: settled true'))).toBe(true)
+    expect(w.logs.some(l => /the report the session holds: settled true, after \d+ ms of \d+ ms$/.test(l))).toBe(true)
+  })
+
+  test('session.end on Windows goes ahead of the queued reports', async ($: E, on) => {
+    if (!ON_WINDOWS) return
+    const w = world(on)
+    await attached($, w)
+    w.answers['/report'] = 'hang'
+    void turnStart($, 'T9')
+    await w.clock.settle()
+    await $.session.end({ reason: 'other', sessionId: 'S-1' })
+    expect(ends(w)).toEqual([{ reason: 'other' }])
+  })
+
+  test('session.end on Windows waits no longer than its bound for an endpoint that does not answer', async ($: E, on) => {
+    if (!ON_WINDOWS) return
+    const w = world(on)
+    await attached($, w)
+    w.answers['/report/session-end'] = 'hang'
+    const r = $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    let done = false
+    let threw: string | undefined
+    void r.then(() => { done = true }, err => { done = true; threw = String(err) })
+    // The bound is the hook's budget (the kit gives session.end 40 s), or 9 s where it
+    // shows none: step until the hook returns.
+    let waited = 0
+    while (!done && waited < 120_000) {
+      await w.clock.advance(500)
+      waited += 500
+    }
+    const result = threw ?? (done ? await r : 'still waiting')
+    const line = w.logs.find(l => l.includes('the report the session holds: no answer within'))
+    const bound = Number(/no answer within (\d+) ms/.exec(line ?? '')?.[1])
+    // One look, so a failure shows every part of it with the hook's log.
+    expect({ result, found: line !== undefined, aBound: Number.isFinite(bound) && bound > 0, waitedItOut: waited >= bound, withinBound: waited <= bound + 1000, waited, logs: w.logs.filter(l => l.includes('session.end')) })
+      .toMatchObject({ result: { sessionId: 'S-1' }, found: true, aBound: true, waitedItOut: true, withinBound: true })
+  })
+
+  test('session.end before the first line, or after the endpoint ended, asks nothing', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    await w.hello()
+    await w.end()
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'S-1' })
+    expect(ends(w)).toEqual([])
   })
 })

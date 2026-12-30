@@ -10,7 +10,7 @@ one of these of a name:
 | `standing` | a standing identity's own name, not bound now | goes on: its session binds it |
 | `offline` | comms' daemon can't be asked | refused as a try-again: the wrapper would stop |
 | `held` | a live session holds it | refused, naming the holder; not refused for a relaunch's check when the holder is the session it replaces |
-| `reserved` | a send-only name | refused, naming the module or a program |
+| `reserved` | a send-only name, or one comms holds for a module | refused, naming the module or a program |
 | `retired` | a scoped name comms no longer binds | refused, with comms' words |
 
 comms raises `ValueError` for what is not a name a launch can claim (refused with its
@@ -48,7 +48,7 @@ class IdentityTaken(Refused):
         if state == "held":
             hint = "pick another identity, or wait until that session ends"
         elif state == "reserved":
-            hint = "pick another identity: no session binds a send-only name"
+            hint = "pick another identity: no session binds this name"
         elif state == "retired":
             hint = "launch it under its bare name with no scope, or pick another identity"
         else:

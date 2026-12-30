@@ -19,7 +19,9 @@ from moxi_ui.gateway import audit as audit_mod
 from moxi_ui.gateway.access import OPEN_PATHS, PAGES
 from moxi_ui.gateway.acts import Acts
 from moxi_ui.gateway.mount import Mount
-from moxi_ui.gateway.router import ICONS, GatewayRouter, mark, strip, watch
+from moxi_ui.gateway.devices import Devices
+from moxi_ui.gateway.router import (ICONS, PHONE_PATH, REFUSED_HEADER, GatewayRouter, mark,
+                                    strip, watch)
 from moxi_ui.gateway.shapes import handle, redact_value, scrub
 from moxi_ui.proxy import UpstreamError
 from moxi_ui.push import Push
@@ -446,7 +448,7 @@ def test_every_answer_the_router_builds_carries_the_gateway_policy(tmp_path: Pat
     assert b'data-gateway="on"' in document.body and b'data-gateway-acts="on"' in document.body
     assert b'<link rel="manifest" href="/manifest.webmanifest">' in document.body
     for path in (*PAGES, "/manifest.webmanifest", "/sw.js", "/offline", "/icon-192.png",
-                 "/m/ui/client.js", "/m/ui/theme.css"):
+                 "/m/ui/client.js", "/m/ui/theme.css", "/gw/phone"):
         answer = gate.get(path)
         assert answer.status == 200 and gateway_policy(answer), path
     worker = gate.get("/any/other.js", headers=(("service-worker", "script"),))
@@ -468,6 +470,188 @@ def test_every_answer_the_router_builds_carries_the_gateway_policy(tmp_path: Pat
     assert refused.status in (403, 404)
     (policy,) = refused.header("content-security-policy")
     assert "manifest-src" not in policy
+
+
+# --- the phone's name -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("acts", ["on", "off"])
+@pytest.mark.parametrize("name", ["Pixel", "Zoë's téléphone 📱"])
+def test_the_phone_reads_its_own_name_whether_or_not_the_acts_mount(
+        tmp_path: Path, acts: str, name: str) -> None:
+    gate = Gate(tmp_path, mounted=acts == "on")
+    assert gate.phone.pair(None, name=name).status == 200
+    entry = gate.profile.table.find("GET", PHONE_PATH)
+    assert entry is not None and entry.kind == "read"
+    answer = gate.get("/gw/phone")
+    assert answer.status == 200 and answer.json() == {"name": name}
+    assert gateway_policy(answer) and answer.header("cache-control") == ["no-store"]
+    assert answer.header("content-type") == ["application/json"]
+    (row,) = [row for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert (row["kind"], row["status"], row["module"]) == ("request", 200, None)
+    assert row["device"] == Devices.of(gate.state_dir).all()[0].id
+    assert name not in json.dumps(gate.rows(), ensure_ascii=False)
+
+
+def test_each_phone_reads_its_own_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path)
+    gate.phone.pair(None, name="first")
+    first = (gate.phone.cookie, gate.phone.key)
+    gate.phone.pair(None, name="second")
+    assert gate.get("/gw/phone").json() == {"name": "second"}
+    gate.phone.cookie, gate.phone.key = first
+    assert gate.get("/gw/phone").json() == {"name": "first"}
+
+
+def test_the_phones_name_needs_the_cookie_and_the_key(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    for cookie, key in ((True, False), (False, True), (False, False)):
+        answer = gate.get("/gw/phone", cookie=cookie, key=key)
+        assert answer.status == 403 and answer.body == b"", (cookie, key)
+    assert gate.phone.request("POST", "/gw/phone", {}).status == 404
+    codes = [row["kind"] for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert codes == ["credential", "credential", "credential", "route"]
+
+
+def test_a_device_that_is_gone_gets_a_403_for_its_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    (device,) = Devices.of(gate.state_dir).all()
+    # Another process revokes it; until the tick ends the session, the read is routed.
+    assert Devices.of(gate.state_dir).revoke(device.id)
+    answer = gate.get("/gw/phone")
+    assert answer.status == 403 and answer.body == b"" and gateway_policy(answer)
+    (row,) = [row for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert (row["kind"], row["status"], row["device"]) == ("request", 403, device.id)
+
+
+def test_a_stale_device_still_reads_its_name_until_its_session_ends(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    assert Devices.of(gate.state_dir).stale_of(HOST, "cloudflare")
+    assert gate.get("/gw/phone").json() == {"name": "Pixel"}
+    gate.phone.access.tick()
+    assert gate.get("/gw/phone").status == 403
+
+
+# --- the marked refusal -----------------------------------------------------------------
+
+MARK = REFUSED_HEADER.decode()
+REFUSED = (b"Moxi-Refused", b"session")
+
+
+def test_the_checks_refusal_of_a_session_carries_the_mark(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    gate.reads.answers["/api/rows"] = _rows_body(VALUE)
+    assert gate.get("/m/fixture/api/rows").header(MARK) == []
+    refused = {
+        "a read with no cookie": gate.get("/m/fixture/api/rows", cookie=False),
+        "a read with no key": gate.get("/m/fixture/api/rows", key=False),
+        "a file with no cookie": gate.get("/m/ui/client.js", cookie=False),
+        "the push stream with no cookie": gate.get("/m/ui/api/push?topics=ui.modules",
+                                                  cookie=False),
+        "the push stream with no key": gate.get("/m/ui/api/push?topics=ui.modules", key=False),
+        "the phone's name with no key": gate.get("/gw/phone", key=False),
+        "an act with no cookie": gate.phone.request(
+            "POST", "/gw/act/prepare", {"module": "fixture", "path": "/api/go",
+                                        "body": {"name": "a"}}, cookie=False),
+        "a sign-out with no session": gate.phone.request("POST", "/api/signout", cookie=False),
+    }
+    for what, answer in refused.items():
+        assert answer.status == 403 and answer.body == b"", what
+        assert answer.header(MARK) == ["session"], what
+    assert gate.reads.sent == [("fixture", "/api/rows", gate.reads.sent[0][2])]
+
+
+@pytest.mark.parametrize("ending", ["revoke", "sign-out", "stale", "idle"])
+def test_a_session_that_ended_gets_the_mark_however_it_ended(tmp_path: Path, ending: str) -> None:
+    gate = Gate(tmp_path).paired()
+    access = gate.phone.access
+    if ending == "revoke":
+        assert access.revoke(Devices.of(gate.state_dir).all()[0].id)
+    elif ending == "sign-out":
+        cookie, key = gate.phone.cookie, gate.phone.key
+        assert gate.phone.request("POST", "/api/signout").status == 200
+        gate.phone.cookie, gate.phone.key = cookie, key
+    elif ending == "stale":
+        access.mark_stale(gate.phone.kept)
+        access.tick()
+    else:
+        gate.phone.clock.now += 12 * 3600
+    for path in ("/m/fixture/api/rows", "/gw/phone", "/m/ui/api/push?topics=ui.modules"):
+        answer = gate.get(path)
+        assert answer.status == 403 and answer.header(MARK) == ["session"], path
+
+
+def test_no_other_gates_refusal_carries_the_mark(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    refused = {
+        "host": gate.phone.request("GET", "/m/fixture/api/rows",
+                                   headers=(("host", "other.example.test"),)),
+        "options": gate.phone.request("OPTIONS", "/m/fixture/api/rows"),
+        "origin": gate.phone.request("POST", "/gw/act/prepare", {}, origin="https://evil.test"),
+        "route": gate.get("/m/fixture/api/desk"),
+        "content-type": gate.phone.request(
+            "POST", "/gw/act/prepare", {}, headers=(("content-type", "text/plain"),)),
+    }
+    for code, answer in refused.items():
+        assert answer.status in (403, 404) and answer.header(MARK) == [], code
+    # Without a session too: an earlier gate's refusal says nothing of the session.
+    for code, answer in {
+        "host": gate.phone.request("GET", "/m/fixture/api/rows", cookie=False,
+                                   headers=(("host", "other.example.test"),)),
+        "options": gate.phone.request("OPTIONS", "/m/fixture/api/rows", cookie=False),
+        "origin": gate.phone.request("POST", "/gw/act/prepare", {}, cookie=False,
+                                     origin="https://evil.test"),
+    }.items():
+        assert answer.status == 403 and answer.header(MARK) == [], code
+    kinds = [row["kind"] for row in gate.rows() if "gate" in row]
+    assert sorted(set(kinds)) == ["content-type", "host", "options", "origin", "route"]
+
+
+def test_the_router_takes_the_mark_out_of_every_answer_it_sends(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch
+                                                                 ) -> None:
+    monkeypatch.setitem(MOUNTS, "fixture", {**MOUNTS["fixture"], "assets": ["app.js"]})
+    gate = Gate(tmp_path).paired()
+    # A module's read, refused or not, that sets the header itself.
+    for status in (403, 200):
+        gate.reads.answers["/api/rows"] = (status, [*JSON, REFUSED, (b"x-kept", b"1")],
+                                           json.dumps(VALUE).encode())
+        answer = gate.get("/m/fixture/api/rows")
+        assert answer.status == status and answer.header(MARK) == [], status
+        assert answer.header("x-kept") == ["1"]
+    # A module's file, by the proxy.
+    files = Reads()
+    files.answers["/app.js"] = (403, [REFUSED, (b"MOXI-REFUSED", b"session")], b"")
+    gate.router.proxy.client = files
+    answer = gate.get("/m/fixture/app.js")
+    assert answer.status == 403 and answer.header(MARK) == []
+    # The shell's own page.
+    gate.page_answer = (403, [*JSON, REFUSED], b"{}")
+    answer = gate.get("/m/ui/api/modules")
+    assert answer.status == 403 and answer.header(MARK) == []
+    # The router's own refusals: a device that is gone, and an act it turns down.
+    assert Devices.of(gate.state_dir).revoke(Devices.of(gate.state_dir).all()[0].id)
+    gone = gate.get("/gw/phone")
+    assert gone.status == 403 and gone.header(MARK) == []
+    act = gate.phone.request("POST", "/gw/act/prepare",
+                             {"module": "fixture", "path": "/api/nope", "body": {}})
+    assert act.status >= 400 and act.header(MARK) == []
+    # Once the tick ends the session, the check refuses it, marked.
+    gate.phone.access.tick()
+    assert gate.get("/gw/phone").header(MARK) == ["session"]
+
+
+def test_no_sign_in_answer_carries_the_mark(tmp_path: Path) -> None:
+    gate = Gate(tmp_path)
+    authenticator = Authenticator()
+    assert gate.phone.pair(authenticator, keep=False).header(MARK) == []
+    unknown = gate.phone.sign_in(Authenticator())
+    assert unknown.status == 403 and unknown.header(MARK) == []
+    assert gate.phone.access.revoke(Devices.of(gate.state_dir).all()[0].id)
+    removed = gate.phone.sign_in(authenticator)
+    assert removed.json() == {"reason": "removed"} and removed.header(MARK) == []
+    spent = gate.phone.request("POST", "/api/pair/begin", {"code": "c", "name": "Pixel"})
+    assert spent.status == 403 and spent.header(MARK) == []
 
 
 def test_a_navigation_without_a_session_is_sent_to_sign_in(tmp_path: Path) -> None:
@@ -645,9 +829,11 @@ def test_the_phones_ui_modules_has_its_marked_fields_redacted() -> None:
         push = Push(FakeStarters([]), mounts=MOUNTS, client=FakeClient())
         broken = {"name": "beta", "state": "broken",
                   "reason": "importing its announcement failed: /var/lib/someone/beta.py",
-                  "export_error": "/var/lib/someone/export", "refused": []}
+                  "export_error": "/var/lib/someone/export", "refused": [],
+                  "requires": ["comms"], "has_settings": True,
+                  "optional": [{"extra": "notes", "sentence": "Adds notes.", "installed": False}]}
         value = {"at": "now", "error": "/var/lib/someone/broken", "contracts": [1],
-                 "modules": [broken]}
+                 "core": {"version": "0.1.12"}, "modules": [broken]}
         push.publish("modules", value)
         desk = Reader(push, ask("ui.modules")).start()
         phone = Reader(push.gateway_app(lambda: KEY), ask("ui.modules")).start()

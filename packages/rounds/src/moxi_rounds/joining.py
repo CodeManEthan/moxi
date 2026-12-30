@@ -3,30 +3,38 @@
 In a project whose `land` is `"queue"`, `moxi rounds finish ROUND B<n>` does not merge.
 `join` reads the finish gates at the branch's tip `T` as a finish does, with two
 changes: gate 6 (the target) is off, since the lander's candidate holds the target by
-construction, and gate 3 (the check) is met by the scoped local check at `T`, or by
-the full one (`check --full`) passing there (`checking`), or, in a project whose builds
-are checked by CI (`check_by = "ci"`), by the newest check by CI at `T` read green under
-the build workflows the `ci` table names now (`ci.build_why_not`), or in one whose builds
-are checked in a cloud session (`check_by = "cloud"`), by the newest check in the cloud
-at `T` read green (`cloud_check.why_not`); no pre-check gate applies to such a build. Gate 5 (drift) is read
-against the target's head now, `J`, and not again for anything that lands after (the
-lander's member finish reads it against `J` too).
+construction, and gate 3 (the check) is met by the newest whole check at `T`, scoped or
+full (`check --full`), when it passed here with the project's own command, on a lane or in
+the cloud (`checking.met`), or, in a project whose builds are checked by CI
+(`check_by = "ci"`), by the newest check by CI at `T` read green under the build workflows
+the `ci` table names now (`ci.build_why_not`). No pre-check gate applies to a build
+checked by CI or in the cloud. Gate 5 (drift) is read against the target's head now, `J`,
+and not again for anything that lands after (the lander's member finish reads it against
+`J` too).
 A build whose finish actions are anything but one merge is refused, since the lander
 only merges. Then, under the round's lock and the queue file's, it appends `join` to
 the queue file and `queue.join {stage, tip: T, main: J, urgent}` to the round's log.
+It reads the build's urgency level (`levels.recorded`) in that same read: a build with a
+level on record joins with it, `level`, `as_set` (as recorded) and `rank`, at every
+join, in the queue file and in `queue.join` alike, and with `urgent` false.
 
 A build already waiting at `T` joins nothing new: its place is given. One waiting at an
 older tip (its branch moved) is recorded `left` as moved, then joins at `T`, at the
 back.
 
-`urgent` marks the build urgent, for a fix to a red target: `queue.urgent` in the round's
-log, with who passed it (`by`), once for the build. A build so marked joins as an urgent
+`urgent` marks the build urgent: `queue.urgent` in the round's log, with who passed it
+(`by`), once for the build. No command passes it: `finish` refuses `--urgent`, since a
+build's level says how urgent it is, and a mark stands only in a log from before levels,
+which nothing rewrites. A build so marked joins as an urgent
 member at every join, with `urgent` or without, until it lands or is dropped
 (`queue_log.urgent_by`): through an ejection, a move of its branch, a split, a pause and
 every finish again. An urgent member goes ahead of every member that is not urgent and is
 batched only with other urgent members, even while the queue is paused. `urgent` on a
 build already waiting at `T` and not urgent makes that member urgent where it stands
-(`urgent` in the queue file), so it is taken ahead of every member that is not.
+(`urgent` in the queue file), so it is taken ahead of every member that is not. A
+build with a level on record has its place by that level alone: `urgent` on it writes
+no `urgent` event and no `queue.urgent`, and a mark from before its level is not read.
+A finish again of one already waiting at `T` writes nothing about its level.
 
 `leave` takes a member out at once: `left {reason: "by hand", by}` in the queue file and
 `queue.left` in the round's log. A member inside a running batch leaves too; the lander's
@@ -45,7 +53,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import checking, finishing, folders, queue_file, queue_log, write
+from . import (checking, cut_notices, finishing, folders, levels, queue_file, queue_log,
+               write)
 from . import settings as own
 from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git
@@ -107,15 +116,18 @@ def queue_repo(name: str, stage: str, *, settings=None, wait_s: float = write.WA
 def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None, env=None) -> Joined:
     """Join the open build of `stage` in the round `name` to its repo's queue at its
-    branch's tip. Raises `Refused` with every gate that does not hold, a repo that does
-    not land through its queue, or finish actions other than one merge."""
+    branch's tip; `urgent` marks the build urgent, as a mark from before levels stands,
+    and no command passes it any more. Raises `Refused` with every gate that does not hold, a repo that does
+    not land through its queue, or finish actions other than one merge. Once the build is in
+    the queue, its lead is told of a check that passed only after a cut run, where nobody was
+    yet (`cut_notices`)."""
     settings = own.load() if settings is None else settings
     name = _full(name, settings)
     where = _where(name, settings)
     read: dict = {}
 
     def gate(view):
-        build = finishing.open_build(view.state, name, stage)
+        build = finishing.open_build(view.state, name, stage, settings=settings, env=env)
         if not checking.queued(settings, build.repo):
             return Unmet(f"{build.repo} lands each build by its own finish and has no "
                          "queue", f"moxi rounds finish {name} {stage}")
@@ -141,12 +153,13 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                          f"make {build.target} again, then moxi rounds finish {name} "
                          f"{stage}")
         read.update(build=build, tip=seen.tip, main=main,
-                    marked=queue_log.urgent_by(view.state, stage) is not None)
+                    marked=queue_log.urgent_by(view.state, stage) is not None,
+                    level=_joins_level(levels.recorded(view.state, stage)))
         return None
 
     def act(_view):
         build, tip = read["build"], read["tip"]
-        urgent_now = urgent or read["marked"]
+        urgent_now = (urgent or read["marked"]) and not read["level"]
         with queue_file.appending(build.repo, env) as (queue, add):
             member = queue.member(name, stage)
             if member is not None and member.state == queue_file.HELD and member.tip == tip:
@@ -156,7 +169,8 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                              and one.get("tip") == tip), {})
                 group_id = f"{hold.get('batch')}:release:{member.line}"
                 add({"event": queue_file.JOIN, write.ROUND: name, "stage": stage,
-                     "tip": tip, "main": read["main"], "urgent": urgent_now, "by": by})
+                     "tip": tip, "main": read["main"], "urgent": urgent_now, "by": by,
+                     **read["level"]})
                 add({"event": queue_file.RELEASED, write.ROUND: name, "stage": stage,
                      "tip": tip, "batch": hold.get("batch"), "role": "released",
                      "group_id": group_id, "why": "finished again at the same tip",
@@ -170,8 +184,8 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                         "event": queue_file.URGENT, write.ROUND: name, "stage": stage,
                         "tip": tip, "by": by}])
                     return (made.position(name, stage), True, None, True, False, True)
-                return (queue.position(name, stage), True, None, member.urgent, False,
-                        False)
+                return (queue.position(name, stage), True, None,
+                        member.old_urgent and not read["level"], False, False)
             moved = None
             if member is not None and member.waiting:
                 _refuse_landed(queue, member, build.repo)
@@ -179,13 +193,13 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                 add({"event": queue_file.LEFT, "round": name, "stage": stage,
                      "tip": member.tip, "reason": queue_file.MOVED, "by": by})
             add({"event": queue_file.JOIN, "round": name, "stage": stage, "tip": tip,
-                 "main": read["main"], "urgent": urgent_now, "by": by})
+                 "main": read["main"], "urgent": urgent_now, "by": by, **read["level"]})
             return (queue.position(name, stage), False, moved, urgent_now, False, False)
 
     def event(_view, result):
         _position, already, moved, urgent_now, released, _made = result
         entries = []
-        if urgent and not read["marked"]:
+        if urgent and not read["marked"] and not read["level"]:
             entries.append(write.Entry(queue_log.URGENT, {"stage": stage,
                                                           "tip": read["tip"], "by": by}))
         if already:
@@ -193,7 +207,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
         if released:
             return [*entries, write.Entry(JOINED, {
                 "stage": stage, "tip": read["tip"], "main": read["main"],
-                "urgent": urgent_now, "by": by}),
+                "urgent": urgent_now, "by": by, **read["level"]}),
                     write.Entry(queue_log.RELEASED, {
                         "stage": stage, "tip": read["tip"],
                         "why": "finished again at the same tip", "by": by})]
@@ -202,12 +216,13 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                                               "reason": queue_file.MOVED, "by": by}))
         entries.append(write.Entry(JOINED, {"stage": stage, "tip": read["tip"],
                                             "main": read["main"], "urgent": urgent_now,
-                                            "by": by}))
+                                            "by": by, **read["level"]}))
         return entries
 
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
                            wait_s=wait_s, at=at, env=env)
     position, already, moved, was_urgent, _released, made = written.result
+    cut_notices.Notices(name, stage, settings=settings, wait_s=wait_s, env=env).send()
     return Joined(name=name, stage=stage, repo=read["build"].repo, tip=read["tip"],
                   main=read["main"], position=position, urgent=was_urgent,
                   already=already, moved=moved, made_urgent=made, marked=read["marked"])
@@ -264,6 +279,16 @@ def leave(name: str, stage: str, *, by: str, settings=None,
                 rebuilds=rebuilds, held=was_held)
 
 
+def _joins_level(record: dict | None) -> dict:
+    """What a join carries of the build's level on record (`levels.recorded`): its
+    `level`, its `as_set` as recorded and its `rank`; nothing for a build with none."""
+    if record is None:
+        return {}
+    rank = record.get("rank", 0)
+    return {"level": record.get("level"), "as_set": dict(record.get("as_set") or {}),
+            "rank": rank if isinstance(rank, int) and not isinstance(rank, bool) else 0}
+
+
 def still_urgent(name: str, stage: str, *, settings=None, env=None) -> bool:
     """Whether the stage's current build in the round `name` is marked urgent
     (`queue_log.urgent_by`); False when the round can't be read."""
@@ -303,12 +328,10 @@ def _where(name: str, settings) -> write.Where:
     return write.Where(home.project, home.rounds_dir, slug)
 
 
-def refuse_flags(*, urgent: bool, leave_: bool, repo: str | None, name: str,
-                 stage: str) -> None:
-    """Refuse `--urgent` or `--leave` for a build whose repo has no queue (`repo` None)."""
-    if repo is None and (urgent or leave_):
-        flag = "--urgent" if urgent else "--leave"
-        raise BadArgument(f"{flag} is for a build in a repo that lands through its "
+def refuse_flags(*, leave_: bool, repo: str | None, name: str, stage: str) -> None:
+    """Refuse `--leave` for a build whose repo has no queue (`repo` None)."""
+    if repo is None and leave_:
+        raise BadArgument("--leave is for a build in a repo that lands through its "
                           f"queue, and {stage} of {name} lands by its own finish",
                           f"moxi rounds finish {name} {stage}")
 

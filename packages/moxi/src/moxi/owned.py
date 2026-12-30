@@ -17,11 +17,12 @@ two things here before the removal and does the removal through two steps here:
   and deletes it there; a rename that fails (in use, across devices, or an entry of that
   name already there) keeps the folder. `TrashLog` writes the two lines around it, the
   entry's name before the rename and whether it is gone after the delete, in a JSON lines
-  log the caller names; `TrashLog.retry` deletes again each entry its log names with no
-  second line, which is what a partial delete or a run stopped between the two leaves,
-  and lists anything else in the trash and leaves it.
-- **The tree delete**: `delete` deletes a folder following no link and leaves an entry on
-  another device than the folder's.
+  log the caller names; `TrashLog.retry` deletes again each entry whose log has no delete
+  line or has a delete line saying parts stayed, and lists anything else in the trash and
+  leaves it.
+- **The tree**: `tree_problem` reads a folder following no link and names the first nested
+  mount, other-device entry, reparse point or unreadable entry. `delete` deletes that kind
+  of tree and leaves an entry on another device than the folder's.
 
 The caller proves the folder is its own and its work has ended; nothing here reads that.
 """
@@ -32,7 +33,8 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,20 +61,53 @@ class Processes:
 
     def __init__(self, *, skip: frozenset[int] = frozenset(), reads=None):
         self._table: list[tuple[int, str, tuple[str, ...]]] | None = None
+        self._sorted: list[tuple[str, int, int]] | None = None
         self._skip = skip
         self._reads = reads
 
     def using(self, at: Iterable[Path]) -> list[str]:
         """Each process with a path at or under one of `at`, as `pid <n> (<name>):
-        <path>`."""
-        dirs_at = {_folded(str(one)).rstrip(os.sep) for one in at}
-        found = []
-        for pid, name, used in self._read():
-            for one in used:
-                if any(_under(one, at_dir) for at_dir in dirs_at):
-                    found.append(f"pid {pid} ({name}): {one}")
-                    break
-        return found
+        <path>`, the first such path it was read with. Cheap to ask again for many
+        folders: each is looked up in the sorted paths."""
+        table = self._read()
+        first: dict[int, int] = {}
+        for at_dir in {_folded(str(one)).rstrip(os.sep) for one in at}:
+            for process_i, path_i in self._at_or_under(at_dir):
+                first[process_i] = min(path_i, first.get(process_i, path_i))
+        return [f"pid {table[process_i][0]} ({table[process_i][1]}): "
+                f"{table[process_i][2][path_i]}"
+                for process_i, path_i in sorted(first.items())]
+
+    def _at_or_under(self, at_dir: str) -> Iterator[tuple[int, int]]:
+        """Where in the table each path stands that is `at_dir` or starts with it and a
+        separator: its process's index, and its own among that process's paths."""
+        yield from self._path_indices(at_dir)
+        if "\n" in at_dir and _MAPS_NEWLINE in at_dir:
+            # A name can mix literal escapes and newlines. Match the maps spelling
+            # of the query without listing every possible spelling of each mapping.
+            table = self._read()
+            encoded = at_dir.replace("\n", _MAPS_NEWLINE)
+            for process_i, path_i in self._path_indices(encoded):
+                if isinstance(table[process_i][2][path_i], _AmbiguousMapsPath):
+                    yield process_i, path_i
+
+    def _path_indices(self, at_dir: str) -> Iterator[tuple[int, int]]:
+        if self._sorted is None:
+            self._sorted = sorted(
+                (_folded(path), process_i, path_i)
+                for process_i, (_pid, _name, used) in enumerate(self._read())
+                for path_i, path in enumerate(used))
+        paths = self._sorted
+        # Two runs: "/a-b" sorts between "/a" and "/a/b".
+        for i in range(bisect_left(paths, (at_dir,)), len(paths)):
+            if paths[i][0] != at_dir:
+                break
+            yield paths[i][1:]
+        below = at_dir + os.sep
+        for i in range(bisect_left(paths, (below,)), len(paths)):
+            if not paths[i][0].startswith(below):
+                break
+            yield paths[i][1:]
 
     def _read(self) -> list[tuple[int, str, tuple[str, ...]]]:
         if self._table is None:
@@ -82,11 +117,6 @@ class Processes:
 
 def _folded(path: str) -> str:
     return os.path.normcase(path)
-
-
-def _under(path: str, parent_dir: str) -> bool:
-    path = _folded(path)
-    return path == parent_dir or path.startswith(parent_dir + os.sep)
 
 
 def process_table(*, skip: frozenset[int] = frozenset(), reads=None
@@ -143,8 +173,47 @@ def open_files(process) -> list[str]:
 
 
 def mapped_files(process) -> list[str]:
-    """The field read of a process's mapped files, which takes about a second."""
+    """The field read of a process's mapped files. On Linux they are read from the
+    process's `maps`: it names the same files as the table psutil reads, which counts
+    each mapping's memory too and takes many times as long."""
+    if sys.platform.startswith("linux"):
+        return _mapped_in(Path(f"/proc/{process.pid}/maps").read_bytes())
     return [one.path for one in process.memory_maps()]
+
+
+#: What the system adds to the name of a mapped file that has been deleted.
+_GONE = " (deleted)"
+_MAPS_NEWLINE = r"\012"
+
+
+class _AmbiguousMapsPath(str):
+    """The maps spelling of a path with multiple possible newline escapes."""
+
+
+def _mapped_in(maps: bytes) -> list[str]:
+    """Paths in a process's `maps`, each once, with both readings of a newline escape.
+    A deleted file is named as it was, unless a file is there under the longer name."""
+    named: dict[str, None] = {}
+    for line in maps.split(b"\n"):
+        fields = line.split(None, 5)
+        if len(fields) == 6:
+            named[os.fsdecode(fields[5])] = None
+    paths: dict[str, None] = {}
+    for path in named:
+        spelling = _without_deleted_suffix(path)
+        escapes = path.count(_MAPS_NEWLINE)
+        if escapes > 1:
+            spelling = _AmbiguousMapsPath(spelling)
+        paths[spelling] = None
+        if escapes:
+            paths[_without_deleted_suffix(path.replace(_MAPS_NEWLINE, "\n"))] = None
+    return list(paths)
+
+
+def _without_deleted_suffix(path: str) -> str:
+    if path.endswith(_GONE) and not os.path.lexists(path):
+        return path.removesuffix(_GONE)
+    return path
 
 
 def argument_words(process) -> list[str]:
@@ -354,21 +423,22 @@ def changed_since(place: Path, since_s: float) -> str | None:
     """The first entry at or under `place`, read without following a link, that changed
     after `since_s` (seconds since the epoch), or one that can't be read; None when
     nothing did."""
-    left = [Path(place)]
+    # Paths as text: a tree of thousands of entries takes three times as long with `Path`.
+    left = [str(place)]
     while left:
         at = left.pop()
         try:
             found = os.lstat(at)
         except OSError:
-            return str(at)
+            return at
         if _latest(found) > since_s:
-            return str(at)
+            return at
         if stat.S_ISDIR(found.st_mode) and not stat.S_ISLNK(found.st_mode):
             try:
                 with os.scandir(at) as entries:
-                    left += [Path(entry.path) for entry in entries]
+                    left += [entry.path for entry in entries]
             except OSError:
-                return str(at)
+                return at
     return None
 
 
@@ -412,11 +482,23 @@ def _delete(target_dir: Path, device: int) -> None:
             if stat.S_ISDIR(found.st_mode) and not is_reparse_point(found):
                 _delete(Path(entry.path), device)
             else:
-                os.unlink(entry.path)
+                _remove(os.unlink, Path(entry.path))
         except OSError:
             continue
+    _remove(os.rmdir, target_dir)
+
+
+def _remove(remove: Callable[[Path], None], path: Path) -> None:
+    """Remove `path`; on Windows clear its read-only attribute and try once more."""
     try:
-        os.rmdir(target_dir)
+        remove(path)
+        return
+    except OSError:
+        if sys.platform != "win32":
+            return
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        remove(path)
     except OSError:
         pass
 
@@ -432,8 +514,88 @@ def entry_stat(entry: os.DirEntry) -> os.stat_result:
 def is_reparse_point(found: os.stat_result) -> bool:
     """Whether the stat `found` is of a reparse point (a junction, a mount point or a
     link) on Windows; False elsewhere."""
-    return sys.platform == "win32" and bool(
-        getattr(found, "st_file_attributes", 0) & _REPARSE_POINT)
+    attributes = getattr(found, "st_file_attributes", 0)
+    return sys.platform == "win32" and bool((attributes or 0) & _REPARSE_POINT)
+
+
+def tree_problem(place: Path, device: int, *,
+                 mounts: Iterable[str] | None = None) -> str | None:
+    """The first reason the tree at `place` is unsafe to remove: a nested mount, an
+    unreadable entry, an entry on another device than `device`, or a directory reparse
+    point. None means the full tree passed. `mounts` is the mount table where the caller
+    has read it (`mount_table`), as one that only lists many folders does; a caller about
+    to remove the folder leaves it out, so the table is read then."""
+    mounted = mount_points(place, mounts=mounts)
+    if mounted:
+        return f"another filesystem is mounted inside it ({mounted[0]})"
+    dirs_left = [Path(place)]
+    while dirs_left:
+        walked_dir = dirs_left.pop()
+        try:
+            with os.scandir(walked_dir) as entries:
+                listed = list(entries)
+        except OSError as exc:
+            return f"{walked_dir} can't be read: {exc.strerror or exc}"
+        for entry in listed:
+            try:
+                found = entry_stat(entry)
+            except OSError as exc:
+                return f"{entry.path} can't be read: {exc.strerror or exc}"
+            if found.st_dev != device:
+                return f"{entry.path} is on another device"
+            if stat.S_ISDIR(found.st_mode) and is_reparse_point(found):
+                return f"{entry.path} is a junction or mount point"
+            if stat.S_ISDIR(found.st_mode):
+                dirs_left.append(Path(entry.path))
+    return None
+
+
+def mount_points(place: Path, *, mounts: Iterable[str] | None = None) -> list[str]:
+    """Mount points listed by the system strictly inside `place`, from the mount table
+    `mounts` where the caller has read it."""
+    inside = str(place).rstrip(os.sep) + os.sep
+    return sorted(one for one in (mount_table() if mounts is None else mounts)
+                  if one.startswith(inside))
+
+
+def mount_table() -> tuple[str, ...]:
+    """Every mount point the system lists now, for a caller that asks about many
+    folders at one moment."""
+    return tuple(_mount_table())
+
+
+def _mount_table() -> list[str]:
+    table = Path("/proc/self/mountinfo")
+    if table.is_file():
+        found = []
+        for line in table.read_text(encoding="utf-8", errors="replace").splitlines():
+            fields = line.split(" ")
+            if len(fields) > 4:
+                found.append(_unescape_mount(fields[4]))
+        return found
+    try:
+        import psutil
+    except ImportError:
+        return []
+    try:
+        return [one.mountpoint for one in psutil.disk_partitions(all=True)]
+    except Exception:  # noqa: BLE001 -- an unreadable mount table leaves the device check standing
+        return []
+
+
+def _unescape_mount(field: str) -> str:
+    """A mount point with the mount table's octal escapes read back."""
+    if "\\" not in field:
+        return field
+    out, at = [], 0
+    while at < len(field):
+        if field[at] == "\\" and field[at + 1:at + 4].isdigit():
+            out.append(chr(int(field[at + 1:at + 4], 8)))
+            at += 4
+        else:
+            out.append(field[at])
+            at += 1
+    return "".join(out)
 
 
 # -- the trash -----------------------------------------------------------------------------
@@ -543,7 +705,7 @@ class TrashLog:
                                f"it can't be read: {exc}")], False
         lines = files.read_records(self.log_file)
         renamed = {line.get("entry"): line for line in lines if line.get("act") == RENAMED}
-        deleted = {line.get("entry") for line in lines if line.get("act") == DELETED}
+        deleted = {line.get("entry"): line for line in lines if line.get("act") == DELETED}
         fields_of = _deleted_fields if deleted_fields is None else deleted_fields
         found, timed_out = [], False
         for name in names:
@@ -553,7 +715,7 @@ class TrashLog:
                 found.append(TrashEntry(name, path, LEFT, "no line of the sweep's log names "
                                         "it, so it is not the sweep's to delete; look at it "
                                         "and delete it by hand"))
-            elif name in deleted:
+            elif name in deleted and deleted[name].get("gone") is not False:
                 found.append(TrashEntry(name, path, LEFT, "the sweep deleted it once and this "
                                         "stayed: an entry on another device, or one it could "
                                         "not delete; look at it and delete it by hand"))
@@ -561,8 +723,10 @@ class TrashLog:
                 found.append(TrashEntry(name, path, LEFT, "it is not the folder the sweep "
                                         "moved there"))
             elif not removing:
-                found.append(TrashEntry(name, path, WOULD_DELETE, "a sweep moved it there and "
-                                        "stopped before its delete"))
+                why = ("a sweep left parts of it after a delete"
+                       if name in deleted else
+                       "a sweep moved it there and stopped before its delete")
+                found.append(TrashEntry(name, path, WOULD_DELETE, why))
             elif out_of_time():
                 timed_out = True
                 found.append(TrashEntry(name, path, LEFT, f"the run passed {limit_s:g} "
@@ -611,8 +775,10 @@ __all__ = [
     "env_values",
     "is_reparse_point",
     "mapped_files",
+    "mount_points",
     "move_to_trash",
     "open_files",
     "process_table",
+    "tree_problem",
     # keep-sorted end
 ]

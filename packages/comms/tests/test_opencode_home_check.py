@@ -4,7 +4,10 @@ cleanup and its refusal; the reads themselves need a real `opencode`."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +19,8 @@ import psutil
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "opencode-home-check.py"
+
+
 @pytest.fixture(scope="module")
 def check():
     spec = importlib.util.spec_from_file_location("opencode_home_check", SCRIPT)
@@ -28,6 +33,99 @@ def touch(path: Path, text="x"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
+
+
+class FakeLifeline:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class FakeProcess:
+    def __init__(self, output: bytes):
+        self.lifeline = FakeLifeline()
+        self.pid = 4102
+        self.stdout = io.BytesIO(output)
+        self.waits = []
+
+    def poll(self):
+        return None
+
+    def wait(self, *, timeout):
+        self.waits.append(timeout)
+        return 0
+
+
+def test_the_check_starts_and_stops_its_own_bare_server(check, monkeypatch, tmp_path):
+    proc = FakeProcess(b"level=INFO opencode server listening on http://127.0.0.1:4102\n")
+    tied = []
+    groups = []
+
+    def tie(argv, **kwargs):
+        tied.append((argv, kwargs))
+        return proc
+
+    monkeypatch.setattr(check.moxi_proc, "tie", tie)
+    monkeypatch.setattr(check.os, "killpg", lambda pid, sig: groups.append((pid, sig)),
+                        raising=False)
+    server = check.OpenCodeServer("opencode", env={"HOME": str(tmp_path)}, cwd=str(tmp_path))
+    server.start()
+    assert server.wait_listening(1.0) == "http://127.0.0.1:4102"
+    argv, kwargs = tied.pop()
+    assert argv == ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "0",
+                    "--print-logs", "--log-level", "INFO"]
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.STDOUT
+    if os.name == "posix":
+        assert kwargs["start_new_session"] is True
+        assert "creationflags" not in kwargs
+    else:
+        assert kwargs["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
+        assert "start_new_session" not in kwargs
+    server.stop(grace_s=0.1)
+    assert proc.lifeline.closed
+    assert proc.waits == ([0.1, 0.1] if os.name == "posix" else [0.1])
+    assert groups == ([(proc.pid, check.signal.SIGTERM)] if os.name == "posix" else [])
+
+
+def test_json_requests_use_opencodes_basic_auth(check, monkeypatch):
+    calls = []
+
+    class Response:
+        status = 200
+
+        @staticmethod
+        def read():
+            return b'{"answer": 42}'
+
+    class Connection:
+        def __init__(self, host, port, *, timeout):
+            calls.append((host, port, timeout))
+
+        def request(self, method, path, *, body, headers):
+            calls.append((method, path, body, headers))
+
+        @staticmethod
+        def getresponse():
+            return Response()
+
+        @staticmethod
+        def close():
+            pass
+
+    monkeypatch.setattr(check.http.client, "HTTPConnection", Connection)
+    status, body = check.request_json(
+        "http://127.0.0.1:4102", "secret", "POST", "/session", {"title": "check"},
+        timeout_s=2.0)
+    assert (status, body) == (200, {"answer": 42})
+    assert calls[0] == ("127.0.0.1", 4102, 2.0)
+    method, path, raw, headers = calls[1]
+    assert (method, path, json.loads(raw)) == ("POST", "/session", {"title": "check"})
+    token = base64.b64encode(b"opencode:secret").decode()
+    assert headers["authorization"] == f"Basic {token}"
 
 
 def test_only_new_state_of_opencodes_own_written_during_the_run_is_removed(check,

@@ -374,6 +374,37 @@ def test_gone_with_no_candidate_still_tells_child_gone(tmp_path):
     assert parent.calls == [("ended", "i1", "child-gone", "the session ended", "child")]
 
 
+def test_wait_settled_waits_for_the_settling_another_thread_runs(tmp_path):
+    kind = Slow(blocking=set())
+    d = rp.Duty(child="recall", parent=None, invocation="i8", target="caller",
+                references=("slow",))
+    kept, release = [], threading.Event()
+
+    def keep(end, reason, text):
+        assert release.wait(5.0)
+        kept.append((end, text))
+
+    r = rp.Reporter(d, cwd=str(tmp_path), session=lambda: "c-8", known=kind.kinds(),
+                    keep=keep)
+    r.hold("Found: it [ref one]")
+    until(lambda: r.judge()[1].verdict == "passed")
+    _, first = in_thread(lambda: r.gone("the session ended"))
+    until(lambda: not r.owes)
+    r.gone("the session ended")                      # another thread settles: at once
+    assert r.wait_settled(0.2) is False and kept == []
+    release.set()
+    assert r.wait_settled(5.0) is True
+    assert kept == [("passed", "Found: it [ref one]")]
+    first.join(5.0)
+
+
+def test_wait_settled_after_gone_with_no_candidate_is_true(tmp_path):
+    r, parent, _ = reporter(tmp_path, Slow())
+    r.gone("the session ended")
+    assert r.wait_settled(1.0) is True
+    assert parent.calls == [("ended", "i1", "child-gone", "the session ended", "child")]
+
+
 # -- the copy's cleanup -------------------------------------------------------------------
 
 

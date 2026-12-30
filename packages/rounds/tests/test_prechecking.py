@@ -7,15 +7,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
 import shutil
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
 import pytest
+from moxi import files
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_rounds import (checking, commissioning, gitreads, log, opening, places,
+from moxi_rounds import (check_temp, checking, commissioning, gitreads, log, opening, places,
                          prechecking, settings)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -41,6 +45,7 @@ PART = textwrap.dedent("""
               "run": os.environ.get("MOXI_ROUNDS_PRECHECK_RUN"),
               "git": sorted(name for name in os.environ if name.startswith("GIT_")),
               "passed": os.environ.get("MOXI_ROUNDS_PASSED"),
+              "temp": os.environ.get("PYTEST_DEBUG_TEMPROOT"),
               "stdin": [json.loads(line) for line in sys.stdin if line.strip()]}
     with open(plan["record"], "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\\n")
@@ -419,6 +424,79 @@ def test_a_part_started_detached_is_recorded_as_started(build, kit, repo, capsys
     assert of(path) == []
     assert (f"running detached: static:renames; wait with moxi rounds precheck {ROUND} B1 "
             "--wait") in capsys.readouterr().out
+
+
+#: Leaves a file in the part's own temp folder.
+LEAVE = "open(os.path.join(record['temp'], 'left'), 'w').close()"
+
+
+def temp_dirs(place_dir: Path) -> list[str]:
+    return sorted(one.name for one in place_dir.glob(f"{check_temp.DIR_PREFIX}*"))
+
+
+def test_a_part_has_a_temp_dir_of_its_own_gone_once_it_passes(build, kit, own_check_temp):
+    kit.plan(do=[LEAVE])
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    [call] = kit.calls()
+    assert Path(call["temp"]).parent == Path(os.path.realpath(own_check_temp))
+    assert temp_dirs(own_check_temp) == []
+
+
+def test_a_part_that_fails_keeps_its_temp_dir(build, kit, own_check_temp):
+    _path, _tree, made = build
+    kit.plan(do=[LEAVE], code=1)
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    [call] = kit.calls()
+    name = Path(call["temp"]).name
+    assert temp_dirs(own_check_temp) == [name, f"{name}.kept"]
+    kept = json.loads((own_check_temp / f"{name}.kept").read_text(encoding="utf-8"))
+    assert (kept["cwd"], kept["output"]) == (str(made.worktree),
+                                             str(made.scratch / "precheck-1.log"))
+
+
+def test_a_part_that_runs_on_detached_leaves_its_temp_dir_unlocked(build, kit,
+                                                                   own_check_temp):
+    kit.plan(do=[LEAVE], code=3)
+
+    prechecking.precheck(ROUND, "B1", by="coder")
+
+    [call] = kit.calls()
+    name = Path(call["temp"]).name
+    assert temp_dirs(own_check_temp) == [name, f"{name}.lock"]
+    assert not files.lock_held(own_check_temp / f"{name}.lock")
+
+
+def test_two_parts_at_once_have_a_temp_dir_each(build, kit, own_check_temp, tmp_path):
+    """The second part runs, in a process of its own, while the first still does."""
+    started, go = tmp_path / "started", tmp_path / "go"
+    kit.plan(do=[LEAVE, f"open({str(started)!r}, 'w').close()",
+                 "import time\nuntil = time.monotonic() + 60\n"
+                 f"while not os.path.exists({str(go)!r}) and time.monotonic() < until:\n"
+                 "    time.sleep(0.02)",
+                 "assert os.path.exists(os.path.join(record['temp'], 'left'))"])
+    code = textwrap.dedent(f"""
+        import sys
+        from moxi_rounds import check_temp, prechecking
+        check_temp.SHORT_PLACE = {str(own_check_temp)!r}
+        done = prechecking.precheck({ROUND!r}, "B1", by="coder")
+        sys.exit(0 if done.recorded else 1)
+        """)
+    first = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        wait_for(started.exists, PROC_WAIT_S, what="the first part to start")
+        kit.plan(do=[LEAVE])
+        prechecking.precheck(ROUND, "B1", by="coder")
+        one, other = (Path(call["temp"]) for call in kit.calls())
+        assert one != other
+        assert (one / "left").exists() and not other.exists()
+    finally:
+        go.touch()
+        assert first.wait(PROC_WAIT_S) == 0
+    assert temp_dirs(own_check_temp) == []
 
 
 def started_part(path: Path, kit: Kit, part: str = "static:renames") -> str:

@@ -107,26 +107,24 @@ def test_a_held_value_for_a_row_not_offered_is_kept_and_not_listed(conditions):
     assert presets.read().defaults["keep_warm"] == "on"
 
 
-def test_relaunch_is_offered_only_where_slots_run(conditions):
+def test_relaunch_stays_offered_where_slots_do_not_run(conditions):
     here = only("turns", "usage", "slots")
     assert rows(here)["recycle_at_limit"]["values"] == ["off", "relaunch"]
     conditions(slots_here=False)
-    assert rows(here)["recycle_at_limit"]["values"] == ["off"]
-    assert rows(only("turns", "usage"))["recycle_at_limit"]["values"] == ["off"]
+    assert rows(here)["recycle_at_limit"]["values"] == ["off", "relaunch"]
+    assert rows(only("turns", "usage"))["recycle_at_limit"]["values"] == ["off", "relaunch"]
 
 
-def test_a_held_relaunch_where_slots_cant_run_is_refused_not_warned(conditions):
+def test_a_held_relaunch_where_slots_cant_run_is_warned_and_taken(conditions):
     conditions(slots_here=False)
-    write('[defaults]\nrecycle_at_limit = "relaunch"\n')
-    row = rows(only("turns", "usage", "slots"))["recycle_at_limit"]
+    here = only("turns", "usage", "slots")
+    changed, lines = change("recycle_at_limit", "set", "relaunch", here)
+    warned = f"{presets.RELAUNCH_NOWHERE}; {presets.RELAUNCH_NOWHERE_HINT}"
+    assert changed and lines == [warned]
+    row = rows(here)["recycle_at_limit"]
     assert row["value"] == "relaunch" and not row.get("clear_only")
-    assert row["refused"] == ("relaunch at limit needs slots and a slot launch; launch it "
-                              "in a slot (--target slot) where slots run, or set "
-                              "recycle_at_limit off.")
-    assert row["warning"] is None
-    with pytest.raises(ConfigError) as caught:
-        change("recycle_at_limit", "set", "relaunch", only("turns", "usage", "slots"))
-    assert caught.value.problem == "relaunch at limit needs slots and a slot launch"
+    assert row["refused"] is None and row["warning"] == warned + "."
+    assert "Only a Claude session in a slot" in row["line"]
 
 
 def test_keys_launches_refuse_are_listed_first_to_clear(conditions):
@@ -168,17 +166,19 @@ def test_a_wrong_typed_live_row_keeps_its_control_with_the_refusal(conditions):
 
 def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     for name in ("model", "add_dir"):
-        claude, codex, grok = (catalog.load(h)[name] for h in ("claude", "codex", "grok"))
+        claude, codex = (catalog.load(h)[name] for h in ("claude", "codex"))
         assert (claude.type, claude.default) == (codex.type, codex.default)
-        assert (claude.type, claude.default) == (grok.type, grok.default)
+    claude, grok = (catalog.load(h)["model"] for h in ("claude", "grok"))
+    assert (claude.type, claude.default) == (grok.type, grok.default)
+    # Grok Build refuses --add-dir when a session starts, so its catalog has no row.
+    assert "add_dir" not in catalog.load("grok")
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Antigravity, Claude Code, Codex and Grok Build launches all read it. Antigravity: "
+        "Antigravity, Claude Code and Codex launches all read it. Antigravity: "
         "Another directory the session's tools may reach; may be given more than once. "
         "Claude Code: Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
-        "the session may write to; may be given more than once. Grok Build: Another "
-        "directory the session's tools may reach; may be given more than once.")
+        "the session may write to; may be given more than once.")
     # Each harness is named as a person knows it, OpenCode and Pi included.
     assert listed["model"]["line"].startswith(
         "Antigravity, Claude Code, Codex, Copilot CLI, Grok Build, Muse Code, OpenCode "
@@ -422,17 +422,15 @@ def test_a_retired_value_is_refused_by_the_rows_own_check_alone(monkeypatch, con
 # -- what a value meets -------------------------------------------------------------------
 
 RECYCLES = only("turns", "usage", "slots")
-REFUSED_BARE = ("a launch with no preset is refused: relaunch at limit needs slots and a "
-                "slot launch; launch it in a slot (--target slot) where slots run, or "
-                "set recycle_at_limit off")
 
 
-def test_a_relaunch_with_no_slot_target_is_written_with_its_warning(conditions):
+def test_a_relaunch_with_no_slot_target_is_written_without_a_warning(conditions):
     changed, warnings = change("recycle_at_limit", "set", "relaunch", RECYCLES)
-    assert changed and warnings == [REFUSED_BARE]
+    assert changed and warnings == []
     row = rows(RECYCLES)["recycle_at_limit"]
-    assert row["warning"] == REFUSED_BARE + "." and row["refused"] is None
-    assert presets.SCRATCH_RECYCLE_OFF in row["line"]
+    assert row["warning"] is None and row["refused"] is None
+    assert "Only a Claude session in a slot" in row["line"]
+    assert row["line"] == row["doc"]
 
 
 @pytest.mark.parametrize("order", [("recycle_at_limit", "target"),
@@ -443,23 +441,15 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
         change(name, "set", values[name], RECYCLES)
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
-    assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; the others listed can't.
-    assert row["warning"] == " ".join(
-        f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
-        f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
-        "the seat on Claude." for who, harness in (("a Codex", "codex"),
-                                                  ("a Copilot CLI", "copilot"),
-                                                  ("an OpenCode", "opencode"),
-                                                  ("a Pi", "pi")))
+    assert row["refused"] is None and row["warning"] is None
 
 
-def test_clearing_a_slot_target_answers_the_relaunch_line_it_brings_back(conditions):
+def test_clearing_a_slot_target_leaves_the_relaunch_written(conditions):
     change("recycle_at_limit", "set", "relaunch", RECYCLES)
     change("target", "set", "slot", RECYCLES)
     changed, lines = change("target", "unset", None, RECYCLES)
-    assert changed and lines == [REFUSED_BARE]
-    assert rows(RECYCLES)["recycle_at_limit"]["warning"] == REFUSED_BARE + "."
+    assert changed and lines == []
+    assert rows(RECYCLES)["recycle_at_limit"]["warning"] is None
     # A clear that leaves nothing to say answers no line.
     assert change("recycle_at_limit", "unset", None, RECYCLES) == (True, [])
 
@@ -563,3 +553,53 @@ def test_the_pages_set_reaches_the_next_launch_and_not_a_replay(tmp_path, monkey
     # A replay of the row made before the change keeps what that launch had.
     api.launch(ReplayRequest(_row("r1"), relaunch_of="r1", request_id="r3", actor="ann"))
     assert _row("r3").values["permission_mode"] == "default"
+
+
+# -- the warn-at mark -----------------------------------------------------------------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+WITH_USAGE = only("usage")
+
+
+def test_a_percent_warn_at_is_written(conditions):
+    values = {"warn_at": "30%"}
+    for name in values:
+        change(name, "set", values[name], RECYCLES)
+    assert text() == '[defaults]\nwarn_at = "30%"\n'
+    row = rows(WITH_USAGE)["warn_at"]
+    assert row["value"] == "30%" and (row["refused"], row["warning"]) == (None, None)
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_is_refused_and_the_file_kept(conditions, mark):
+    before = '[defaults]\nmodel = "opus"  # kept\n'
+    write(before)
+    values = {"warn_at": mark}
+    for name in values:
+        with pytest.raises(ConfigError) as caught:
+            change(name, "set", values[name], RECYCLES)
+    assert caught.value.key == "warn_at"
+    assert caught.value.problem == f"warn_at cannot be {mark!r}"
+    assert caught.value.fix == WARN_MARK_HINT
+    assert text() == before
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_held_warn_at_that_names_no_mark_shows_the_launchers_warning(conditions, mark):
+    write(f'[defaults]\nwarn_at = "{mark}"\n')
+    row = rows(WITH_USAGE)["warn_at"]
+    assert row["value"] == mark and not row.get("clear_only")
+    assert row["refused"] is None
+    assert row["warning"] == (f"warn_at is left out: warn_at cannot be {mark!r}; "
+                              f"{WARN_MARK_HINT}.")
+    values = {"warn_at": "30%"}
+    for name in values:
+        change(name, "set", values[name], RECYCLES)
+    assert text() == '[defaults]\nwarn_at = "30%"\n'
+    write(f'[defaults]\nwarn_at = "{mark}"\n')
+    assert change("warn_at", "unset", None, WITH_USAGE) == (True, [])
+    assert "warn_at" not in text()

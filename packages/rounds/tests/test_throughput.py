@@ -3,6 +3,7 @@ cause, the rule at its edges, the watcher's messages and its pace, and the verb.
 
 from __future__ import annotations
 
+import os
 import textwrap
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -10,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 from test_queue_join import ROUND, configure, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import batching, ci_times, lander, queue_file, throughput, write
+from moxi_rounds import batching, ci_times, folders, lander, queue_file, throughput, write
 from moxi_rounds.cli import main
+from moxi_rounds.errors import NoLog, Unreadable
 from moxi_rounds.throughput import Measure, Records, verdict
 
 REPO = "proj-a"
@@ -91,6 +93,46 @@ def pinned_now(monkeypatch):
     monkeypatch.setattr(throughput, "utc_now", lambda: NOW)
 
 
+# -- a round's events --------------------------------------------------------------------
+
+def test_round_events_reads_a_log_and_gives_nothing_for_one_that_cant_be_read(
+        round_log):  # noqa: F811
+    assert [one["type"] for one in throughput.round_events(ROUND)] == ["round.opened"]
+    assert throughput.round_events("proj-a/no-such-round") == []
+    assert throughput.round_events("not-a-round-name") == []
+    with round_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert throughput.round_events(ROUND) == []
+    round_log.write_bytes(b"")
+    assert throughput.round_events(ROUND) == []
+
+
+def test_round_events_takes_the_home_given_and_hands_over_why_a_log_cant_be_read(
+        round_log, monkeypatch):  # noqa: F811
+    home = folders.home("proj-a")
+
+    def again(project, settings=None):
+        raise AssertionError("the project's folder was worked out again")
+
+    monkeypatch.setattr(folders, "home", again)
+    unread: list = []
+    found = throughput.round_events(ROUND, home=home, unread=unread)
+    assert [one["type"] for one in found] == ["round.opened"] and unread == []
+    with round_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert throughput.round_events(ROUND, home=home, unread=unread) == []
+    (exc,) = unread
+    assert isinstance(exc, Unreadable) and (exc.line, exc.problem) == (
+        2, "does not parse as JSON")
+    round_log.write_bytes(b"")
+    unread.clear()
+    assert throughput.round_events(ROUND, home=home, unread=unread) == []
+    assert isinstance(unread[0], Unreadable) and "the file is empty" in unread[0].problem
+    unread.clear()
+    assert throughput.round_events("proj-a/no-such-round", home=home, unread=unread) == []
+    assert isinstance(unread[0], NoLog)
+
+
 # -- the figures -------------------------------------------------------------------------
 
 def test_landed_and_check_to_land_count_each_landing_and_its_newest_passing_check():
@@ -100,6 +142,28 @@ def test_landed_and_check_to_land_count_each_landing_and_its_newest_passing_chec
         checks={"a": [9, 7, 1], "b": [4]}), NOW - timedelta(days=1), NOW)
     assert found.landed == 3 and found.no_check == 1
     assert sorted(found.to_land_s) == [3600.0, 7200.0]
+
+
+def test_a_passing_check_is_one_rule_that_the_records_and_any_reader_share():
+    events = [{"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": ago(9)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": ago(1)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": "yesterday"},
+              {"type": "check.ran", "step": "check", "exit_code": 1, "commit": "a",
+               "at": ago(4)},
+              {"type": "check.ran", "step": "render", "exit_code": 0, "commit": "a",
+               "at": ago(3)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "at": ago(3)}]
+    checks = throughput.passing_checks(events)
+    assert checks == {"a": [NOW - timedelta(hours=9), NOW - timedelta(hours=1)]}
+    found = Records(repo=REPO, now=NOW, events=[], checks=checks)
+    for at in (NOW - timedelta(hours=10), NOW - timedelta(hours=5), NOW):
+        assert found.check_before("a", at) == throughput.check_before(checks, "a", at)
+    assert throughput.check_before(checks, "a", NOW - timedelta(hours=5)) == (
+        NOW - timedelta(hours=9))
+    assert throughput.check_before(checks, "b", NOW) is None
 
 
 def test_a_member_waiting_counts_in_the_alerts_check_to_land_at_its_age_so_far():
@@ -385,7 +449,7 @@ def test_a_raising_read_is_said_and_the_landers_step_goes_on(monkeypatch, capsys
     def check(self, now):
         raise RuntimeError("gh broke")
 
-    def run(repo, *, say, step):
+    def run(repo, *, say, step, teller=None):
         step(repo)
         step(repo)
 
@@ -543,3 +607,22 @@ def test_the_table_has_a_row_a_day_and_the_two_seven_day_rows(watched, capsys):
     assert out[4].split()[:2] == [f"{NOW:%Y-%m-%d}", "1"]
     assert out[5].startswith("7 days to now") and out[6].startswith("7 days before")
     assert out[7].startswith("last 24 hours against the 7 days before: nothing worse")
+
+
+def test_landings_that_can_t_be_read_say_why(tmp_path, monkeypatch):
+    read = records(batch("q1", 1))
+    where = tmp_path / "gone"
+    monkeypatch.setattr(throughput, "place", lambda *_args: where)
+
+    def why() -> str:
+        target, found, said = throughput.landings_on(read, None, NOW, NOW)
+        assert (target, found) == ("main", [])
+        return said
+
+    with pytest.raises(OSError) as gone:
+        os.scandir(where)
+    assert why() == str(gone.value)
+    where.mkdir()
+    assert why().startswith("git log exited 128: ")
+    monkeypatch.setattr(throughput, "GIT_TIMEOUT_S", 0)
+    assert why() == "git gave no answer in 0 seconds"

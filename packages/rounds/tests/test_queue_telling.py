@@ -5,17 +5,22 @@ recorded when comms is offline, refuses or raises, or when there is nobody to te
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import modules
 from moxi_dev.testing import time_settings
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
+from test_queue_levels import level_event
 
-from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
-                         switches, telling)
+from moxi_rounds import (batching, ci, doctor, joining, lander, leads, module, queue_file,
+                         queue_view, settings, switches, telling)
 from moxi_rounds.cli import main
 
 AT = "2026-11-08T19:12:30Z"
@@ -715,9 +720,8 @@ def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_res
 
 
 #: What a notice about an urgent member adds.
-STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
-         "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "
-         "queue add --urgent.")
+STAYS = ("It stays urgent: its next finish joins the queue urgent until it lands or is "
+         "dropped; queue its fix job with moxi launcher queue add --urgent.")
 
 
 def urgent(ready, *names: str, **made) -> None:
@@ -730,7 +734,8 @@ def urgent(ready, *names: str, **made) -> None:
 
 def says_it_stays_urgent(about: str) -> None:
     notices = told(about)
-    assert notices and all(one["text"].endswith(STAYS) for one in notices)
+    assert notices and all(one["text"].split("\nFull notice: ", 1)[0].endswith(STAYS)
+                           for one in notices)
 
 
 def test_an_urgent_members_held_notice_says_it_stays_urgent(
@@ -865,6 +870,43 @@ def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
     results = [one for one in told("landed") if one["to"] == "lead-a"]
     assert [one["delivery"] for one in results] == [telling.ERROR, "live"]
     assert len({tuple(one["teller_key"]) for one in results}) == 1
+
+
+LANDED_KEY = ("landed", ROUND, "B1", "a" * 40)
+BROKEN_KEY = ("broken", ROUND)
+
+
+def kept_unsent(comms) -> None:
+    """A Landed line and a `broken` notice comms took and could not send yet, as a
+    session's own command leaves them: the reserved name refused, one try each."""
+    comms.outcome["lead-a"] = "offline"
+    for key in (LANDED_KEY, BROKEN_KEY):
+        comms.tell(telling.MODULE, telling.SENDER, key, ["lead-a"], f"{key[0]} line")
+    comms.outcome.clear()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+
+
+def test_with_the_timer_off_the_lander_s_pass_sends_the_landed_and_broken_lines_once(
+        repo, configure, lander_pass, comms):
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["told"] * 2
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
+
+
+def test_with_the_timer_on_the_lander_s_pass_leaves_them_to_the_timer_which_sends_once(
+        repo, write_config, lander_pass, comms):
+    from moxi_rounds import notice_timer, small_fixes
+
+    write_config(config_text() + "[notices]\ntimer = true\n")
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+    notice_timer._retry_stalls(comms)
+    small_fixes._retry_told(comms)
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
 
 
 def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
@@ -1082,6 +1124,116 @@ def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
     assert not any(line.startswith("director:") for line in said)
 
 
+def test_red_notice_temp_name_fits(comms, monkeypatch):
+    notices_dir = queue_file.queue_dir("proj-a") / "notices"
+    opened = []
+    open_fd = os.open
+
+    def open_notice(path, flags, *args, **kwargs):
+        if isinstance(path, Path) and path.parent == notices_dir and flags & os.O_EXCL:
+            assert len(path.name) <= 34
+            opened.append(path)
+        return open_fd(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_notice)
+    text = "Full description of a failed batch"
+    teller = telling.Teller("proj-a", comms=comms)
+    row, = teller.tell_many(["lead-a"], "red", "red:batch", text, summary="Batch failed")
+
+    assert len(opened) == 1
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    path = notices_dir / f"{digest}.txt"
+    message, = comms.to("lead-a")
+    assert Path(message.rpartition("Full notice: ")[2]) == Path(row["notice_file"]) == path
+    assert path.read_text(encoding="utf-8") == text + "\n"
+
+
+def test_a_large_red_batch_notice_names_its_builds_failures_and_full_text(
+        repo, ready, fake, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    lander_pass()
+    member = queue().member(ROUND, "B1")
+    current = queue().running()
+    builds = tuple((f"proj-a/build-{i}", "B1", member.tip) for i in range(1000))
+    batch = queue_file.Batch(current.id, current.n, current.main, current.branch,
+                             ((ROUND, "B1", member.tip), *builds), current.candidate)
+    failures = [{"job": f"job-{i}", "test": f"tests/test_example.py::test_{i}"}
+                for i in range(1000)]
+    api = modules.load("comms", interface=6).api
+    comms.MAX_CONTENT_LENGTH = api.MAX_CONTENT_LENGTH
+    work = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=comms,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+
+    work.tell_member(member, "confirmation", "red-batch", "The candidate failed twice.",
+                     red_batch=batch, failures=failures)
+
+    text, = comms.to("lead-a")
+    assert len(f"[to: lead-a] [no reply]\n{text}") < api.MAX_CONTENT_LENGTH
+    assert f"Red batch {batch.id} at {batch.candidate}" in text
+    assert f"{ROUND} B1" in text and "996 more" in text
+    assert "job-0: tests/test_example.py::test_0" in text and "995 more" in text
+    path = Path(text.rpartition("Full notice: ")[2])
+    assert path.is_relative_to(queue_file.queue_dir("proj-a"))
+    full = path.read_text(encoding="utf-8")
+    assert "job-999: tests/test_example.py::test_999" in full
+    assert "proj-a/build-999 B1" in full
+
+
+def test_a_long_target_red_spell_keeps_all_landings_in_the_file(repo, fake, comms, monkeypatch):
+    work = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=comms,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+    monkeypatch.setattr(work, "people", lambda _name, _stage: (None, "lead-a"))
+    covers = [{"round": f"proj-a/landing-{i}", "stage": "B1", "landing": f"{i:040x}"}
+              for i in range(600)]
+    head = repo.rev("main")
+    work.tell_main({"event": queue_file.RED, "head": head, "run": ["303"], "starts": True,
+                    "owner": "lead-a", "owning": [covers[0]["round"], "B1"],
+                    "covers": covers, "failures": [IN_LINUX]}, None)
+
+    text, = comms.to("lead-a")
+    assert "run 303, after its one rerun" in text and "595 more" in text
+    assert "proj-a/landing-0 B1" in text
+    path = Path(text.rpartition("Full notice: ")[2])
+    assert "proj-a/landing-599 B1" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("short_works", [False, True], ids=["refused-twice", "short-sent"])
+def test_a_refused_red_notice_tries_only_the_short_form_and_records_its_result(
+        repo, configure, comms, monkeypatch, short_works):
+    comms.queue_owner_name = "queue-owner"
+    send = comms.send_as
+
+    def refuse_one(module_name, name, to, text):
+        if to == ["lead-a"]:
+            comms.outcome["lead-a"] = (
+                "sent" if short_works and text.startswith("Full notice: ") else "never-bound")
+        return send(module_name, name, to, text)
+
+    monkeypatch.setattr(comms, "send_as", refuse_one)
+    teller = telling.Teller("proj-a", comms=comms)
+    teller.tell_many(["lead-a"], "red", "red:batch", "Full description of a failed batch",
+                     summary="The batch failed")
+    teller.retry()
+
+    first, second = comms.to("lead-a")
+    assert first.startswith("The batch failed\n")
+    assert second == first.splitlines()[-1]
+    assert len(comms.to("queue-owner")) == 1
+    unresolved = telling.unresolved(queue())
+    failed = [row for row in doctor._queues() if row.state == "fail"]
+    if short_works:
+        assert unresolved == failed == []
+    else:
+        row, = unresolved
+        assert row["to"] == "lead-a" and row["delivery"] == telling.REFUSED
+        assert row["notice_file"] in "\n".join(queue_view.told_lines(queue()))
+        assert len(failed) == 1
+        assert row["notice_file"] in failed[0].detail
+
+
 # -- what the queue says of undelivered messages -----------------------------------------
 
 def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 landed.",
@@ -1094,7 +1246,7 @@ def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 lande
             **({"member": list(member)} if member else {})}
 
 
-def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
+def test_the_same_text_for_another_member_is_another_unresolved_notice():
     events = [
         told_event("landed:a:coder", "a-builder", telling.REFUSED,
                    why="never-bound: comms has never seen a-builder bound"),
@@ -1103,20 +1255,11 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
         told_event("landed:b:coder", "b-builder", telling.REFUSED, why="never-bound: x",
                    member=(ROUND, "B2")),
     ]
-    found = telling.undelivered(queue_file.fold("proj-a", events))
-    assert [one["key"] for one in found] == ["landed:b:coder"]
+    found = telling.unresolved(queue_file.fold("proj-a", events))
+    assert [one["key"] for one in found] == [
+        "landed:a:coder", "landed:a:lead", "landed:b:coder"]
     assert "unresolved notices: 2" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
-
-
-def test_a_refusal_before_the_lander_s_last_successful_send_is_stale():
-    events = [
-        told_event("old:lead", "old-lead", telling.REFUSED,
-                   why="never-bound: comms has never seen old-lead bound"),
-        told_event("new:lead", "new-lead", "live", member=(ROUND, "B2")),
-    ]
-
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
 
 
 def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
@@ -1127,15 +1270,14 @@ def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
     ]
 
     found = queue_file.fold("proj-a", events)
-    assert [one["key"] for one in telling.undelivered(found)] == ["old:lead"]
+    assert [one["key"] for one in telling.unresolved(found)] == ["old:lead"]
     assert any("fix: name a lead who can receive" in line
                for line in queue_view.told_lines(found))
 
 
-def test_a_cold_held_notice_is_not_undelivered():
+def test_a_cold_held_notice_with_no_teller_key_is_unresolved():
     events = [told_event("cold:lead", "old-lead", "held-cold")]
 
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
     assert telling.unresolved(queue_file.fold("proj-a", events)) == events
 
 
@@ -1230,7 +1372,7 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
 
     assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
 
-    assert telling.undelivered(queue_file.read("proj-a")) == []
+    assert telling.unresolved(queue_file.read("proj-a")) == []
     records = queue_file.read("proj-a").told
     assert [one["delivery"] for one in records if one["key"] == "old:lead"] == [
         telling.REFUSED, telling.DROPPED]
@@ -1449,7 +1591,7 @@ def test_a_refusal_is_not_written_after_a_drop_by_hand(repo, raced):
 
         assert comms.act is None
         assert rows_of("landed:one:lead-a") == [telling.ERROR, telling.DROPPED]
-        assert telling.undelivered(queue()) == [] == telling.unresolved(queue())
+        assert telling.unresolved(queue()) == []
 
 
 def test_a_refusal_told_again_is_not_written_after_a_drop_by_hand(repo, comms):
@@ -1514,3 +1656,67 @@ def test_a_notice_failed_refused_retried_and_reconciled_writes_each_row_once(rep
         ("landed:one:owner", None, "reconciled", True,
          "the shared teller holds the result", *rest),
         ("landed:one:lead-a", "lead-a", "live", False, "", *rest)]
+
+
+# -- the critical hold -------------------------------------------------------------------
+
+def hold_texts(comms, name: str) -> list[str]:
+    return [text for text in comms.to(name)
+            if "holds its other batches" in text or "lifted its critical hold" in text]
+
+
+def test_a_critical_holds_start_and_lift_are_told_once_each_to_the_owner_and_director(
+        repo, ready, lander_pass, comms, fake, write_config):
+    write_config(config_text(defaults='director = "dir-all"'))
+    comms.queue_owner_name = "owner-a"
+    fake.word = ci.PENDING
+    ready()
+    queue_file.append("proj-a", level_event(ROUND, "critical"))
+    for now in (0.0, 1.0, 2.0):
+        lander_pass(now)
+    for name in ("owner-a", "dir-all"):
+        (start,) = hold_texts(comms, name)
+        assert f"for the critical build {ROUND} B1" in start
+    fake.words[str(queue().running().candidate)] = ci.GREEN
+    for now in (3.0, 4.0, 5.0):
+        lander_pass(now)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    for name in ("owner-a", "dir-all"):
+        assert len(hold_texts(comms, name)) == 2
+        assert "lifted its critical hold" in hold_texts(comms, name)[1]
+
+
+def test_each_member_of_a_batch_the_critical_hold_ended_tells_its_lead_and_builder_once(
+        repo, ready, lander_pass, comms, fake):
+    fake.word = ci.PENDING
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    lander_pass(0.0)
+    batch = queue().running()
+    ready(OTHER, branch="other", file="other.txt")
+    queue_file.append("proj-a", level_event(OTHER, "critical"))
+    for now in (60.0, 61.0, 62.0):
+        lander_pass(now)
+    assert queue().batch(batch.id).why == batching.CRITICAL_WHY
+    words = (f"batch {batch.id} was ended for the critical build {OTHER} B1; {ROUND} B1 "
+             "keeps its place; nothing to do.")
+    for name in ("lead-a", "coder"):
+        assert [text for text in comms.to(name) if "was ended for" in text] == [words]
+
+
+def test_without_comms_a_critical_hold_sends_nothing_and_raises_nothing(
+        repo, ready, lander_pass, fake):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass(0.0, comms=None)
+    ready(OTHER, branch="other", file="other.txt")
+    queue_file.append("proj-a", level_event(OTHER, "critical"))
+    for now in (60.0, 61.0):
+        lander_pass(now, comms=None)
+    alone = queue().running()
+    assert alone.alone
+    fake.words[str(alone.candidate)] = ci.GREEN
+    lander_pass(62.0, comms=None)
+    assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    held = told("critical hold")
+    assert held and {one["delivery"] for one in held} == {telling.NOT_SENT}

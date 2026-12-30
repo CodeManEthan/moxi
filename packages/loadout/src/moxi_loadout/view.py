@@ -17,7 +17,9 @@ Each fact is read from what the row came from (`install.Status.sources`), on the
   predicates: `section` when a run naming the row's section does, `whole` when only a
   whole run does, None when no run does (a refused section's row, a removal with no
   record while a section is refused, an ignore file);
-- `ignores`: a `would-commit` row that install covers by writing loadout's ignore file.
+- `ignores`: a `would-commit` row that install covers by writing loadout's ignore file;
+- `unsupported`: an `off` row whose harness takes no item of that kind or form
+  (`planner.Row.unsupported`).
 
 And of the plan beside the rows:
 
@@ -58,6 +60,7 @@ def row_facts(done) -> list[dict]:
         placement = facts.pop("placement")
         facts["edited"] = row.state == "blocked" and placement in FORMS \
             and edited_at(row.target, placement)
+        facts["unsupported"] = row.unsupported
         out.append(facts)
     return out
 
@@ -196,7 +199,7 @@ WHAT_KEYS = ("event", "matcher", "command", "url", "allow", "ask", "deny")
 
 def item_what(found, kind: str, name: str, *, loadout_dir=None) -> dict | None:
     """What an item writes, for the opened item: a hook's `event`, `matcher` and
-    `command` (expanded as the harness file gets it); a permissions item's `allow`, `ask`
+    `command` (the person's command with its source path expanded); a permissions item's `allow`, `ask`
     and `deny`, each its shell prefixes as text; an MCP server's `command` or `url`.
     None for a skill or an agent. Every key of `WHAT_KEYS` is there, None where unset.
     `{source}` expands to `loadout_dir`, the manifest's folder when None."""

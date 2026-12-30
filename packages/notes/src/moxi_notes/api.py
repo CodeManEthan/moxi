@@ -16,7 +16,8 @@ The calls:
 - `notes_dir(path, *, override=None)`: the notes directory for a session in `path`, as a
   `Resolution(dir, rule, warning)`; `dir` None means none (see `moxi_notes.resolve`).
 - `handoffs_dir(path, *, create=False, override=None)`: that directory's `handoffs`
-  folder, or None; `create=True` makes it, parents included.
+  folder, or None. `create=True` prepares it, parents included, when notes looks after
+  the root or the handoffs go elsewhere.
 - `notes_root_for(root, kind="project", key=None)`: the notes folder a project of `kind`
   at `root` gets by default, or None.
 - `inbox_dir(slug)`, `make_inbox(slug)`, `inbox_list()`, `rename_inbox(slug, new)`: the
@@ -72,13 +73,11 @@ from . import export as _export
 from .errors import BadSlug, NotesError, Refused
 from .export import FORMAT, MARKER, Export, Exported
 from .inbox import Inbox, inbox_dir, inbox_list, make_inbox, rename_inbox
-from .resolve import Resolution, notes_dir, notes_root_for
+from .resolve import NOTES_DIR_ENV, Resolution, notes_dir, notes_root_for, under
 from .tree import TreeAt
 
 #: The folder under a notes directory that holds a project's handoffs.
 HANDOFFS = "handoffs"
-#: The launch override read by notes' CLI and listener.
-NOTES_DIR_ENV = "MOXI_NOTES_DIR"
 
 
 def _env_override() -> str | None:
@@ -93,12 +92,22 @@ def root():
 
 def handoffs_dir(path, *, create: bool = False, override=None):
     """The `handoffs` folder of the notes directory for `path` and `override`, or None
-    when the resolver gives none. With `create`, the folder (and its parents) is made."""
+    when the resolver gives none. `create` prepares the folder and its parents when
+    notes looks after the root or the handoffs go elsewhere."""
     found = notes_dir(path, override=override).dir
     if found is None:
         return None
     found_dir = found / HANDOFFS
     if create:
+        from .spec import AgreementUnreadable, agreed
+
+        notes_root = _settings.read().root
+        if under(found_dir, notes_root):
+            try:
+                if not agreed(notes_root):
+                    return found_dir
+            except AgreementUnreadable:
+                return found_dir
         try:
             os.makedirs(found_dir, exist_ok=True)
         except FileExistsError:

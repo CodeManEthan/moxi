@@ -8,18 +8,22 @@ import json
 import os
 from pathlib import Path
 
+import design_kit
 import pytest
+from moxi import files
 from moxi_dev.testing import toml_string
 from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
-from moxi_rounds import (by_branch, commissioning, freezing, log, opening, places, steps,
-                         write)
+from moxi_rounds import (by_branch, commissioning, finished, freezing, log, marking, on_hold,
+                         opening, places, steps, write)
+from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
+PTR = "comms:1234567"
 
 
 @pytest.fixture
@@ -55,7 +59,7 @@ def opened(repo, tmp_path, capsys):
 
 
 def run(*argv) -> int:
-    return main(["commission", *argv])
+    return main(["commission", "--finished-line", "quiet", *argv])
 
 
 def events(path: Path, kind: str) -> list[dict]:
@@ -81,7 +85,7 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     path = opened()
     base = repo.rev("main")
 
-    assert run(ROUND, "B1", "--builder", "coder", "--record", "comms:1234567",
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--record", "comms:1234567",
                "--as", "planner") == 0
 
     [event] = events(path, "build.commissioned")
@@ -103,10 +107,81 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     assert f"commissioned for coder   build {event['build']}" in said
 
 
+@pytest.mark.parametrize("whose", [on_hold.STAGE, on_hold.PROJECT])
+def test_a_self_start_commission_refuses_a_held_stage_without_writing(
+        repo, opened, whose):
+    path = opened()
+    target, stage = ((ROUND, "B1") if whose == on_hold.STAGE
+                     else ("proj-a", None))
+    marking.set_hold(target, stage, held=True, record=PTR, by="planner")
+    before = path.read_bytes()
+
+    with pytest.raises(commissioning.SelfStartHeld) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                                 self_start=True)
+
+    assert caught.value.hold.whose == whose
+    assert path.read_bytes() == before
+    assert not events(path, "build.commissioned")
+    assert repo.git("branch", "--list", "work") == ""
+
+
+@pytest.mark.parametrize("whose", [on_hold.STAGE, on_hold.PROJECT])
+def test_a_hand_commission_releases_a_held_stage(repo, opened, tmp_path, whose):
+    path = opened()
+    target, stage = ((ROUND, "B1") if whose == on_hold.STAGE
+                     else ("proj-a", None))
+    marking.set_hold(target, stage, held=True, record=PTR, by="planner")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    state = states.fold(log.read(path))
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    register = (states.fold(log.read(project_log)) if project_log.exists()
+                else states.State())
+    assert made.event["stage"] == "B1"
+    assert on_hold.of(state, register, "B1") is None
+
+
+@pytest.mark.parametrize("self_start", [True, False])
+def test_only_a_self_start_commission_holds_the_projects_lock_as_it_writes(
+        repo, opened, monkeypatch, self_start):
+    opened()
+    real = commissioning._add_worktree
+    held = []
+
+    def seen(*args, **kwargs):
+        held.append(files.lock_held(write.project_lock("proj-a")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commissioning, "_add_worktree", seen)
+
+    commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                             self_start=self_start)
+
+    assert held == [self_start]
+
+
+def test_a_self_start_commission_refuses_an_unreadable_project_log(
+        repo, opened, tmp_path):
+    path = opened()
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    project_log.write_text("not an event\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(commissioning.SelfStartProjectUnreadable):
+        commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                                 self_start=True)
+
+    assert path.read_bytes() == before
+    assert not events(path, "build.commissioned")
+    assert repo.git("branch", "--list", "work") == ""
+
+
 def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, opened):
     path = opened()
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [event] = events(path, "build.commissioned")
     assert event["render"] == {
@@ -132,9 +207,9 @@ def test_a_commission_records_the_repos_render_table_and_a_later_edit_leaves_it(
         brief = ["Look at the band."]
     """)
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
     config.write_text("[projects.proj-a.render]\nmax_pages = 2\n", encoding="utf-8")
-    assert run(OTHER, "B1", "--builder", "coder") == 0
+    assert run(OTHER, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [first] = (one["render"] for one in events(path, "build.commissioned"))
     [second] = (one["render"] for one in events(other, "build.commissioned"))
@@ -361,11 +436,68 @@ def test_the_landed_branch_refusal_gives_a_way_that_commissions(repo, opened, tm
     root, _branch, gone, branch = delete.split(" ")
 
     assert (gone, branch) == ("-d", "work")
-    assert fix.endswith(f"moxi rounds commission {ROUND} B1 --builder coder")
+    assert fix.endswith(f"moxi rounds commission {ROUND} B1 --builder coder --kind KIND")
     repo.git("-C", root, "branch", gone, branch)
     made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     assert repo.git("-C", str(made.worktree), "rev-parse", "HEAD") == repo.rev("main")
     assert len(events(path, "build.commissioned")) == 1
+
+
+@pytest.mark.parametrize("into", [None, "main", "trunk"])
+def test_a_repo_with_no_commit_is_refused_with_the_command_that_makes_one(
+        git_repo, tmp_path, write_config, capsys, into):
+    from moxi import cli
+
+    from moxi_rounds import fix_step
+
+    # A folder with a space in its name: the command quotes it.
+    root = tmp_path / "new repo"
+    root.mkdir()
+    fresh = type(git_repo)(root)
+    fresh.git("init", "-q", "-b", "main")
+    assert cli.main(["projects", "add", "proj-a", "--root", str(root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    if into is not None:
+        write_config(f'[projects.proj-a]\ninto = "{into}"\n')
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="track")
+    path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+    log.append(path, "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    capsys.readouterr()
+
+    with pytest.raises(Refused) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    [unmet] = caught.value.unmet
+    assert "has no commit" in unmet.reason and "into" not in unmet.reason
+    assert unmet.fix == (f"git -C {fix_step.quoted(str(root))} commit --allow-empty "
+                         '-m "First commit"')
+    assert unmet.fix == commissioning.first_commit_line(root)
+    assert events(path, "build.commissioned") == []
+    assert fresh.git("for-each-ref") == ""
+    if into == "trunk":
+        return
+    # The command as written makes the commit, and the same commission then goes on.
+    fresh.git("commit", "-q", "--allow-empty", "-m", "First commit")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    assert fresh.rev("work") == fresh.rev("main")
+    assert Path(made.worktree).is_dir()
+
+
+def test_a_missing_target_in_a_repo_with_commits_keeps_the_advice_to_set_into(
+        repo, opened, write_config):
+    write_config('[projects.proj-a]\ninto = "trunk"\n')
+    opened()
+
+    with pytest.raises(Refused) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    [unmet] = caught.value.unmet
+    assert unmet.reason == "the target branch trunk of proj-a is not in the repo"
+    assert unmet.fix.startswith("set into in [projects.proj-a] of ")
 
 
 def test_a_detached_root_with_no_into_is_refused(repo, opened):
@@ -404,7 +536,7 @@ def test_a_bad_pointer_is_refused_and_a_refusal_writes_nothing(repo, opened):
 def test_the_command_exits_refused_with_each_unmet_condition(repo, opened, capsys):
     opened(flow="full")
 
-    assert run(ROUND, "B1", "--builder", "coder") == 3
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 3
 
     said = capsys.readouterr().err
     assert "no version of the design is frozen" in said
@@ -439,7 +571,7 @@ def test_a_rerun_after_a_stop_keeps_its_own_worktree_and_records_one_build(
     assert events(path, "build.commissioned") == []
     monkeypatch.setattr(write, "_append", real)
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     [event] = events(path, "build.commissioned")
     assert event["build"] == stopped.build
@@ -687,7 +819,7 @@ def refused_declaring(name=ROUND, **given) -> list:
 def test_a_light_flow_declares_the_stage_as_it_commissions_it(repo, opened, capsys):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "PROJ-A", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "PROJ-A", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log", "--minutes", "30",
                "--slice", "1b=the fold", "--minutes", "20") == 0
 
@@ -709,7 +841,7 @@ def test_a_slice_declared_over_the_limit_is_commissioned_with_a_warning(repo, op
                                                                        capsys):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log", "--minutes", "45",
                "--slice", "1b=the fold", "--minutes", "50") == 0
 
@@ -742,9 +874,10 @@ def folded_with(tmp_path, *size):
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="small")
     block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
-                       "after = []", *size])
+                       'done_when = "tests"', "after = []", *size])
     (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
-        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+        design_kit.with_rows(f"# A design\n\n```toml rounds\n{block}\n```\n"),
+        encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
 
@@ -754,7 +887,7 @@ def test_a_stage_over_the_cap_is_commissioned_with_the_warning_the_fold_gave(
     folded_with(tmp_path, "files = 20", 'packages = ["rounds", "moxi", "ui"]')
     capsys.readouterr()
 
-    assert run(ROUND, "B1", "--builder", "coder") == 0
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work") == 0
 
     warnings = [line for line in capsys.readouterr().out.splitlines()
                 if line.startswith("warning:")]
@@ -825,7 +958,10 @@ def test_declaring_while_the_repo_has_an_unbuilt_stage_names_that_stage(repo, op
 
     assert unmet.reason.startswith(f"B1 is a stage of {ROUND} in proj-a with no open or "
                                    "finished build")
-    assert unmet.fix == f"moxi rounds commission {ROUND} B1 --builder coder"
+    assert unmet.fix == commissioning.with_kind(
+        f"moxi rounds commission {ROUND} B1 --builder coder",
+        states.fold(log.read_round(path)), settings=own.load())
+    assert finished.OPTION not in unmet.fix
 
 
 def test_declaring_a_second_stage_in_a_repo_with_a_build_is_refused(repo, opened):
@@ -846,7 +982,7 @@ def test_a_question_on_every_stage_holds_the_stage_declaring_would_make(repo, op
 
     assert unmet.reason == ("Q1 holds every stage, so it holds B1 the moment commission "
                             "declares it: Which name?")
-    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
                 "withdraw:Q1", "park:Q1 --until WHAT", "narrow:Q1=LIST|none"):
         assert way in unmet.fix
     assert path.read_bytes() == before
@@ -908,7 +1044,7 @@ def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
 def test_a_stage_declared_at_commission_keeps_the_render_pages_given(repo, opened):
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--render-page", "rounds", "--render-page", "rounds:proj-a/a-round") == 0
 
     [declared] = events(path, "stage.declared")
@@ -931,7 +1067,7 @@ def test_the_render_page_flag_is_refused_with_a_stage_of_the_plan(repo, opened, 
     path = opened()
     before = path.read_bytes()
 
-    assert run(ROUND, "B1", "--builder", "coder", "--render-page", "rounds") == 2
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--render-page", "rounds") == 2
 
     assert "--render-page and --system declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
@@ -950,7 +1086,7 @@ def test_a_stage_declared_at_commission_keeps_the_systems_given(
         repo, opened, capsys, systems_readable):  # noqa: F811 -- a fixture
     path = opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--system", "macos", "--system", "windows") == 0
 
     [declared] = events(path, "stage.declared")
@@ -1013,7 +1149,7 @@ def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsy
     path = opened()
     before = path.read_bytes()
 
-    assert run(ROUND, "B1", "--builder", "coder", "--system", "macos") == 2
+    assert run(ROUND, "B1", "--builder", "coder", "--kind", "work", "--system", "macos") == 2
 
     assert "--system declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
@@ -1022,7 +1158,7 @@ def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsy
 def test_each_slice_needs_its_minutes(repo, opened, capsys):
     opened(stages=())
 
-    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder", "--kind", "work",
                "--slice", "1a=the log") == 2
 
     assert "each slice has its minutes" in capsys.readouterr().err

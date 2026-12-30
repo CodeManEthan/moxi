@@ -1,7 +1,7 @@
 """The frame of usage's page in a browser, through a real shell that starts usage's real
 page server: the tab strip and its five fixed tabs, the meter at its right end on every tab
-but Overview, the band's fill line and its `See the pace`, the status line, the dim lines a
-failed read or an unknown address leave, `Reading…` before the first answers, and the
+but Overview, in no warning tone while its window fills before it resets, the band's fill line and its `See the pace`, the status line, the failure notice a
+failed read leaves and the dim line of an unknown address, `Reading…` before the first answers, and the
 leading window: the harness read most recently leads, Codex or Claude alike, and the meter
 shows the window Overview's head shows.
 
@@ -19,6 +19,7 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
+from tab_shells import READINGS as FILLS_EARLY
 from tab_shells import build_index, seed_plain, seed_readings
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
@@ -172,6 +173,17 @@ OTHER_TABS = {"Windows": "windows", "Sessions": "sessions", "Projects": "project
 
 
 @pytest.fixture(scope="module")
+def fills_early(ui_shells, ui_shell_options):
+    """A shell of the module's own over the same sessions, with `tab_shells`' readings:
+    Claude's week leads and fills before it resets."""
+    shell = ui_shells(**ui_shell_options)
+    seed_plain(shell, *SESSIONS)
+    build_index(shell)
+    seed_readings(shell, FILLS_EARLY)
+    return shell
+
+
+@pytest.fixture(scope="module")
 def claude_first(ui_shells, ui_shell_options):
     """A shell of the module's own over the same sessions, Claude's readings the newest."""
     shell = ui_shells(**ui_shell_options)
@@ -185,11 +197,17 @@ def claude_first(ui_shells, ui_shell_options):
 
 def test_the_page_keeps_the_contract_in_text_tokens(seeded, seeded_page, ui_component_check):
     # The page reads launcher's running launches, with launcher installed.
-    check = ui_component_check(seeded_page, "usage", "page", {"route": ""},
-                               tokens=("text", "text-dim"), keep=True, allow=("launcher",))
+    # The leading window's readings are asked for only once the limits answer is in, and the
+    # unpriced models once the status answer is; either can come after the check has
+    # settled, so the test waits for those two requests itself.
+    with (seeded_page.expect_request(re.compile(r".*/m/usage/api/readings\?")) as readings,
+          seeded_page.expect_request(re.compile(r".*/m/usage/api/models\?")) as models):
+        check = ui_component_check(seeded_page, "usage", "page", {"route": ""},
+                                   tokens=("text", "text-dim"), keep=True, allow=("launcher",))
     assert check.element == "moxi-usage-page"
+    requests = [*check.requests, readings.value.url, models.value.url]
     for read in ("limits", "status", "daily?", "readings?", "models?"):
-        assert any(f"/m/usage/api/{read}" in url for url in check.requests), (read, check.requests)
+        assert any(f"/m/usage/api/{read}" in url for url in requests), (read, requests)
     expect(check.locator.locator("[data-part=head]")).to_be_visible()
 
 
@@ -225,6 +243,76 @@ def test_each_other_tab_shows_the_leading_windows_meter(times_page, name, ui_tim
     expect(meter.locator("moxi-ui-meter")).to_have_attribute("value", "41")
     expect(meter).to_have_attribute("title", re.compile(r"^\d+ d \d+ h to the reset$"))
     ui_times.check(seeded_page.locator("#moxi-panel"))
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_meter_takes_no_tone_while_its_window_fills_before_it_resets(fills_early, ui_contexts, width):
+    """While the leading window fills before it resets, the meter, beside the strip or on
+    its line under it, leaves the reset off and takes no tone, on every tab it is on."""
+    page = ui_contexts(fills_early, viewport={"width": width, "height": 900}).pages[0]
+    for route in OTHER_TABS.values():
+        panel = open_page(page, route)
+        expect(panel.locator("[data-part=view]")).to_have_attribute("data-tab", route)
+        meter = panel.locator("[data-part=meter]")
+        expect(meter).to_have_text(re.compile(r"^\s*Claude \d+% left\s*$"))
+        expect(meter.locator("moxi-ui-meter")).to_have_count(1)
+        assert not meter.locator("moxi-ui-meter").evaluate("(node) => node.hasAttribute('tone')"), route
+        expect(panel.locator("moxi-ui-meter[tone=warn]")).to_have_count(0)
+
+
+#: How long a test waits for a route it holds to reach its handler.
+HELD_MS = 10_000
+
+
+def until_held(page, held: list, what: str) -> None:
+    """Wait, inside Playwright calls so its route handlers run, until `held` holds a route;
+    fail naming `what` after `HELD_MS`."""
+    for _ in range(HELD_MS // 50):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{what} was not held")
+
+
+@pytest.mark.parametrize("up", ["where it went down", "dragged off"])
+def test_a_press_on_a_tab_that_straddles_the_limits_answer(seeded, seeded_page, up):
+    """The limits answer draws the band above the strip, so the strip moves down under a
+    press that went down on `Windows` before it landed. Coming up where it went down
+    selects `Windows` once; dragged off the tab's old box first, nothing."""
+    held: list = []
+    limits = re.compile(r".*/m/usage/api/limits$")
+    seeded_page.route(limits, lambda route: held.append(route))
+    panel = open_page(seeded_page)
+    windows = tab(panel, "Windows")
+    expect(windows).to_be_visible()
+    until_held(seeded_page, held, "the limits read")
+    expect(band_of(panel)).to_have_count(0)
+    panel.locator("[data-part=strip]").evaluate(
+        "strip => { window.__usageSelected = 0; strip.addEventListener('moxi-tab-select', "
+        "() => { window.__usageSelected += 1; }); }")
+    box = windows.bounding_box()
+    assert box is not None
+    seeded_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    seeded_page.mouse.down()
+
+    for route in held:
+        route.continue_()
+    seeded_page.unroute(limits)
+    expect(band_of(panel)).to_be_visible()
+    moved = windows.bounding_box()
+    assert moved is not None and moved["y"] >= box["y"] + box["height"], (box, moved)
+
+    if up == "dragged off":
+        seeded_page.mouse.move(box["x"] + box["width"] / 2, box["y"] - box["height"])
+        seeded_page.mouse.up()
+        assert seeded_page.evaluate("window.__usageSelected") == 0
+        expect(tab(panel, "Overview")).to_have_attribute("aria-selected", "true")
+        expect(seeded_page).to_have_url(re.compile(r"/m/usage/$"))
+        return
+    seeded_page.mouse.up()
+    expect(seeded_page).to_have_url(re.compile(r"/m/usage/windows$"))
+    expect(windows).to_have_attribute("aria-selected", "true")
+    assert seeded_page.evaluate("window.__usageSelected") == 1
 
 
 # --- the leading window --------------------------------------------------------------------
@@ -305,13 +393,16 @@ def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(time
 
 # --- dim lines and Reading… ----------------------------------------------------------------
 
-def test_a_read_that_fails_and_an_unknown_address_each_leave_a_dim_line(seeded, seeded_page):
+def test_a_read_that_fails_leaves_a_notice_and_an_unknown_address_a_dim_line(seeded, seeded_page):
     seeded_page.route("**/m/usage/api/limits", lambda route: route.fulfill(
         status=500, content_type="application/json", body="{}"))
     panel = open_page(seeded_page, "nowhere")
-    expect(lines_of(panel)).to_have_text([
-        "The limits can't be read: usage's page server answered 500.",
-        "There is no such view here."])
+    notice = panel.locator("[data-part=lines] moxi-ui-notice")
+    expect(notice).to_have_count(1)
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice).to_have_attribute("summary", "The limits can't be read")
+    expect(notice).to_have_attribute("cause", "usage's page server answered 500.")
+    expect(lines_of(panel)).to_have_text(["There is no such view here."])
     # The page shows Overview; with no limits there is no head, no band and no meter, and
     # cost leads.
     expect(tab(panel, "Overview")).to_have_attribute("aria-selected", "true")

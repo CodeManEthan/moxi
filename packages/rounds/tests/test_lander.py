@@ -18,11 +18,13 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
+from moxi.terminal import pasted_line
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file, queue_view, rebuilding
+from moxi_rounds import (batching, doctor, joining, lander, pass_record, queue_file,
+                         queue_view, quiet, rebuilding)
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -144,6 +146,75 @@ def test_the_lander_works_until_nothing_waits():
     assert not lander.held(REPO)
 
 
+def test_each_lander_pass_holds_and_passes_its_own_quiet_ticket():
+    join()
+    tickets: list[Path] = []
+
+    def step(_repo):
+        named = quiet.ticket_name()
+        assert named is not None
+        path = Path(named)
+        ticket = quiet.read_ticket(path)
+        assert ticket is not None and ticket.alive
+        assert ticket.verb == "land" and ticket.repo == REPO
+        tickets.append(path)
+        if len(tickets) == 2:
+            end()
+
+    assert lander.run(REPO, step=step, sleep=lambda _s: None,
+                      say=lambda _line: None) == "settled"
+    assert len(tickets) == 2
+    assert not tickets[-1].exists()
+    assert quiet.ticket_name() is None
+
+
+def test_a_blocked_pass_releases_the_lock_and_starts_a_successor(monkeypatch):
+    join()
+    calls = []
+    pending = quiet.write_pending(["update"])
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append(("ensure", repo))
+        return lander.Started("session", lander.log_file(repo, env))
+
+    def wait_clear(**_kwargs):
+        calls.append(("wait", REPO))
+        quiet.remove(pending.path)
+
+    monkeypatch.setattr(quiet, "wait_clear", wait_clear)
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == []
+    assert calls == [("wait", REPO), ("ensure", REPO)]
+    assert quiet.live_tickets() == []
+
+
+def test_a_changed_record_stops_the_pass_and_starts_a_successor(monkeypatch):
+    join()
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = []
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_more: calls.append("wait"))
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append("ensure")
+        return lander.Started("session", lander.log_file(repo, env))
+
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == [] and calls == ["wait", "ensure"]
+    assert quiet.live_tickets() == []
+
+
 def _run_once_with_gone_temp(monkeypatch, tmp_path, action) -> list[str]:
     """Start a lander after its inherited temporary folder has been removed."""
     temp_dir = tmp_path / "gone-temp"
@@ -253,6 +324,11 @@ def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):
 
 # -- who starts it -----------------------------------------------------------------------
 
+def test_the_lander_starts_with_p_after_the_interpreter():
+    assert lander.argv(REPO) == [sys.executable, "-P", "-m", "moxi", "rounds", "land",
+                                 "--repo", REPO]
+
+
 def test_ensure_starts_a_lander_only_when_a_member_waits_and_none_runs(holder):
     spawned = []
 
@@ -271,10 +347,17 @@ def test_ensure_starts_a_lander_only_when_a_member_waits_and_none_runs(holder):
 def test_ensure_starts_one_for_a_waiting_member_with_no_lander(repo):
     join()
     spawned = []
-    found = lander.ensure(REPO, spawn=lambda argv, env: spawned.append(argv))
+    env = {**os.environ, quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json"}
+    found = lander.ensure(
+        REPO,
+        env=env,
+        spawn=lambda argv, env: spawned.append((argv, env)),
+    )
     assert found is not None
-    assert spawned == [lander.argv(REPO)]
-    assert spawned[0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert len(spawned) == 1
+    assert spawned[0][0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert spawned[0][1]["PATH"] == env["PATH"]
+    assert quiet.TICKET_ENV not in spawned[0][1]
 
 
 def test_finish_starts_a_lander_every_time_a_build_joins(ready, started, capsys):
@@ -377,6 +460,40 @@ def test_the_queue_says_no_carrys_check_runs_once_its_end_or_its_landers_is_know
         **check, "tag": "rounds-check-2"}])
 
 
+@pytest.mark.parametrize("end", [
+    {"kind": "local", "argv": ["ci-local"], "exit_code": 0, "duration_s": 1.0,
+     "output": "local.log", "check_lock": 1},
+    {"kind": "local wait", "commit": "c" * 40, "reason": "the line was not free in time"},
+    {"kind": "local check ended", "commit": "c" * 40, "tag": "rounds-check-1",
+     "why": "an install update ended it"}], ids=["local", "local wait", "ended"])
+def test_the_queue_names_a_local_check_that_waits_or_runs_until_its_end(end):
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "local check",
+             "at": "2026-12-10T05:00:00Z", "commit": "c" * 40, "argv": ["ci-local"],
+             "place": "/q/.queue-local", "tag": "rounds-check-1"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 12, 0, 0, 0, 0))
+    log = queue_file.queue_dir(REPO) / "local.log"
+
+    def line(records, *, lander_runs: bool = True) -> str:
+        said = queue_view.lines(queue_file.fold(REPO, [batch, *records]),
+                                lander_runs=lander_runs, now_s=now_s)
+        (found,) = [one for one in said if one.startswith("batch hhh-1 ")]
+        return found
+
+    assert line([check]) == (
+        f"batch hhh-1 on {'b' * 12}: 1 member(s), CI not read yet, local check waiting "
+        f"or running for 12m ({log})")
+    assert line([check], lander_runs=False).endswith(
+        f", local check started 12m ago by a lander that has ended ({log})")
+    for lander_runs in (True, False):
+        assert "local check" not in line([check, {"event": queue_file.RUN,
+                                                  "batch": "hhh-1", **end}],
+                                         lander_runs=lander_runs)
+    assert "waiting or running for 12m" in line(
+        [check, {"event": queue_file.RUN, "batch": "hhh-1", **end}, check])
+
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):
     assert main(["queue"]) == 0
     assert "queue of proj-a" in capsys.readouterr().out
@@ -386,8 +503,11 @@ def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys)
 
 def test_the_lander_gets_the_tools_credentials_and_moxi_settings_of_its_starter():
     env = {"PATH": "/bin", "HOME": "/home/u", "SSH_AUTH_SOCK": "/run/agent",
-           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s", "OTHER": "x"}
-    assert lander.lander_env(env) == {key: env[key] for key in env if key != "OTHER"}
+           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s",
+           quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json", "OTHER": "x"}
+    assert lander.lander_env(env) == {
+        key: env[key] for key in env if key not in ("OTHER", quiet.TICKET_ENV)
+    }
 
 
 def test_the_lander_keeps_its_starters_temp_paths():
@@ -468,10 +588,285 @@ def test_the_doctor_warns_of_a_waiting_member_with_no_lander(repo, configure):
     join()
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
     assert row.state == "warn"
-    assert row.fix == f"moxi rounds queue --repo {REPO}, which starts one"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Builds are waiting in the merge queue and no lander is running",
+        "Start the lander for this merge queue",
+        f"moxi rounds queue --repo {REPO}")
 
 
 def test_the_doctor_warns_of_a_pause(repo, configure):
     queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "scan refused"})
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
-    assert row.state == "warn" and "paused: scan refused" in str(row)
+    assert row.state == "warn" and "paused: scan refused" in row.detail
+    assert_pause_remedy(row)
+
+
+def assert_pause_remedy(row):
+    command = pasted_line(["moxi", "rounds", "queue", "--repo", REPO, "--resume"])
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The merge queue is paused",
+        f"Resolve the reason for the pause, then resume the queue with {command}",
+        None)
+
+
+# -- failed passes -----------------------------------------------------------------------
+
+def _counting():
+    """A teller over a fake comms with a queue owner, and the comms."""
+    from test_pass_record import Comms
+
+    comms = Comms(owner="queue-owner")
+    return pass_record.Telling("the lander of proj-a", comms, named=lambda: ["director-a"],
+                               say=lambda _line: None), comms
+
+
+def _record():
+    return pass_record.read(pass_record.lander_loop(REPO))
+
+
+def test_a_pass_that_raises_is_counted_and_the_lander_stays_and_tries_again():
+    join()
+    teller, comms = _counting()
+    steps, said, records = [], [], []
+
+    def step(_repo):
+        steps.append(1)
+        records.append(_record().failed)
+        if len(steps) <= 3:
+            raise OSError("gpg failed to sign the data")
+        if len(steps) == 5:
+            end()
+        return batching.Outcome(through=frozenset({"config", "pass"}))
+
+    assert lander.run(REPO, step=step, sleep=lambda _s: None, say=said.append,
+                      teller=teller) == "settled"
+    # Three failed passes, the fourth went through, the fifth found nothing waits.
+    assert records == [0, 1, 2, 3, 0]
+    assert [one.key[0] for one in comms.told] == ["loop-fails", "loop-runs"]
+    assert comms.told[0].to == ["director-a"] and comms.told[0].options[
+        "to_queue_owner"]
+    assert "OSError: gpg failed to sign the data" in comms.told[0].text
+    assert comms.told[1].to == ["queue-owner", "director-a"]
+    assert any("its pass failed: OSError" in line for line in said), said
+    assert not _record().failing and not _record().going
+
+
+def test_a_queue_file_that_cant_be_read_after_a_pass_is_a_failed_pass(monkeypatch):
+    join()
+    teller, comms = _counting()
+    read = queue_file.read
+    reads, steps = [], []
+
+    def broken(repo, env=None):
+        reads.append(1)
+        if len(reads) <= 3:
+            raise ValueError("line 2 is not JSON")
+        return read(repo, env)
+
+    def step(_repo):
+        steps.append(_record().failed)
+        if len(steps) == 4:
+            end()
+
+    monkeypatch.setattr(queue_file, "read", broken)
+    assert lander.run(REPO, step=step, sleep=lambda _s: None, say=lambda _l: None,
+                      teller=teller) == "settled"
+    assert steps == [0, 1, 2, 3]
+    assert comms.told[0].options["fields"] == {"loop": "lander-proj-a", "step": "read"}
+    assert "the queue file can't be read: ValueError" in comms.told[0].text
+
+
+def test_the_read_after_the_locks_release_that_fails_does_not_end_the_lander(monkeypatch):
+    join()
+    read = queue_file.read
+    phase, said = {"n": 0}, []
+
+    def read_once_broken(repo, env=None):
+        if phase["n"] == 1:
+            # The loop's own read after the first pass finds nothing waits; the read
+            # after the lock's release then fails once.
+            phase["n"] = 2
+            return read(repo, env)
+        if phase["n"] == 2:
+            phase["n"] = 3
+            raise ValueError("line 3 is not JSON")
+        return read(repo, env)
+
+    steps = []
+
+    def step(_repo):
+        steps.append(1)
+        if len(steps) == 1:
+            end()
+            phase["n"] = 1
+
+    monkeypatch.setattr(queue_file, "read", read_once_broken)
+    assert lander.run(REPO, step=step, sleep=lambda _s: None, say=said.append) == (
+        "settled")
+    assert len(steps) == 2
+    assert any("can't be read as it exits" in line for line in said), said
+
+
+def test_a_pass_that_only_met_a_busy_round_lock_changes_nothing():
+    join()
+    teller, comms = _counting()
+    seen = []
+
+    def step(_repo):
+        seen.append(_record().failed)
+        if len(seen) == 1:
+            raise OSError("disk full")
+        if len(seen) == 3:
+            end()
+        return batching.Outcome(counts=False)
+
+    lander.run(REPO, step=step, sleep=lambda _s: None, say=lambda _l: None,
+               teller=teller)
+    # The busy passes kept the count of the first; only the empty queue cleared it.
+    assert seen == [0, 1, 1]
+    assert not _record().failing and not comms.told
+
+
+def test_a_lander_killed_in_a_pass_counts_one_at_the_next():
+    join()
+    record = pass_record.begin(pass_record.lander_loop(REPO))
+    assert record.going
+    seen = []
+
+    def step(_repo):
+        seen.append((_record().failed, _record().step))
+        end()
+
+    lander.run(REPO, step=step, sleep=lambda _s: None, say=lambda _l: None)
+    assert seen == [(1, pass_record.ENDED_STEP)]
+
+
+def test_a_config_that_cant_be_read_fails_the_pass_at_config(monkeypatch):
+    from moxi_rounds import settings as own
+
+    def broken():
+        raise ValueError("settings.toml: line 3 is not TOML")
+
+    monkeypatch.setattr(own, "load", broken)
+    said = []
+    outcome = batching.step(REPO, comms=None, say=said.append)
+    assert outcome.failed == ("config", "rounds' config can't be read: settings.toml: "
+                              "line 3 is not TOML")
+    assert outcome.counts and said
+
+
+def test_a_pass_that_fails_in_rounds_fails_at_pass_and_one_that_waits_doesnt_count(
+        repo, configure, monkeypatch):
+    from moxi_rounds.errors import RoundsError
+
+    def fails(self):
+        raise RoundsError("the round's log can't be written")
+
+    monkeypatch.setattr(batching._Pass, "run", fails)
+    outcome = batching.step(REPO, settings=_settings(), comms=None, say=lambda _l: None)
+    assert outcome.failed == ("pass", "the round's log can't be written")
+    assert "config" in outcome.through and "pass" not in outcome.through
+
+    def waits(self):
+        raise batching._MemberWait(SimpleNamespace(name=ROUND, stage="B1"))
+
+    monkeypatch.setattr(batching._Pass, "run", waits)
+    outcome = batching.step(REPO, settings=_settings(), comms=None, say=lambda _l: None)
+    assert outcome.failed is None and not outcome.counts
+
+    monkeypatch.setattr(batching._Pass, "run", lambda self: None)
+    outcome = batching.step(REPO, settings=_settings(), comms=None, say=lambda _l: None)
+    assert outcome.failed is None and outcome.through == {"config", "pass"}
+
+
+def _settings():
+    from moxi_rounds import settings as own
+
+    return own.load()
+
+
+def test_the_lander_tells_the_waiting_leads_with_no_owner_and_no_director(
+        round_log, configure, monkeypatch):
+    from moxi_rounds import leads as leading
+
+    join()
+    monkeypatch.setattr(leading, "of", lambda state, default: {"name": "lead-a"})
+    teller = batching.pass_telling(REPO, comms=None)
+    assert teller.named() == [] and teller.leads() == ["lead-a"]
+
+
+def test_the_doctor_counts_the_landers_failed_passes(repo, configure):
+    join()
+    loop = pass_record.lander_loop(REPO)
+    for _ in range(2):
+        pass_record.begin(loop)
+        pass_record.end(loop, failed=("merge", "gpg failed to sign the data"))
+    [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
+    assert row.state == "warn"
+    assert "1 member(s) wait, and the lander's 2 pass(es) in a row failed" in row.detail
+    assert "the step merge" in row.detail and "gpg failed to sign" in row.detail
+    assert_lander_failure_remedy(row)
+
+
+def assert_lander_failure_remedy(row):
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The process that lands builds has failed",
+        f"Read the lander log at {lander.log_file(REPO)} and fix the reported error. "
+        "The lander tries again each minute",
+        None)
+
+
+def test_the_doctor_names_the_settings_when_nobody_hears_the_failed_passes(
+        repo, configure):
+    join()
+    loop = pass_record.lander_loop(REPO)
+    teller = pass_record.Telling("the lander of proj-a", SimpleNamespace(
+        queue_owner=lambda: "", tell=None, retry_told=None), say=lambda _l: None)
+    for _ in range(3):
+        pass_record.begin(loop, telling=teller)
+        pass_record.end(loop, failed=("pass", "disk full"), telling=teller)
+    assert _record().nobody
+    [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
+    assert "Nobody is named to hear of it" in row.detail
+    assert "policy.queue_owner" in row.detail and "projects.proj-a.director" in row.detail
+    assert_lander_failure_remedy(row)
+
+
+def test_a_paused_queue_reads_as_paused_first(repo, configure):
+    queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "scan refused"})
+    loop = pass_record.lander_loop(REPO)
+    pass_record.begin(loop)
+    pass_record.end(loop, failed=("pass", "disk full"))
+    [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
+    assert "paused: scan refused" in row.detail and "disk full" not in row.detail
+    assert_pause_remedy(row)
+    said = queue_view.lines(queue_file.read(REPO), lander_runs=True,
+                            passes=_record())
+    paused = next(i for i, one in enumerate(said) if one.startswith("paused:"))
+    failing = next(i for i, one in enumerate(said) if one.startswith("failing:"))
+    assert paused < failing
+    assert "1 pass(es) in a row failed, the newest at the step pass" in said[failing]
+
+
+def test_the_doctor_no_longer_says_the_lander_stops_at_a_bad_line(repo, configure):
+    join()
+    with queue_file.queue_file(REPO).open("a", encoding="utf-8") as queue_fh:
+        queue_fh.write("not json\n")
+    [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
+    assert "stops at it" not in row.detail
+    assert "each pass of the lander fails at it" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The merge queue cannot advance because it cannot read an entry",
+        f"Repair or remove line 2 of {queue_file.queue_file(REPO)}",
+        None)
+
+
+def test_moxi_rounds_queue_prints_the_landers_failed_passes(repo, configure, capsys,
+                                                            started):
+    join()
+    loop = pass_record.lander_loop(REPO)
+    pass_record.begin(loop)
+    pass_record.end(loop, failed=("merge", "gpg failed to sign the data"))
+    assert main(["queue", "--repo", REPO]) == 0
+    out = capsys.readouterr().out
+    assert "failing: the lander's 1 pass(es) in a row failed" in out

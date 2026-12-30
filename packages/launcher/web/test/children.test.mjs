@@ -162,6 +162,20 @@ test("a value this launcher can't run yet is offered, marked and disabled", () =
   assert.equal(isNotYet(lifetime, "until-report"), false);
 });
 
+test("a child sheet draws start_text_off when the child form offers it", () => {
+  const offered = {
+    ...child,
+    rowsByStart: {
+      ...child.rowsByStart,
+      fresh: [...child.rowsByStart.fresh, spec("start_text_off", "list", {
+        label: "Start texts left out", group: "seat", sub: "Instructions",
+      })],
+    },
+  };
+  const lines = childLines(openChild(SUMMARIES[2]), SUMMARIES, offered);
+  assert.equal(lines.some((item) => item.name === "start_text_off"), true);
+});
+
 test("a table already holding a not-yet value shows it and can't be saved", () => {
   const held = { ...SUMMARIES[2], values: [...SUMMARIES[2].values, value("lifetime", "with-parent")] };
   const sheet = openChild(held);

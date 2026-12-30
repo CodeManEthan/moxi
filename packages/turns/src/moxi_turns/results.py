@@ -15,6 +15,7 @@ can read a value without paying for the core.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar
 
@@ -27,7 +28,8 @@ from typing import Any, ClassVar
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
-#: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
+#: (`agents`, `facts.agents`, the busy checks) reads them `idle`. `put-in`: the
+#: `put_in` and `shown` methods of a terminal host.
 CAPABILITIES = (
     # keep-sorted start
     "after-tool",
@@ -47,6 +49,7 @@ CAPABILITIES = (
     "mcp-token",
     "only-if-idle",
     "options",
+    "put-in",
     "reply-text",
     "shells",
     "stale-agents",
@@ -57,6 +60,21 @@ CAPABILITIES = (
     "usage",
     # keep-sorted end
 )
+
+#: What `put_in` answers (`PutIn.state`): the text went in, the session could take one
+#: (asked with no text), or it was refused.
+PUT_IN_STATES = ("taken", "can", "refused")
+#: What `shown` answers (`Shown.state`).
+SHOWN_STATES = ("shown", "refused", "not-yet", "never-had-it")
+#: Why a terminal host refused a text (`PutIn.code`, `Shown.code`): a turn runs, the
+#: terminal shows no session yet, which session is not certain, the tool said no (its
+#: own words are the reason), the tool or its client doesn't answer now, or the ref has
+#: ended.
+PUT_IN_CODES = ("turn-runs", "no-session", "which-session", "tool-refused", "no-answer",
+                "ref-ended")
+#: How many sessions a terminal host's terminal holds open (`PutIn.sessions`), said by
+#: `put_in` with no text: one, more than one, or the host can't tell.
+PUT_IN_SESSIONS = ("one", "several", "unknown")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -424,6 +442,12 @@ class InteractionOpened(_Notification):
     interaction: dict[str, Any] = field(default_factory=dict)
 
 
+def answerable(record: dict[str, Any]) -> bool:
+    """Whether Moxi can answer an interaction: it has options or a schema. A Claude Code
+    permission prompt or question has neither, and is answered in its own window."""
+    return bool(record.get("options")) or record.get("schema") is not None
+
+
 @dataclass(frozen=True)
 class InteractionClosed(_Notification):
     """An interaction closed: `interaction` is its record with `how` and `by` set."""
@@ -631,6 +655,50 @@ class Passed(_Value):
 
 
 @dataclass(frozen=True)
+class PutIn(_Value):
+    """A terminal host's answer to `put_in` (`PUT_IN_STATES`): `taken`, `can`, or
+    `refused` with its `code` (`PUT_IN_CODES`) and `reason`, which are left off the wire
+    otherwise. A `tool-refused` reason is the tool's own words. `sessions`
+    (`PUT_IN_SESSIONS`) is how many sessions the terminal holds open, given only by a
+    `put_in` with no text, and left off the wire when None; an older host never gives
+    it, and a reader takes a value it doesn't know as `unknown`."""
+
+    KIND = "put-in"
+    state: str
+    code: str | None = None
+    reason: str | None = None
+    sessions: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        out = _with_refusal(self)
+        if self.sessions is not None:
+            out["sessions"] = self.sessions
+        return out
+
+
+@dataclass(frozen=True)
+class Shown(_Value):
+    """A terminal host's answer to `shown` (`SHOWN_STATES`): `shown`, `refused` with its
+    `code` and `reason` (left off the wire otherwise), `not-yet` or `never-had-it`."""
+
+    KIND = "shown"
+    state: str
+    code: str | None = None
+    reason: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        return _with_refusal(self)
+
+
+def _with_refusal(value: PutIn | Shown) -> dict[str, Any]:
+    out: dict[str, Any] = {"kind": value.KIND, "state": value.state}
+    if value.code is not None:
+        out["code"] = value.code
+        out["reason"] = value.reason
+    return out
+
+
+@dataclass(frozen=True)
 class StopFacts(_Value):
     """What the harness says at a Stop of the main loop, for the stop handler's `on_stop`.
 
@@ -750,7 +818,8 @@ class SessionEvent:
     #: visible assistant text in the current turn so far, read live from the harness;
     #: None when no row asked, there is no visible text yet, or the harness gives none.
     reply_text: str | None = None
-    #: On `interaction`: the interaction's record as it opened, or as it closed.
+    #: On `interaction`: the interaction's record, open once policy has judged it and left
+    #: it open, or as it closed.
     interaction: dict[str, Any] | None = None
     #: On `turn`, for a session that owes a report: true while its report is still on
     #: its way to the parent (held with its invocation open, or accepted and posting),
@@ -804,9 +873,43 @@ class KeptText:
     text: str
 
 
+@dataclass(frozen=True)
+class Line:
+    """A `start` listener's answer for its package's one line in the block of package
+    lines, alone or in a list beside plain or kept text: what the package is for and when
+    to reach for it, without the package's name in front, which turns writes. turns reads
+    it as one line; the first one a package gives at a start counts."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class PartedText:
+    """A `start` listener's answer for plain text that holds pieces about other packages,
+    alone or in a list beside other answers: turns counts, shares and cuts `text` exactly
+    as it would the same text answered as plain text, so the room of every other entry and
+    of every line is what it would be then. Once the room is shared, turns takes out of
+    what the entry was given the piece of each package whose line stands in this start's
+    block of package lines, where that piece still stands whole, and puts `instead` once
+    where the first piece taken out stood, on a line of its own (turns adds the line break
+    after it where `instead` has none); nowhere when no piece was taken out. The room the
+    pieces leave is not shared again.
+
+    `text` is the row's plain text, whole. `parts` maps a package's name to the piece of
+    `text` that is about it: an exact piece, its line break with it. A name that is no
+    installed package, a piece that is not found in `text`, and two pieces that overlap
+    give no error: such a piece is never taken out. A piece of a package with no line in
+    the block (off, silent, late or failing, or with no room for its line) stays, and so
+    does a piece the cut broke, and the whole answer when it came late or failed. Only
+    plain text has parts: kept text and a `Line` are as they are."""
+
+    text: str
+    parts: Mapping[str, str] = field(default_factory=dict)
+    instead: str = ""
+
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
-                              Passed, StopFacts)}
+                              Passed, StopFacts, PutIn, Shown)}
 
 _METHODS: dict[str, type[_Notification]] = {
     cls.METHOD: cls for cls in (
@@ -889,12 +992,18 @@ __all__ = [
     "LOST_UNKNOWN",
     "LOST_UNTIED",
     "LeftShell",
+    "Line",
     "Lost",
     "MCP_SETTLE_S",
     "NOTIFICATIONS",
     "OUTCOMES",
     "OpenTurn",
+    "PUT_IN_CODES",
+    "PUT_IN_SESSIONS",
+    "PUT_IN_STATES",
+    "PartedText",
     "Passed",
+    "PutIn",
     "READY_SOURCES",
     "REFUSED_GONE",
     "REF_MAX_BYTES",
@@ -902,14 +1011,17 @@ __all__ = [
     "Ready",
     "Refused",
     "SHELL_UNLISTED",
+    "SHOWN_STATES",
     "STOP_SHELLS_WAIT_S",
     "SessionEvent",
     "Shells",
+    "Shown",
     "Started",
     "StopFacts",
     "TurnEnded",
     "TurnStarted",
     "TurnSteered",
+    "answerable",
     "check_ref",
     "from_notification",
     "from_wire",

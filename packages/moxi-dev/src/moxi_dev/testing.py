@@ -122,6 +122,10 @@ fixture returns its value):
   `/tmp`). A `live` test lifts the network part, both the address check and the
   `AF_UNIX` connect check; its writes, a `bind` included, stay fenced.
 
+A write a module finishes on a thread of its own belongs to the test that asked for it.
+So the arming fixture waits, before its fence goes up and again before it comes down, for
+the writes still running in each loaded module of `LATE_WRITERS` (`_end_late_writes`).
+
 The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
 wider scope (class, module, package or session) runs outside every test's fence: it sees
@@ -401,10 +405,11 @@ every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
-itself and the test read what it printed. A test that doesn't call it still records its
-outcome.
+itself and the test read what it printed. Under the gate, a timed test that passes
+without calling it fails and says what call is missing. A test that fails or skips
+without a reading records its cause.
 
-Selection. Five variables, read from the environment pytest starts with, change what
+Selection. Six variables, read from the environment pytest starts with, change what
 runs; `moxi-dev check` sets them for each suite, and a contributor may set them by hand:
 
 - `MOXI_TEST_TIERS=all` puts back every test of the `browser`, `slow` and `build` tiers
@@ -427,6 +432,28 @@ runs; `moxi-dev check` sets them for each suite, and a contributor may set them 
   `build`) whose tests are never put back, whatever the variables above ask; the
   package's `-m` still deselects them. `moxi-dev check` sets `browser` for a package
   whose browser tests can't run because Playwright's Chromium can't start.
+- `MOXI_TEST_PART=k/n` (n of 1 or more, k from 1 to n) keeps every nth test of what the
+  rest of the selection, the run's own `-m` and `-k` and `MOXI_TEST_TIMED` leave, in
+  collected order, from the kth on: the n parts of one collection hold each of its tests
+  once, and every xdist worker keeps the same ones. A part left with no test ends the
+  run with pytest's exit code 5. CI's browser jobs run a package's browser tests split
+  so, and `moxi-dev check --part K/2` runs every session so; `MOXI_TEST_SHARD`, the
+  pre-check's split by node-id hash, is another variable. A run under a part says what
+  it collected in its durations file's `part` entry (Durations): `part`, `collected`
+  (the tests before the cut, what the rest of the selection left), `digest`
+  (`collection_digest`: the SHA-256 of the UTF-8 JSON array of their ids in collected
+  order, the same in every part of one collection), `selected` (the tests the part
+  kept), `omitted` (for each tier `MOXI_TEST_LEAVE_OUT` names, the collected tests that
+  carry it), `ran` (the tests whose run ended, a teardown reported, each counted once,
+  so a rerun counts once and an ordinary skip counts) and `agree`. The entry is written
+  as soon as the cut is made, with `ran` null, so a run ended at its bound still says
+  what it collected; the run's end writes it whole. A write at the cut that the system
+  refuses passes in silence (xdist's workers replace the same file at once, which
+  Windows can refuse): another worker's says the same, and the end writes the entry
+  whole. Under xdist each worker makes the
+  same cut of the same collection and hands its entry to the controller, which counts
+  each ended test once and writes `agree` false when two workers' entries differ. A part
+  left with no test still writes its entry, which proves the empty half to the check.
 
 A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 `(<expression>) or lifted`, so pytest's own deselection keeps it and `-k` still applies.
@@ -434,13 +461,14 @@ A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 Durations. Each run writes `durations.json`: every test's seconds by phase (`setup`,
 `call`, `teardown`), its outcome and, for a test this run put back, `lifted` with its
 tiers, from the reports the main process sees (under xdist, the controller's), and,
-under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each timed test
+under `MOXI_TEST_TIMED=hold`, the `held` tests' ids, and under `MOXI_TEST_PART` the
+`part` entry (Selection). Under the idle gate each timed test
 has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
 `loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
-`failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
-has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
-seconds it waited in all. It goes to the path in
+`failure` (a failure's text, kept when the gate voided it), `reason` (a skip's or
+xfail's reason) and `waited_s`; and the file has a `gate` entry: the gauge, the line,
+the deadline, the gate's first sample and the seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written. While the run is live, its controller flushes each phase's
@@ -528,6 +556,7 @@ from moxi_dev.kit_names import KEPT_LOCATOR as KEPT_LOCATOR
 from moxi_dev.kit_names import KEPT_MOXI_ENV as KEPT_MOXI_ENV
 from moxi_dev.kit_names import LEAVE_OUT_ENV as LEAVE_OUT_ENV
 from moxi_dev.kit_names import PARENT_PID_ENV as PARENT_PID_ENV
+from moxi_dev.kit_names import PART_ENV as PART_ENV
 from moxi_dev.kit_names import RUN_INPUT_ATTR as RUN_INPUT_ATTR
 from moxi_dev.kit_names import SELECTION_ENV as SELECTION_ENV
 from moxi_dev.kit_names import SHARD_ENV as SHARD_ENV
@@ -543,6 +572,7 @@ from moxi_dev.kit_names import TIMED_SLACK_ENV as TIMED_SLACK_ENV
 from moxi_dev.kit_names import durations_journal as durations_journal
 from moxi_dev.kit_names import durations_journals as durations_journals
 from moxi_dev.kit_names import is_kept_moxi_name as is_kept_moxi_name
+from moxi_dev.kit_names import touches_match as touches_match
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
 from moxi_dev.temp import TEMP_ENV as TEMP_ENV
 
@@ -1586,6 +1616,8 @@ def pytest_configure(config: pytest.Config) -> None:
     # Per run, from the environment this pytest started with; a pytest run inside a
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
+    # Registered first, so it runs after the timed split, the last of the selection.
+    config.pluginmanager.register(_Part(), "moxi-dev-part")
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
     config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
@@ -1755,6 +1787,7 @@ class Selection:
     timed: str = ""                     # "", "hold" or "only"
     left_out: frozenset[str] = frozenset()   # tiers never put back
     shard: tuple[int, int] | None = None      # one-based k, power-of-two n
+    part: tuple[int, int] | None = None       # one-based k, any n
 
     def lifts(self, item: pytest.Item) -> bool:
         """Whether this run puts `item` back: a `browser`, `slow` or `build` test, never
@@ -1804,8 +1837,9 @@ def selection(env: Mapping[str, str]) -> Selection:
         raise pytest.UsageError(f"{LEAVE_OUT_ENV} names tiers of {', '.join(LIFTABLE)}, "
                                 f"comma-separated; {', '.join(map(repr, bad))} is not one")
     shard = _shard(env.get(SHARD_ENV, "").strip())
+    part = _part(env.get(PART_ENV, "").strip())
     return Selection(all_tiers=tiers == "all", changed=changed, findings=frozenset(names),
-                     timed=timed, left_out=frozenset(left_out), shard=shard)
+                     timed=timed, left_out=frozenset(left_out), shard=shard, part=part)
 
 
 def _shard(raw: str) -> tuple[int, int] | None:
@@ -1823,51 +1857,22 @@ def _shard(raw: str) -> tuple[int, int] | None:
     return k, n
 
 
+def _part(raw: str) -> tuple[int, int] | None:
+    """The one-based part in `raw`; a bad value is a pytest usage error."""
+    if not raw:
+        return None
+    found = re.fullmatch(r"([0-9]+)/([0-9]+)", raw)
+    k, n = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+    if not 1 <= k <= n:
+        raise pytest.UsageError(
+            f"{PART_ENV} is k/n with n of 1 or more and k from 1 to n; it is {raw!r}")
+    return k, n
+
+
 def findings_of(item: pytest.Item) -> set[str]:
     """The findings `item`'s `finding` marks name."""
     return {arg for mark in item.iter_markers("finding") for arg in mark.args
             if isinstance(arg, str)}
-
-
-@functools.lru_cache(maxsize=256)
-def _glob_regex(glob: str) -> re.Pattern[str]:
-    out, i, n = [], 0, len(glob)
-    while i < n:
-        if glob.startswith("**/", i):
-            out.append("(?:[^/]*/)*")
-            i += 3
-        elif glob.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif glob[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif glob[i] == "?":
-            out.append("[^/]")
-            i += 1
-        elif glob[i] == "[" and (end := glob.find("]", i + 2)) != -1:
-            body = glob[i + 1:end]
-            if body.startswith("!"):
-                body = "^" + body[1:]
-            out.append("[" + body.replace("\\", "\\\\") + "]")
-            i = end + 1
-        else:
-            out.append(re.escape(glob[i]))
-            i += 1
-    return re.compile("".join(out))
-
-
-def touches_match(glob: str, path: str) -> bool:
-    """Whether a repository path matches a `touches` glob, both relative to the
-    repository's root with `/` between parts. `*` and `?` stay within one part, `[...]`
-    is a set of characters, and `**` is any number of parts (`a/**` is everything
-    under `a`). A glob that matches a directory the path is under matches the path."""
-    glob = glob.strip().strip("/")
-    if not glob:
-        return False
-    regex = _glob_regex(glob)
-    parts = path.strip("/").split("/")
-    return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
 
 
 _ARMING_FIXTURE = "_moxi_dev_fence"
@@ -1932,6 +1937,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if dropped:
             config.hook.pytest_deselected(items=dropped)
             items[:] = keep
+    if chosen.part is not None:
+        # The tests of a tier left out: the receipt's omissions, the same in each part.
+        config.stash[_OMITTED] = {tier: sum(1 for item in items
+                                            if item.get_closest_marker(tier))
+                                  for tier in sorted(chosen.left_out)}
     if chosen.shard is not None:
         k, n = chosen.shard
         keep = [item for item in items
@@ -1954,6 +1964,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 _HELD = pytest.StashKey[list[str]]()
 _SHARD_KEY = "moxi_dev_shard_selected"
 _SHARD_SELECTED = pytest.StashKey[int]()
+#: The key an xdist worker hands its part's collection to the controller under.
+_PART_KEY = "moxi_dev_part_collection"
+_PART_FOUND = pytest.StashKey[dict[str, Any]]()
+_OMITTED = pytest.StashKey[dict[str, int]]()
+
+
+def collection_digest(ids: Sequence[str]) -> str:
+    """The SHA-256, in hex, of the UTF-8 JSON array of `ids` in their order, with no
+    space between its items: a part's digest of its collection before the cut."""
+    text = json.dumps(list(ids), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class _TimedSplit:
@@ -1978,6 +1999,54 @@ class _TimedSplit:
             config.stash[_HELD] = held
             if hasattr(config, "workeroutput"):
                 config.workeroutput[_HELD_KEY] = held
+
+
+def _early_part_write(path: Path, found: Mapping[str, object]) -> None:
+    """Write a part's entry into the durations file at `path` before its tests run. A
+    write the system refuses passes in silence: xdist's workers replace the same file at
+    once, which Windows can refuse, another worker's write says the same, and the run's
+    end writes the entry whole."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps({"format": 1, "part": {**found, "ran": None,
+                                                         "agree": True}},
+                                   sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+
+
+class _Part:
+    """Keeps one part of what the rest of the selection left (module doc, Selection)."""
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config,
+                                      items: list[pytest.Item]) -> None:
+        # trylast and registered before the timed split: after every other selection,
+        # pytest's -m and -k among them, so the parts split what the run would run.
+        chosen = config.stash.get(_SELECTION, None)
+        if chosen is None or chosen.part is None:
+            return
+        k, n = chosen.part
+        keep = items[k - 1::n]
+        found = {"part": f"{k}/{n}", "collected": len(items),
+                 "digest": collection_digest([item.nodeid for item in items]),
+                 "selected": len(keep), "omitted": dict(config.stash.get(_OMITTED, {}))}
+        config.stash[_PART_FOUND] = found
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_PART_KEY] = found
+        given = os.environ.get(DURATIONS_ENV)
+        if given:
+            # Written at once, so a run ended at its bound still says what it collected;
+            # each xdist worker writes the same, and the run's end writes the whole file.
+            _early_part_write(Path(given), found)
+        kept_ids = {id(item) for item in keep}
+        dropped = [item for item in items if id(item) not in kept_ids]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = keep
 
 
 class _ShardCount:
@@ -2021,6 +2090,10 @@ class _Durations:
         self.journal: Any = None
         self.journal_path: Path | None = None
         self.selected: int | None = None
+        #: Each xdist worker's part collection, as it handed it over.
+        self.parts: list[dict[str, Any]] = []
+        #: The tests whose run ended (a teardown reported), each once.
+        self.ended: set[str] = set()
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         """Start the controller's journal before a test can report."""
@@ -2041,8 +2114,14 @@ class _Durations:
         selected = output.get(_SHARD_KEY)
         if isinstance(selected, int):
             self.selected = selected if self.selected is None else max(self.selected, selected)
+        found = output.get(_PART_KEY)
+        if isinstance(found, dict):
+            self.parts.append(found)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.when == "teardown":
+            # A rerun reports its phases again: the set counts the test once.
+            self.ended.add(report.nodeid)
         entry = self.tests.setdefault(report.nodeid, {})
         entry[report.when] = round(entry.get(report.when, 0.0) + report.duration, 6)
         if LIFTED in report.keywords:
@@ -2067,6 +2146,17 @@ class _Durations:
                       "failure": report.longreprtext if report.failed else ""}
             self.journal.write(json.dumps(record, sort_keys=True) + "\n")
             self.journal.flush()
+
+    def part_found(self) -> dict[str, Any] | None:
+        """The part's collection (module doc, Selection): this process's own, or under
+        xdist every worker's, which must all be the same (`agree`), with `ran`, the tests
+        whose run ended, each counted once; None when no process collected."""
+        seen = self.parts or ([self.config.stash[_PART_FOUND]]
+                              if _PART_FOUND in self.config.stash else [])
+        if not seen:
+            return None
+        agree = all(one == seen[0] for one in seen)
+        return {**seen[0], "ran": len(self.ended), "agree": agree}
 
     def path(self) -> Path | None:
         given = os.environ.get(DURATIONS_ENV)
@@ -2095,6 +2185,10 @@ class _Durations:
                                 else self.config.stash.get(_SHARD_SELECTED, 0))
         if chosen is not None and chosen.timed == "hold":
             body["held"] = sorted(self.held | set(self.config.stash.get(_HELD, [])))
+        if chosen is not None and chosen.part is not None:
+            found = self.part_found()
+            if found is not None:
+                body["part"] = found
         gate = self.config.stash.get(_GATE, None)
         if gate is not None:
             body["gate"] = gate.summary()
@@ -2804,7 +2898,7 @@ class _Gate:
             "outcome": report.outcome, "clock": "wall", "gauge": self.gauge.kind,
             "other": None, "line": self.line, "reading": None, "budget": None,
             "unit": None, "failure": report.longreprtext if report.failed else None,
-            "waited_s": 0.0}
+            "reason": None, "waited_s": 0.0}
         entry.update(item.stash.get(_READING, {}))
         kept_out = item.stash.get(_KEPT_OUT, None) if call.when == "call" else None
         if kept_out is not None:
@@ -2826,6 +2920,21 @@ class _Gate:
                 report.outcome = "skipped"
                 # The shape pytest gives a skip: where, and the reason after `Skipped: `.
                 report.longrepr = (os.fspath(where), (line or 0) + 1, f"Skipped: {reason}")
+        if call.when == "call" and report.passed and not hasattr(report, "wasxfail") \
+                and _READING not in item.stash:
+            failure = (f"{item.nodeid} passed with no reading: a timed test reports what "
+                       "it measured with timed_reading(value, budget, unit), or fails or "
+                       "skips with its cause")
+            report.outcome = "failed"
+            report.longrepr = failure
+            entry.update(outcome="failed", failure=failure)
+        wasxfail = getattr(report, "wasxfail", None)
+        if wasxfail is not None:
+            entry["reason"] = str(wasxfail)
+        elif report.skipped:
+            text = (str(report.longrepr[2]) if isinstance(report.longrepr, tuple)
+                    else report.longreprtext)
+            entry["reason"] = (text.rpartition("Skipped: ")[2] or text).strip()
         setattr(report, _TIMED_REPORT, entry)
         return report
 
@@ -2958,11 +3067,28 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
     return result
 
 
+#: The modules that finish a write on a daemon thread after the call that asked for it.
+#: Each has `wait_written(timeout_s)`, which waits for the writes its process has started.
+LATE_WRITERS = ("moxi_turns.start_sizes",)
+#: The most the fence waits for one module's writes, in seconds.
+LATE_WRITE_S = 30.0
+
+
+def _end_late_writes() -> None:
+    """Wait for the writes still running in each loaded module of `LATE_WRITERS`, so none
+    lands in another test's fence. A module that isn't loaded is left alone."""
+    for name in LATE_WRITERS:
+        wait = getattr(sys.modules.get(name), "wait_written", None)
+        if wait is not None:
+            wait(LATE_WRITE_S)
+
+
 @pytest.fixture(autouse=True)
 def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
                     tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fence]:
     """Fence the test in: its environment, its writes and its connects (module doc)."""
     _install()
+    _end_late_writes()
     # A fence set up inside a fenced test (pytester's in-process run) puts the outer
     # one back when it ends; the outermost leaves the hook idle.
     outer = _GUARD.save()
@@ -3007,6 +3133,7 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         yield Fence(home=home, runtime=runtime, short=short, env=dict(env),
                     roots=tuple(Path(r) for r in roots), anchor_home=Path(env[ANCHOR_HOME_ENV]))
     finally:
+        _end_late_writes()
         late = _GUARD.breaches[_GUARD.reported:]
         patcher.undo()
         _GUARD.restore(outer)
@@ -3075,14 +3202,16 @@ def wait_for(predicate: Callable[[], Any], timeout: float = 5.0, *, interval: fl
 
 
 @contextlib.contextmanager
-def short_dir(prefix: str = "mx-") -> Iterator[Path]:
+def short_dir(prefix: str = "mx-", root: str | Path | None = None) -> Iterator[Path]:
     """A new directory with a short path (under /tmp where it can be), removed after.
 
     A Unix socket's path is limited to about 100 bytes; pytest's tmp_path is often
     longer than that. In a fenced test it is made inside the test's short directory;
     made elsewhere (by a fixture of wider scope), it is one of the fence's allowed roots
-    until it is removed, so a test may reach a server whose socket is in it."""
-    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root()))
+    until it is removed, so a test may reach a server whose socket is in it. Such a
+    fixture may name another `root` to make it in, for a run whose own temp directory is
+    too long; a fenced test may not, since the fence refuses the write."""
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root() if root is None else root))
     real = os.path.realpath(path)
     _SHORT_DIRS.add(real)
     try:
@@ -3678,14 +3807,15 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Gauge", "GaugeReading",
            "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "KEYRING_BACKEND_ENV", "LEAVE_OUT_ENV", "LIFTED",
            "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "NULL_KEYRING", "PARENT_GRACE_S",
-           "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
+           "PARENT_PID_ENV", "PARENT_POLL_S", "PART_ENV", "PROC_STAT", "PROC_WAIT_S",
            "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SELECTION_ENV", "SHARD_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS",
            "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
            "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "assert_no_raw_times",
-           "change_time_settings", "console_script", "durations_journal",
+           "change_time_settings", "collection_digest", "console_script",
+           "durations_journal",
            "durations_journals", "far_clock",
            "far_zone", "fence",
            "findings_of", "idle", "move_wall_clock", "param_id", "pin_machine_time",

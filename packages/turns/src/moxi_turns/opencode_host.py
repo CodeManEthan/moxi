@@ -57,6 +57,8 @@ import threading
 import time
 from pathlib import Path
 
+from .host_life import _Life, _Stopped
+
 PROG = "moxi-turns-opencode-host"
 #: The host's log file in turns' state folder, when it runs a window.
 LOG_FILE = "opencode-host.log"
@@ -153,8 +155,11 @@ def launch_args(argv) -> dict:
 # -- the window --------------------------------------------------------------------------
 
 def window_argv(binary: str, url: str, session_id: str) -> list[str]:
-    """`opencode attach` on one session of a running server."""
-    return [binary, "attach", url, "--session", str(session_id)]
+    """`opencode attach` on one session of a running server: OpenCode 1's window
+    (`opencode_wire.Wire1.window_argv`)."""
+    from .opencode_wire import Wire1
+
+    return Wire1.window_argv(binary, url, session_id)
 
 
 class OpenCodeWindow:
@@ -251,12 +256,12 @@ class OpenCodeWindow:
         return http is None or http.url != url or server is None or not server.alive
 
     def _answers(self, url: str) -> bool:
-        """Whether the server at `url` still answers its health route."""
+        """Whether the server at `url` still answers its wire's health route."""
         from .opencode_server import Http, NoAnswer, Unreachable
 
         try:
             status, _ = Http(url, self.harness.password, timeout=HEALTH_WAIT).json(
-                "GET", "/global/health")
+                "GET", self.harness.wire.health)
         except (Unreachable, NoAnswer):
             return False
         return status == 200
@@ -271,7 +276,7 @@ class OpenCodeWindow:
         binary = self.binary or harness.binary or resolve_binary(env.get("PATH"))
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
-        argv = window_argv(binary, url, harness.session_id)
+        argv = harness.wire.window_argv(binary, url, harness.session_id)
         with self._take_back_lock:
             self._taken_back = False
         self.terminal.save()
@@ -355,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
     from moxi import exit as moxi_exit
     from moxi import proc as moxi_proc
 
-    from .codex_host import UsageError, _Life, _log_to, _Stopped, _why
+    from .codex_host import UsageError, _log_to, _why
 
     try:
         kwargs = launch_args(sys.argv[1:] if argv is None else argv)
@@ -365,26 +370,27 @@ def main(argv: list[str] | None = None) -> int:
 
     _log_to(window=kwargs["window"], prog=PROG, log_file=LOG_FILE)
     life = _Life()
-    life.install()
-    if kwargs["window"] and hasattr(signal, "SIGTSTP"):
-        from .codex_window import JOB_CONTROL_SIGNALS
-
-        # The window inherits what the host ignores; give it the defaults.
-        for sig in JOB_CONTROL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-    if moxi_proc.lifeline_kind() is not None:
-        moxi_proc.lifeline(on_close=life.on_lifeline)
-
-    from . import opencode
-
     endpoint = None
     opened: list = []
     try:
+        life.install()
+        if kwargs["window"] and hasattr(signal, "SIGTSTP"):
+            from .codex_window import JOB_CONTROL_SIGNALS
+
+            # The window inherits what the host ignores; give it the defaults.
+            for sig in JOB_CONTROL_SIGNALS:
+                signal.signal(sig, signal.SIG_DFL)
+        if moxi_proc.lifeline_kind() is not None:
+            moxi_proc.lifeline(on_close=life.on_lifeline)
+
+        from . import opencode
+
         _, endpoint = opencode._launch(**kwargs, opened=opened)
         log.info("hosting OpenCode session %s", endpoint.harness.session_id)
         while not endpoint.wait_closed(_POLL):
             pass
     except _Stopped:
+        life.disarm()
         if endpoint is None and opened and opened[0].harness.started.is_set() \
                 and not opened[0].is_gone:
             # The session was up (a caller may hold it already) while the launch was
@@ -394,16 +400,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{PROG}: the launch was stopped before the session was ready "
                   f"({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
-        life.armed = False
         endpoint.stop(f"the OpenCode host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 - the launch failed; say why and exit 1
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the OpenCode host failed: {exc}")
         print(f"{PROG}: the OpenCode launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     log.info("the session ended: %s", endpoint.gone_reason)
     return moxi_exit.OK
 

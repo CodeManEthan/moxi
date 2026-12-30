@@ -5,6 +5,7 @@ with no word made at or after the moment left in any byte of the snapshot."""
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -18,18 +19,20 @@ from moxi_sessions import api
 from moxi_memory import (cli, index, ingest, links, module, recalls, roots, settings, snapshot,
                          snapshot_index, state)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 
-@pytest.fixture(autouse=True)
-def live_index():
+def first_read():
     """A live index whose first full read is done, with no folder to wait on: what a cut
     asks of the index before it copies it."""
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "first_read", 1)
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def live_index():
+    first_read()
 
 
 def write_config(module_name, text):
@@ -67,6 +70,7 @@ def test_the_snapshots_store_is_data_an_uninstall_asks_about():
 def test_the_snapshot_keys_and_their_defaults():
     read = settings.read()
     assert read["snapshot.exclude_notes"] == [] and read["snapshot.notes_dirs"] == []
+    assert read["snapshot.repo_dirs"] == []
     assert read["snapshot.marker_files"] == [] and read["snapshot.marker_min_words"] == 8
     assert read["snapshot.review_days"] == 7 and read["snapshot.review_shown"] == 30
 
@@ -127,6 +131,16 @@ def test_the_manifest_says_what_was_cut_and_holds_no_record_text():
     assert head["cut_list"] == 1 and head["at"] == at
 
 
+def test_a_new_snapshot_holds_its_cut_list_as_sessions_jsonl_in_format_2():
+    added = snapshot.add(ask())
+    held = os.listdir(added.path)
+    assert "sessions.jsonl" in held and "cut-list.jsonl" not in held
+    assert manifest(added)["format"] == 2
+    with open(added.path / "config" / "sessions" / "config.toml", "rb") as fh:
+        assert tomllib.load(fh)["cut_list"] == str(added.path / "sessions.jsonl")
+    assert snapshot.cut_list_file(added.path) == added.path / "sessions.jsonl"
+
+
 def test_a_cut_that_fails_removes_its_part_and_its_lock(monkeypatch):
     def broken(*_a, **_kw):
         raise OSError("disk full")
@@ -173,7 +187,7 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     memory = read("memory")
     assert memory["recall"]["max_points"] == 3 and memory["ingest"]["timer"]["enabled"] is False
     sessions = read("sessions")
-    assert sessions["claude"]["archives"] == [] and sessions["claude"]["account_dirs"] == []
+    assert sessions["claude"]["archives"] == []
     assert sessions["codex"]["archives"] == [] and sessions["cowork"]["enabled"] is False
     assert sessions["guard"]["transcript_read"] is True
     assert sessions["cut_list"] == str(added.path / snapshot.CUT_LIST)
@@ -182,6 +196,103 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     assert notes["snapshot"] == {"timer": False, "session_end": False}
     assert notes["export"]["after_snapshot"] is False
     assert not [n for n in os.listdir(config_dir) if n.endswith(".lock")]
+
+
+@pytest.mark.parametrize(("form", "text"), [
+    ("table", '[snapshot]\nexclude_notes = ["hand-tests/**"]\nmarker_files = ["{d}/prompt-p5.md"]\n'
+    'notes_dirs = ["{d}/hand-notes"]\nrepo_dirs = ["{d}/hand-repo"]\n'),
+    ("dotted", 'snapshot.exclude_notes = ["hand-tests/**"]\nsnapshot.marker_files = ["{d}/prompt-p5.md"]\n'
+    'snapshot.notes_dirs = ["{d}/hand-notes"]\nsnapshot.repo_dirs = ["{d}/hand-repo"]\n'
+    "snapshot.near_hours = 5\n"),
+])
+def test_the_memory_config_copy_names_no_hand_test_notes_repo_or_marker(
+        tmp_path, monkeypatch, short_home, form, text):
+    stand_in = tmp_path / "stand-in"
+    stand_in.mkdir()
+    (stand_in / "prompt-p5.md").write_text("a marker line that names the hand test here\n")
+    repo = stand_in / "hand-repo"
+    repo.mkdir()
+    (stand_in / "hand-notes").mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                  "commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                       env={**os.environ, "GIT_COMMITTER_DATE": "2000-01-01T00:00:00",
+                            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00"})
+    write_config("memory", text.replace("{d}", stand_in.as_posix()))
+    notes_root()
+    first_read()  # in the short home, where the clone stays under Windows' 260 characters
+    added = snapshot.add(ask())
+    copy = added.path / snapshot.CONFIG_DIR / "memory" / "config.toml"
+    held = copy.read_text(encoding="utf-8")
+    for word in ("hand-tests", "prompt-p5", "hand-notes", "hand-repo", stand_in.as_posix(),
+                 "exclude_notes", "marker_files", "notes_dirs", "repo_dirs"):
+        assert word not in held
+    with open(copy, "rb") as fh:
+        kept = tomllib.load(fh).get("snapshot")
+    assert kept == ({"near_hours": 5} if form == "dotted" else None)
+    monkeypatch.setenv("MOXI_MEMORY_CONFIG_HOME", str(added.path / snapshot.CONFIG_DIR))
+    read = settings.read()
+    for key in snapshot.CONFIG_LEFT_OUT["memory"]:
+        assert read[key] == [] and read.source(key) == "default"
+    assert read["guard.snapshot_read"] is True
+
+
+LIVE_WITH_COMMENTS = {
+    "memory": (
+        "# the top: hand test p5 is cut here\n"
+        'index.tail_chars = 500\n'
+        'redact.sets = ["credentials", "broad"]  # after a kept key: hand test p5\n'
+        "# after a kept key, on its own line: hand test p5\n"
+        "[recall]\nmax_points = 3\n"
+        '[export.dirs]\n"/srv/proj" = "/srv/export"\n'
+        "[snapshot]\n"
+        "# the prompts of hand test p5\n"
+        'exclude_notes = ["held-out/**"]\n'
+        "# the marker of hand test p5\n"
+        'marker_files = ["/srv/marker.md"]\n'
+        "# the notes of hand test p5\n"
+        'notes_dirs = ["/srv/n"]\n'
+        "# the repo of hand test p5\n"
+        'repo_dirs = ["/srv/r"]\n'
+        "near_hours = 5\n"),
+    "sessions": (
+        "# the top: hand test p5 is cut here\n"
+        "list.recent_s = 60  # after a kept key: hand test p5\n"
+        "# above a kept key: hand test p5\n"
+        '[cowork]\ndesktop_dirs = ["/srv/desktop"]\n'
+        '[claude]\nprojects = "/srv/projects"\n'),
+    "notes": (
+        "# the top: hand test p5 is cut here\n"
+        "snapshot.interval_minutes = 30\n"
+        "# above a kept key: hand test p5\n"
+        'exclude = ["/srv/private"]  # after a kept key: hand test p5\n'
+        '[export]\ninline_files = 4\n'),
+}
+
+
+def test_the_config_copies_hold_no_comment_and_every_kept_key_reads_as_live(tmp_path):
+    live = {}
+    for name, text in LIVE_WITH_COMMENTS.items():
+        write_config(name, text)
+        live[name] = tomllib.loads(text)
+    snapshot.write_config_copies(tmp_path / "config", final=tmp_path / "final", notes_root=None)
+
+    def read(name):
+        held = (tmp_path / "config" / name / "config.toml").read_text(encoding="utf-8")
+        assert "#" not in held and "hand test" not in held, held
+        return tomllib.loads(held)
+
+    memory = read("memory")
+    assert {key: memory[key] for key in ("index", "redact", "recall", "export")} == {
+        key: live["memory"][key] for key in ("index", "redact", "recall", "export")}
+    assert memory["snapshot"] == {"near_hours": 5}
+    sessions = read("sessions")
+    for key in ("list", "cowork"):
+        assert {k: v for k, v in sessions[key].items() if k != "enabled"} == live["sessions"][key]
+    assert sessions["claude"] == {**live["sessions"]["claude"], "archives": []}
+    notes = read("notes")
+    assert notes["exclude"] == ["/srv/private"] and notes["export"]["inline_files"] == 4
+    assert notes["snapshot"]["interval_minutes"] == 30
 
 
 # -- the notes ----------------------------------------------------------------------------
@@ -226,6 +337,7 @@ def test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_l
                      "VALUES (?, ?, 'proj', ?, ?)",
                      [("claude", "kept", at + 50, at + 60), ("claude", "gone", at - 9, at - 9)])
     state.ask(conn, "walk", at + 5)
+    state.ask_removal(conn, at + 5)
     conn.close()
     log = recalls.recall_dir() / recalls.LOG
     log.mkdir(parents=True)
@@ -240,8 +352,15 @@ def test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_l
     template_conn = store.connect(template / state.STATE_DB, create=False)
     assert template_conn.execute("SELECT session_id, newest, written FROM sessions").fetchall() == [
         ("kept", at - 1, at)]
-    for table in snapshot.EMPTIED_TABLES:
-        assert template_conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    tables = {name for (name,) in template_conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    # Every table that may hold a row is named here. sessions keeps the cut's
+    # sessions, first_setup is the schema's one setup row, and _moxi_store_owner
+    # is the claim the core writes when it migrates the copied store. Every other
+    # table, a later one too, is empty, and removal above all.
+    for table in tables - {"_moxi_store_owner", "first_setup", "sessions"}:
+        count = template_conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        assert count == 0, table
     template_conn.close()
     lines = (template / recalls.DIR_NAME / recalls.LOG / "kept.jsonl").read_text().splitlines()
     assert [json.loads(x)["fork"] for x in lines] == ["f1"]
@@ -548,7 +667,7 @@ def test_a_root_not_caught_up_refuses_the_cut_and_names_it(change):
                     record.retry = (f"{root_path}/-work-project/s.jsonl",)
             roots.write(conn, "claude", records)
             conn.close()
-    with pytest.raises(snapshot.Refused, match=root_path) as refused:
+    with pytest.raises(snapshot.Refused, match=re.escape(root_path)) as refused:
         snapshot.add(ask("p5", at=AT))
     assert "moxi memory ingest" in refused.value.fix
     assert not snapshot.snapshots_dir().exists()

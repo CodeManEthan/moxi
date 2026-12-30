@@ -134,6 +134,22 @@ def test_a_key_the_process_cant_answer_is_tempfail(asked, capsys):
     assert "so no key is minted" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("raised", "kind"), [
+    (ipc.NotServing("nobody listens"), "cold"), (ipc.Timeout("no answer"), "late"),
+    (ipc.NotRpc(b"HTTP/1.1 400", "not JSON-RPC"), "odd"),
+    (ipc.IpcError("no socket"), "broken")])
+@pytest.mark.parametrize("verb", [["code"], ["key", "--identity", "muse"]])
+def test_a_mint_the_process_cant_answer_gives_the_doctors_fix(asked, capsys, raised, kind,
+                                                              verb):
+    def down(method, params):
+        raise raised
+
+    asked.answer = down
+    assert cli.main(verb) == 75
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == f"  fix: {checks.silence_row('process', '-', kind).fix}"
+
+
 def test_the_help_names_the_app_not_claude():
     import io
     from contextlib import redirect_stdout
@@ -146,3 +162,25 @@ def test_the_help_names_the_app_not_claude():
         text = out.getvalue()
         assert "the Claude apps" not in text and "page Claude" not in text
         assert "so Claude needs" not in text
+
+
+def test_a_label_refusal_exits_3_in_the_processs_words(asked, capsys):
+    asked.answer = refusing(codes.REFUSED, "Did you mean phone? Labels are compared exactly.",
+                            {"check": "label"})
+    assert cli.main(["code", "--label", "Phone"]) == 3
+    assert "Did you mean phone?" in capsys.readouterr().err
+    assert cli.main(["key", "--identity", "muse"]) == 3
+
+
+def test_the_mint_prints_what_the_label_brings(asked, capsys):
+    from moxi_connector import facilitate
+
+    asked.answer = minted
+    assert cli.main(["code"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == facilitate.NO_LABEL.format(
+        what="sign-in")
+    facilitate.Switches().turn("0a1b2c3d", on=True,
+                               entry=facilitate.Entry("phone", "sign-in", "claude", None))
+    assert cli.main(["code", "--label", "phone"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == facilitate.ON_FOR_SIGN_IN.format(
+        label="phone", app="claude")

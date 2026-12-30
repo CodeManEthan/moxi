@@ -151,19 +151,25 @@ export function readWords(row: Delivery, reader: Reader): string | null {
 
 // --- the acts ---------------------------------------------------------------------------------
 
-/** One recipient of `check` or `send`. */
+/** One recipient of `check` or `send`. `steers`, on an answer to a body that asked to
+ * steer: true where the message may go into the recipient's running turn and is delivered
+ * now, false where it can't, null where comms can't say; absent from an older answer. */
 export interface Recipient {
   qualified: string;
   delivery: string;
   cold_at: number | null;
+  steers?: boolean | null;
 }
 
-/** What `check` and `send` answer. */
+/** What `check` and `send` answer. `reply_notes`, on a send that answered a message: the
+ * lines the module that keeps questions said of that reply, in its own words; absent from
+ * an older page server's answer, which reads as none. */
 export interface SendAnswer {
   outcome: string;
   message_id: string | null;
   recipients: Recipient[];
   refusal: { code: string } | null;
+  reply_notes?: string[];
 }
 
 /** What `take-back` answers. */
@@ -210,15 +216,17 @@ const refusedWords = (code: string | null): string => (code === null ? "Comms re
 
 /** How a would-send or a sent message reaches one recipient, by its delivery; null for a
  * delivery with no words. `working` is true when turns says the recipient's session has a
- * turn open now, so a live message waits for that turn to end. */
+ * turn open now, so a live message waits for that turn to end. For a live or unchecked
+ * delivery with `steers` true and a turn open, the line adds what Steer does. */
 export function deliveryWords(recipient: Recipient, when: (at: number) => string, working = false): string | null {
   const name = nameOf(recipient.qualified);
+  const steerText = working && recipient.steers === true ? " Steer hands it in between two steps." : "";
   switch (recipient.delivery) {
     case "live":
-      return working ? `Delivered. ${name} is working; it reads this when its turn ends.`
+      return working ? `Delivered. ${name} is working; it reads this when its turn ends.${steerText}`
         : `Delivered. ${name} reads it at its next turn boundary.`;
     case "unchecked":
-      return `Delivered, unchecked: comms can't read ${name}'s cache, so this may wake it from a cold cache.`;
+      return `Delivered, unchecked: comms can't read ${name}'s cache, so this may wake it from a cold cache.${steerText}`;
     case "held-cold": {
       const at = recipient.cold_at === null ? "" : ` at ${when(recipient.cold_at)}`;
       return `Held until ${name}'s next turn. Its cache went cold${at}, and nothing wakes it for mail. `
@@ -295,18 +303,28 @@ export function checkWords(answer: SendAnswer, when: (at: number) => string, to:
 }
 
 /**
- * The line after Send's answer. `sent` gives `Sent <time>` as the lead and the delivery in
- * the table's words; when it was held, `<n> messages now wait for it`, `waiting` being the
- * address's queue read after the answer (absent until it is read); and, where the page offers
- * `Take back` (`offersTakeBack`), that a message can be taken back until the recipient has
- * read it. The box empties. Anything else keeps the text.
+ * The line after Send's or Steer's answer. `sent` gives `Sent <time>` as the lead and the
+ * delivery in the table's words. When Steer's answer confirms steering for a live or
+ * unchecked delivery, it says the recipient can read it between two steps of its turn.
+ * After the delivery come the answer's `reply_notes`, each as it was written and ended
+ * with a full stop where it has no end mark: the one text here the page didn't word.
+ * After a hold, it says how many messages now wait for the recipient, once the page
+ * reads its queue (`waiting`). Where the page offers `Take back` (`offersTakeBack`),
+ * it says you can take the message back until the recipient reads it. The box empties
+ * after a send and keeps the text otherwise.
  */
 export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number) => string,
                           waiting: number | null = null, to: string | null = null,
                           { offersTakeBack = true }: { offersTakeBack?: boolean } = {}): Said {
   if (answer.outcome !== "sent") return notSentWords("send", answer, to);
-  const text = answer.recipients.map((recipient) => deliveryWords(recipient, when))
-    .filter((phrase): phrase is string => phrase !== null).join(" ");
+  const text = answer.recipients.map((recipient) => {
+    const delivery = deliveryWords(recipient, when);
+    if (recipient.steers !== true) return delivery;
+    const steerText = `${nameOf(recipient.qualified)} can read it between two steps of its turn.`;
+    if (recipient.delivery === "live") return `Delivered. ${steerText}`;
+    if (recipient.delivery === "unchecked") return `${delivery} ${steerText}`;
+    return delivery;
+  }).filter((phrase): phrase is string => phrase !== null).concat(replyNotes(answer)).join(" ");
   const dim: string[] = [];
   if (waiting !== null && waiting > 0 && answer.recipients.some((recipient) => HELD.has(recipient.delivery))) {
     dim.push(waiting === 1 ? "1 message now waits for it." : `${waiting} messages now wait for it.`);
@@ -314,6 +332,13 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
   const names = answer.recipients.map((recipient) => nameOf(recipient.qualified));
   if (offersTakeBack && names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
   return said(null, text, { key: `Sent ${when(sentAt)}`, dim: dim.length > 0 ? dim.join(" ") : null });
+}
+
+/** An answer's `reply_notes` as sentences: each trimmed, an empty one left out, and one
+ * that ends in no end mark given a full stop, so the next starts apart from it. */
+function replyNotes(answer: SendAnswer): string[] {
+  return (answer.reply_notes ?? []).map((note) => note.trim()).filter((note) => note !== "")
+    .map((note) => (/[.!?:]$/.test(note) ? note : `${note}.`));
 }
 
 /** The line after `Take back`'s answer. */

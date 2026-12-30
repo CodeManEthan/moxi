@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Every failing or warning row of `moxi doctor slots`, and the server's health row, starts
+  with one plain sentence saying what is wrong, and gives its remedy as words, with a
+  command to copy where one command runs on its own. A remedy that removes a slot or
+  stops the server says that it ends what runs there, and has no command of its own.
+- The tmux and WezTerm rows tell a program that did not answer when asked its version
+  from one that is too old (`Version.ran`).
+- The announcement gives the short line `numbered terminals to launch sessions into`,
+  and the server's title, purpose and what stops without it, at schema 6. Its unit file
+  and digest are as before.
+
+- On Windows, `moxi doctor slots` recommends only the slot memory limit. A slot
+  with only swap configured warns and can start uncapped. Process creation
+  errors are reported once as launch failures.
+- On native Windows, `memory.pane_max_mib` caps a slot's run and its descendants
+  in a Job Object. At the limit Windows ends the whole session. `moxi slots show`
+  explains the end, and `moxi doctor slots` suggests a limit.
+- Recognize systemd-oomd records stamped up to five seconds after a pane ends.
+- Recognize a pane's own memory kill when the journal records it just after the pane ends.
+- `moxi doctor slots` suggests a pane memory limit where slots can enforce it.
+- `moxi slots show` explains a capped pane's end when the system journal names
+  its process or scope. An end at the pane's limit names `memory.pane_max_mib`.
+
+## 0.1.3 (2026-12-24)
+
+- `CLAUDE_ADD_DIR` recognizes the question Claude Code 2.1.357 asks before it starts about
+  each directory passed with `--add-dir` that it doesn't trust. `answer_screen` answers it
+  only bound to one directory (`Screen.for_dir`), while the screen names exactly that one,
+  checked on every read a key is decided on. `Screen` takes `named_dir` and `own_dirs`,
+  and `Seen` says `names_own`; each `to_json` gives them.
+- `CLAUDE_TRUST_DIR` recognizes Claude Code 2.1.353's folder trust screen, headed "Trust
+  this folder?" with an "enter to confirm" foot, beside the older wording. A `Screen`
+  takes `other_phrases`, other wordings that each stand for `phrases` whole; `to_json`
+  gives them under `other_phrases` and keeps `phrases` as before.
+- On Windows a read of the registry (`slots.json`) refused while another process replaces
+  it is tried again for up to a second, as the core's own reads are; a refusal that
+  outlasts that still fails as "cannot be read".
 - `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
   is never refused as "not idle" while it is still starting.
 ## 0.1.2 (2026-12-18)

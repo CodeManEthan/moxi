@@ -13,8 +13,10 @@ with the launch log, its park entries and read-only crash discovery) and the ses
 **A live launch** is one not `failed` whose process runs now: `moxi.proc.alive` on the pid
 and start time its row recorded, or, with no pid, on the endpoint that claimed it
 (`live.alive` and `live.live`, which this module imports and offers under its own name). That
-costs one store read and one look at a process per row, and asks turns nothing, so the
-`sessions` topic can gather it every few seconds; the past-sessions list, which asks turns
+read costs what runs, not what ever ran: a few columns of each launch that may run, the
+system's pids once, a look at a process only for a pid listed there, and the whole rows of
+the live launches alone; it asks turns nothing, so the `sessions` topic can gather it
+every few seconds; the past-sessions list, which asks turns
 about each entry, is read only when the page asks for it. A live launch whose state can't
 be read (a keep-warm launch's cache read failing, say) is marked `unreadable` in its own
 entry, naming only the exception's class, and the other entries still stand.
@@ -26,9 +28,11 @@ when its value changed. One poller feeds all three: an asyncio task started by t
 call of the stream route or of `/api/running`, living for the rest of the process. Every
 `TICK` seconds it reads the launch log's data version, and asks each topic for a rebuild
 when it moved, or when `REGATHER` seconds have passed without one: a session's process
-ending writes nothing to the log, nor does a spawning row turning stale. The poller is not
-a request, a stream or a busy hold, so it never delays the server's idle exit. It survives
-every exception: a failure is logged once per class and the next tick reads again.
+ending writes nothing to the log, nor does a spawning row turning stale. The topics
+`sessions` and `running` of one rebuild share one read of the live launches
+(`_LiveRows`). The poller is not a request, a stream or a busy hold, so it never delays
+the server's idle exit. It survives every exception: a failure is logged once per class
+and the next tick reads again.
 
 **The launches running now** (`/api/running` and the topic `running`) are `api.running`'s,
 each with where it runs, its folder sent as the last segment of its directory and never
@@ -37,7 +41,7 @@ session (`joiner`): its cache, what it waits on, whether keep-warm covers it, wh
 keep-warm's next nudge is due (`next_keep_alive_at`, set only while covered), and its
 session's latest message. A launch with none kept has `cache`, `waits`, `activity` and
 `next_keep_alive_at` null and `covered` false. The read costs one look at the launch log
-and one at a process per launch, as the `sessions` topic does, and asks no other module:
+and at the processes, as the `sessions` topic's does, and asks no other module:
 the joiner reads the other modules on a task of its own, started with the poller, which
 the poller never awaits, and its pass asks the topic for a rebuild when it ends. The
 first call of `/api/running` waits for the first pass, for at most `FIRST_JOIN_WAIT_S`
@@ -51,7 +55,10 @@ launch of that harness composes in each place it may run (`presets.mode_of`), wh
 what a row's `modes` are matched with. A brief or standing
 instructions that `[defaults]` or the preset writes inline is named `withheld`, and its
 text is not sent. A preset that can't be laid for the harness is answered with no rows and
-the resolver's refusal.
+the resolver's refusal. For a harness with several listed accounts (`moxi.accounts`) it
+names each by name, and the one a launch that sends no `account` resolves to, as the
+launch order lays it (`accounts.pin_id`, else the list's default): the form picks another
+by sending its id, and a form that leaves the pick alone sends none.
 
 **The session name** is read from `/api/name`, which renders the name template for the
 project, seat, model and comms name the form holds now, as a launch that sets no `name`
@@ -113,15 +120,19 @@ command line with `--leave-out`. A row typed in a group of rows that exclude eac
 (the place rows, a text's two spellings) makes the group's other values typed too, so two
 of them are refused. A launch writes nothing to the presets file. `/api/preview` answers
 `api.preview`'s composition and the rows left out beside every
-refusal `api.check` finds, and, for a launch not in a terminal, whether the command is on
-the PATH the launch job would start it with, which is this server's (a refusal
-`not-found` naming that PATH). A launch that names no directory, project or scratch is
+refusal `api.check` finds, and, for a launch not in a terminal, whether this server's
+environment, which the launch job would start it with, holds a credential that takes
+precedence over the settings' `apiKeyHelper` (a refusal on the row `settings`), and
+whether the command is on that environment's PATH (a refusal `not-found` naming that
+PATH). A launch that names no directory, project or scratch is
 refused `no-cwd`: the server's own directory means nothing to the user. When nothing
 refuses it and its target isn't `terminal`, the preview issues a ticket: `<request
 id>.<expiry>.<hmac>`, an HMAC-SHA256 over the request as sent, its request id and its
 expiry, with a 32-byte key kept in `STATE/page.key` (0600, made at first use), living
-`page.launch_wait_s` seconds. A terminal launch gets the `moxi launcher run` command to
-copy instead, with `--leave-out ROW` for each row left out: the page never runs one, since
+`page.launch_wait_s` seconds. A preset opened by address sends its form version, and
+Run again on an address sends the resolution shown in its card. The preview refuses a
+changed answer and binds the accepted resolution to its ticket. A terminal launch gets
+the `moxi launcher run` command to copy instead, with `--leave-out ROW` for each row left out: the page never runs one, since
 it would take the server's place.
 
 `/api/launch` takes the request and its ticket. A ticket not issued for exactly this
@@ -131,7 +142,8 @@ again, as the presets file is now, and writes the request file
 `moxi-launcher-job launch <request id>` detached, then answers 202 with the status path
 `/api/launches?request=<request id>`, which shows the launch's row once it is written
 (with `slot_made` true when slots made a new slot for it), or the refusal the job recorded
-before it. A ticket used a second time is a 409, whether its
+before it. When the ticket binds a resolution, both the page server and the job check
+it against the values they resolve. A ticket used a second time is a 409, whether its
 request file is still there or the launch log already knows its id.
 
 `/api/resume` takes a session id, a slot in place of the launch's own, a brief or a brief
@@ -151,6 +163,26 @@ file whose act is `resume`, under a new request id that becomes the new launch's
 with the status path holding that id. What the resume meets later (a run opened since, a
 slot slots won't give, another resume of the session starting first) the job records as it
 records a launch's refusal.
+
+`/api/cloud-start` starts a session in the cloud through cloud's start API, the one way the
+launcher reaches cloud: `moxi.modules.load("cloud", interface=1)`, asked only when
+`modules.available` says cloud is installed, never an import. `/api/targets` says
+`cloud_offered` exactly when that load succeeds. The body names one place, a project's key
+or a folder (`~` expanded, a relative path refused); scratch, two places and none are
+refused before cloud is asked. The text in the box goes as the task, and an empty box as
+none. cloud is always asked for a link (`how="link"`), so the route never waits on a
+session it starts itself. The answer is every line cloud gave, in its order, then the link
+when it started, or cloud's refusal as `cloud-refused`. `Started` and its lines are read by
+attribute, each missing one as empty, so a field cloud adds later changes nothing here. A
+cloud start is no launch: nothing goes in the launch log.
+
+Where cloud loads at interface 2, `/api/targets` says `cloud_notes_offered`, and
+`/api/cloud-notes` passes on what cloud's `notes_choices` answers for the line's place (read
+by `cloud_place`, refused as the start refuses it), in cloud's order, each field read by
+attribute. It is not the gateway's, since it names other projects. A start's `notes` and
+`own_notes` go to cloud's `start` only where cloud loads at interface 2, and are refused as
+`no-cloud-notes` before `start` is called where it doesn't; a body with neither is the
+interface 1 start. cloud checks each name and refuses one it can't give.
 
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
@@ -177,26 +209,31 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from moxi import accounts as core_accounts
 from moxi import aio, files, modules, paths, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
 # keep-sorted start
+from . import accounts
 from . import agent_names
 from . import api
 from . import catalog
 from . import children
+from . import counting
 from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import key_helper
+from . import launch_resolution
 from . import listing
 from . import names
 from . import parks
@@ -213,6 +250,7 @@ from . import target
 from . import targets
 from . import tick
 from .compose import common
+from .live import ENDED
 from .live import alive
 from .live import live
 from .page import LAUNCH
@@ -252,19 +290,25 @@ TICK = 1.0
 REGATHER = 5.0
 #: Seconds the first call of `/api/running` waits for the feed's first join pass to end.
 FIRST_JOIN_WAIT_S = 3.0
+#: Seconds the list of the harnesses whose program is found is kept before it is looked
+#: up again: the `running` topic is gathered every few seconds.
+INSTALLED_KEEP_S = 60.0
 
 log = logging.getLogger("moxi.launcher.page")
 
-_logged: set[type] = set()
+_logged: set[tuple[type, str | None]] = set()
 _logged_lock = threading.Lock()
 
 
-def _log_once(err: BaseException, what: str) -> None:
+def _log_once(err: BaseException, what: str, *, with_traceback: bool = True) -> None:
+    """Log one traceback per exception type, or one type-only line per operation and type."""
+    kind = type(err)
+    key = (kind, None if with_traceback else what)
     with _logged_lock:
-        first = type(err) not in _logged
-        _logged.add(type(err))
+        first = key not in _logged
+        _logged.add(key)
     if first:
-        log.error("%s (%s)", what, type(err).__name__, exc_info=err)
+        log.error("%s (%s)", what, kind.__name__, exc_info=err if with_traceback else None)
 
 
 def _failed(err: BaseException, what: str, **empty: Any) -> dict[str, Any]:
@@ -325,13 +369,31 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
     return words, notes
 
 
+def _answer(row: catalog.Row, available: Callable[[str], bool], harness: str,
+            target: str | None, notes: list[str]) -> dict[str, Any]:
+    """Whether `row` is offered for a `harness` launch on `target` (None: the file's
+    `links`, `catalog.not_offered`), as the form reads it: `needs_absent`, `shown`, and
+    `note`, the reason it isn't offered, else `notes` on its values."""
+    why = catalog.not_offered(row, available, harness, target)
+    return {"needs_absent": why is not None,
+            "shown": why is None and all(available(module) for module in row.shown_with),
+            "note": why[0] if why is not None else ("; ".join(notes) or None)}
+
+
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
     whose catalog entry has no `label` is called by its name, the underscores as spaces.
     A row this install doesn't offer for the harness, or one a plain harness's launch
-    can't carry, is marked `needs_absent` with the reason in `note`."""
-    why = catalog.not_offered(row, available, harness)
+    can't carry, is marked `needs_absent` with the reason in `note`: the answer for a
+    target no mode names its own `links` for. `targets` holds, by launch target of the
+    harness (`catalog.launch_targets`), each target's answer that differs from it."""
     values, notes = _offered_values(row, available, harness)
+    answer = _answer(row, available, harness, None, notes)
+    by_target = {}
+    for target in catalog.launch_targets(harness):
+        there = _answer(row, available, harness, target, notes)
+        if there != answer:
+            by_target[target] = there
     default, items = _value_of(row, row.default)
     return {
         "name": row.name, "type": row.type, "doc": row.doc,
@@ -342,14 +404,15 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "hidden": row.hidden, "posture": row.posture,
         # The form reads one module's name; a row needing several says so in `note`.
         "requires": row.requires if isinstance(row.requires, str) else None,
-        "needs_absent": why is not None,
-        "note": why[0] if why is not None else ("; ".join(notes) or None),
+        "needs_absent": answer["needs_absent"],
+        "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
-        "shown": why is None and all(available(module) for module in row.shown_with),
+        "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
+        "targets": by_target,
     }
 
 
@@ -366,7 +429,7 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
         "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
-        "not_yet": sorted(children.NOT_YET.get(name, ())),
+        "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 
 
@@ -407,6 +470,47 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
     return [field(row, available, harness) for row in rows if row.settable]
+
+
+def _usage_signins(harness: str | None) -> Mapping[str, Any]:
+    """Stored sign-in states from usage's interface 15, or empty when unavailable."""
+    if not _available()("usage"):
+        return {}
+    found = modules.load("usage", interface=15)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        return found.api.signin_states(harness=harness)
+    except Exception as exc:  # noqa: BLE001 -- unread sign-in leaves the field null
+        _log_once(exc, "reading account sign-in states from usage failed")
+        return {}
+
+
+def read_accounts(call: Any) -> dict[str, Any]:
+    """`GET /api/accounts`: each listed account (configured or implicit), with its
+    stored sign-in state from usage when usage offers interface 15 and a read exists."""
+    harness = call.query.get("harness")
+    with call.busy("read"):
+        try:
+            listed = [row for row in core_accounts.listed(harness)
+                      if row.harness in catalog.HARNESSES]
+            signins = _usage_signins(harness)
+            rows = []
+            for row in listed:
+                status = signins.get(row.id)
+                rows.append({
+                    "id": row.id,
+                    "harness": row.harness,
+                    "name": row.name,
+                    "default": bool(row.default),
+                    "configured": bool(row.configured),
+                    "signin_state": None if status is None else str(status.state),
+                    "signin_reason": (None if status is None or status.reason is None
+                                      else str(status.reason)),
+                })
+        except Exception as exc:  # noqa: BLE001 -- page route never raises on unexpected errors
+            return _failed(exc, "reading accounts failed", accounts=[])
+        return _up(accounts=rows)
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
@@ -802,6 +906,44 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     return out
 
 
+#: The marks of an account the launch form offers, by where the launch's pin came from.
+_PIN_MARKS = {presets.DEFAULTS: "from [defaults]", presets.PRESET: "from preset"}
+
+
+def form_accounts(laid: presets.Layered) -> list[dict[str, Any]]:
+    """The accounts the launch form offers for the harness `laid` was laid for: none when
+    the harness has fewer than two listed accounts, else each by name, in the list's order,
+    marked `default` and with where a pin came from. The one `chosen` is the account the
+    launch resolves to when the form sends none (`accounts.pin_id` of the layers, else the
+    list's default): an unlisted folder a pin names is offered first, under an empty id,
+    and an id it names that the list doesn't hold, marked `not listed`. A list that can't
+    be read offers none, so the form keeps its rows; a launch is still refused by the
+    list's own check."""
+    try:
+        listed = core_accounts.listed(laid.harness)
+    except ConfigError:
+        return []
+    if len(listed) < 2:
+        return []
+    pinned = accounts.pin_id(laid.values, laid.harness)
+    pin_row = accounts.ACCOUNT if laid.values.get(accounts.ACCOUNT) else "profile_dir"
+    pin_mark = _PIN_MARKS.get(laid.sources.get(pin_row, ""), "from preset")
+    out: list[dict[str, Any]] = []
+    for row in listed:
+        marks = (["default"] if row.default else []) + ([pin_mark] if row.id == pinned else [])
+        out.append({"id": row.id, "name": row.name, "marks": marks,
+                    "chosen": row.id == pinned if pinned is not None else row.default,
+                    "folder": None})
+    if pinned == accounts.UNLISTED:
+        profile_dir = str(laid.values.get("profile_dir") or "")
+        out.insert(0, {"id": "", "name": "", "marks": [f"unlisted, {pin_mark}"],
+                       "chosen": True, "folder": profile_dir})
+    elif pinned is not None and all(row.id != pinned for row in listed):
+        out.insert(0, {"id": pinned, "name": pinned, "marks": [f"not listed, {pin_mark}"],
+                       "chosen": True, "folder": None})
+    return out
+
+
 def _form_harness(request: presets.Request, asked: str | None) -> str:
     """The harness a refused form is drawn for: the one asked, else the layers', else the
     shipped default when even that can't be read."""
@@ -850,6 +992,23 @@ def modes(harness: str, identity: str | None,
     return out
 
 
+def form_laid(request: presets.Request, harness: str | None,
+              available: Callable[[str], bool], *,
+              found: presets.Presets | None = None) -> presets.Layered:
+    """The layers `/api/form` fills its rows from, for `harness` when one is asked: the
+    rows some launch target of the harness takes (`presets.layered`'s `some_target`), since
+    the page picks the target after it reads the form, the preset checked as `check`
+    checks it. A request that check refuses is laid as a launch on the layers' target lays
+    it, whose refusal, if it refuses too, is the form's."""
+    if found is None:
+        found = presets.read()
+    try:
+        return presets.layered(request, harness=harness, presets=found, available=available,
+                               some_target=True)
+    except REFUSALS:
+        return presets.layered(request, harness=harness, presets=found, available=available)
+
+
 def form(seat: str | None = None, project_preset: str | None = None,
          harness: str | None = None, identity: str | None = None) -> dict[str, Any]:
     """`/api/form`'s answer: the harness the form is drawn for (`harness`, else the one the
@@ -858,17 +1017,22 @@ def form(seat: str | None = None, project_preset: str | None = None,
     unknown or not laid for `harness`, a presets file that can't be read) is answered
     with no rows and its refusal. The `harness` row holds the layers' harness, which is
     `harness` only when none is asked or the layers name the one asked. `modes` is for
-    the harness the form is drawn for, under the comms name `identity`."""
+    the harness the form is drawn for, under the comms name `identity`; `accounts` is
+    `form_accounts`'s. The rows are those some launch target takes (`form_laid`), since
+    the page picks the target after it reads the form."""
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        laid = presets.layered(request, harness=harness, available=available)
+        found = presets.read()
+        laid = form_laid(request, harness, available, found=found)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
-                   refused=_refusal(exc))
+                   accounts=[], form_version=None, refused=_refusal(exc))
     return _up(harness=laid.harness, rows=form_rows(laid),
-               modes=modes(laid.harness, identity, available), refused=None)
+               modes=modes(laid.harness, identity, available), accounts=form_accounts(laid),
+               form_version=launch_resolution.form(found, _named_preset(found, seat, project_preset)),
+               refused=None)
 
 
 def read_form(call: Any) -> dict[str, Any]:
@@ -880,7 +1044,8 @@ def read_form(call: Any) -> dict[str, Any]:
                         query.get("identity"))
         except Exception as exc:
             return _failed(exc, "reading the launch form failed",
-                           harness=_shipped_harness(), rows=[], modes=[], refused=None)
+                           harness=_shipped_harness(), rows=[], modes=[], accounts=[],
+                           form_version=None, refused=None)
 
 
 # -- the launch log -------------------------------------------------------------------------
@@ -954,13 +1119,16 @@ def run_of(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
 
 
 def launch_row(conn: sqlite3.Connection, row: store.LaunchRow, stale_after: float,
-               now: datetime, known: dict[str, str] | None = None) -> dict[str, Any]:
-    """One launch log row as the page shows it, with its run (`run_of`); `known` as
+               now: datetime, known: dict[str, str] | None = None, *,
+               by: str) -> dict[str, Any]:
+    """One launch log row as the page shows it, with its run (`run_of`) and whether `by`,
+    the reader, may run it again (`made_again`); `known` as
     `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "harness_name": harness_name(row.harness, known),
             "stale": row.stale(stale_after, now), "name": names.shown(row),
             "run": run_of(conn, row),
+            "again": made_again(row, by),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -996,21 +1164,42 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
     """The launch log page the route and the `launches` topic send: newest first, or the
     one launch `request` names, with the refusal of a page launch refused before its row
     was written, or the sentence recorded for why it failed, and whether slots made a new
-    slot for it."""
+    slot for it. Each row says whether the reader may run it again (`made_again`), from
+    the row as read, with no query of its own."""
     rows: list[store.LaunchRow] = []
     shown: list[dict[str, Any]] = []
     refused = why = None
     made = False
     after, now = store.stale_after_s(), datetime.now(timezone.utc)
     known: dict[str, str] = {}
+    by = first.actor()
     with _store() as conn:
         if conn is not None and request is not None:
             rows, refused, why, made = _requested(conn, request)
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
         if conn is not None:
-            shown = [launch_row(conn, row, after, now, known) for row in rows]
+            shown = [launch_row(conn, row, after, now, known, by=by) for row in rows]
     return _up(launches=shown, refused=refused, why=why, slot_made=made)
+
+
+def read_ended(call: Any) -> dict[str, Any]:
+    """`GET /api/ended`: the count and newest session ends since an ISO time."""
+    try:
+        since = store.parse_time(call.query["since"]).astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise lb.Refused("since must be an ISO time, such as 2026-01-01T00:00:00Z") from None
+    with call.busy("read"):
+        try:
+            with closing(store.connect(read_only=True)) as conn:
+                count, rows = store.ended_sessions(conn, since=since)
+        except store.NoLaunchLog:
+            count, rows = 0, []
+    return {"count": count, "items": [
+        {"at": at, "harness": row.harness, "name": row.title or names.shown(row),
+         "request_id": row.request_id, "session_id": row.session_id}
+        for row, at in rows
+    ]}
 
 
 def read_launches(call: Any) -> dict[str, Any]:
@@ -1202,7 +1391,14 @@ def _crash_reserved(conn: sqlite3.Connection | None, api: Any, listing: Any) -> 
 
 
 def targets_now() -> dict[str, Any]:
-    """`/api/targets`' answer. Where slots is installed, loads and can run, each
+    """`/api/targets`' answer: where slots puts a launch now (`slot_targets`), whether a
+    session may be started in the cloud, and whether its notes may be picked at the start."""
+    return {**slot_targets(), "cloud_offered": cloud_offered(),
+            "cloud_notes_offered": cloud_notes_offered()}
+
+
+def slot_targets() -> dict[str, Any]:
+    """Where a launch may run now, apart from the cloud. Where slots is installed, loads and can run, each
     registered slot in number order, and a default that names the slot a launch naming
     none would take, or none when it would take a new slot. A slot is `choosable` when a
     launch may name it: launchable, or missing with no hold (made again at launch), and
@@ -1240,7 +1436,8 @@ def read_targets(call: Any) -> dict[str, Any]:
             return targets_now()
         except Exception as exc:
             return _failed(exc, "reading where a launch may run failed", slots=[],
-                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS))
+                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS),
+                           cloud_offered=False, cloud_notes_offered=False)
 
 
 # -- /api/name ------------------------------------------------------------------------------
@@ -1354,17 +1551,19 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "keep_warm": None, "handoff_before_expiry": None, "red": False, "operators": [], "since": None, "why": None,
             "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
 
-def live_states(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """The state of every live launch, newest first. A launch whose state can't be read
-    is marked `unreadable` in its own entry, and the others still stand."""
+def live_states(conn: sqlite3.Connection,
+                rows: Sequence[store.LaunchRow] | None = None) -> list[dict[str, Any]]:
+    """The state of every live launch, newest first: of each of `rows` when they are
+    given (`live`'s, read already), else of those `live` reads now. A launch whose state
+    can't be read is marked `unreadable` in its own entry, and the others still stand."""
     api = slots.api()
     found = []
-    for row in live(conn):
+    for row in (live(conn) if rows is None else rows):
         try:
             found.append(_readable(state.of_launch(conn, row, slots_api=api)))
         except Exception as exc:
@@ -1409,20 +1608,93 @@ def _one_past_session(conn: sqlite3.Connection,
     return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
 
 
+def _with_last_at(conn: sqlite3.Connection,
+                  entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add the last turn's facts to each entry the list returns."""
+    sessions = joiner.sessions_api()
+    env = dict(os.environ)
+    out = []
+    for entry in entries:
+        row = None if sessions is None or not entry.get("session_id") else store.get(
+            conn, entry["request_id"])
+        facts = (joiner.TranscriptFacts() if row is None
+                 else joiner.transcript_facts(sessions, row, entry["session_id"], env))
+        out.append({**entry, **facts._asdict()})
+    return out
+
+
+#: The number of sessions Home shows, and the most transcript lookups to rank them.
+RECENT_SHOWN = 10
+RECENT_SCAN = 50
+
+
+def _excluded_sessions(query: Mapping[str, Any]) -> set[str]:
+    """The pinned session keys the Recent list leaves out."""
+    if "exclude" not in query:
+        return set()
+    try:
+        value = json.loads(query["exclude"])
+    except ValueError:
+        value = None
+    if not isinstance(value, list) or any(not isinstance(key, str) for key in value):
+        raise lb.Refused("exclude must be a JSON list of session keys")
+    return set(value)
+
+
+def _recent_sessions(conn: sqlite3.Connection, *, by: str | None, excluded: set[str]
+                     ) -> list[dict[str, Any]]:
+    """Rank live launches and ended candidates by activity, up to the scan budget."""
+    sessions = joiner.sessions_api()
+    env = dict(os.environ)
+    ranked = []
+    with store.read_together(conn):
+        candidates = [candidate for candidate in store.activity_candidates(conn, by=by,
+                                                                          end_kind=ENDED)
+                      if f"{candidate.harness}/{candidate.session_id}" not in excluded]
+        running = {row.request_id for row in live(conn)} if candidates and sessions else set()
+        bounds = [(datetime.max.replace(tzinfo=timezone.utc) if row.request_id in running
+                   else store.parse_time(row.through if sessions else row.created_at), row)
+                  for row in candidates]
+        for bound, candidate in sorted(bounds, key=lambda item: item[0], reverse=True)[:RECENT_SCAN]:
+            if len(ranked) == RECENT_SHOWN and bound < ranked[-1][0]:
+                break
+            row = store.get(conn, candidate.request_id)
+            if row is None:
+                continue
+            facts = joiner.transcript_facts(sessions, row, candidate.session_id, env)
+            at = store.parse_time(facts.last_at or row.created_at)
+            ranked.append((at, store.parse_time(row.created_at), row, facts))
+            ranked.sort(key=lambda item: item[:2], reverse=True)
+            del ranked[RECENT_SHOWN:]
+        turns = first.turns_api(quiet=True)
+        return [{**resuming.entry(conn, row, turns).as_json(), **facts._asdict()}
+                for _, _, row, facts in ranked]
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. With `session` or `request`, each asked alone, the one entry that
-    session id or launch belongs to, or none when no launch holds it. A read of one entry
-    that fails marks only that entry."""
+    liveness and last activity read now. `actor` keeps that actor's launches alone, and
+    `with_session` those known by a session id. With `session` or `request`, each asked
+    alone, the one entry that session id or launch belongs to, or none when no launch
+    holds it. With `recent`, select Home's rows by activity across history, omitting
+    `exclude`'s pin keys. A read of one entry that fails marks only that entry."""
     query = call.query
     _alone(query, "session")
     _alone(query, "request")
+    recent = query.get("recent") is True
+    if not recent and "exclude" in query:
+        raise lb.Refused("exclude is asked with recent")
+    excluded = _excluded_sessions(query)
     limit, before = _paging(query)
+    by = query.get("actor")
+    with_session = query.get("with_session") is True
     with call.busy("read"):
         try:
             with _store() as conn:
                 if conn is None:
                     found = []
+                elif recent:
+                    return _up(sessions=_recent_sessions(conn, by=by, excluded=excluded))
                 elif "session" in query:
                     raw = query.get("session")
                     session_id = raw.strip() if isinstance(raw, str) else ""
@@ -1434,8 +1706,9 @@ def read_sessions(call: Any) -> dict[str, Any]:
                     found = ([] if request_id == ""
                              else _one_past_session(conn, store.get(conn, request_id)))
                 else:
-                    found = past_sessions(limit=limit, before=before,
-                                          conn=conn).data["sessions"]
+                    found = past_sessions(limit=limit, before=before, conn=conn, by=by,
+                                          with_session=with_session).data["sessions"]
+                found = _with_last_at(conn, found) if conn is not None else found
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])
@@ -1444,11 +1717,15 @@ def read_sessions(call: Any) -> dict[str, Any]:
 # -- /api/events and its poller -------------------------------------------------------------
 
 
-def gather_sessions() -> dict[str, Any]:
-    """The `sessions` topic's value: every live launch's state. Never raises."""
+def gather_sessions(
+        live_rows: Callable[[], Sequence[store.LaunchRow]] | None = None) -> dict[str, Any]:
+    """The `sessions` topic's value: every live launch's state, of the rows `live_rows`
+    gives when it is given (the feed's `_LiveRows.rows`), else of those read now. Never
+    raises."""
     try:
+        rows = None if live_rows is None else live_rows()
         with _store() as conn:
-            found = [] if conn is None else live_states(conn)
+            found = [] if conn is None else live_states(conn, rows)
     except Exception as exc:
         return _failed(exc, "gathering the live launches' state failed", sessions=[])
     return _up(sessions=found)
@@ -1544,8 +1821,12 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
                    known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting; `known` as
-    `harness_name` takes it."""
+    `harness_name` takes it. `count` is the words `queue list` prints of a running job's
+    place in the command count, null where it prints none; `watcher` is true for a job
+    added with `--watcher`."""
     pos = raw.get("position")
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    words = raw.get("count") if group == "running" else None
     bound_s = raw.get("bound_s")
     is_command = raw.get("harness") == "command"
     harness = "command" if is_command else str(raw["harness"])
@@ -1577,12 +1858,15 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
         "notices": _queue_notices(notices),
+        "count": words if isinstance(words, str) and words != counting.IN_COUNT else None,
+        "watcher": settings_map.get(counting.WATCHER) is True,
     }
 
 
 def gather_queue() -> dict[str, Any]:
     """The `queue` topic and `/api/queue`: rotation entries in rotation order, then
-    running, waiting (in pick order from `tick.listing()`) and last ended jobs."""
+    running, waiting (in pick order from `tick.listing()`) and last ended jobs, and the
+    command count's numbers (`counts`, null when the read failed)."""
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
@@ -1596,10 +1880,11 @@ def gather_queue() -> dict[str, Any]:
         jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()), known)
                 for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
-                   walked=int(listed.get("walked") or 0), jobs=jobs)
+                   walked=int(listed.get("walked") or 0), jobs=jobs,
+                   counts=dict(listed["counts"]))
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", entries=[], presets_error=None,
-                       walked=0, jobs=[])
+                       walked=0, jobs=[], counts=None)
 
 
 def read_queue(call: Any) -> dict[str, Any]:
@@ -1764,28 +2049,103 @@ async def tick_queue(call: Any) -> dict[str, Any]:
             "lines": list(done.lines)}
 
 
+async def set_title(call: Any) -> dict[str, Any]:
+    """`POST /api/title`: keep the title of a launch's session, shown over its name, or
+    clear it with an empty title. Refused for a title `names.title` refuses and for a
+    launch the log doesn't hold; the title is kept on the launch's row alone."""
+    request_id = str(call.body["request"])
+    try:
+        title = names.title(str(call.body["title"]))
+    except ValueError as exc:
+        return {"refused": {"code": "bad-title", "row": None, "problem": str(exc),
+                            "hint": "edit the title and try again"}, "title": None}
+    with call.busy("title"):
+        try:
+            row = await aio.offload(lambda: _keep_title(request_id, title))
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "keeping a title failed"), "title": None}
+    if row is None:
+        return {"refused": {"code": "unknown-launch", "row": None,
+                            "problem": "This session is not in the launch log.",
+                            "hint": "reload the page to see the sessions running now"},
+                "title": None}
+    await _notify_changed()
+    return {"refused": None, "title": row.title}
+
+
+def _keep_title(request_id: str, title: str | None) -> store.LaunchRow | None:
+    with _store() as conn:
+        return None if conn is None else store.set_title(conn, request_id, title)
+
+
 def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent; `known`
-    as `harness_name` takes it."""
+    as `harness_name` takes it. `round_step` (`{round, stage, step}`, its `role` left out),
+    `warn_at` and `title` are the values its launch row records, each null where it
+    records none."""
     return {"request_id": found.request_id, "harness": found.harness,
             "harness_name": harness_name(found.harness, known),
-            "session_id": found.session_id, "name": found.name, "identity": found.identity,
+            "session_id": found.session_id, "name": found.name,
+            "has_recorded_name": found.has_recorded_name, "identity": found.identity,
             "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
                       "folder": os.path.basename(os.path.normpath(found.cwd))},
             "started_at": found.created_at, "model": found.model, "effort": found.effort,
-            **UNJOINED}
+            **UNJOINED,
+            "round_step": None if found.round_step is None else dict(found.round_step),
+            "warn_at": found.warn_at, "title": found.title}
 
 
-def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+_installed_lock = threading.Lock()
+#: The harnesses last found installed, and when (`time.monotonic`); None before the first.
+_installed: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _found(harness: str) -> bool:
+    """Whether `moxi.harnesses.binary` finds `harness`'s program; a look-up that raises
+    counts as not found."""
+    try:
+        from moxi.harnesses import binary
+
+        return binary(harness) is not None
+    except Exception:
+        return False
+
+
+def installed_harnesses() -> list[dict[str, str]]:
+    """Each harness of `catalog.HARNESSES` whose program `moxi.harnesses.binary` finds, in
+    that order, as `{harness, harness_name}`. The list is kept for `INSTALLED_KEEP_S`
+    seconds before the programs are looked up again. Runs off the event loop, where
+    `gather_running` runs. Never raises."""
+    global _installed
+    with _installed_lock:
+        now = time.monotonic()
+        if _installed is not None and now - _installed[0] < INSTALLED_KEEP_S:
+            return [dict(one) for one in _installed[1]]
+        known: dict[str, str] = {}
+        found = [{"harness": harness, "harness_name": harness_name(harness, known)}
+                 for harness in catalog.HARNESSES if _found(harness)]
+        _installed = (now, found)
+        return [dict(one) for one in found]
+
+
+def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None,
+                   live_rows: Callable[[], Sequence[store.LaunchRow]] | None = None,
+                   ) -> dict[str, Any]:
     """The `running` topic's value, which `/api/running` answers too: every launch running
     now, newest first, with the facts `joined` holds for its request id laid over it,
-    unless they hold a `session_id` other than the launch's. Never raises."""
+    unless they hold a `session_id` other than the launch's, and `installed_harnesses`,
+    the harnesses whose program is found (`installed_harnesses`), empty on an `error`.
+    The launches are `api.running`'s, read now, or made from the live rows `live_rows`
+    gives when it is given (the feed's `_LiveRows.rows`), as `api.running` makes them.
+    Never raises."""
     try:
-        found = api.running()
+        found = api.running() if live_rows is None else api._running_of(
+            (row, True) for row in live_rows()[:api._RUNNING_LIMIT])
     except Exception as exc:
-        return _failed(exc, "gathering the running launches failed", count=0, sessions=[])
+        return _failed(exc, "gathering the running launches failed", count=0, sessions=[],
+                       installed_harnesses=[])
     kept = joined or {}
     known: dict[str, str] = {}
     entries = []
@@ -1795,7 +2155,8 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
             facts = {}
         entries.append({**running_entry(launch, known),
                         **{key: facts[key] for key in UNJOINED if key in facts}})
-    return _up(count=len(entries), sessions=entries)
+    return _up(count=len(entries), sessions=entries,
+               installed_harnesses=installed_harnesses())
 
 
 class _Version:
@@ -1835,8 +2196,63 @@ class _Version:
             self.conn = None
 
 
+class _LiveRows:
+    """The live launches' rows (`live`), read once for each rebuild the feed asks for, and
+    shared by the topics `sessions` and `running`, whose gathers run in threads of their
+    own.
+
+    `advance` raises its number; the first `rows` asked at a number reads the rows, under
+    the lock, and a `rows` asked meanwhile waits for that read and takes the same answer:
+    the rows, or the exception the read raised. Rows are kept until the read at a later
+    number replaces them; an exception is given only at the number it was raised at, and
+    `drop_failed` forgets it, so the next `rows` reads anew."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.number = 0
+        self._read_at: int | None = None
+        self._found: list[store.LaunchRow] | Exception = []
+
+    def advance(self) -> None:
+        """Make the next `rows` read the live launches anew."""
+        with self._lock:
+            self.number += 1
+
+    def drop_failed(self) -> None:
+        """Forget a read that raised, so that the next `rows` reads anew; rows read are
+        kept."""
+        with self._lock:
+            if isinstance(self._found, Exception):
+                self._read_at = None
+
+    def rows(self) -> list[store.LaunchRow]:
+        """The live launches' rows read at the current number, read now when none were,
+        newest first. Raises what that read raised."""
+        with self._lock:
+            if self._read_at != self.number:
+                try:
+                    self._found = _read_live()
+                except Exception as exc:
+                    self._found = exc
+                self._read_at = self.number
+            found = self._found
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+
+def _read_live() -> list[store.LaunchRow]:
+    """The live launches' rows (`live`), `[]` with no launch log."""
+    with store.reading() as conn:
+        return [] if conn is None else live(conn)
+
+
 class _Feed:
     """The topics, a Snapshot for each, the poller and the joiner, on one event loop.
+
+    Each rebuild the feed asks for (`on_changed`) reads the live launches once for both
+    topics that show them, `sessions` and `running` (`_LiveRows`); a join pass's rebuild of
+    `running` takes the rows read last. `/api/running` reads anew at each call.
 
     The joiner (`joiner.Joiner`) keeps, by request id, the facts of a running launch read
     beyond the launch log (the keys of `UNJOINED`), which `gather_running` lays over that
@@ -1849,9 +2265,10 @@ class _Feed:
         self.loop = loop
         self.topics = lb.Topics(*TOPICS)
         self.joiner = joiner.Joiner()
-        self.snapshots = (lb.Snapshot(gather_sessions, self.topics, "sessions"),
+        self.live_rows = _LiveRows()
+        self.snapshots = (lb.Snapshot(self.sessions, self.topics, "sessions"),
                           lb.Snapshot(gather_launches, self.topics, "launches"),
-                          lb.Snapshot(self.running, self.topics, "running"),
+                          lb.Snapshot(self.running_topic, self.topics, "running"),
                           lb.Snapshot(gather_queue, self.topics, "queue"))
         self.version = _Version()
         self.joined_once = asyncio.Event()
@@ -1886,6 +2303,7 @@ class _Feed:
                 _log_once(exc, "a join pass failed")
 
     async def _published(self) -> None:
+        self.live_rows.drop_failed()
         await self.snapshots[2].on_changed()
         self.joined_once.set()
 
@@ -1901,10 +2319,23 @@ class _Feed:
         with suppress(TimeoutError):
             await asyncio.wait_for(self.joined_once.wait(), FIRST_JOIN_WAIT_S)
 
+    def sessions(self) -> dict[str, Any]:
+        """The `sessions` topic's value, of the live rows `live_rows` keeps."""
+        return gather_sessions(self.live_rows.rows)
+
+    def running_topic(self) -> dict[str, Any]:
+        """The `running` topic's value, of the live rows `live_rows` keeps (`running`)."""
+        return self._running(self.live_rows.rows)
+
     def running(self) -> dict[str, Any]:
-        """The `running` topic's value, with the facts the joiner keeps laid over it. A
-        change in the set of running launches and their session ids wakes the joiner."""
-        value = gather_running(self.joiner.joined())
+        """`/api/running`'s value: the launches running now, read anew, with the facts
+        the joiner keeps laid over them. A change in the set of running launches and their
+        session ids wakes the joiner."""
+        return self._running(None)
+
+    def _running(self, live_rows: Callable[[], Sequence[store.LaunchRow]] | None,
+                 ) -> dict[str, Any]:
+        value = gather_running(self.joiner.joined(), live_rows)
         keys = frozenset((entry["request_id"], entry["session_id"])
                          for entry in value["sessions"])
         if keys != self._keys:
@@ -1919,8 +2350,9 @@ class _Feed:
             self.loop.call_soon_threadsafe(self._wake.set)
 
     async def on_changed(self) -> None:
-        """Ask each topic for one rebuild; a gather that raises is logged and the others
-        still run."""
+        """Ask each topic for one rebuild, the live launches read once for them all
+        (`live_rows`); a gather that raises is logged and the others still run."""
+        self.live_rows.advance()
         done = await asyncio.gather(*(s.on_changed() for s in self.snapshots),
                                     return_exceptions=True)
         for result in done:
@@ -1986,13 +2418,15 @@ def page_key(env: Mapping[str, str] | None = None) -> bytes:
 def canonical(body: Mapping[str, Any], request_id: str, expires: int) -> bytes:
     """The request a ticket is issued for, as the bytes it signs: the preset, the values,
     the rows left out and the rows filled in (each sorted) and `off_posture` as the page
-    sent them, the request id and the expiry."""
+    sent them, the request id, the expiry and the resolution when the preview bound one."""
     asked = {"seat": body.get("seat"), "project_preset": body.get("project_preset"),
              "values": body.get("values") or {},
              "leave_out": sorted(body.get("leave_out") or []),
              "off_posture": bool(body.get("off_posture", False)),
              "filled": sorted(body.get("filled") or []),
              "request_id": request_id, "expires": expires}
+    if body.get("resolution") is not None:
+        asked["resolution"] = body["resolution"]
     return json.dumps(asked, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False).encode()
 
@@ -2044,13 +2478,14 @@ def _is_path(row: catalog.Row) -> bool:
 
 
 def tokens(values: Mapping[str, Any], harness: str,
-           available: Callable[[str], bool]) -> tuple[list[str], dict[str, object]]:
+           available: Callable[[str], bool],
+           target: object = None) -> tuple[list[str], dict[str, object]]:
     """The form's values as the words a `harness` launch's command line would type,
     each with its row's option, and the values the command line can't type (an optional
     switch set off, a list emptied), already typed. A value spelled as the command line
     spells it; a path must be absolute (or start with `~`), since the page server's own
     directory means nothing to the user. Raises a refusal for a row the harness doesn't
-    have or this install doesn't offer, and for a bad spelling."""
+    have or this install doesn't offer on `target`, and for a bad spelling."""
     words: list[str] = []
     typed: dict[str, object] = {}
     extra: list[str] = []
@@ -2088,7 +2523,7 @@ def tokens(values: Mapping[str, Any], harness: str,
         else:
             words.append(f"{option}={value}")
             continue
-        why = row.unoffered(available, harness)
+        why = row.unoffered(available, harness, target)
         if why is not None:
             raise catalog.NeedsModule(row, *why)
         typed[name] = row.check(direct)
@@ -2119,17 +2554,22 @@ def _named_preset(found: presets.Presets, seat: str | None,
     return None
 
 
-def launch_request(body: Mapping[str, Any], request_id: str):
-    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, and the
-    words of its `moxi launcher run` command.
+def launch_request(body: Mapping[str, Any], request_id: str, *,
+                   preset_book: presets.Presets | None = None):
+    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, marked
+    `from_page`, and the words of its `moxi launcher run` command, which carry no such
+    mark.
 
     `body` carries the whole form: `values`, each field showing a value, and `leave_out`,
     each field shown empty. A row in both, and `harness` left out, are refused
     `bad-value`. An emptied list, and a switch with an optional value set off, read as
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
-    layers'). Then each row is compared with what `presets.layered` gives it for the same
-    preset and harness: a value equal to it is dropped, and the rest are typed. A
+    layers'), and a row its target (`values["target"]`, else the layers',
+    `presets.target_of`) doesn't take is refused, but for a value equal to the row's
+    default, such as a switch whose default is on sent on, which is dropped. Then each row is compared with what
+    `presets.layered` gives it for the same preset, harness and target: a value equal to
+    it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
     one-spelling rules kept that layer's value, and the value is set; else it is dropped,
     since no layer's choice is there to remove. Who set the row counts, not its value: a
@@ -2151,7 +2591,11 @@ def launch_request(body: Mapping[str, Any], request_id: str):
         if name in values:
             raise _both(name)
     available = _available()
-    found = presets.read()
+    found = presets.read() if preset_book is None else preset_book
+    form_version = body.get("form_version")
+    if form_version is not None and form_version != launch_resolution.form(
+            found, _named_preset(found, seat, project_preset)):
+        raise launch_resolution.Changed()
     asked = presets.Request(seat=seat, project_preset=project_preset)
     harness = values.get("harness") or presets.harness_of(
         replace(asked, left_out=tuple(asked_out)), presets=found)
@@ -2165,7 +2609,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             del values[name]
             asked_out.append(name)
 
-    words, direct = tokens(values, harness, available)
+    target = values.get("target") or presets.target_of(
+        replace(asked, left_out=tuple(asked_out)), presets=found)
+    words, direct = tokens(values, harness, available, target)
     parsed = catalog.parse(words, harness, available=available,
                            off_posture=bool(body.get("off_posture", False)),
                            source="the page")
@@ -2173,10 +2619,20 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
 
-    offered = catalog.offered(harness, available)
+    offered = catalog.offered(harness, available, target)
+    for name in list(sent):
+        row = catalog.row(harness, name)
+        if name not in offered and row is not None and row.settable:
+            if sent[name] == row.default:
+                # The form's default for a row only other targets take, such as a box
+                # ticked by default: the same as not sent.
+                del sent[name]
+                continue
+            raise catalog.NeedsModule(
+                row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)
     laid = presets.layered(replace(asked, left_out=unoffered), harness=harness,
-                           presets=found, available=available)
+                           target=target, presets=found, available=available)
     layered = laid.values
 
     typed = {name: value for name, value in sent.items() if value != layered[name]}
@@ -2200,7 +2656,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
-                                extra_source="the page",
+                                from_page=True, extra_source="the page",
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:
@@ -2210,7 +2666,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if off_posture:
         command.append("--off-posture")
     kept, _ = tokens({name: values[name] for name in values
-                      if name in typed and name != catalog.EXTRA}, harness, available)
+                      if name in typed and name != catalog.EXTRA}, harness, available,
+                     target)
     command += kept
     for name in left_out:
         command += ["--leave-out", name]
@@ -2247,15 +2704,20 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     launch then started in its caller's directory), and absent when the preset or
     `[defaults]` named it; the brief is `brief` alone, the text the launch read,
     whichever spelling gave it. A row this install no longer offers for the launch's
-    harness is named in `not_offered` instead. `leave_out` has each row the request
+    harness on any of its targets (`catalog.offered_somewhere`, since the request
+    hands on no target) is named in `not_offered` instead. `leave_out` has each row the request
     left out, and each one it set to nothing (a list emptied, a switch with an optional
     value set off, a text emptied). A brief row is there only when `brief` is not in
-    `values`, and both are there when the launch left one out and read no brief, so a
-    preset's brief is not given again to a launch that read none. `row` must be a
-    launch that recorded its sources."""
+    `values`, and both are there when the request left one out and the launch read no
+    brief, so a preset's brief is not given again to a launch that read none. `row` must be a
+    launch that recorded its sources. An older row without `requested_left_out` hands
+    on each row with source `left-out`."""
     stored = row.values
     sources: Mapping[str, str] = stored["sources"]
-    offered = catalog.offered(row.harness, available)
+    requested_left_out = stored.get(api.REQUESTED_LEFT_OUT, sources)
+    left_out_by_request = {name for name in requested_left_out
+                           if sources.get(name) == presets.LEFT_OUT}
+    offered = catalog.offered_somewhere(row.harness, available)
     values: dict[str, Any] = {}
     leave_out: list[str] = []
     not_offered: list[str] = []
@@ -2263,7 +2725,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
         if name in (*_WHERE_IT_RAN, *_PLACE_ROWS, *_BRIEF_ROWS):
             continue
         if source == presets.LEFT_OUT:
-            if _a_row(name):
+            if name in left_out_by_request and _a_row(name):
                 leave_out.append(name)
             continue
         if source not in GIVEN:
@@ -2282,7 +2744,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
         values["cwd"] = row.cwd
     if any(sources.get(name) in GIVEN for name in _BRIEF_ROWS) and row.brief:
         values["brief"] = row.brief
-    left = [name for name in _BRIEF_ROWS if sources.get(name) == presets.LEFT_OUT
+    left = [name for name in _BRIEF_ROWS if name in left_out_by_request
             or (sources.get(name) in GIVEN and not row.brief)]
     if left and not row.brief:
         # The launch read no first turn: neither spelling may give one again.
@@ -2595,7 +3057,7 @@ def _previewed(**answer: Any) -> dict[str, Any]:
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
              "left_out": [], "removes": [], "children": [], "command": None,
-             "request_id": None, "ticket": None, "expires_at": None}
+             "request_id": None, "ticket": None, "expires_at": None, "resolution": None}
     return {**empty, **answer}
 
 
@@ -2632,15 +3094,25 @@ def on_path(composition: Any) -> dict[str, Any] | None:
     return None
 
 
-def _previewing(body: Mapping[str, Any], request_id: str):
+def key_overridden(composition: Any) -> dict[str, Any] | None:
+    """The refusal of a launch whose settings name an `apiKeyHelper` while the environment
+    the launch job would start it with, the page server's, holds a credential that takes
+    precedence over it; None otherwise. The check is the one `launch` makes."""
+    env = common.child_env(os.environ, composition, modules.session_env())
+    found = key_helper.refusal(composition, env)
+    return None if found is None else _refusal(found)
+
+
+def _previewing(body: Mapping[str, Any], request_id: str, *, compare: bool = False):
     """The page's `body` as a launch under `request_id`: the request and its command's
     words, its resolved values, its composition, the refusals `api.check` finds, and
     whether a project preset's name sequence filled its identity. When it did, that same
     identity is pinned onto the preview and check requests and added as `--identity <name>`
-    to the copied command. Raises a refusal the request, the resolver or the composer
-    meets."""
-    request, words = launch_request(body, request_id)
-    resolved = job.placed(request)
+    to the copied command. With `compare`, the result includes a version of the
+    composed resolution. Raises a refusal the request, the resolver or the composer meets."""
+    found = presets.read() if compare else None
+    request, words = launch_request(body, request_id, preset_book=found)
+    resolved = job.placed(request, preset_book=found)
     identity_filled = bool(resolved.identity
                            and resolved.sources.get("identity") == presets.FILLED)
     pinned = request
@@ -2651,9 +3123,12 @@ def _previewing(body: Mapping[str, Any], request_id: str):
             filled=tuple(dict.fromkeys([*request.filled, "identity"])),
         )
         words = _with_identity_flag(words, resolved.identity)
-    composition = api.preview(pinned)
+    if compare:
+        composition, version = api.preview_resolution(pinned, preset_book=found)
+    else:
+        composition, version = api.preview(pinned), None
     checked = [_refusal(found) for found in api.check(pinned)]
-    return request, words, resolved, composition, checked, identity_filled
+    return request, words, resolved, composition, checked, identity_filled, version
 
 
 def _preview_child(child: children.Child) -> dict[str, Any]:
@@ -2671,11 +3146,13 @@ def _preview_child(child: children.Child) -> dict[str, Any]:
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
-    """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
-    once."""
-    terminal = composition.target == "terminal"
+    """`checked`, then, for a launch that is not in a terminal, the refusals the page
+    server's environment gives it (`key_overridden`, `on_path`), each once. A terminal
+    launch runs in the terminal's environment, which this server can't read."""
+    here = ([] if composition.target == "terminal"
+            else [key_overridden(composition), on_path(composition)])
     refused: list[dict[str, Any]] = []
-    for found in [*checked, None if terminal else on_path(composition)]:
+    for found in [*checked, *here]:
         if found is not None and found not in refused:
             refused.append(found)
     return refused
@@ -2687,9 +3164,13 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
     target isn't `terminal`, a ticket to launch it. A terminal launch is answered with the command to
     copy instead."""
     request_id = str(uuid.uuid4())
+    expected = body.get("resolution")
+    compare = expected is not None or body.get("form_version") is not None
     try:
-        request, words, resolved, composition, checked, identity_filled = _previewing(
-            body, request_id)
+        request, words, resolved, composition, checked, identity_filled, version = _previewing(
+            body, request_id, compare=compare)
+        if expected is not None and version != expected:
+            raise launch_resolution.Changed()
     except REFUSALS as exc:
         return _previewed(refused=[_refusal(exc)])
     terminal = composition.target == "terminal"
@@ -2699,6 +3180,8 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
              else None)
     signed = (_with_filled_identity(body, resolved.identity)
               if identity_filled and resolved.identity else body)
+    if compare:
+        signed = {**signed, "resolution": version}
     issued, expires_at = (None, None) if refused or terminal else ticket(signed, request_id)
     return _previewed(
         refused=refused, harness=composition.harness, mode=composition.mode,
@@ -2711,7 +3194,7 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         removes=list(composition.unset_env),
         command=_command(words) if terminal else None,
         request_id=None if issued is None else request_id, ticket=issued,
-        expires_at=expires_at)
+        expires_at=expires_at, resolution=version)
 
 
 def _unexpected(err: BaseException, what: str) -> dict[str, Any]:
@@ -2793,7 +3276,7 @@ def read_recents(call: Any) -> dict[str, Any]:
 
 
 def _not_again(refused: dict[str, Any]) -> dict[str, Any]:
-    return _up(request=None, shows=None, refused=refused)
+    return _up(request=None, shows=None, refused=refused, resolution=None)
 
 
 def danger(harness: str, values: Mapping[str, object]) -> list[str]:
@@ -2812,7 +3295,10 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     `/api/preview` resolves a body, with no ticket. `shows` is what that resolution
     runs; `request.off_posture` is true exactly when a posture row of it is off its
     default, each named in `shows.off_posture`. A launch that is no recent of this user
-    (`made_again`), and a request the launcher refuses now, is answered `refused`."""
+    (`made_again`), and a request the launcher refuses now, is answered `refused`. A launch
+    that ran on the `acp` target and is refused on the query's is resolved on `acp`, where
+    it ran, since the page's default never names that target; its request's `target` then
+    says so."""
     request_id = query["request"]
     with _store() as conn:
         row = None if conn is None else store.get(conn, request_id)
@@ -2821,25 +3307,19 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
     available = _available()
     handed = request_of(row, available)
-    values = {**handed["values"], "target": query["target"]}
-    leave_out = list(handed["leave_out"])
-    if query.get("slot"):
-        values["slot"] = query["slot"]
-    else:
-        leave_out.append("slot")
-    asked = {**handed, "values": values, "leave_out": leave_out}
-    try:
-        # Resolved with the posture allowed, to name the rows off it.
-        request, _, resolved, composition, checked, _ = _previewing(
-            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
-        defaults = presets.layered(request, available=available).defaults
-    except REFUSALS as exc:
-        return _not_again(_refusal(exc))
-    refused = _refusals(checked, composition)
-    if refused:
-        return _not_again(refused[0])
+    found = _again_on(handed, query["target"], query.get("slot"), available)
+    if isinstance(found, dict) and row.target == "acp" and query["target"] != "acp":
+        # The page's default never places a launch on the Sessions page, and a launch
+        # there may hold what no other target takes, such as a plain harness's name.
+        again = _again_on(handed, "acp", None, available)
+        if not isinstance(again, dict):
+            found = again
+    if isinstance(found, dict):
+        return _not_again(found)
+    values, leave_out, resolved, composition, defaults, version = found
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults, given=resolved.settings)
+                                   defaults, given=resolved.settings,
+                                   persons=resolved.persons_launch)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,
@@ -2850,7 +3330,32 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                "project_key": resolved.project_key, "off_posture": off,
                "danger": danger(resolved.harness, resolved.values),
                "not_offered": handed["not_offered"]},
-        refused=None)
+        refused=None, resolution=version)
+
+
+def _again_on(handed: Mapping[str, Any], target: str, slot: object,
+              available: Callable[[str], bool]) -> dict[str, Any] | tuple:
+    """`handed` (`request_of`) resolved as a launch on `target`, in `slot` when one is
+    given, as `/api/preview` resolves it, with the posture allowed so as to name the rows
+    off it: its values, its leave_out, the resolution, the composition and the
+    `[defaults]`; or the refusal, as `_refusal` words it."""
+    values = {**handed["values"], "target": target}
+    leave_out = list(handed["leave_out"])
+    if slot:
+        values["slot"] = slot
+    else:
+        leave_out.append("slot")
+    asked = {**handed, "values": values, "leave_out": leave_out}
+    try:
+        request, _, resolved, composition, checked, _, version = _previewing(
+            body_of({**asked, "off_posture": True}), str(uuid.uuid4()), compare=True)
+        defaults = presets.layered(request, available=available).defaults
+    except REFUSALS as exc:
+        return _refusal(exc)
+    refused = _refusals(checked, composition)
+    if refused:
+        return refused[0]
+    return values, leave_out, resolved, composition, defaults, version
 
 
 def read_recent(call: Any) -> dict[str, Any]:
@@ -2861,7 +3366,7 @@ def read_recent(call: Any) -> dict[str, Any]:
             return recent(call.query)
         except Exception as exc:
             return _failed(exc, "reading a recent launch failed", request=None, shows=None,
-                           refused=None)
+                           refused=None, resolution=None)
 
 
 # -- /api/launch ----------------------------------------------------------------------------
@@ -2905,8 +3410,13 @@ def launched(body: Mapping[str, Any]) -> Any:
     if refused is not None:
         return {"refused": refused, "command": None}
     try:
-        request, words = launch_request(body, request_id)
-        resolved = job.placed(request)
+        if body.get("resolution") is None:
+            request, words = launch_request(body, request_id)
+            resolved = job.placed(request)
+        else:
+            request, words, resolved, _, _, _, version = _previewing(body, request_id, compare=True)
+            if version != body["resolution"]:
+                raise launch_resolution.Changed()
     except REFUSALS as exc:
         return {"refused": _refusal(exc), "command": None}
     if resolved.target == "terminal":
@@ -2919,6 +3429,7 @@ def launched(body: Mapping[str, Any]) -> Any:
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
         "filled": list(request.filled), "off_posture": request.off_posture,
+        **({"resolution": body["resolution"]} if body.get("resolution") is not None else {}),
     })
 
 
@@ -3033,8 +3544,228 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
+# -- /api/cloud-start -----------------------------------------------------------------------
+
+#: The module that starts a session in the cloud, and the interface the launcher reads.
+CLOUD = "cloud"
+CLOUD_INTERFACE = 1
+#: The interface whose `start` takes `notes` and `own_notes` and which offers `notes_choices`.
+CLOUD_NOTES_INTERFACE = 2
+#: The refusal of a notes pick where cloud does not load at `CLOUD_NOTES_INTERFACE`.
+NO_CLOUD_NOTES = ("no-cloud-notes", "this cloud can't take a notes pick",
+                  "update cloud to pick notes at launch")
+#: The refusal where cloud is not installed.
+NO_CLOUD = ("no-cloud", "cloud is not installed", "moxi install cloud")
+#: The refusal where cloud is installed and does not load: the load's own reason follows.
+CLOUD_UNLOADED = ("cloud-unloaded", "cloud is installed but does not load: {}",
+                  "run moxi doctor cloud to see what is wrong")
+#: The problem of a cloud refusal that gave no line of its own.
+CLOUD_NO_LINE = "cloud did not start the session and gave no reason"
+#: Why a cloud start takes no scratch folder, two places or none.
+NO_SCRATCH = "a cloud session needs a project or a folder in a git checkout; Scratch is neither"
+ONE_PLACE = "a cloud session starts in one place: a project or a folder"
+PICK_PLACE = "pick a project or a folder"
+
+
+def _load_cloud() -> tuple[Any | None, str | None]:
+    """cloud's API and None where cloud is installed and loads at `CLOUD_INTERFACE`; None
+    and None where it is not installed; None and the load's reason where it does not load."""
+    if not _available()(CLOUD):
+        return None, None
+    found = modules.load(CLOUD, interface=CLOUD_INTERFACE)
+    if found.ok:
+        return found.api, None
+    return None, found.reason or "no reason given"
+
+
+# The call cloud's API is read through, named here so a test can stand in for it.
+_cloud_api = _load_cloud
+
+
+def cloud_offered() -> bool:
+    """Whether a session may be started in the cloud: cloud is installed and loads."""
+    return _cloud_api()[0] is not None
+
+
+def _load_cloud_notes() -> Any | None:
+    """cloud's API where cloud is installed and loads at `CLOUD_NOTES_INTERFACE`, else None."""
+    if not _available()(CLOUD):
+        return None
+    found = modules.load(CLOUD, interface=CLOUD_NOTES_INTERFACE)
+    return found.api if found.ok else None
+
+
+# The call cloud's API for a notes pick is read through, named here so a test can stand in
+# for it.
+_cloud_notes_api = _load_cloud_notes
+
+
+def cloud_notes_offered() -> bool:
+    """Whether a cloud start may pick its notes: cloud is installed and loads at
+    `CLOUD_NOTES_INTERFACE`."""
+    return _cloud_notes_api() is not None
+
+
+def _cloud_no(code: str, problem: str, hint: str = "", row: str | None = None,
+              lines: list[dict[str, str]] | None = None,
+              project: str | None = None) -> dict[str, Any]:
+    return {"refused": {"code": code, "row": row, "problem": problem, "hint": hint},
+            "lines": lines or [], "link": None, "project": project}
+
+
+def _text_of(value: object) -> str | None:
+    return value if isinstance(value, str) and value != "" else None
+
+
+def cloud_place(body: Mapping[str, Any]) -> dict[str, str]:
+    """The one place a cloud start names, as `start`'s keyword: `key` for a project,
+    `root` for a folder, `~` expanded. Raises `catalog.BadValue` for scratch, two places,
+    none, and a relative folder."""
+    if body.get("scratch") is True:
+        raise catalog.BadValue("scratch", NO_SCRATCH, PICK_PLACE)
+    key, cwd = _text_of(body.get("project")), _text_of(body.get("cwd"))
+    if key is not None and cwd is not None:
+        raise catalog.BadValue(None, ONE_PLACE, "send a project or a folder, not both")
+    if key is None and cwd is None:
+        raise catalog.BadValue(None, ONE_PLACE, PICK_PLACE)
+    if key is not None:
+        return {"key": key}
+    root = Path(cwd).expanduser()
+    if not root.is_absolute():
+        raise catalog.BadValue("cwd", f"cwd is the relative path {cwd!r}",
+                               "give an absolute path, or one starting with ~")
+    return {"root": str(root)}
+
+
+def cloud_line(line: object) -> dict[str, str]:
+    """One of `Started.lines`, read by attribute: a missing or non-text field is empty."""
+    return {name: value if isinstance(value := getattr(line, name, ""), str) else ""
+            for name in ("piece", "state", "text")}
+
+
+def cloud_answer(started: object) -> dict[str, Any]:
+    """`/api/cloud-start`'s answer for cloud's `Started`: its lines, then the link when it
+    started, else its refusal as `cloud-refused`."""
+    lines = [cloud_line(line) for line in (getattr(started, "lines", None) or ())]
+    project = _text_of(getattr(started, "project", None))
+    if getattr(started, "ok", False) is True:
+        return {"refused": None, "lines": lines,
+                "link": _text_of(getattr(started, "link", None)), "project": project}
+    problem = _text_of(getattr(started, "refused", None)) or CLOUD_NO_LINE
+    return _cloud_no("cloud-refused", problem, lines=lines, project=project)
+
+
+def cloud_notes_asked(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The notes keywords a start's `body` asks `start` for: `notes`, its names in order
+    and each once, when it names any, and `own_notes=False` only when the body says
+    false; empty for a start at cloud's default."""
+    names = list(dict.fromkeys(name for name in body.get("notes") or ()
+                               if isinstance(name, str) and name != ""))
+    asked: dict[str, Any] = {"notes": names} if names else {}
+    if body.get("own_notes") is False:
+        asked["own_notes"] = False
+    return asked
+
+
+def cloud_started(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-start` answers for the page's `body`: the launcher's refusal where
+    cloud is absent or does not load, where the body picks notes and cloud does not load at
+    `CLOUD_NOTES_INTERFACE`, or where the body names no single place it can take; else
+    cloud's answer to `start(key=... or root=..., task=..., how="link")`, with the notes
+    picked."""
+    cloud, reason = _cloud_api()
+    if cloud is None:
+        if reason is None:
+            return _cloud_no(*NO_CLOUD)
+        code, problem, hint = CLOUD_UNLOADED
+        return _cloud_no(code, problem.format(reason), hint)
+    asked = cloud_notes_asked(body)
+    if asked:
+        cloud = _cloud_notes_api()
+        if cloud is None:
+            return _cloud_no(*NO_CLOUD_NOTES)
+    try:
+        place = cloud_place(body)
+    except catalog.Refused as exc:
+        found = _refusal(exc)
+        return _cloud_no(found["code"], found["problem"], found["hint"], row=found["row"])
+    task = _text_of(body.get("task"))
+    return cloud_answer(cloud.start(**place, task=task, how="link", **asked))
+
+
+# -- /api/cloud-notes -----------------------------------------------------------------------
+
+def _flag(value: object) -> bool:
+    return value if isinstance(value, bool) else False
+
+
+def _notes_choice(choice: object) -> dict[str, Any]:
+    """One of `NotesChoices.choices`, read by attribute: a missing text is empty and a
+    missing flag false."""
+    return {"name": _text_of(getattr(choice, "name", None)) or "",
+            "label": _text_of(getattr(choice, "label", None)) or "",
+            "own": _flag(getattr(choice, "own", False)),
+            "pickable": _flag(getattr(choice, "pickable", False)),
+            "reason": _text_of(getattr(choice, "reason", None)) or ""}
+
+
+def _notes_answer(*, offered: bool, available: bool = False, reason: str = "",
+                  place_refused: str | None = None, choices: list[dict[str, Any]] | None = None,
+                  refused: dict[str, Any] | None = None, state: str = "up",
+                  detail: str | None = None) -> dict[str, Any]:
+    return {"state": state, "detail": detail, "offered": offered, "available": available,
+            "reason": reason, "place_refused": place_refused, "choices": choices or [],
+            "refused": refused}
+
+
+def cloud_notes(query: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-notes` answers for the line's place in `query`: not offered where
+    cloud does not load at `CLOUD_NOTES_INTERFACE`, the place's refusal where `cloud_place`
+    refuses it, else what cloud's `notes_choices` answers for it, in cloud's order."""
+    cloud = _cloud_notes_api()
+    if cloud is None:
+        return _notes_answer(offered=False)
+    try:
+        place = cloud_place(query)
+    except catalog.Refused as exc:
+        return _notes_answer(offered=True, refused=_refusal(exc))
+    said = cloud.notes_choices(**place)
+    return _notes_answer(
+        offered=True, available=_flag(getattr(said, "available", False)),
+        reason=_text_of(getattr(said, "reason", None)) or "",
+        place_refused=_text_of(getattr(said, "place_refused", None)),
+        choices=[_notes_choice(choice) for choice in (getattr(said, "choices", None) or ())])
+
+
+def read_cloud_notes(call: Any) -> dict[str, Any]:
+    """`GET /api/cloud-notes`: the notes a cloud start at the line's place may pick. Not
+    the gateway's."""
+    with call.busy("read"):
+        try:
+            return cloud_notes(call.query)
+        except Exception as exc:
+            refused = _unexpected(exc, "reading a cloud start's notes choices failed")
+            return _notes_answer(offered=True, refused=refused, state="failed",
+                                 detail=refused["problem"])
+
+
+def cloud_start(call: Any) -> dict[str, Any]:
+    """`POST /api/cloud-start`: a session started in the cloud for a link the user opens.
+    Holds the page server busy while cloud works. Not the gateway's."""
+    with call.busy("launch"):
+        try:
+            return cloud_started(call.body)
+        except Exception as exc:
+            return _cloud_no(**_unexpected(exc, "a cloud start from the page failed"))
+
+
 __all__ = [
     # keep-sorted start
+    "CLOUD",
+    "CLOUD_INTERFACE",
+    "CLOUD_NOTES_INTERFACE",
+    "CLOUD_NO_LINE",
+    "CLOUD_UNLOADED",
     "EVENT_CUT",
     "FIRST_JOIN_WAIT_S",
     "GIVEN",
@@ -3042,9 +3773,14 @@ __all__ = [
     "KEY_BYTES",
     "KEY_FILE",
     "NOT_ON_PATH",
+    "NO_CLOUD",
+    "NO_CLOUD_NOTES",
     "NO_RECENT",
     "NO_RECENT_HINT",
+    "NO_SCRATCH",
     "NO_SLOTS",
+    "ONE_PLACE",
+    "PICK_PLACE",
     "PROJECTS",
     "RECENTS_MAX",
     "REFUSALS",
@@ -3062,11 +3798,22 @@ __all__ = [
     "alive",
     "body_of",
     "canonical",
+    "cloud_answer",
+    "cloud_line",
+    "cloud_notes",
+    "cloud_notes_asked",
+    "cloud_notes_offered",
+    "cloud_offered",
+    "cloud_place",
+    "cloud_start",
+    "cloud_started",
     "danger",
     "events",
     "field",
     "fields",
     "form",
+    "form_accounts",
+    "form_laid",
     "form_rows",
     "gather_launches",
     "gather_queue",
@@ -3076,6 +3823,7 @@ __all__ = [
     "harness_name",
     "head",
     "hold_queue_job",
+    "installed_harnesses",
     "last",
     "launch",
     "launch_request",
@@ -3094,7 +3842,10 @@ __all__ = [
     "preview",
     "previewed",
     "queue_job_detail",
+    "read_accounts",
     "read_catalog",
+    "read_cloud_notes",
+    "read_ended",
     "read_form",
     "read_last",
     "read_launches",
@@ -3133,6 +3884,7 @@ __all__ = [
     "saved_child_preset",
     "saved_preset",
     "session_state",
+    "slot_targets",
     "spelled",
     "spelled_table",
     "targets_now",
