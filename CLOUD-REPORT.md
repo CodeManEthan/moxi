@@ -59,6 +59,10 @@ in the round folder of the notes copy (see "The cloud session" for the `.bak` fi
   - `packages/turns/src/moxi_turns/claude/moxi-turns/tests/guards.test.ts`
   - `packages/turns/src/moxi_turns/claude/moxi-turns/tests/world.ts`
 
+### A flaw in the three code commits
+
+The messages of d74da717c, 7c2dc3886 and 5dcb300a3 have no blank line between the subject and the body. Git reads each first paragraph as one long subject, which is not the repo's style. The commits are pushed, so I didn't amend them. When the build lands, the lead may want to reword them (for example, by squashing or rewording on the merge branch).
+
 ## Decisions the fixes left open
 
 1. **The runner's version is not bumped.** Weight: medium. Changing `register.ts` changes the runner on the same leg. `test_claude_plugins.py` says such a change "needs a new version, or an install made before it keeps running the old one". A bump would touch `plugin.json`, `MOD_VERSION` and `RUNNER_VERSION_OF_LEG`, none of which the fix names. Another open build is also changing this file, so I left the version alone. 7785fe2bb, which set the 12 s on Windows, did not bump it either. This forecloses nothing: the lead or the other build can bump it. Until it moves, a Claude Code install that cached runner 0.3.23 keeps the 2 s wait on Linux and macOS. That is a deploy step for the lead.
