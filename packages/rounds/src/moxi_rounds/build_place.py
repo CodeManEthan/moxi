@@ -23,9 +23,11 @@ mark at `week_stop` percent of the 7-day window. Without usage, with one that of
 such interface, with no reading of the account's week, or with an answer usage can't
 give, the build is placed here and the reason says so; nothing in rounds fails.
 
-`where_now` puts both together for one build and records nothing. What a build that
-fits and is under the week's stop gets then depends on whether one of the project's
-`cloud_build.at_once` places is free at its placing, which this module does not read.
+`where_now` puts both together for one build and records nothing; `of_stage` reads it
+for a stage of a round on record, as `moxi rounds place ROUND B<n>` prints it. What a
+build that fits and is under the week's stop gets then depends on whether one of the
+project's `cloud_build.at_once` places is free at its placing, which this module does not
+read.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import modules
+
+from .errors import UnfencedTest
 
 #: The places a build may be given.
 HERE = "here"
@@ -210,6 +214,8 @@ def week_of(table: Mapping, *, now: float | None = None) -> Week:
     rule = {"marks": [{"window": WEEK_WINDOW, "percent": stop}]}
     try:
         room = found.api.room(HARNESS, rule, usage_account=account or None, now=now)
+    except UnfencedTest:
+        raise
     except Exception as exc:  # noqa: BLE001 -- usage is a neighbour: its failure places here
         return Week(stops=True, why=f"usage can't read the week of {account or 'the account'}"
                                     f" ({type(exc).__name__}: {exc})")
@@ -241,6 +247,81 @@ def where_now(table: Mapping, stage, *, brief: Brief | None = None,
                   fit=fit, week=week, at_once=at_once)
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Placing:
+    """Where the build of `stage` of the round `name` would be placed now: `answer`."""
+
+    name: str
+    stage: str
+    answer: Answer
+    unknown: str | None
+
+    def as_dict(self) -> dict:
+        """The placing as `--json` prints it."""
+        answer = self.answer
+        return {"round": self.name, "stage": self.stage, "place": answer.place,
+                "why": answer.why, "line": answer.fit.line,
+                "unknown": list(answer.fit.unknown), "unknown_why": self.unknown,
+                "at_once": answer.at_once, "recorded": False}
+
+    def lines(self) -> list[str]:
+        """The placing in words, as `moxi rounds place` prints it."""
+        answer = self.answer
+        if answer.place == HERE:
+            where = "would be placed here, on this computer"
+        else:
+            where = (f"would be placed in a cloud session if one of the project's "
+                     f"{answer.at_once} cloud build places on this computer is free when "
+                     "it is placed, and here if none is")
+        said = [f"{self.name} {self.stage}: {where}", f"why: {answer.why}"]
+        if self.unknown is not None:
+            said.append(f"brief: {self.unknown}")
+        said.append("Nothing was recorded.")
+        return said
+
+
+def of_stage(target: str, stage_id: str, *, settings=None,
+             now: float | None = None) -> Placing:
+    """Where the build of `stage_id` of the round `target` would be placed now, read from
+    its round's log, its project's `cloud_build` and the neighbours `where_now` asks. No
+    brief is given, so the lines that read one are not known; nothing marks a build to
+    build here, so line 5 holds for none. Writes nothing.
+
+    Raises `BadArgument` for a round or stage that can't be one; `UnknownProject`,
+    `NoFolder` or `NoRound` for a round that can't be found; and `Refused` for a stage
+    the round never declared or one built as a round of its own."""
+    from . import folders, log, needs, questions, stages
+    from . import settings as own
+    from .errors import BadArgument, NoLog, NoRound, Refused, Unmet
+
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round",
+                          "name the round as <project>/<slug>: place ROUND B<n>")
+    if not questions.STAGE.fullmatch(stage_id or ""):
+        raise BadArgument(f"{stage_id!r} is not a stage's id",
+                          "name the stage as B<n>: place ROUND B<n>")
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = needs.home(project, settings)
+    name = f"{home.project}/{slug}"
+    try:
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
+    except NoLog:
+        raise NoRound(name) from None
+    stage = stages.find(state, stage_id)
+    if stage is None:
+        raise Refused([Unmet(f"{name} declares no stage {stage_id}",
+                             f"moxi rounds show {name}")])
+    if stage.repo is None:
+        raise Refused([Unmet(f"{stage_id} of {name} is the round {stage.round}, which "
+                             "builds nothing of its own to place",
+                             f"moxi rounds place {stage.round} B<n>")])
+    table = own.cloud_build(settings, stage.repo)
+    answer = where_now(table, stage, now=now)
+    return Placing(name=name, stage=stage_id, answer=answer,
+                   unknown=unknown_line(answer.fit.unknown, table))
+
+
 def unknown_line(lines: Sequence[int], table: Mapping) -> str | None:
     """The words for the lines of `lines` no brief was given for, None for none."""
     said = []
@@ -270,12 +351,14 @@ __all__ = [
     "Fit",
     "HARNESS",
     "HERE",
+    "Placing",
     "SLICES_HEADING",
     "USAGE_INTERFACE",
     "WEEK_WINDOW",
     "Week",
     "base_brief",
     "fit_of",
+    "of_stage",
     "read_brief",
     "slices_in",
     "unknown_line",
