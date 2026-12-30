@@ -38,7 +38,7 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
     found = modules.load("rounds")
     assert sorted(dict(found.optional)) == ["cloud", "comms", "connector", "launcher",
                                             "machines", "notes", "repo", "secrets",
-                                            "sessions", "turns", "ui"]
+                                            "sessions", "turns", "ui", "usage"]
     assert "refuses before it pushes" in dict(found.optional)["cloud"]
     assert "--lane is refused" in dict(found.optional)["machines"]
     assert dict(found.optional)["ui"] == (
