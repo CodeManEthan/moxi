@@ -350,12 +350,13 @@ def _hooks(found, source, outcome) -> Row:
     from moxi_loadout.manifest import expand_command
 
     missing = [r for r in (outcome.rows if outcome is not None else ())
-               if r.kind == "hook" and r.harness == "grok" and r.state == "missing"
+               if r.kind in ("hook", "permissions") and r.harness in ("grok", "muse")
+               and r.state == "missing"
                and r.reason.startswith((hook_files.RUNNER_MISSING, "The Loadout hook table"))]
     if missing:
         runner_missing = any(r.reason == hook_files.RUNNER_MISSING for r in missing)
         return Row(MODULE, "hooks", "warn", _listing(missing),
-                   problem="A Grok hook is missing its runner or table entry",
+                   problem="A Loadout hook is missing its runner or table entry",
                    fix_words=("Restore the hook runner in this Moxi installation, then run "
                               "moxi loadout install" if runner_missing
                               else "Rebuild the hook table from the manifest and ledger"),
