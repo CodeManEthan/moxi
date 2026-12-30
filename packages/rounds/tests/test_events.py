@@ -44,6 +44,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
         "finish.done",
         "finish.kept",
+        "finished.line",
         "queue.join", "queue.urgent", "queue.left", "queue.batch", "queue.landed", "queue.ejected",
         "queue.requeued", "queue.held", "queue.released",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",

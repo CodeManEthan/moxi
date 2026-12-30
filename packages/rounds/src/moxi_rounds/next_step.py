@@ -311,18 +311,21 @@ def _commission(found: showing.Shown, step: steps.Step) -> dict:
     if step.stage is None and flows.has(found.state.steps, steps.VERIFIES):
         # The design declares the stage; nothing is commissioned until it does.
         return {}
-    from . import commissioning
+    from . import commissioning, finished
 
     settings = found.settings if found.settings is not None else own.load()
     state = found.state if found.state is not None else states.State()
+    # A first commission with none of the finished line's sources there takes it.
+    line = ("" if finished.typed_unmet(state, None, "") is None
+            else f" {finished.OPTION} {finished.TEXT_WORD}")
     if step.stage is not None:
         told = commissioning.printed_kind(state, settings=settings, stage=step.stage)
         command = (f"moxi rounds commission {found.name} {step.stage} "
-                   f"--builder NAME {told.words}")
+                   f"--builder NAME {told.words}{line}")
     else:
         told = commissioning.printed_kind(state, settings=settings)
         command = (f"moxi rounds commission {found.name} --repo KEY --branch NAME "
-                   f"--builder NAME {told.words} [--slice ID=TEXT --minutes N]...")
+                   f"--builder NAME {told.words}{line} [--slice ID=TEXT --minutes N]...")
     then = [command]
     if told.kinds:
         then.append(told.kinds)

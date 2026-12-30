@@ -31,6 +31,14 @@ PTR = "https://example.com/said/1"
 SAID = 'Asked: "Should the export go in?" Said: "Yes, do it."'
 
 
+@pytest.fixture(autouse=True)
+def _finished_line(round_log):
+    """The round's finished line, recorded ahead, so a typed commission here is not
+    refused for want of one."""
+    log.append(round_log, "finished.line",
+               {"line": "quiet", "by": "lead", "source": "finished"}, by="lead")
+
+
 @pytest.fixture
 def declare(round_log, _git_template, tmp_path):
     """`declare(log, stage)`: the stage declared in a repo of its own, since a round of

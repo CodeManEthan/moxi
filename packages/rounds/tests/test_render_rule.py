@@ -255,7 +255,8 @@ def test_a_build_commissioned_with_no_render_command_owes_nothing(opened, repo):
     declare(opened)
     work = commission(repo)
     work.commit("page.html", "<p>a page</p>")
-    recorded = folded(opened).history[-1]["render"]
+    recorded = next(event for event in reversed(folded(opened).history)
+                    if event["type"] == "build.commissioned")["render"]
     assert (recorded["enabled"], recorded["command_set"]) == (True, False)
 
     found = owed(opened)

@@ -538,6 +538,8 @@ def test_open_makes_the_round_its_note_and_its_commission_once(project, capsys):
     [made] = round_events(project.rounds, "fixes-pkg-a-1", "build.commissioned")
     assert (made["stage"], made["repo"], made["branch"], made["builder"]) == (
         "B1", PROJ, "fixes-pkg-a-1", LEAD)
+    [told] = round_events(project.rounds, "fixes-pkg-a-1", "finished.line")
+    assert (told["line"], told["source"]) == ("quiet", "commission")
     worktree = Path(small_fixes_expand(made["worktree"]))
     assert worktree.is_dir()
     assert f"grouped fix-a, fix-b, fix-c of pkg-a into {name}" in said
@@ -675,7 +677,7 @@ def test_a_cut_off_group_whose_fixes_were_all_sent_back_is_not_built(
     assert ("moxi rounds drop proj-a/fixes-pkg-a-1 --by WHO --record PTR" in said) == is_open
     if is_open:
         # Nor by hand.
-        assert main(["commission", "proj-a/fixes-pkg-a-1", "--repo", PROJ, "--branch",
+        assert main(["commission", "--finished-line", "quiet", "proj-a/fixes-pkg-a-1", "--repo", PROJ, "--branch",
                      "by-hand", "--builder", "coder", "--kind", "work", "--as", "lead"]) == 3
         refused = capsys.readouterr().err
         assert "every small fix of this group was sent back" in refused
@@ -792,7 +794,7 @@ def test_with_grouped_a_round_moved_to_a_fix_only_flow_is_refused_at_its_commiss
     before = round_log(project.rounds, "a-round").read_bytes()
     capsys.readouterr()
 
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 3
 
     assert ADD in capsys.readouterr().err
@@ -806,7 +808,7 @@ def test_with_grouped_a_groups_second_stage_is_refused_and_its_one_stage_taken_a
     three(project)
     opened_group(project, capsys)
     name = "proj-a/fixes-pkg-a-1"
-    assert main(["commission", name, "--repo", PROJ, "--branch", "more", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "more", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 3
     assert "a group's round builds its one stage" in capsys.readouterr().err
     assert main(["drop", name, "B1", "--by", "lead", "--record", "comms:4",
@@ -818,7 +820,7 @@ def test_with_grouped_a_groups_second_stage_is_refused_and_its_one_stage_taken_a
     existing = ["--existing"] if project.repo.git("branch", "--list", "fixes-pkg-a-1") \
         else []
 
-    assert main(["commission", name, "B1", "--builder", "coder", "--kind", "work", *existing,
+    assert main(["commission", "--finished-line", "quiet", name, "B1", "--builder", "coder", "--kind", "work", *existing,
                  "--as", "lead"]) == 0
 
 
@@ -831,15 +833,17 @@ def test_with_any_or_no_setting_open_and_commission_write_what_they_write_withou
         name = f"{PROJ}/{slug}"
         assert main(["open", name, "--description", "a placeholder round", "--flow",
                      "fix", "--as", "lead"]) == 0
-        assert main(["commission", name, "--repo", PROJ, "--branch", f"work-{slug}",
+        assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", f"work-{slug}",
                      "--builder", "coder", "--kind", "work", "--as", "lead"]) == 0
         lines.append(round_log(project.rounds, slug).read_bytes().splitlines()[0])
         kinds.append([sorted(one) for one in round_events(project.rounds, slug)])
-    [opened, _declared, made, level] = round_events(project.rounds, "a-round")
+    [opened, _declared, made, level, told] = round_events(project.rounds, "a-round")
     assert set(opened) == {"v", "n", "at", "actor", "type", "description", "flow",
                            "steps", "ruling_search"}
     assert made["type"] == "build.commissioned"
     assert level["type"] == "build.level"
+    assert (told["type"], told["line"], told["source"]) == ("finished.line", "quiet",
+                                                            "commission")
     assert lines[0] == lines[1]
     assert kinds[0] == kinds[1]
 
@@ -855,9 +859,9 @@ def test_rounds_opened_before_the_setting_and_by_an_older_moxi_are_commissioned(
                    {"step": "finish", "by": "builder"}]}, by="lead")
     write_config(GROUPED)
 
-    assert main(["commission", "proj-a/a-round", "--repo", PROJ, "--branch", "one",
+    assert main(["commission", "--finished-line", "quiet", "proj-a/a-round", "--repo", PROJ, "--branch", "one",
                  "--builder", "coder", "--kind", "work", "--as", "lead"]) == 0
-    assert main(["commission", "proj-a/b-round", "--repo", PROJ, "--branch", "two",
+    assert main(["commission", "--finished-line", "quiet", "proj-a/b-round", "--repo", PROJ, "--branch", "two",
                  "--builder", "coder", "--kind", "work", "--as", "lead"]) == 0
 
 
@@ -872,7 +876,7 @@ def test_a_round_of_another_project_is_refused_a_build_in_a_grouped_one(
 
     # The repo is a project's key in any case.
     for repo in (PROJ, PROJ.upper()):
-        assert main(["commission", name, "--repo", repo, "--branch", "work", "--builder",
+        assert main(["commission", "--finished-line", "quiet", name, "--repo", repo, "--branch", "work", "--builder",
                      "coder", "--kind", "work", "--as", "lead"]) == 3
         said = capsys.readouterr().err
         assert ADD in said and "--broken use|data|landings --proof PTR" in said
@@ -880,7 +884,7 @@ def test_a_round_of_another_project_is_refused_a_build_in_a_grouped_one(
     assert round_log(rounds_b, "a-round").read_bytes() == before
     assert project.repo.git("branch", "--list", "work") == ""
     # Its own project keeps no list, so a build there is not refused.
-    assert main(["commission", name, "--repo", OTHER, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", OTHER, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
 
 
@@ -892,10 +896,10 @@ def test_a_round_of_a_grouped_project_builds_in_one_that_is_not(project, capsys,
     opening.open_round(name, description="a", by="lead", flow="small")
     ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
 
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 3
     assert ADD in capsys.readouterr().err
-    assert main(["commission", name, "--repo", OTHER, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", OTHER, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
 
 
@@ -907,7 +911,7 @@ def test_another_projects_round_opened_before_the_setting_builds_in_it(project,
     assert "small_fixes" not in round_events(rounds_b, "a-round")[0]
     write_config(GROUPED)
 
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
 
 
@@ -923,7 +927,7 @@ def test_another_projects_group_is_no_way_into_a_grouped_project(project, capsys
         main(["fix", "group", OTHER, "--open", "--as", "scout"])
     capsys.readouterr()
 
-    assert main(["commission", "proj-b/fixes-pkg-a-1", "--repo", PROJ, "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", "proj-b/fixes-pkg-a-1", "--repo", PROJ, "--branch", "work",
                  "--builder", "coder", "--kind", "work", "--as", "lead"]) == 3
     assert "in its own project" in capsys.readouterr().err
 
@@ -939,7 +943,7 @@ def test_a_fix_to_something_broken_is_built_from_any_projects_round(
 
     assert main(["open", name, "--description", "a", "--flow", "fix", "--broken", reason,
                  "--proof", "comms:77", "--checklist", "none", "--as", "lead"]) == 0
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
 
 
@@ -1036,7 +1040,7 @@ def test_the_setting_turned_off_again_refuses_nothing(project, write_config):
     ruling.rule(name, item="flow:fix", record="comms:3", by="lead")
     write_config("")
 
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
     assert main(["open", "proj-a/b-round", "--description", "a", "--flow", "fix",
                  "--as", "lead"]) == 0
@@ -1070,7 +1074,7 @@ def test_broken_with_a_proof_opens_records_shows_lists_and_commissions(
     assert main(["list", PROJ, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["rounds"][0]["broken"] == {
         "broken": reason, "proof": "comms:77"}
-    assert main(["commission", name, "--repo", PROJ, "--branch", "work", "--builder",
+    assert main(["commission", "--finished-line", "quiet", name, "--repo", PROJ, "--branch", "work", "--builder",
                  "coder", "--kind", "work", "--as", "lead"]) == 0
     [key] = comms.told
     assert key == ("broken", name) and comms.told[key].to == [LEAD]

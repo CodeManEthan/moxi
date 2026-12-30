@@ -114,7 +114,7 @@ def built(git_repo, tmp_path, capsys, monkeypatch):
     home = places.worktree_dir(own.load())
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
+    assert main(["commission", "--finished-line", "quiet", ROUND, "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder", "--kind", "work"]) == 0
     tree = type(git_repo)(_worktree(tmp_path / "notes" / "rounds" / "a-fix"))
     tree.commit("src/a.py", "one\ntwo\nthree")

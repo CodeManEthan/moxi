@@ -59,7 +59,7 @@ def opened(repo, tmp_path, capsys):
 
 
 def run(*argv) -> int:
-    return main(["commission", *argv])
+    return main(["commission", "--finished-line", "quiet", *argv])
 
 
 def events(path: Path, kind: str) -> list[dict]:
