@@ -98,11 +98,22 @@ def _client(machines) -> Row:
         return Row(MODULE, "ssh client", "ok", "found here: " + ", ".join(clients))
     detail = "; ".join(f"{m.name}: {m.ssh[0]!r} isn't found here" for m in missing)
     return Row(MODULE, "ssh client", "warn", f"no ssh client for {detail}",
-               problem=("The ssh client that a recorded machine is reached with is not "
-                        "found on this computer" if len(missing) == 1 else
-                        "The ssh clients that some recorded machines are reached with are "
-                        "not found on this computer"),
+               problem=_client_problem(machines=len(missing),
+                                       clients=len({m.ssh[0] for m in missing})),
                fix_words=_client_words(several=len(missing) > 1))
+
+
+def _client_problem(*, machines: int, clients: int) -> str:
+    """The `ssh client` row's sentence, by how many machines lack a client and how many
+    clients they lack between them: several machines can share one missing `ssh`."""
+    if clients != 1:
+        return ("The ssh clients that some recorded machines are reached with are not "
+                "found on this computer")
+    if machines != 1:
+        return ("The ssh client that some recorded machines are reached with is not found "
+                "on this computer")
+    return ("The ssh client that a recorded machine is reached with is not found on this "
+            "computer")
 
 
 def _client_words(*, several: bool) -> str:

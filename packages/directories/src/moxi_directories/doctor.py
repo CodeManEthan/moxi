@@ -1,10 +1,11 @@
 """directories' doctor rows: `rows()`, which the announcement's `DOCTOR` names.
 
 - `kinds`: the kinds file reads. `fail` with its problem when it doesn't, and `fail`
-  naming each clash a set would have refused that the file holds anyway (a root that is
-  or holds the home folder, roots that nest, a root nesting with notes' root), and each
-  kind holding a backup command beside `backed_up_elsewhere = true`, whose command is not
-  run.
+  naming each value a set would have refused that the file holds anyway (a root that is
+  or holds the home folder, roots that nest, a root nesting with notes' root, a path
+  setting a set refuses alone, such as a relative root, and each reason a kind is held),
+  and each kind holding a backup command beside `backed_up_elsewhere = true`, whose
+  command is not run. Its words say to unset one of the two settings only for that last.
 - `<kind>`: `off`, and nothing more, for a kind turned off.
 - `<kind>: root`: the root, and whether it exists; `ok` either way, since the first file
   saved makes it.
@@ -85,11 +86,12 @@ def rows() -> Iterator[Row]:
         if kind.is_held:
             many = len(kind.hold) != 1
             yield Row(MODULE, f"{kind.name}: held", "fail", "; ".join(kind.hold),
-                      problem=("This directory kind is not used, because of "
-                               f"{'clashes' if many else 'a clash'} in its settings"),
-                      fix_words=(f"Mend {'each' if many else 'the'} clash with moxi config "
-                                 "set directories, or in the kinds file at "
-                                 f"{kinds.path()}"))
+                      problem=("This directory kind is not used, because the detail names "
+                               + ("settings that cannot stand as they are" if many else
+                                  "a setting that cannot stand as it is")),
+                      fix_words=(f"Change {'each of those settings' if many else 'that setting'}"
+                                 " with moxi config set directories, or in the kinds file "
+                                 f"at {kinds.path()}"))
             continue
         if not kind.enabled:
             yield Row(MODULE, kind.name, "off", f"directory kind {kind.name} is turned off",
@@ -105,13 +107,21 @@ def _kinds_row(found) -> Row:
     problems = kinds.clashes(found)
     if problems:
         many = len(problems) != 1
+        both = sum(1 for kind in found if kind.both)
+        if both == len(problems):
+            change = ("Unset one of the two settings"
+                      + (" of each kind the detail names" if many else ""))
+        elif both:
+            change = ("Change each setting the detail names, and for a kind that holds "
+                      "both, unset one of the two")
+        else:
+            change = f"Change {'each setting' if many else 'the setting'} the detail names"
         return Row(MODULE, "kinds", "fail", "; ".join(problems),
                    problem=("The directory kinds file holds "
-                            f"{'clashes' if many else 'a clash'} that setting a kind "
-                            "would have refused"),
-                   fix_words=(f"For {'each' if many else 'the'} clash, move the root, or "
-                              "unset one of the two settings, with moxi config set "
-                              f"directories or in the kinds file at {kinds.path()}"))
+                            f"{'values' if many else 'a value'} that moxi config set "
+                            "directories would have refused"),
+                   fix_words=(f"{change}, with moxi config set directories or in the "
+                              f"kinds file at {kinds.path()}"))
     names = ", ".join(kind.name for kind in found)
     return Row(MODULE, "kinds", "ok", f"{len(found)} directory "
                f"{'kind' if len(found) == 1 else 'kinds'}: {names}")
