@@ -27,6 +27,12 @@
   state, the read of a booking to give away, the answer to a start) are in
   `cloud_place`, and a booking is judged only as a request of its own kind. A check
   records, reads, writes and says what it did before, in the same files.
+- A hand-in keeps every run a report owes. `moxi rounds hand-in` reads `owed:` under a
+  list mark, in bold or with a capital, its wrapped lines, several `owed:` lines and the
+  list under an empty `owed:`, where it used to stop at the first such line and record
+  the build as owing nothing. `none` counts only as the whole value. `hand-in`, `show`
+  and `next` name each owed item on a line of its own, and the record keeps them in a
+  new `owed_lines` beside `owed`; records written before read as they did.
 - The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
   now default to true, so an update turns the sweep on wherever the config file sets
   neither key: with turns installed, each session's start removes the worktrees and

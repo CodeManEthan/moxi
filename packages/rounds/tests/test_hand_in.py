@@ -51,6 +51,145 @@ def test_text_whose_first_line_is_no_state_line_holds_no_block(text):
     assert hand_in.parse(text) is None
 
 
+_WIN = "uv run --locked python -m pytest tests/test_start.py"
+
+
+@pytest.mark.parametrize(("lines", "owed"), [
+    (["owed:", f"- Static check: `{_WIN}`", "- Windows: the same file"],
+     (f"Static check: `{_WIN}`", "Windows: the same file")),
+    (["owed:", "", "* the Windows run", "* the macOS run"],
+     ("the Windows run", "the macOS run")),
+    (["owed: the Windows run", "owed: the macOS run", "owed: the render set"],
+     ("the Windows run", "the macOS run", "the render set")),
+    (["- **owed:** the Windows run of `tests/test_start.py`"],
+     ("the Windows run of `tests/test_start.py`",)),
+    (["**Owed**: the Windows run"], ("the Windows run",)),
+    (["1. owed: the Windows run", "2. Owed: the macOS run"],
+     ("the Windows run", "the macOS run")),
+    (["Owed: the Windows run of the start lines, the macOS run of",
+      "the same file, and the render set at the tip once the",
+      "check has passed"],
+     ("the Windows run of the start lines, the macOS run of the same file, and the "
+      "render set at the tip once the check has passed",)),
+    (["owed:", "- the Windows run of", "  `tests/test_start.py`", "- the macOS run"],
+     ("the Windows run of `tests/test_start.py`", "the macOS run")),
+    (["owed: the far runs:", "- Windows: `uv run pytest -k 'a: b'`", "- macOS"],
+     ("the far runs:", "Windows: `uv run pytest -k 'a: b'`", "macOS")),
+    (["owed: none of the Windows runs were made"],
+     ("none of the Windows runs were made",)),
+    (["owed: none", "owed: the macOS run"], ("the macOS run",)),
+])
+def test_every_shape_of_owed_keeps_each_item(lines, owed):
+    text = "\n".join(["# B1 build", "", "## Hand-in", "", "state: done", "left: none",
+                      *lines, "", "All slices are in.", "owed: not a key line any more",
+                      ""])
+    block = hand_in.parse(text)
+    assert block.owed_lines == owed
+    assert block.owed == "; ".join(owed)
+    assert (block.state, block.left, block.where) == ("done", "", hand_in.REPORT)
+
+
+@pytest.mark.parametrize("lines", [
+    ["owed: none"], ["Owed: None"], ["- **owed:** none."], ["owed:", "## Notes"], [],
+    ["owed:", "", "The build is whole."], ["owed: none", "The build is whole."]])
+def test_none_or_nothing_owes_nothing_and_takes_no_prose(lines):
+    block = hand_in.parse("\n".join(["state: done", *lines, "", "- a list of prose", ""]))
+    assert (block.owed, block.owed_lines) == ("", ())
+
+
+def test_left_and_files_read_in_the_same_shapes_and_the_state_line_as_before():
+    block = hand_in.parse("state: left\n- **Left:** slice 2, the README part and\n"
+                          "the CHANGELOG\nleft: slice 3\nFiles: 9\n")
+    assert block.left == "slice 2, the README part and the CHANGELOG; slice 3"
+    assert block.files_typed == "9"
+    assert hand_in.parse("- state: done\nowed: the Windows run\n") is None
+
+
+_INSIDE = ("the run `moxi remote run far -- uv run pytest` on the far box (far-2)",
+           "step 2) the switch, then 21. the docs", "9 + 2 generated - 1 one-line",
+           "the run * that one, ce24ee7d77)")
+
+
+@pytest.mark.parametrize("key", ["owed", "left", "files"])
+@pytest.mark.parametrize("value", _INSIDE)
+@pytest.mark.parametrize("front", ["", "- ", "* ", "1. ", "2) ", "- **", "**"])
+def test_a_value_is_kept_as_typed_whatever_mark_shaped_run_it_holds(key, value, front):
+    said = (f"{front}{key}:** {value}" if front.endswith("**")
+            else f"{front}{key}: {value}")
+    block = hand_in.parse(f"state: done\n{said}\n\nAll done.\n")
+    got = {"owed": block.owed, "left": block.left, "files": block.files_typed}[key]
+    assert got == value
+    if key == "owed":
+        assert block.owed_lines == (value,)
+
+
+def test_a_value_ending_in_a_mark_shaped_run_and_a_list_item_holding_one_are_kept():
+    block = hand_in.parse("state: done\nowed: the Windows run (far-2)\n"
+                          "owed: the run (far-2) and the macOS run\nowed:\n"
+                          "- a run -- with 2) and + inside\nleft: the docs (part 2)\n")
+    assert block.owed_lines == ("the Windows run (far-2)",
+                                "the run (far-2) and the macOS run",
+                                "a run -- with 2) and + inside")
+    assert block.left == "the docs (part 2)"
+
+
+@pytest.mark.parametrize(("lines", "owed"), [
+    (["owed: the scoped check", "proof: the suite, 152 passed"], ("the scoped check",)),
+    (["- owed: the scoped check", "proof: 152 passed", "owed: the Windows run"],
+     ("the scoped check", "the Windows run")),
+    (["owed: the scoped check", "proof: 152 passed", "and the lint passed"],
+     ("the scoped check",)),
+    (["owed:", "- the scoped check", "note: it waits on the lead"], ("the scoped check",)),
+    (["owed: the scoped check, whose", "  proof: line is read there"],
+     ("the scoped check, whose proof: line is read there",)),
+    (["owed:", "- the scoped check", "  note: on the far box"],
+     ("the scoped check note: on the far box",)),
+    (["owed: the run at", "https://example.invalid/runs"],
+     ("the run at https://example.invalid/runs",)),
+    (["owed:", "All slices are in."], ()),
+    (["owed:", "The runs are made. The docs are kept."], ()),
+    (["owed:", "Windows run on the far box: `uv run pytest`."],
+     ("Windows run on the far box: `uv run pytest`.",)),
+    (["owed:", "the Windows run of the start lines"],
+     ("the Windows run of the start lines",)),
+    (["owed:", "  The Windows run is owed."], ("The Windows run is owed.",)),
+])
+def test_another_key_or_prose_under_an_empty_owed_is_not_owed_text(lines, owed):
+    block = hand_in.parse("\n".join(["state: done", *lines, ""]))
+    assert block.owed_lines == owed
+
+
+@pytest.mark.parametrize(("lines", "left", "owed"), [
+    (["left:", "All slices are in.", "owed: the Windows run"], "", "the Windows run"),
+    (["left:", "the README part"], "", ""),
+    (["left:", "- the README part"], "the README part", ""),
+    (["left:", "  the README part"], "the README part", ""),
+    (["left: the README part", "proof: none of it"], "the README part", ""),
+    (["left:", "", "- the README part", "owed: the Windows run"], "the README part",
+     "the Windows run"),
+])
+def test_prose_or_another_key_under_left_makes_up_no_leftover(lines, left, owed):
+    block = hand_in.parse("\n".join(["state: left", *lines, ""]))
+    assert (block.left, block.owed) == (left, owed)
+
+
+def test_a_report_with_no_hand_in_section_reads_as_before():
+    text = "# B1 build\n\nOwed: the Windows run.\n\n- owed: the macOS run\n"
+    assert hand_in.parse(text) is None
+    assert hand_in.parse("state: done\n\nAll done.\n") == hand_in.Block(state="done")
+
+
+def test_owed_lines_reads_a_record_of_each_shape():
+    assert hand_in.owed_lines({"owed": "a; b", "owed_lines": ["a", "b"]}) == ["a", "b"]
+    assert hand_in.owed_lines({"owed": "a run; the switch"}) == ["a run; the switch"]
+    assert hand_in.owed_lines({"owed": "none"}) == []
+    assert hand_in.owed_lines({"owed": ""}) == hand_in.owed_lines({}) == []
+    record = {"state": "done", "files": None, "owed": "a; b", "owed_lines": ["a", "b"]}
+    assert hand_in.line(record).endswith("left: none; owed: 2, each below")
+    assert hand_in.line({"state": "done", "files": None, "owed": "a run"}).endswith(
+        "owed: a run")
+
+
 # -- the count ---------------------------------------------------------------------------
 
 def _branch(git_repo):
@@ -272,6 +411,42 @@ def test_show_gives_the_newest_hand_in_of_each_build(built):
     json.dumps(showing.data(found))
 
 
+def test_a_hand_in_of_a_listed_owed_records_each_item_and_show_and_next_name_each(
+        built, capsys):
+    _report(built, "state: done", "", "- **owed:** the Windows run of",
+            "  `tests/test_start.py`", "Owed: the macOS run")
+
+    assert main(["hand-in", ROUND, "B1", "b1-build.md"]) == 0
+
+    [record] = _handed(built)
+    items = ["the Windows run of `tests/test_start.py`", "the macOS run"]
+    assert record["owed_lines"] == items
+    assert record["owed"] == "; ".join(items)
+    out = capsys.readouterr().out
+    assert "left: none; owed: 2, each below\n" in out
+    assert "".join(f"  owed: {one}\n" for one in items) in out
+    shown = showing.as_text(showing.show(ROUND))
+    assert "left: none; owed: 2, each below\n" + "".join(
+        f"      owed: {one}\n" for one in items) in shown
+    text = next_step.as_text(next_step.read(ROUND))
+    assert "left: none; owed: 2, each below\n" + "".join(
+        f"  owed: {one}\n" for one in items) in text
+
+
+def test_a_record_written_before_owed_lines_still_shows(built):
+    _report(built, "state: done", "owed: a run")
+    assert main(["hand-in", ROUND, "B1", "b1-build.md"]) == 0
+    path = log.round_log(built)
+    events = [json.loads(one) for one in path.read_text(encoding="utf-8").splitlines()]
+    for one in events:
+        one.pop("owed_lines", None)
+    path.write_text("".join(json.dumps(one) + "\n" for one in events), encoding="utf-8")
+
+    found = showing.show(ROUND, refresh=False)
+    assert "owed_lines" not in showing.data(found)["builds"][0]["hand_in"]
+    assert "left: none; owed: a run\n" in showing.as_text(found)
+
+
 def test_the_declared_count_is_read_from_the_newest_frozen_design():
     from types import SimpleNamespace
 
@@ -294,6 +469,7 @@ def test_every_stop_line_names_the_keys_once_and_build_and_fix_ask_for_the_secti
         assert line.endswith(briefing.HAND_OFF_LINE)
         assert line.count("hand-off file") == 1
     assert "`left: " in briefing.HAND_OFF_LINE and "`owed: " in briefing.HAND_OFF_LINE
+    assert "list them under an empty `owed:`" in briefing.HAND_OFF_LINE
     for role in ("build", "fix"):
         assert "## Hand-in" in briefing.ROLE_PARAGRAPHS[role]
     assert "## Hand-in" not in briefing.ROLE_PARAGRAPHS["check"]
