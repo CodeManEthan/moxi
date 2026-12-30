@@ -146,3 +146,11 @@ def noon(days_back: int) -> float:
 
     day = dt.date.fromisoformat(times.day(time.time())) - dt.timedelta(days=days_back)
     return uipagedigest.bounds(day.isoformat())[0] + 12 * 3600
+
+
+def call_row(t: float, request: str, *, grant: str = "0a0b0c0d") -> dict:
+    """A granted tool call's request row at `t`, as the door writes one."""
+    return {"at": t, "kind": "request", "request": request, "method": "POST", "route": "mcp",
+            "rpc": "tools/call", "tool": "check_messages", "provider": "comms",
+            "status": 200, "ms": 41.5, "grant": grant, "client": SECRETS["client"],
+            "user_agent": "Claude-User", "returned": 2, "more_waiting": 0}

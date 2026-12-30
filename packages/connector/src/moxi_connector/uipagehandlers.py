@@ -20,15 +20,21 @@ file's, read by `facilitate.Switches.is_on` with the grant's entry, and false wh
 fact would be about another Moxi home, so the answer is that line alone. Otherwise it reads
 the settings (`error` when it can't), tunnel's record, the strict grants read, and the
 control socket whatever the switch says (`ask_server`: `answers`, `nobody` when nothing
-listens, `unknown` after `checks.ASK_WAIT` seconds or on any other error). It doesn't call
-`doctor.take`: it builds a `doctor.Snapshot` from those reads and opens no day file.
-Its faults, in this order, are the ones that need no call
-log (`FAULTS`): `still-on`, `no-answer`, `unknown`, `tunnel-record`, `no-address`,
-`other-address`, `forwards`, `port`, `provider`, `no-tools`, `no-gate`, `row`, `stale`,
-`grants` and `reuse`. With the switch off only `still-on`, `unknown`, `tunnel-record` and
-`forwards` can show. A fault is `{kind, one, two, fix}`: what, why, and the command that
-ends it, null where `two` says what to do by hand. A command that holds a label comes from
-`moxi.terminal.pasted_line`, so it runs as it is in this system's shell.
+listens, `unknown` after `checks.ASK_WAIT` seconds or on any other error), and, while the
+switch is on, the call log's digest for the last check of the address set and today's
+burns; with the switch off no day file is opened. It doesn't call `doctor.take`: it builds
+a `doctor.Snapshot` from those reads. Its faults, in this order (`FAULTS`): `still-on`,
+`unsigned`, `no-answer`, `unknown`, `tunnel-record`, `no-address`, `other-address`,
+`forwards`, `check`, `port`, `edge`, `provider`, `no-tools`, `no-gate`, `row`, `stale`,
+`grants`, `burned` and `reuse`. With the switch off only `still-on`, `unknown`,
+`tunnel-record` and `forwards` can show. A fault is `{kind, one, two, fix}`: what, why, and
+the command that ends it, null where `two` says what to do by hand. A command that holds a
+label comes from `moxi.terminal.pasted_line`, so it runs as it is in this system's shell.
+
+`/api/calls` and `/api/refused` read a day of the call log (`day`, today by default, in
+the shown zone) through the page server's one digest (`uipagedigest.shared`), which reads
+each day file once, then only what was appended. A call's `ending` and a send's `sent`
+are decided here, once, by `ending` and `sent`.
 
 Like `uipage`, this module reaches loopback only through `moxi.modules.load`.
 """
@@ -40,7 +46,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from moxi import modules, times
@@ -663,6 +669,19 @@ class Door:
     has_tunnel: bool
     has_services: bool
     rows: list[dict[str, Any]] | None = None
+    #: The grants file as read, or None when it can't be.
+    data: dict[str, Any] | None = None
+    #: The newest check row of the address set, with its time; None for none or while
+    #: the switch is off.
+    last_check: tuple[float, dict[str, Any]] | None = None
+    #: Today's burns, each with its time, and the sign-in events before each that tell
+    #: who typed the wrong codes and whether a code was redeemed.
+    burns: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+    events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+
+    @property
+    def check_failed(self) -> bool:
+        return self.last_check is not None and not self.last_check[1].get("passed")
 
     @property
     def served(self) -> str | None:
@@ -869,14 +888,153 @@ def _reuse(door: Door) -> list[dict]:
     return out
 
 
-#: The faults that need no call log, in the Door's order.
-FAULTS = (_still_on, _no_answer, _unknown, _tunnel_record, _no_address, _other_address,
-          _forwards, _port, _served_faults, _stale, _grants, _reuse)
+#: The fix of a fault that comes from the last check.
+CHECK = "moxi connector check"
+
+
+def _unsigned_got_in(door: Door) -> bool:
+    if door.last_check is None:
+        return False
+    status = door.last_check[1].get("unsigned_status")
+    return isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
+
+
+def _unsigned(door: Door) -> list[dict]:
+    if not door.snapshot.switch or not _unsigned_got_in(door):
+        return []
+    t, row = door.last_check  # type: ignore[misc]
+    return [_fault("unsigned", "A call without a sign-in wasn't refused",
+                   f"The check at {times.moment(t)} got status {row['unsigned_status']}. "
+                   "If you don't know why, shut the door.", CHECK)]
+
+
+def step_words(row: dict[str, Any]) -> str:
+    """What a failed check's step did, in the page's words."""
+    failed = row.get("failed")
+    if failed == "register":
+        return "the connector's server didn't take the check"
+    if failed == "reach":
+        return "the address didn't reach this connector"
+    if failed == "unsigned":
+        status = row.get("unsigned_status")
+        if not isinstance(status, int) or isinstance(status, bool):
+            return "the call without a sign-in didn't connect"
+        if 200 <= status < 300:
+            return "a call without a sign-in was answered, not refused"
+        return f"the call without a sign-in got status {status}, not the refusal an app needs"
+    return f"it failed at its {failed} step" if isinstance(failed, str) else "it failed"
+
+
+def _check(door: Door) -> list[dict]:
+    if not door.snapshot.switch or not door.check_failed or _unsigned_got_in(door):
+        return []
+    t, row = door.last_check  # type: ignore[misc]
+    return [_fault("check", "The last check failed",
+                   f"At {times.moment(t)}, {step_words(row)}.", CHECK)]
+
+
+def _edge(door: Door) -> list[dict]:
+    edge = door.snapshot.edge
+    if (not door.snapshot.switch or edge not in ("cloudflare", "typed")
+            or door.check_failed):
+        return []
+    one = ("Cloudflare stands in front of the address" if edge == "cloudflare" else
+           "You typed the address, so Moxi can't see what stands in front of it")
+    if door.last_check is None:
+        two = "No check has run."
+    else:
+        two = f"The last check passed, at {times.moment(door.last_check[0])}."
+    return [_fault("edge", one, two, CHECK)]
+
+
+def _client_name(data: dict[str, Any] | None, client: Any) -> str:
+    known = (data or {}).get("clients", {}).get(client) if isinstance(client, str) else None
+    name = grants._shown(((known or {}).get("metadata") or {}).get("client_name"))
+    return name or "an app"
+
+
+def _code_line(label: str) -> str:
+    """The command that makes a new code with `label`, as one line this system's shell
+    runs as it is."""
+    from moxi.terminal import pasted_line
+
+    words = ["moxi", "connector", "code"]
+    words += [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    return pasted_line(words)
+
+
+def _burned(door: Door) -> list[dict]:
+    if not door.snapshot.switch or not door.burns:
+        return []
+    from .codes import BURN_WINDOW
+
+    t, row = door.burns[-1]
+    dropped = row.get("dropped") if isinstance(row.get("dropped"), list) else []
+    labels = [label for label in dropped if isinstance(label, str) and label]
+    one = "Many wrong sign-in codes were typed"
+    if len(labels) == 1:
+        one += f", so {labels[0]}'s code was dropped"
+    elif labels:
+        one += ", so the codes of " + ", ".join(labels) + " were dropped"
+    misses = [(m, r) for m, r in door.events
+              if r.get("kind") == "code-miss" and t - BURN_WINDOW < m <= t]
+    by: dict[str, int] = {}
+    for _, r in misses:
+        name = _client_name(door.data, r.get("client"))
+        by[name] = by.get(name, 0) + 1
+    if by:
+        who = ", ".join(f"{name} typed {n}" for name, n in by.items())
+        two = f"{who}, over {times.duration(t - misses[0][0])}, until {times.moment(t)}."
+    else:
+        two = f"The codes were dropped at {times.moment(t)}."
+    if not any(r.get("kind") == "code-redeemed" and t - BURN_WINDOW < m <= t
+               for m, r in door.events):
+        two += " Nobody got in."
+    return [_fault("burned", one, two, _code_line(labels[0]) if labels else None)]
+
+
+#: The Door's faults, in its order.
+FAULTS = (_still_on, _unsigned, _no_answer, _unknown, _tunnel_record, _no_address,
+          _other_address, _forwards, _check, _port, _edge, _served_faults, _stale, _grants,
+          _burned, _reuse)
 
 
 def faults(door: Door) -> list[dict[str, Any]]:
-    """Every fault of `door` that needs no call log, in the Door's order."""
+    """Every fault of `door`, in the Door's order."""
     return [fault for find in FAULTS for fault in find(door)]
+
+
+def _log_facts(address: str | None) -> tuple[tuple[float, dict[str, Any]] | None,
+                                             list[tuple[float, dict[str, Any]]],
+                                             list[tuple[float, dict[str, Any]]]]:
+    """From the call log's digest: the newest check of `address`, today's burns, and
+    today's sign-in events with those of the window before its first burn."""
+    from .codes import BURN_WINDOW
+
+    days = digests.shared().refresh()
+    last = None
+    if address is not None:
+        for day in days.values():
+            found = day.checks.get(address)
+            if found is not None and (last is None or found[0] >= last[0]):
+                last = found
+    start, end = digests.bounds(_today())
+    found_days = [days[name] for name in digests.files_of(start - BURN_WINDOW, end)
+                  if name in days]
+    burns = _events(found_days, start, end, "code-burned")
+    events = _events(found_days, start - BURN_WINDOW, end, "code-miss", "code-redeemed")
+    return last, burns, events
+
+
+def _last_check(found: tuple[float, dict[str, Any]] | None) -> dict[str, Any] | None:
+    if found is None:
+        return None
+    t, row = found
+    status = row.get("unsigned_status")
+    return {"at": t, "passed": bool(row.get("passed")),
+            "failed": row.get("failed") if isinstance(row.get("failed"), str) else None,
+            "unsigned_status": status if isinstance(status, int)
+            and not isinstance(status, bool) else None}
 
 
 def _tools(answer: dict[str, Any] | None) -> list[dict[str, Any]] | None:
@@ -924,26 +1082,33 @@ def read_door() -> dict[str, Any]:
     tunnel = tunnel_read()
     known, found = set_origin(values, tunnel)
     server, answer = ask_server()
+    data: dict[str, Any] | None
     try:
         data = read_grants()
         rows = listed(data, resource=found.resource if found else None,
                       days=int(values["refresh_days"]))
     except Unreadable:
-        rows = None
+        data, rows = None, None
+    switch = bool(values["enabled"])
+    # With the switch off no day file is opened.
+    last, burns, events = _log_facts(found.url if found else None) if switch else (
+        None, [], [])
     entry = None if tunnel in (NONE, UNREADABLE) else tunnel
-    snap = doctor.Snapshot(switch=bool(values["enabled"]), port=int(values["port"]),
+    snap = doctor.Snapshot(switch=switch, port=int(values["port"]),
                            public_url=str(values["public_url"]), address=entry, origin=found,
-                           answer=answer, error=None, last_check=None, last_call=None,
+                           answer=answer, error=None,
+                           last_check=dict(last[1]) if last else None, last_call=None,
                            grants=None)
     door = Door(snapshot=snap, server=server, tunnel=tunnel, known=known,
-                has_tunnel=installed("tunnel"), has_services=installed("services"), rows=rows)
+                has_tunnel=installed("tunnel"), has_services=installed("services"), rows=rows,
+                data=data, last_check=last, burns=burns, events=events)
     return _door_answer(
         switch=snap.switch, server=server, served=door.served, address=door.address,
         source=snap.source, edge=snap.edge, port=found.port if found else None,
         reached_ports=sorted(origins.REACHED_PORTS), local_port=snap.port,
         tunnel=UNREADABLE if tunnel == UNREADABLE else ENTRY if entry is not None else NONE,
         tunnel_state=str(entry.state) if entry is not None else None,
-        last_use=_last_use(rows), tools=_tools(answer), withheld=_names(answer, "withheld"),
+        last_use=_last_use(rows), last_check=_last_check(last), tools=_tools(answer), withheld=_names(answer, "withheld"),
         gates=_names(answer, "gates"), faults=faults(door))
 
 
@@ -956,7 +1121,7 @@ def door(call: Any) -> dict[str, Any]:
         return _door_answer(FAILED.format(type(exc).__name__))
 
 
-__all__ = ["ANSWERS", "BUSIEST_FROM", "BY_HAND", "CALLBACKS_SHOWN", "CALL_FIELDS",
+__all__ = ["ANSWERS", "BUSIEST_FROM", "BY_HAND", "CALLBACKS_SHOWN", "CALL_FIELDS", "CHECK",
            "DOOR_SETTINGS", "Door", "ENABLE", "ENDED_CLASSES", "ENTRY", "FAILED", "FAULTS",
            "GRANTS_UNREADABLE", "NOBODY", "NONE", "NOT_REFUSALS", "NOT_SENT", "OTHER_HOST",
            "REINSTALL", "RESTART", "SENDS", "SETTINGS_UNREADABLE", "SLOWED", "TUNNEL_ADD",
@@ -964,4 +1129,4 @@ __all__ = ["ANSWERS", "BUSIEST_FROM", "BY_HAND", "CALLBACKS_SHOWN", "CALL_FIELDS
            "Unreadable", "ask_server", "asked_day", "calls", "door", "earlier", "elsewhere",
            "ending", "faults", "installed", "listed", "oldest_kept", "parse_class", "places",
            "read_calls", "read_door", "read_grants", "read_refused", "read_settings",
-           "refused", "sent", "set_origin", "signins", "tunnel_read"]
+           "refused", "sent", "set_origin", "signins", "step_words", "tunnel_read"]

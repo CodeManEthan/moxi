@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The page server's `GET /api/door` gives `last_check`, the newest `moxi connector check`
+  of the address set, and the faults that come from it and from the call log: a call
+  without a sign-in that the check found let in (`unsigned`), a check that failed
+  (`check`), the edge Moxi can't see behind for Cloudflare and a typed address (`edge`),
+  and a burn of the sign-in codes today, with who typed the wrong codes and whether
+  anyone got in (`burned`). With the switch off it opens no day file.
 - The page server answers `GET /api/refused?day=`: what the door turned away that day,
   each request once and none of `moxi connector check`'s: calls with no sign-in the file
   knows, sign-ins that failed, registrations turned away and requests slowed; calls from

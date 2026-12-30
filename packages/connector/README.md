@@ -29,7 +29,10 @@ one-time code minted at your own terminal, and each key is minted there too.
   every one and forgets every client, so each app needs the connector added again.
 - `moxi connector check` probes the public address the way the apps reach it. It is the
   one command here that uses the network, and runs only when you type it.
-- `moxi connector log [--days N] [--json]` prints the call log.
+- `moxi connector log [--days N] [--json]` prints the call log. It is a file per UTC
+  day under the connector's state folder, 30 days kept; the oldest are deleted at start
+  and at each UTC midnight. Whatever reads it, the `ui` extra's page server included,
+  opens a file only for the time of one read, so the deletion never waits on a reader.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
