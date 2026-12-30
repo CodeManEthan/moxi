@@ -1,0 +1,37 @@
+{
+  "tip": "d2df6cb17eefb1bb3572c94df127aaa5fce43610",
+  "base": "e4bf3f4798d29b41a80f431d9f21f2c1c57ba917",
+  "command": "uv run --locked moxi-dev check --base e4bf3f4798d29b41a80f431d9f21f2c1c57ba917 (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=3000, timeout -s INT -k 30 3600)",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "services": "passed",
+    "ui": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/ui/tests/test_browser_gate_pages.py::test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap[small-360]",
+    "packages/ui/tests/test_browser_phone_band.py::test_sign_out_answered_200_or_403_goes_to_sign_in[200]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "services": 1,
+    "ui": 24,
+    "turns": 0,
+    "cache": 0,
+    "comms": 0,
+    "usage": 0
+  },
+  "duration_s": 3721,
+  "failure_text": {
+    "packages/ui/tests/test_browser_gate_pages.py::test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap[small-360]": ">       page.goto(\"/signin\")\n\ntests/test_browser_gate_pages.py:524: \nE           playwright._impl._errors.Error: Page.goto: Navigation to \"https://gw.moxi.test/signin\" is interrupted by another navigation to \"https://gw.moxi.test/signin?n=c95f32a82eaacbab\"\nE           Call log:\nE             - navigating to \"https://gw.moxi.test/signin\", waiting until \"load\"",
+    "packages/ui/tests/test_browser_phone_band.py::test_sign_out_answered_200_or_403_goes_to_sign_in[200]": "        open_band(page).get_by_role(\"button\", name=\"Sign out\").click()\n>       page.wait_for_url(SIGNIN)\n\ntests/test_browser_phone_band.py:510: \nE       playwright._impl._errors.TimeoutError: Timeout 20000ms exceeded.\nE       =========================== logs ===========================\nE       waiting for navigation to \"re.compile('/signin\\\\?n=[0-9a-f]+$')\" until 'load'\nE       ============================================================"
+  },
+  "notes": "The 3600 s bound cut the check during the launcher suite (about 75% through, no failures seen there), so no summary line was printed: launcher is marked failed only because it was cut, and any package planned after launcher never ran (the plan is unknown). Static steps and web passed. git is 2.43.0 (the git-core PPA is blocked), so repo ran in its fallback mode. Chromium 1243 was symlinked as 1248. The 2 ui browser failures each passed when rerun alone."
+}
