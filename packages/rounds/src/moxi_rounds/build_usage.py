@@ -40,6 +40,15 @@ older, or the build was commissioned longer ago than the queue keeps ended jobs 
 has no agent run and makes nothing incomplete. A launcher whose read fails makes no
 close: it is made again later.
 
+**The one pass** (`first_pass`) closes, from the same sources, every build of every
+project's rounds that landed in the `PASS_DAYS` days before it runs, each with a result
+and no guess, so a project with a history has usual ranges from its first day. The
+notice timer's pass runs it while it reads rounds (`notices.tell_stalls`), once: when
+every build it read is closed it writes its mark (`pass_mark`) and from then on reads
+nothing. A build already closed is left as it is, so
+a pass that is stopped or fails part way is taken up again by the next one and closes
+nothing twice.
+
 The calls are made after the round's write, outside its lock, and never raise but the
 test fence's refusal: a usage that is missing, older or failing leaves the round's own
 write as it is, and at a commission no guess is saved.
@@ -68,6 +77,10 @@ LAUNCHER_INTERFACE = 19
 KEEP_DAYS = 90
 #: The part of a run tied to the build with no step or role of its own.
 OTHER = "other"
+#: How many days back the one pass closes landed builds.
+PASS_DAYS = 90
+#: The mark the one pass writes once every build it read is closed, in rounds' state.
+PASS_MARK = "usage-first-pass"
 #: How a build ended, as its opening is closed.
 FINISHED = "finished"
 DROPPED = "dropped"
@@ -401,6 +414,79 @@ def after_landing(name: str, stage: str, *, settings=None, usage=None,
         return
 
 
+@dataclass(frozen=True)
+class Passed:
+    """What one run of the one pass did: whether it ran (`ran`, false once its mark is
+    written or without usage), the builds it `closed` or found closed, the ones it could
+    not (`failed`), the logs it could not read (`unread`), and whether it wrote its
+    mark (`marked`)."""
+
+    ran: bool = False
+    closed: int = 0
+    failed: int = 0
+    unread: int = 0
+    marked: bool = False
+
+
+def pass_mark(env=None):
+    """Where the one pass's mark is kept."""
+    from . import paths
+
+    return paths.state_dir(env) / PASS_MARK
+
+
+def first_pass(*, settings=None, usage=None, launcher=None, now: float | None = None,
+               env=None) -> Passed:
+    """Close in usage every build landed in the `PASS_DAYS` days before `now` that it has
+    no result of, each with a result and no guess; and once every one is, write the
+    mark that ends the pass for good. Nothing is done once the mark is written, nor
+    without usage. Raises nothing but the test fence's refusal."""
+    try:
+        mark = pass_mark(env)
+        if mark.exists():
+            return Passed()
+        usage = usage_api() if usage is None else usage
+        if usage is None:
+            return Passed()
+        from . import folders
+
+        at = time.time() if now is None else now
+        since = at - PASS_DAYS * _DAY_S
+        homes, _unresolved = folders.homes(settings)
+        launcher = launcher_api() if launcher is None else launcher
+        closed = failed = unread = 0
+        for home in homes:
+            for slug in folders.slugs(home.rounds_dir):
+                try:
+                    history = log.read_round(log.round_log(home.round_dir(slug)))
+                except UnfencedTest:
+                    raise
+                except Exception:  # noqa: BLE001 -- the log is read again next pass
+                    unread += 1
+                    continue
+                steps = None
+                for one in spans(history):
+                    if (one.ended != FINISHED or one.closed_at is None
+                            or one.closed_at < since):
+                        continue
+                    steps = flow_steps(history) if steps is None else steps
+                    if close(f"{home.project}/{slug}", one, steps, usage=usage,
+                             launcher=launcher, now=at):
+                        closed += 1
+                    else:
+                        failed += 1
+        marked = not failed and not unread
+        if marked:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text(log.stamp(at) + "\n", encoding="utf-8")
+        return Passed(ran=True, closed=closed, failed=failed, unread=unread,
+                      marked=marked)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- the next pass takes it up again
+        return Passed(ran=True, failed=1)
+
+
 def after_write(name: str, appended: Iterable[Mapping], history: Iterable[Mapping], *,
                 usage=None, launcher=None) -> None:
     """Tell usage what the events `appended` to the round `name`'s log did, `history`
@@ -456,6 +542,9 @@ __all__ = [
     "KEEP_DAYS",
     "LAUNCHER_INTERFACE",
     "OTHER",
+    "PASS_DAYS",
+    "PASS_MARK",
+    "Passed",
     "Span",
     "after_landing",
     "after_write",
@@ -463,6 +552,7 @@ __all__ = [
     "close_dropped",
     "cloud_checks",
     "epoch",
+    "first_pass",
     "flow_steps",
     "gather",
     "group",
@@ -470,6 +560,7 @@ __all__ = [
     "jobs_of",
     "keep_days",
     "launcher_api",
+    "pass_mark",
     "spans",
     "step_part",
     "usage_api",
