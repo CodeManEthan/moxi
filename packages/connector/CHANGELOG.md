@@ -17,6 +17,11 @@
   (`moxi doctor MODULE`), and the rows the connector raises over a provider's
   declarations and its own `startup` row say what is refused and what to do. The record
   a door that can't listen leaves says why for each reason it gives.
+- `moxi connector check`, and `code` and `key` when they can't reach the process, give the
+  fix the doctor's process row gives for the same silence of the control socket, from one
+  place: `moxi connector enable` when nothing listens; the restart's words and
+  `moxi doctor connector` when no answer came in time or the socket couldn't be used; the
+  restart's words alone when something else answered.
 - The announcement gives the Modules page its short line, `an MCP server for the Claude
   apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
   unit files and their digest are unchanged.

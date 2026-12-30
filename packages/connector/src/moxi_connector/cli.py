@@ -404,7 +404,7 @@ def _check(args, out: TextIO, *, fetch: probe.Fetch | None = None) -> int:
         raise Refused("the connector is off", "moxi connector enable")
     if snap.answer is None:
         raise Refused(f"the connector's process doesn't answer: {snap.error}",
-                      checks.RESTART)
+                      checks.silence_fix(snap.silence or "broken"))
     url = snap.answer.get("url")
     if not url:
         raise Refused("the connector has no public address", f"moxi tunnel add {TARGET}")
@@ -417,7 +417,7 @@ def _check(args, out: TextIO, *, fetch: probe.Fetch | None = None) -> int:
         done = probe.check(found, ask=ask, fetch=fetch or probe.fetch, provider=snap.edge)
     except ipc.IpcError as exc:
         raise Refused(f"the connector stopped answering during the check: {exc}",
-                      checks.RESTART) from None
+                      checks.silence_fix(checks.silence(exc))) from None
     steps, passed = done.steps, done.passed
     if done.row_error is not None:
         print(f"The check's result couldn't be written to the call log: {done.row_error}",
@@ -516,7 +516,7 @@ def _mint(name: str, method: str, params: dict[str, Any], env: dict[str, str]
     except ipc.IpcError as exc:
         print(f"{name}: the connector's process doesn't answer ({exc}), so no {what} is "
               "minted.", file=sys.stderr)
-        print(f"  fix: {checks.RESTART}", file=sys.stderr)
+        print(f"  fix: {checks.silence_fix(checks.silence(exc))}", file=sys.stderr)
         return codes.TEMPFAIL, None
     if not isinstance(got, dict) or not isinstance(got.get(what), str):
         print(f"{name}: the connector answered something that isn't a {what}.",
