@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On the phone `Sign out` signs the phone out and goes to the sign-in page, or says under
+  it why not. A session that ends while a page is open goes there too, past a page that
+  holds; only the gateway's marked 403, a push stream refused with it or no key counts,
+  and a 403 without the mark is one refused read, so the page stays.
 - On the phone the band ends with `This phone is <name>`, the name the phone was paired
   under, and `Sign out`, its last stop for Tab.
 - On the phone the shell mounts no side panel at any width, and Home counts what needs you

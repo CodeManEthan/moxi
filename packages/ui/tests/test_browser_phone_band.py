@@ -9,6 +9,7 @@ the picture set shows the phone's band and lines.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -344,6 +345,171 @@ def test_the_desks_band_has_no_foot(desk_shell, ui_contexts):
     expect(page.get_by_role("button", name="Sign out")).to_have_count(0)
 
 
+# --- signing out, and a session that ends ------------------------------------------------
+
+SIGNIN = re.compile(r"/signin\?n=[0-9a-f]+$")
+
+
+def test_sign_out_reaches_the_sign_in_page(full_gw, phones):
+    page, errors = phones(full_gw, 360)
+    home_on(page)
+    band = open_band(page)
+    band.get_by_role("button", name="Sign out").click()
+    page.wait_for_url(SIGNIN)
+    expect(page).to_have_title(re.compile("sign in", re.IGNORECASE))
+    assert policy_errors(errors) == []
+
+
+def test_a_revoke_while_home_is_open_reaches_the_sign_in_page(full_gw, phones):
+    shell, _ = full_gw
+    page, errors = phones(full_gw, 400)
+    home_on(page)
+    status, data = page.evaluate(_NAME_READ)
+    assert status == 200
+    status, listed = shell.session().get("/m/ui/api/gateway/devices")
+    assert status == 200, listed
+    ids = [device["id"] for device in listed["devices"] if device["name"] == data["name"]]
+    assert ids, listed
+    for device in ids:
+        status, answer = shell.session().post("/m/ui/api/gateway/revoke", {"id": device})
+        assert status == 200, answer
+    page.wait_for_url(SIGNIN)
+    expect(page.locator("moxi-ui-home")).to_have_count(0)
+    assert policy_errors(errors) == []
+
+
+#: Each way the client hears the computer, made to send one request in the page: a read
+#: (`api`), an upload, and the push stream, which the shell opens itself.
+_SEND = {
+    "api": """async () => { const c = await import("/m/ui/client.js"); await c.api("ui", "api/refused"); }""",
+    "upload": """async () => { const c = await import("/m/ui/client.js");
+                               await c.upload("ui", "api/refused", new Blob(["x"])); }""",
+}
+#: Counts the push stream's requests in `window.moxiPushes`, and with `replace` stores
+#: another key as the request named by `way` is answered, as another sign-in would.
+_WATCH = """([way, replace]) => {
+  window.moxiPushes = 0;
+  const swap = () => { if (replace) localStorage.setItem("moxi-ui-key", "replaced"); };
+  const fetchBefore = window.fetch;
+  window.fetch = async (...args) => {
+    const push = String(args[0]).includes("/api/push");
+    if (push) window.moxiPushes += 1;
+    const answer = await fetchBefore(...args);
+    if ((way === "push" && push) || (way === "api" && String(args[0]).includes("/api/refused"))) swap();
+    return answer;
+  };
+  const sendBefore = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...args) {
+    if (way === "upload") swap();
+    return sendBefore.apply(this, args);
+  };
+}"""
+_REFUSED = re.compile(r"^https?://[^/]+/m/ui/api/refused$")
+_PUSH = re.compile(r"^https?://[^/]+/m/ui/api/push\?")
+_MARK = {"Moxi-Refused": "session"}
+
+
+def _refusing(*, marked: bool, once: bool = False):
+    """A route handler that answers a 403, with the gateway's mark or without; with `once`
+    it answers a busy 503 after the first."""
+    calls = []
+
+    def answer(route) -> None:
+        calls.append(route.request.url)
+        if once and len(calls) > 1:
+            route.fulfill(status=503, content_type="application/json", body='{"error": "busy"}',
+                          headers={"Retry-After": "60"})
+            return
+        route.fulfill(status=403, body="", headers=_MARK if marked else {})
+    return answer, calls
+
+
+@pytest.mark.parametrize("way", ["api", "upload", "push"])
+@pytest.mark.parametrize("refusal", ["unmarked", "marked", "marked, of a key replaced since"])
+def test_on_the_phone_only_a_marked_refusal_of_the_key_stored_now_ends_the_session(
+        desk_shell, ui_contexts, on_page, way, refusal):
+    marked = refusal != "unmarked"
+    replaced = refusal.endswith("since")
+    handler, calls = _refusing(marked=marked, once=replaced)
+    watch = f"({_WATCH})({json.dumps([way, replaced])});"
+    on_page.extend([as_phone, lambda page: page.add_init_script(watch),
+                    lambda page: page.route(_PUSH if way == "push" else _REFUSED, handler)])
+    page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    if marked and not replaced:
+        if way != "push":
+            expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_visible()
+            page.evaluate(_SEND[way])
+        page.wait_for_url(SIGNIN)
+        return
+    if way == "push":
+        # The stream opens again after the refusal: a wait and a retry for an unmarked one,
+        # at once with the new key for one of a key replaced since.
+        page.wait_for_function("() => window.moxiPushes >= 2")
+    else:
+        expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_visible()
+        page.evaluate(_SEND[way])
+    # The page stays: one refused read, or one that says nothing of the session now.
+    assert calls
+    # (Home itself waits on the stream for what it draws, so with the stream refused its
+    # place is what stays.)
+    assert page.evaluate("document.querySelector('#moxi-panel > moxi-ui-page') !== null")
+    expect(page.locator("#moxi-notice")).to_be_hidden()
+    assert page.url == desk_shell.url + "/m/ui/"
+
+
+def test_an_ended_session_goes_to_sign_in_past_a_pages_hold(desk_shell, ui_contexts, on_page):
+    handler, _ = _refusing(marked=True)
+    on_page.extend([as_phone, lambda page: page.route(_REFUSED, handler)])
+    page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
+    dialogs = []
+    page.on("dialog", lambda dialog: (dialogs.append(dialog.type), dialog.dismiss()))
+    page.goto(desk_shell.url + "/m/ui/")
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_visible()
+    page.evaluate("""async () => { const c = await import("/m/ui/client.js"); c.holdLeave(() => {}); }""")
+    page.evaluate(_SEND["api"])
+    page.wait_for_url(SIGNIN)
+    assert dialogs == []
+
+
+#: Each answer of `/api/signout` that doesn't sign out, as a route answers it, and its line.
+NOT_SIGNED_OUT = {
+    "no answer": (lambda route: route.abort(), "Not signed out: no answer from the computer."),
+    "503": (lambda route: route.fulfill(status=503, body=""),
+            "Not signed out: Moxi on {host} has no address for phones right now."),
+    "500": (lambda route: route.fulfill(status=500, body=""), "Not signed out: the computer answered 500."),
+}
+_SIGNOUT = re.compile(r"^https?://[^/]+/api/signout$")
+
+
+@pytest.mark.parametrize("answer", list(NOT_SIGNED_OUT))
+def test_sign_out_that_isnt_answered_keeps_the_band_open_and_says_why(desk_shell, ui_contexts, on_page, answer):
+    respond, words = NOT_SIGNED_OUT[answer]
+    on_page.extend([as_phone, lambda page: page.route(_SIGNOUT, respond)])
+    page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    band = open_band(page)
+    sign_out = band.get_by_role("button", name="Sign out")
+    sign_out.click()
+    host = page.evaluate("location.hostname")
+    expect(band.locator("[data-line=not-signed-out]")).to_have_text(words.format(host=host))
+    expect(band).to_be_visible()
+    expect(sign_out).to_be_focused()
+    assert page.url == desk_shell.url + "/m/ui/"
+
+
+@pytest.mark.parametrize("answer", ["200", "403"])
+def test_sign_out_answered_200_or_403_goes_to_sign_in(desk_shell, ui_contexts, on_page, answer):
+    status = int(answer)
+    on_page.extend([as_phone, lambda page: page.route(_SIGNOUT, lambda route: route.fulfill(
+        status=status, content_type="application/json", body='{"ok": true}' if status == 200 else "",
+        headers={} if status == 200 else _MARK))])
+    page = ui_contexts(desk_shell, viewport={"width": 360, "height": 800}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    open_band(page).get_by_role("button", name="Sign out").click()
+    page.wait_for_url(SIGNIN)
+
+
 # --- render tests: a desk shell marked as the gateway's ---------------------------------
 
 def as_phone(page) -> None:
@@ -429,4 +595,18 @@ def test_the_phones_band_with_its_foot_cuts_off_no_text(desk_shell, ui_contexts,
     expect(band.locator(".moxi-pages-foot [data-line=phone]")).to_have_text(
         "This phone is Pixel 7 of the kitchen table")
     expect(band.locator(".moxi-pages-foot button")).to_have_text("Sign out")
+    ui_render(page, module="ui")
+
+
+@pytest.mark.render
+@pytest.mark.parametrize("answer", list(NOT_SIGNED_OUT))
+def test_each_not_signed_out_line_cuts_off_no_text(desk_shell, ui_contexts, ui_render, on_page, answer):
+    respond, words = NOT_SIGNED_OUT[answer]
+    on_page.extend([as_phone, phone_named("Pixel 7"), lambda page: page.route(_SIGNOUT, respond)])
+    page = ui_contexts(desk_shell, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto(desk_shell.url + "/m/ui/")
+    band = open_band(page)
+    band.get_by_role("button", name="Sign out").click()
+    line = band.locator("[data-line=not-signed-out]")
+    expect(line).to_have_text(words.format(host=page.evaluate("location.hostname")))
     ui_render(page, module="ui")

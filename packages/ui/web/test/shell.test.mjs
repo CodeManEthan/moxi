@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, phoneFoot, phoneNameOf, settingsShown, topName, where } from "../src/shell.ts";
+import { atDeskOnly, bandEntries, bandTab, deskLine, isCurrent, isHomeRoute, loadPanel, pageName, panelSignature, phoneFoot, phoneNameOf, settingsShown, signInPath, signOutLine, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", windowed: false });
@@ -361,4 +361,15 @@ test("on the phone Sign out is the band's last stop, and Tab from it closes the 
   assert.equal(bandTab("button", 5, true, false), null);
   // A small install's band: Home, Modules, Sign out.
   assert.equal(bandTab(2, 3, false, false), "close");
+});
+
+test("Sign out goes to the sign-in page on 200 or 403, and otherwise says why not", () => {
+  assert.equal(signOutLine(200, "box.example.ts.net"), null);
+  assert.equal(signOutLine(403, "box.example.ts.net"), null);
+  assert.equal(signOutLine(0, "box.example.ts.net"), "Not signed out: no answer from the computer.");
+  assert.equal(signOutLine(503, "box.example.ts.net"),
+               "Not signed out: Moxi on box.example.ts.net has no address for phones right now.");
+  assert.equal(signOutLine(500, "box.example.ts.net"), "Not signed out: the computer answered 500.");
+  assert.equal(signOutLine(404, "box.example.ts.net"), "Not signed out: the computer answered 404.");
+  assert.equal(signInPath("4d26e0b6e9a6e924"), "/signin?n=4d26e0b6e9a6e924");
 });
