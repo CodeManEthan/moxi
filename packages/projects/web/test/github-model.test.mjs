@@ -131,4 +131,8 @@ test("a path is one word in either shell", () => {
   assert.equal(shellWord("/home/you/my x", false), "'/home/you/my x'");
   assert.equal(shellWord("/home/you/it's", false), "'/home/you/it'\\''s'");
   assert.equal(shellWord("C:\\Users\\you\\it's", true), "'C:\\Users\\you\\it''s'");
+  // PowerShell ends a single-quoted string at a typographic quote too: each is doubled.
+  assert.equal(shellWord("C:\\Users\\you\\it\u2019s \u2018a\u2019 \u201a\u201b", true),
+               "'C:\\Users\\you\\it\u2019\u2019s \u2018\u2018a\u2019\u2019 \u201a\u201a\u201b\u201b'");
+  assert.equal(shellWord("/home/you/it\u2019s", false), "'/home/you/it\u2019s'");
 });

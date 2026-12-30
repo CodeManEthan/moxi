@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: every test shell puts a `gh` signed in nowhere among its stand-ins,
+  so no page server under it runs the machine's own `gh` or reaches GitHub; a test's own
+  `gh` first on the PATH still wins. `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise forms
+  are left out of a test shell's environment, also when a test's `env` names them.
 - The phone's offline page shows when Moxi last answered as a row between rules, the
   key on the left and the day and time on the right, and leaves the row out when it
   isn't known. The retry line sits close under `Try again`, and a last line says that

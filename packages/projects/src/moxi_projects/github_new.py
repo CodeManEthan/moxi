@@ -93,7 +93,7 @@ def scrub(text: str) -> str:
     return _TOKEN.sub("[token]", text)
 
 
-def first_line(text: str) -> str:
+def last_line(text: str) -> str:
     """The last line of `text` that holds anything, scrubbed: what `gh` says it failed
     on. Empty for nothing."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -288,15 +288,20 @@ def _git_top(root: str, timeout_s: float) -> bool:
 
 
 def _origin(root: str, timeout_s: float) -> str | None:
-    """The address of `root`'s `origin`, or None for none; `""` when git didn't say."""
+    """The address of `root`'s `origin`, or None for none; `""` when git didn't say
+    within `timeout_s`, which both of its git calls share."""
     import moxi.git
 
     if timeout_s <= 0:
         return ""
+    deadline = time.monotonic() + timeout_s
     url = moxi.git.run(root, "remote", "get-url", "origin", timeout_s=timeout_s)
     if url.ok:
         return url.shown.strip()
-    listed = moxi.git.run(root, "remote", timeout_s=max(timeout_s, 0.1))
+    left_s = deadline - time.monotonic()
+    if left_s <= 0:
+        return ""
+    listed = moxi.git.run(root, "remote", timeout_s=left_s)
     if listed.ok and "origin" not in listed.shown.split():
         return None
     return ""
@@ -351,7 +356,7 @@ def create(root: str, name: str, *, visibility: str, mark: Callable[[str], list[
         except Exception:  # noqa: BLE001 - a mark that fails leaves the repo as it is
             return Outcome(MADE, repo=repo, marked=False)
         return Outcome(MADE, repo=repo, marked=True, lines=[scrub(line) for line in lines])
-    line = first_line(ran.err or ran.out)
+    line = last_line(ran.err or ran.out)
     there = _name_state(gh, owner, name)
     connected = _named(_origin(root, gh.left_s()) or "") if there == "yes" else None
     if there == "yes" and connected is not None and connected.lower() == repo.lower():
@@ -402,5 +407,5 @@ def answer_of(outcome: Outcome, *, root: str, visibility: str,
 __all__ = ["CONNECTED_ALREADY", "CREATE_S", "DBUS_ENV", "GH_HOST_ENV",
            "GH_PROMPT_DISABLED_ENV", "GITHUB_HOST", "KEYRING_S", "MADE", "MARK_S", "NO_ACCOUNT",
            "NO_BUS", "NO_REPO", "NOT_CONNECTED", "READ_S", "REFUSED", "REREAD_S", "TIMEOUT",
-           "Found", "Gh", "Outcome", "Ran", "account", "answer_of", "create", "find_gh", "first_line",
-           "gh_env", "keyring_locked", "name_state", "run_gh", "scrub", "url_of"]
+           "Found", "Gh", "Outcome", "Ran", "account", "answer_of", "create", "find_gh",
+           "gh_env", "keyring_locked", "last_line", "name_state", "run_gh", "scrub", "url_of"]
