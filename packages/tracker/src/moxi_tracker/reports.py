@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 FUTURE_S = 300
 EVENTS = ("at", "enter", "leave")
+FACTS = ("place", "driving", "asleep")
 
 
 class Position(NamedTuple):
@@ -43,6 +44,11 @@ class StoredReport:
     sender: str
     arrived: float
     report: Report
+    #: The facts a door report counts for, kept from its arrival. None counts for all.
+    counts: frozenset[str] | None = None
+
+    def counts_for(self, fact: str) -> bool:
+        return self.counts is None or fact in self.counts
 
     @property
     def too_far_ahead(self) -> bool:
@@ -118,7 +124,8 @@ def _owntracks(raw: dict) -> dict | None:
             speed = raw.get("vel")
             return {"at": raw.get("tst"), "lat": raw.get("lat"), "lon": raw.get("lon"),
                     "accuracy_m": number(raw.get("acc"), "acc", minimum=0),
-                    "speed_mps": None if speed is None else number(speed, "vel", minimum=0) / 3.6}
+                    "speed_mps": None if speed is None or speed_unknown(speed)
+                    else number(speed, "vel", minimum=0) / 3.6}
         case "transition":
             event = raw.get("event")
             if event not in ("enter", "leave"):
@@ -126,6 +133,11 @@ def _owntracks(raw: dict) -> dict | None:
             return {"at": raw.get("tst"), "event": event, "place": raw.get("desc")}
         case _:
             return None
+
+
+def speed_unknown(speed: object) -> bool:
+    """Whether an OwnTracks `vel` is the negative number a phone sends for no speed."""
+    return isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed < 0
 
 
 def distance_m(first: Position, second: Position) -> float:

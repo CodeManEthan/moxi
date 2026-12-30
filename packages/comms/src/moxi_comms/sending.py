@@ -256,7 +256,11 @@ class SendResult:
     one `Recipient` per resolved name on a send that posted or would post. `notes` are
     the NOTE lines, in the order the verb says them. `replies_until` is the Unix time
     until which the posted message takes replies, None when it takes none, a mark that
-    was asked for and couldn't be kept included. `lines()` is the verb's text."""
+    was asked for and couldn't be kept included. `reply_notes` are the lines about a
+    posted reply that the module that keeps questions answered, worded for a sender who
+    can run no command: its lines, and on a failure `not marked` with the reason and
+    `STILL_OPEN`, never its commands; empty on every other send. `lines()` is the
+    verb's text."""
 
     outcome: str
     message_id: str | None = None
@@ -267,6 +271,7 @@ class SendResult:
     #: The verb's `moxi.exit` code; None reads the outcome's (`EXIT_CODES`).
     code: int | None = None
     replies_until: float | None = None
+    reply_notes: tuple = ()
 
     @property
     def exit_code(self) -> int:
@@ -297,6 +302,9 @@ class _Capture:
     code: int | None = None
     #: Until when the posted message takes replies, as the daemon said it kept the mark.
     replies_until: float | None = None
+    #: What the asks provider answered about the posted reply, with no command
+    #: (`SendResult.reply_notes`).
+    reply_notes: tuple = ()
     #: The identity a delete went out as while the operator's stamp in its environment
     #: was ignored (`claimhold.sender_verdict`); None when no stamp was.
     stamp_ignored: str | None = None
@@ -1989,6 +1997,8 @@ SEE_UNREAD = ("{see}: the module that records questions doesn't take references 
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
+#: What follows `NOT_MARKED` in the chat and on the Comms page.
+STILL_OPEN = "What was not marked is still open."
 
 
 def _listed(args, field_name) -> list:
@@ -2156,9 +2166,11 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
     """What runs once the message is posted: its questions recorded, the message marked as
     kept by the provider once it recorded any of them (`kept_asks`), and a person's reply
-    handed to the provider. A failure is said, never raised; one that leaves a question
-    unrecorded makes the send exit 1. A mark that can't be written is logged and changes
-    nothing else: comms then counts the ask as well."""
+    handed to the provider with the send's `cures`. A failure is said, never raised; one
+    that leaves a question unrecorded makes the send exit 1. A mark that can't be written
+    is logged and changes nothing else: comms then counts the ask as well. What the
+    provider answers about a reply is said as notes (`_reply_lines`), so every caller
+    that shows a send's notes shows it, and kept as the result's `reply_notes`."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
@@ -2180,17 +2192,28 @@ def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_
         try:
             answer = plan.replied_to.replied({"reply_id": str(message_id),
                                               "referent_id": str(reply_to),
-                                              "by": sender.qualified})
+                                              "by": sender.qualified,
+                                              "cures": getattr(ctx, "cures", CURES_CLI)})
         except Exception as exc:  # noqa: BLE001
             log.exception("the asks provider's replied failed")
             answer = {"failed": f"{type(exc).__name__}: {exc}"}
         lines, failed, commands = asks_mod.outcome(answer)
-        for line in lines:
-            ctx.say(line)
-        if failed is not None:
-            ctx.say(NOT_MARKED.format(why=failed))
-            for command in commands:
-                ctx.say(command)
+        for line in _reply_lines(lines, failed, commands, runs_commands=not _connector(ctx)):
+            ctx.note(line)
+        _keep(ctx, reply_notes=tuple(_reply_lines(lines, failed, commands,
+                                                  runs_commands=False)))
+
+
+def _reply_lines(lines, failed, commands, *, runs_commands: bool) -> list:
+    """What a send says of the provider's answer about a reply: each of its lines, and on
+    a failure `NOT_MARKED` with the reason, then each command where the sender can run
+    one, or `STILL_OPEN` where they can't (`runs_commands` false: the chat, and the
+    result's `reply_notes`, which the comms page shows)."""
+    said = list(lines)
+    if failed is not None:
+        said.append(NOT_MARKED.format(why=failed))
+        said += list(commands) if runs_commands else [STILL_OPEN]
+    return said
 
 
 #: A `moxi comms send` to an identity comms has never seen bound, without `--new-name`.
@@ -3248,7 +3271,8 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
                       notes=notes, said=said, code=capture.code,
-                      replies_until=capture.replies_until)
+                      replies_until=capture.replies_until,
+                      reply_notes=tuple(capture.reply_notes))
 
 
 def unchecked_line(state) -> str:

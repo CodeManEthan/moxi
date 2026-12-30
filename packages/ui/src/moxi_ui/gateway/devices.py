@@ -11,6 +11,13 @@ stale device signs in to nothing and stays listed until it is revoked, so the us
 phones to pair again. Revoking deletes the device from the file; the shell's tick then ends
 its sessions. At most `LIMIT` devices are kept.
 
+The file also holds `removed`, the devices revoked last: each entry the device's id, its
+passkey's credential id (None for a device paired without a passkey) and when it was
+revoked, newest last, at most `REMOVED_LIMIT`. `revoke` adds the entry in the write that
+deletes the device, and every other write carries the list. A device a new pairing
+replaces is not on it. A `removed` key or entry that isn't one is left out and the
+devices still load.
+
 The shell, the CLI and the tunnel's change listener each change the file in their own
 process; the file's lock makes them take turns.
 """
@@ -28,14 +35,16 @@ from typing import Any
 
 from moxi import files
 
-__all__ = ["DEVICES_FILE", "GATEWAY_DIR", "LIMIT", "Device", "Devices", "Full", "devices_path",
-           "gateway_dir"]
+__all__ = ["DEVICES_FILE", "GATEWAY_DIR", "LIMIT", "REMOVED_LIMIT", "Device", "Devices", "Full",
+           "Removed", "devices_path", "gateway_dir"]
 
 #: The gateway's directory under the ui's state directory.
 GATEWAY_DIR = "gateway"
 DEVICES_FILE = "devices.json"
 #: At most this many devices are kept.
 LIMIT = 20
+#: At most this many revoked devices are remembered.
+REMOVED_LIMIT = 20
 _FORMAT = 1
 
 
@@ -64,6 +73,19 @@ class Device:
     @property
     def passkey(self) -> bool:
         return self.credential is not None
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Removed:
+    """One revoked device: its id, its passkey's credential id (base64url, or None for a
+    device paired without a passkey), and when it was revoked."""
+
+    device: str
+    credential: str | None
+    at: float
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -105,11 +127,25 @@ def _device(item: object) -> Device | None:
     return device
 
 
-def _parse(data: bytes | None) -> list[Device]:
-    """The devices in the file's bytes. Raises `ValueError` for a file that isn't one, so
-    a change never writes over a file it can't read."""
+def _removed(item: object) -> Removed | None:
+    if not isinstance(item, dict) or set(item) != set(Removed.__dataclass_fields__):
+        return None
+    entry = Removed(**item)
+    if not isinstance(entry.device, str) or not entry.device:
+        return None
+    if entry.credential is not None and not (isinstance(entry.credential, str)
+                                             and entry.credential):
+        return None
+    if isinstance(entry.at, bool) or not isinstance(entry.at, (int, float)):
+        return None
+    return entry
+
+
+def _parse(data: bytes | None) -> tuple[list[Device], list[Removed]]:
+    """The devices and the removed list in the file's bytes. Raises `ValueError` for a
+    file that isn't one, so a change never writes over a file it can't read."""
     if data is None:
-        return []
+        return [], []
     value = json.loads(data)
     if not isinstance(value, dict) or value.get("format") != _FORMAT:
         raise ValueError("devices.json is not a devices file of a known format")
@@ -121,11 +157,15 @@ def _parse(data: bytes | None) -> list[Device]:
         device = _device(item)
         if device is not None:
             found.append(device)
-    return found
+    entries = value.get("removed")
+    removed = [entry for entry in map(_removed, entries if isinstance(entries, list) else ())
+               if entry is not None]
+    return found, removed[-REMOVED_LIMIT:]
 
 
-def _dump(devices: list[Device]) -> bytes:
-    data = {"format": _FORMAT, "devices": [d.as_dict() for d in devices]}
+def _dump(devices: list[Device], removed: list[Removed]) -> bytes:
+    data = {"format": _FORMAT, "devices": [d.as_dict() for d in devices],
+            "removed": [entry.as_dict() for entry in removed[-REMOVED_LIMIT:]]}
     return json.dumps(data, indent=1, sort_keys=True).encode("utf-8") + b"\n"
 
 
@@ -140,12 +180,17 @@ class Devices:
     def of(cls, state_dir: str | os.PathLike, **kwargs: Any) -> Devices:
         return cls(devices_path(state_dir), **kwargs)
 
-    def all(self) -> list[Device]:
-        """Every device; none when the file is missing or can't be read."""
+    def read(self) -> tuple[list[Device], list[Removed]]:
+        """Every device and the removed list, from one read of the file; neither when the
+        file is missing or can't be read."""
         try:
             return _parse(self.path.read_bytes())
         except (OSError, ValueError):
-            return []
+            return [], []
+
+    def all(self) -> list[Device]:
+        """Every device; none when the file is missing or can't be read."""
+        return self.read()[0]
 
     def get(self, device_id: str) -> Device | None:
         return next((d for d in self.all() if d.id == device_id), None)
@@ -154,9 +199,17 @@ class Devices:
         """The device whose passkey has the credential id `credential` (base64url)."""
         return next((d for d in self.all() if d.credential == credential), None)
 
-    def _change(self, fn: Callable[[list[Device]], list[Device]]) -> None:
+    def _change(self, fn: Callable[[list[Device]], list[Device]], *,
+                remove: Callable[[list[Removed]], list[Removed]] | None = None) -> None:
+        """Write the devices `fn` makes of the file's, with the removed list as it is, or
+        as `remove`, called after `fn`, makes it."""
+        def changed(old: bytes | None) -> bytes:
+            devices, removed = _parse(old)
+            devices = fn(devices)
+            return _dump(devices, removed if remove is None else remove(removed))
+
         files.private_dir(self.path.parent)
-        files.update(self.path, lambda old: _dump(fn(_parse(old))), mode=0o600)
+        files.update(self.path, changed, mode=0o600)
 
     def add(self, *, name: str, credential: str | None, public_key: str | None,
             sign_count: int, host: str, provider: str, change: str,
@@ -179,18 +232,22 @@ class Devices:
         return device
 
     def revoke(self, device_id: str) -> bool:
-        """Delete the device; False when the file doesn't hold it."""
-        found = []
+        """Delete the device and add it to the removed list, in one write; False when the
+        file doesn't hold it."""
+        found: list[list[Device]] = []
+        now = self.clock()
 
         def without(devices: list[Device]) -> list[Device]:
-            kept = [d for d in devices if d.id != device_id]
-            found.append(len(kept) != len(devices))
-            return kept
+            found.append([d for d in devices if d.id == device_id])
+            return [d for d in devices if d.id != device_id]
+
+        def noted(removed: list[Removed]) -> list[Removed]:
+            return [*removed, *(Removed(d.id, d.credential, now) for d in found[-1])]
 
         if not self.path.exists():
             return False
-        self._change(without)
-        return found[-1]
+        self._change(without, remove=noted)
+        return bool(found[-1])
 
     def used(self, device_id: str, sign_count: int | None = None) -> None:
         """Note a sign-in: the last-used time, and the new sign count when given."""

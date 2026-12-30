@@ -325,6 +325,12 @@ def test_guard_answers_a_refusal_with_an_empty_body_and_the_header_set(pages):
     assert pages.CALLS == []
 
 
+def test_guards_refusal_of_a_token_carries_no_refused_mark(pages):
+    chain, _ = served(pages)
+    answer = run(drive(chain, scope(path="/api/summary", token=False)))
+    assert answer.status == 403 and answer.header("moxi-refused") is None
+
+
 def test_guard_refuses_on_the_listener_it_arrived_on(pages):
     chain, _ = served(pages)
     # TCP needs the exact Host; a Unix socket runs no Host gate.

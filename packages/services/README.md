@@ -631,7 +631,9 @@ first while one fails, and its `Services` link opens this page filtered to the p
   says so. Adding and removing a row stay at the desk, and the phone doesn't see the
   projects list. Every text that carries the supervisor's or a command's words is
   redacted on the way out, and a store that can't be read is named on the phone without
-  its path.
+  its path. The page's announcement says it is a page for the phone with `phone_needs`, the
+  other modules its phone screen is made of: an empty list, since that screen reads and
+  acts through services' own routes.
 - **Approving on the page.** An opened timer's or daemon's row shows its approval, in
   its `Approval` line: waiting, approved, running without approval, declined, changed or
   ended. A page opened with `moxi ui open` at your own terminal carries your person mark.

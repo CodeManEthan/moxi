@@ -638,8 +638,9 @@ def test_no_two_writes_together_pass_a_cap(conn, workers, race):
             assert found.out == 1
 
 
-def test_a_command_childs_stamp_replaces_any_inherited_one():
-    env = counting.run_env("req-1", {"MOXI_LAUNCHER_QUEUE_RUN": "old", "KEEP": "1"})
+def test_a_command_childs_stamp_replaces_any_inherited_one_and_drops_tracker_access():
+    env = counting.run_env("req-1", {"MOXI_LAUNCHER_QUEUE_RUN": "old",
+                                     "MOXI_TRACKER_ACCESS": "on", "KEEP": "1"})
     assert env == {"MOXI_LAUNCHER_QUEUE_RUN": "req-1", "KEEP": "1"}
 
 

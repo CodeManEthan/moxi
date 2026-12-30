@@ -107,6 +107,7 @@ class Rpc:
             "options": self._options,
             "options.set": self._options_set,
             "put_in": self._put_in,
+            "relaunch.ask": self._relaunch_ask,
             "report": self._report,
             "report.accepted": self._report_accepted,
             "report.ended": self._report_ended,
@@ -193,6 +194,13 @@ class Rpc:
     async def _facts(self, conn, params: dict) -> dict:
         facts = await self.ep.facts_async()
         return facts.to_wire()
+
+    async def _relaunch_ask(self, conn, params: dict) -> dict:
+        session_id = params.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise invalid("session_id is a non-empty string")
+        at = await self._in_thread(self.ep.relaunch_asked_at, session_id)
+        return {"asked_at": at}
 
     async def _agents(self, conn, params: dict) -> dict:
         self._needs("agents")

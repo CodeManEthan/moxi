@@ -15,6 +15,7 @@ import asyncio
 import inspect
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -607,11 +608,21 @@ def test_steer_beside_held_is_refused_and_posts_nothing(page_rig, path):
 def test_a_check_that_asks_to_steer_answers_what_it_answers_without(page_rig):
     rig = page_rig
     four(rig)
+    started = time.monotonic()
     plain = page_act("/api/check", to=CODER)
     asked = page_act("/api/check", to=CODER, steer=True)
+    took_s = time.monotonic() - started
     drop = lambda answer: {**answer, "recipients": [  # noqa: E731 -- one comparison
-        {k: v for k, v in r.items() if k != "steers"} for r in answer["recipients"]]}
+        {k: v for k, v in r.items() if k not in {"steers", "cold_at"}}
+        for r in answer["recipients"]]}
     assert drop(plain) == drop(asked)
+    # The cold-at is the floor of the verb's clock less the daemon's age, read a moment
+    # later, plus the lifetime: two checks can floor it a second apart, and further only
+    # by as long as they took between them.
+    colds = [(r["cold_at"], s["cold_at"])
+             for r, s in zip(plain["recipients"], asked["recipients"], strict=True)]
+    assert colds and all(a is not None and b is not None for a, b in colds), colds
+    assert all(abs(a - b) <= took_s + 1 for a, b in colds), (colds, took_s)
 
 
 # =========================================================================== the words

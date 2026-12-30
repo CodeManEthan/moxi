@@ -171,6 +171,7 @@ METHODS = {
     "session": (None, {"harness", "pid", "endpoint_pid", "session_id", "earlier", "cwd",
                        "nonce", "started", "endpoint_version", "mod_version", "code"}),
     "facts": (None, "facts"),
+    "relaunch.ask": (None, {"asked_at"}),
     "agents": ("agents", "agents"),
     "shells": ("shells", {"entries", "complete", "at"}),
     "deliver": ("deliver", {"delivery", "ref"}),
@@ -715,6 +716,9 @@ def test_the_result_shapes_of_the_reads(connect):
     facts = results.from_wire(client.call("facts", {}, timeout_s=5))
     assert isinstance(facts, results.Facts) and facts.turn_number == 0 and facts.turn is None
     assert set(client.call("facts", {}, timeout_s=5)) == {"kind", *VALUES["facts"]}
+    assert client.call("relaunch.ask", {"session_id": "other"}, timeout_s=5) == {
+        "asked_at": None,
+    }
     watch, _ = connect(ep=ep)
     first = watch.call("watch", {}, timeout_s=5)
     assert set(first) == METHODS["watch"][1]

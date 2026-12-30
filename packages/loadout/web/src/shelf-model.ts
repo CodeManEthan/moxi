@@ -85,23 +85,26 @@ function gets(item: ViewItem, view: View, cells: readonly CellView[]): string[] 
 
 /** The note on a row only where a shown harness doesn't get the item: `Claude Code only`
  * (listed for it alone), `Off for Codex` (turned off there), `not read by Codex` (listed
- * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there). */
+ * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there).
+ * The `only` half leaves out each harness another half names, and is left out with none. */
 function limitNote(item: ViewItem, given: string[], view: View): string | null {
   const missing = view.shown.filter((harness) => !given.includes(harness));
   if (missing.length === 0) return null;
   if (item.disabled.includes("*")) return "Off for every harness";
   const listed = item.harnesses === null ? view.harnesses : item.harnesses;
   const notRead = unread(item, view);
-  const parts: string[] = [];
-  if (missing.some((harness) => !listed.includes(harness))) {
-    parts.push(`${joinAnd(listed.map(harnessWord))} only`);
-  }
   const off = missing.filter((harness) => listed.includes(harness) && item.disabled.includes(harness));
-  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
   const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
-  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
   const noPlace = missing.filter((harness) => listed.includes(harness) && !off.includes(harness)
     && !notRead.includes(harness));
+  const only = listed.filter((harness) => !off.includes(harness) && !unreadShown.includes(harness)
+    && !noPlace.includes(harness));
+  const parts: string[] = [];
+  if (only.length > 0 && missing.some((harness) => !listed.includes(harness))) {
+    parts.push(`${joinAnd(only.map(harnessWord))} only`);
+  }
+  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
+  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
   if (noPlace.length > 0) parts.push(`not for ${joinAnd(noPlace.map(harnessWord))}`);
   if (parts.length === 0) return null;
   const note = parts.join(" · ");

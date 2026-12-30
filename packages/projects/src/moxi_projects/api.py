@@ -1,5 +1,6 @@
-"""The projects API, interfaces 1 to 4: the list of named places, read in process, and an
-agent's own folder made and taken back.
+"""The projects API, interfaces 1 to 5: the list of named places, read in process, an
+agent's own folder made and taken back, and the packages a project's agents aren't told
+about.
 
 A module that takes projects as optional reaches this through the core, `available()`
 first and `load()` only on yes:
@@ -39,6 +40,11 @@ holds the steps):
 - `take_back(made)`: undoes one `make_agent_project`, returning a sentence for each thing
   that stays.
 
+Interface 5 is interface 4 and one read of projects' config:
+
+- `packages_left_out(key)`: the names of the packages the agents of project `key` aren't
+  told about, from the setting `packages.left_out_by_project`, which only the operator changes.
+
 A missing store is an answer, not an error: no projects, `NotFound`, None. A store this
 code can't read raises `Unreadable` (with the reason and the fix); one written by a newer
 version of projects raises `TooNew`, which is both an `Unreadable` and the core's
@@ -51,8 +57,8 @@ verbs and page make the rest.
 
 This module sits on hook paths, so it imports `os`, `sqlite3`, `collections.abc`, `types`
 (which `os` and `importlib` have loaded already) and the core's store helper, and nothing
-heavier: no `dataclasses`, `pathlib` or `typing` of its own. Interface 4's calls load their
-code inside the call, as `kinds()` does.
+heavier: no `dataclasses`, `pathlib` or `typing` of its own. The calls of interfaces 4
+and 5 load their code inside the call, as `kinds()` does.
 """
 
 from __future__ import annotations
@@ -473,6 +479,26 @@ def take_back(made: MadeProject) -> tuple[str, ...]:
     return agent_projects.take_back(made)
 
 
+def packages_left_out(key: str) -> tuple[str, ...]:
+    """The names of the packages the agents of project `key` aren't told about
+    (interface 5): the entry of projects' setting `packages.left_out_by_project` for `key`, matched
+    ignoring case, each name once and in the order written. Empty when the setting holds
+    none for it, which is every package told about, and so for a key no project has. A
+    name is a package's as written there: it may be one that is not installed. Reads the
+    config and never the store, and writes nothing. Raises `ProjectsError`, with the
+    reason and the fix, when the config can't be read."""
+    import moxi.config
+
+    from . import settings
+
+    try:
+        return settings.left_out_of(settings.read_packages_left_out(), key)
+    except moxi.config.ConfigError as exc:
+        where = exc.file or "projects' config"
+        raise ProjectsError(f"{where} {exc.problem}, so the packages a project's agents "
+                            "aren't told about can't be read", exc.fix) from exc
+
+
 def for_path(path: str) -> Project | None:
     """The project directory `path` is in, or None.
 
@@ -674,4 +700,4 @@ def _main_work_tree(top: str) -> str | None:
 __all__ = ["ProjectsError", "NotFound", "Unreadable", "TooNew", "Busy", "Project", "Kind",
            "Question", "Kinds", "AgentsDir", "MadeProject", "DEFAULT_KIND", "list_projects",
            "get", "for_path", "for_paths", "kinds", "agents_dir", "make_agent_project",
-           "take_back"]
+           "take_back", "packages_left_out"]

@@ -16,6 +16,20 @@
 - Home's Add project form has `Lead agent` right under the name, filled with the
   project's name and `-lead` until you type in it; cleared, it stays empty. The prefilled
   lead's questions show before anything is sent, as a typed lead's do.
+- A project can keep the packages its agents aren't told about: the setting
+  `packages.left_out_by_project`, a table from a project's key to package names, empty as shipped.
+  Only the operator changes it: an agent's `moxi config set` of it becomes a request
+  (`CONFIG_FENCE`), and the page server's new `POST /api/packages-set` takes a project's
+  list only from a page opened from the operator's own terminal. `GET /api/packages`
+  lists the packages that have a text at an agent's start, with their summaries and
+  whether a project's agents are told about each. The API gains interface 5,
+  `packages_left_out(key)`.
+- Removing a project takes its entry out of `packages.left_out_by_project`, and a link module may
+  offer `on_removed(project)` to let go of what it keeps under the project's key. When
+  either fails the project is removed all the same, and the answer names what stays and
+  the command that clears it: `warning:` lines from `moxi projects remove` (`warnings`
+  with `--json`) and `warnings` in the answer of the page's remove.
+
 - A repository `moxi projects add --create`, the page's create or `moxi projects promote
   --create` makes gets one empty first commit, `First commit`, so a build can start in
   it at once. It is made under your own Git name and email, never a guessed one, and

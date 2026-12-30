@@ -40,10 +40,10 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then each machine's table.
 CONFIG_CHECK = "moxi_machines.settings:check_text"
 #: Run at every install, upgrade and `--setup-only`: the first install in a home puts
-#: machines on a turns start list the user set.
+#: machines on a turns start list the user set, which sets the start line's place.
 SETUP = "moxi_machines.setup:setup"
-#: `moxi doctor machines`' rows: the record, the ssh client here, and whether machines is
-#: on turns' start list. None of them reaches a machine.
+#: `moxi doctor machines`' rows: the record, the ssh client here, and whether turns'
+#: start plan skips machines. None of them reaches a machine.
 DOCTOR = "moxi_machines.doctor:rows"
 #: The marker that the first install's start-list step has run in this home: nothing
 #: else holds what it says, so it is kept and can't be rebuilt. The watch's record of

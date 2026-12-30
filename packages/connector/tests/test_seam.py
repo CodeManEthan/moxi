@@ -457,9 +457,11 @@ def test_the_provider_interface_is_standard_library_only():
 
 
 def test_loading_the_whole_host_imports_nothing_of_comms():
+    # The page modules (`uipage*`) reach ui on purpose; only a page server imports them.
     code = ("import sys, importlib, pkgutil, moxi_connector\n"
             "for m in pkgutil.iter_modules(moxi_connector.__path__):\n"
-            "    importlib.import_module('moxi_connector.' + m.name)\n"
+            "    if not m.name.startswith('uipage'):\n"
+            "        importlib.import_module('moxi_connector.' + m.name)\n"
             "print(sorted(n for n in sys.modules if n.startswith(('moxi_comms', 'moxi_ui'))))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          timeout=60, check=True)

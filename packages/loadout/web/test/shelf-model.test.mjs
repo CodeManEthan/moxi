@@ -189,12 +189,30 @@ test("a skill whose module isn't there or is broken: the shelf never says it isn
       const find = (show) => shelf(view, null, { show }).rows.find((one) => one.name === "memory/recall");
       assert.deepEqual([find("claude").gets, find("claude").note, find("claude").dimmed], [given, note, false]);
       assert.equal(find("opencode").dimmed, harnesses !== null);
-      // Switched off as well: that is said, of that harness alone.
+      // Switched off as well: that is said, of that harness alone, and the only half drops it.
       view.items.at(-1).disabled = ["codex"];
-      assert.equal(find("codex").note, [note, "Off for Codex"].filter((part) => part !== null).join(" · "));
+      assert.equal(find("codex").note, harnesses === null ? "Off for Codex" : "Claude Code only · Off for Codex");
       assert.equal(find("codex").dimmed, true);
     }
   }
+});
+
+test("the only half of a note leaves out each harness another half names", () => {
+  const noteOf = (harnesses, { disabled = [], unsupported = [] } = {}) => {
+    const view = fullView();
+    view.items.push(item({ kind: "hook", name: "guard-server", harnesses, disabled }));
+    view.rows.push(...harnesses.map((harness) => unsupported.includes(harness)
+      ? row({ kind: "hook", name: "guard-server", harness, state: "off", unsupported: true })
+      : row({ kind: "hook", name: "guard-server", harness })));
+    return shelf(view, null).rows.find((one) => one.name === "guard-server").note;
+  };
+  assert.equal(noteOf(["codex"]), "Codex only");
+  assert.equal(noteOf(["codex"], { unsupported: ["codex"] }), "Not for Codex");
+  assert.equal(noteOf(["codex"], { disabled: ["codex"] }), "Off for Codex");
+  assert.equal(noteOf(["claude", "codex"], { unsupported: ["codex"] }), "Claude Code only · not for Codex");
+  assert.equal(noteOf(["claude", "codex"], { disabled: ["claude"], unsupported: ["codex"] }),
+    "Off for Claude Code · not for Codex");
+  assert.equal(noteOf(HARNESSES, { unsupported: ["codex"] }), "Not for Codex");
 });
 
 test("an agent of a form a harness doesn't read isn't for it, while an install has yet to take the old one out", () => {

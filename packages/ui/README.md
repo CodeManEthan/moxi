@@ -872,12 +872,31 @@ code. No domain, no key to type.
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |
 | `devices` | lists the paired devices |
-| `revoke <id>` | deletes a device; its sessions end within 2 s |
+| `revoke <id>` | deletes a device; its sessions end within 2 s, and its passkey's next sign-in is answered `removed` |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
 | `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
 | `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 Each verb works on files: none calls the shell, so none needs a browser session.
+
+The device file remembers the last 20 revoked devices. A sign-in with the passkey of one
+of them is refused with `{"reason": "removed"}`, whether it was revoked in Settings or by
+`revoke`, before or after the shell restarted; any other refused sign-in gets a 403 with
+no body. An older ui that writes the file drops that list, and a revoked phone is then
+refused like an unknown one.
+
+While the shell runs it also remembers which sessions a revoke ended, and tells the
+sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "removed"` to
+a request whose cookie names one of them. A session that ended another way, by its age,
+a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
+
+A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
+`{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
+
+When a request's session is not live (never signed in, signed out, ended, or sent without
+its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
+on the gateway comes without it: the gateway takes the header out of every answer a
+module or the shell itself sends there.
 
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
