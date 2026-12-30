@@ -39,8 +39,9 @@ import {
 } from "./refused.ts";
 import type { Refused, RefusedLine } from "./refused.ts";
 import {
-  byModule, closedLine as offersLine, identities, offered, onComms, OWN_NAME, parseRosterNames, ROSTER_UNREADABLE,
+  byModule, closedLine as offersLine, identities, offered, onComms, OWN_NAME, parseRoster, ROSTER_UNREADABLE,
 } from "./offers.ts";
+import type { Roster } from "./offers.ts";
 import {
   doorLines, faultViews, isOff, parseDoor, proofLine, stateLine, stateMark, TURN_ON_FIRST, turnOnSteps,
 } from "./words.ts";
@@ -54,20 +55,6 @@ const DRAWN: readonly GroupKey[] = ["door", "today", "signed-in", "refused", "of
 /** Comms' module, whose roster names the connector's own names. */
 const COMMS = "comms";
 
-/** Comms' roster, as Offers needs it: the names it lists. */
-interface Roster {
-  state: "up" | "error";
-  detail: string | null;
-  names: Set<string>;
-}
-
-function parseRoster(data: unknown): Roster | null {
-  const names = parseRosterNames(data);
-  if (names !== null) return { state: "up", detail: null, names };
-  const state = typeof data === "object" && data !== null ? (data as Record<string, unknown>).state : null;
-  // An offline comms lists no one; any other answer can't be read.
-  return state === "offline" ? { state: "up", detail: null, names: new Set() } : null;
-}
 
 const OPEN = "Open";
 const CLOSE = "Close";
@@ -457,7 +444,7 @@ export class ConnectorPage extends LitElement {
 
   #refusedLine(one: RefusedLine): TemplateResult {
     return html`<li data-refused=${one.key}><span data-line="text">${one.text}</span>${one.note !== null
-      ? html` <span class="dim" data-line="note">${one.note}</span>` : nothing}</li>`;
+      ? html`${one.joint}<span class="dim" data-line="note">${one.note}</span>` : nothing}</li>`;
   }
 
   #callTable(calls: Calls): TemplateResult | typeof nothing {
