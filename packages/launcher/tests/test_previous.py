@@ -1,6 +1,6 @@
 """`moxi launcher previous`: the session the caller's session replaced. The id its launch
 had just before the current one comes first, then the last session of the launch it was
-relaunched from, then none; a session resumed to an older id answers none; the answer
+relaunched from, as recorded in the launch log's takeover events. The answer
 needs no run and no slot, writes nothing, and a caller the launcher can't find is refused
 as `relaunch --self` refuses it."""
 
@@ -58,26 +58,36 @@ def conn(tmp_path):
     conn.close()
 
 
-def launched(conn, request_id, session_id, *, minute=0, relaunch_of=None, resume_of=None):
+def launched(conn, request_id, session_id, *, minute=0, relaunch_of=None, resume_of=None,
+             record_start=True, run_id=None):
     """A claimed slot launch of this process's endpoint."""
     store.insert(conn, request_id=request_id, by="someone", harness="claude",
                  target="slot", cwd="/work", values={"model": "opus"}, argv=["claude"],
-                 env={}, posture="operator", session_id=session_id, slot="3",
+                 env={"MOXI_LAUNCHER_RELAUNCH": run_id} if run_id else {},
+                 posture="operator", session_id=session_id, slot="3",
                  relaunch_of=relaunch_of, resume_of=resume_of, at=stamp(minute))
     conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
                  (me(), request_id))
+    if record_start:
+        takeover(conn, request_id, session_id, left=None, start=True)
     return store.get(conn, request_id)
 
 
-def cleared(conn, request_id, session_id, minute):
+def takeover(conn, request_id, session_id, *, left, start=False):
+    store.add_event(conn, "session-took-over", {"left": left, "start": start},
+                    request_id=request_id, session_id=session_id)
+
+
+def cleared(conn, request_id, session_id, minute, *, left):
     assert store.learn_session(conn, request_id, session_id, "clear", at=stamp(minute))
+    takeover(conn, request_id, session_id, left=left)
 
 
 def relaunched(conn, *, old_ids=(OLD,)):
     """Launch `old`, known by `old_ids` in turn, and the launch `new` that replaced it."""
     launched(conn, "old", old_ids[0])
-    for minute, sid in enumerate(old_ids[1:], start=1):
-        cleared(conn, "old", sid, minute)
+    for minute, (left, sid) in enumerate(zip(old_ids, old_ids[1:], strict=False), start=1):
+        cleared(conn, "old", sid, minute, left=left)
     return launched(conn, "new", FIRST, minute=10, relaunch_of="old")
 
 
@@ -97,7 +107,7 @@ def answer(conn, session_id) -> tuple:
     return data["outcome"], data["session_id"], data["how"], data["request_id"]
 
 
-# -- the three answers --------------------------------------------------------------------
+# -- the answers -------------------------------------------------------------------------
 
 
 def test_a_fresh_launch_replaced_none(conn):
@@ -121,7 +131,7 @@ def test_a_relaunched_launch_answers_the_last_session_of_the_launch_it_replaced(
 
 def test_a_cleared_launch_answers_the_id_before_the_clear(conn):
     launched(conn, "r1", FIRST)
-    cleared(conn, "r1", CLEARED, 5)
+    cleared(conn, "r1", CLEARED, 5, left=FIRST)
     result = asked(conn, CLEARED)
     assert result.data == {"outcome": "found", "session_id": FIRST, "how": "earlier-id",
                            "request_id": "r1", "reason": None,
@@ -131,14 +141,14 @@ def test_a_cleared_launch_answers_the_id_before_the_clear(conn):
 
 def test_a_relaunched_launch_that_was_cleared_answers_what_was_cleared(conn):
     relaunched(conn)
-    cleared(conn, "new", CLEARED, 15)
+    cleared(conn, "new", CLEARED, 15, left=FIRST)
     assert answer(conn, CLEARED) == ("found", FIRST, "earlier-id", "new")
 
 
 def test_each_clear_answers_the_id_just_before_it(conn):
     launched(conn, "r1", OLD)
-    cleared(conn, "r1", FIRST, 5)
-    cleared(conn, "r1", CLEARED, 6)
+    cleared(conn, "r1", FIRST, 5, left=OLD)
+    cleared(conn, "r1", CLEARED, 6, left=FIRST)
     assert answer(conn, CLEARED) == ("found", FIRST, "earlier-id", "r1")
 
 
@@ -167,32 +177,71 @@ def test_the_answer_holds_after_old_runs_are_pruned(conn):
     assert answer(conn, FIRST) == ("found", OLD, "relaunch", "old")
 
 
-def test_a_replaced_launch_known_by_no_session_id_answers_none(conn):
-    relaunched(conn)
-    conn.execute("DELETE FROM session_ids WHERE request_id = 'old'")
-    conn.execute("UPDATE launches SET session_id = NULL WHERE request_id = 'old'")
+def test_a_replaced_launch_with_no_event_answers_order_unknown(conn):
+    launched(conn, "old", OLD, record_start=False)
+    launched(conn, "new", FIRST, minute=10, relaunch_of="old")
+    assert asked(conn, FIRST).data["reason"] == "order-unknown"
     assert answer(conn, FIRST) == ("none", None, None, None)
-    conn.execute("UPDATE launches SET session_id = ? WHERE request_id = 'old'", (OLD,))
-    assert answer(conn, FIRST) == ("found", OLD, "relaunch", "old")
+
+
+def test_a_repair_after_a_clear_uses_the_old_launchs_last_event(conn):
+    launched(conn, "old", OLD)
+    run = store.insert_run(conn, kind="relaunch", mode="self", request_id="old",
+                           session_id=OLD, by="someone", slot="3")
+    cleared(conn, "old", OLD_CLEARED, 5, left=OLD)
+    store.end_run(conn, run.run_id, "relaunch-failed", at=stamp(9))
+    repair = store.insert_run(conn, kind="relaunch", mode="repair", request_id="old",
+                              session_id=OLD, by="someone", slot="3", repair_of=run.run_id)
+    launched(conn, "new", FIRST, minute=10, relaunch_of="old", run_id=repair.run_id)
+    store.end_run(conn, repair.run_id, "relaunched", new_request_id="new", at=stamp(11))
+    assert store.made_by(conn, "new").session_id == OLD
+    assert answer(conn, FIRST) == ("found", OLD_CLEARED, "relaunch", "old")
 
 
 # -- a resume ---------------------------------------------------------------------------------
 
 
-def test_a_session_resumed_to_an_older_id_of_its_launch_answers_none(conn):
+def test_a_resume_to_an_older_id_then_clear_answers_the_sessions_in_event_order(conn):
     relaunched(conn)
-    cleared(conn, "new", CLEARED, 15)
-    result = asked(conn, FIRST)
-    assert result.data == {"outcome": "none", "session_id": None, "how": None,
-                           "request_id": None, "reason": "resumed",
-                           "current_session_id": FIRST}
-    assert "does not keep which session it took over from" in result.lines[0]
+    cleared(conn, "new", CLEARED, 15, left=FIRST)
+    takeover(conn, "new", FIRST, left=CLEARED)
+    assert answer(conn, FIRST) == ("found", CLEARED, "earlier-id", "new")
+    cleared(conn, "new", UNKNOWN, 16, left=FIRST)
+    assert answer(conn, UNKNOWN) == ("found", FIRST, "earlier-id", "new")
 
 
-def test_an_id_the_launch_never_recorded_answers_none(conn):
+def test_relaunch_answers_the_old_launchs_resumed_id(conn):
+    relaunched(conn, old_ids=(OLD, OLD_CLEARED))
+    takeover(conn, "old", OLD, left=OLD_CLEARED)
+    assert answer(conn, FIRST) == ("found", OLD, "relaunch", "old")
+
+
+def test_an_id_the_launch_never_recorded_answers_order_unknown(conn):
     row = relaunched(conn)
     found = previous.replaced(conn, row, UNKNOWN)
-    assert found == previous.Replaced(None, reason=previous.RESUMED)
+    assert found == previous.Replaced(None, reason="order-unknown")
+
+
+@pytest.mark.parametrize("first_ready", [None, FIRST], ids=["no-event", "no-start"])
+def test_a_legacy_launch_answers_order_unknown_until_it_records_a_change(conn, first_ready):
+    launched(conn, "r1", FIRST, record_start=False)
+    if first_ready:
+        takeover(conn, "r1", first_ready, left=None)
+    result = asked(conn, FIRST)
+    assert result.data == {"outcome": "none", "session_id": None, "how": None,
+                           "request_id": None, "reason": "order-unknown",
+                           "current_session_id": FIRST}
+    assert "does not identify the session it replaced" in result.lines[0]
+    if first_ready:
+        cleared(conn, "r1", CLEARED, 5, left=FIRST)
+        assert answer(conn, CLEARED) == ("found", FIRST, "earlier-id", "r1")
+
+
+def test_a_start_flag_after_another_event_cannot_fall_back_to_relaunch(conn):
+    relaunched(conn)
+    assert store.learn_session(conn, "new", CLEARED, "clear", at=stamp(15))
+    takeover(conn, "new", CLEARED, left=None, start=True)
+    assert asked(conn, CLEARED).data["reason"] == "order-unknown"
 
 
 def test_a_launch_made_by_a_resume_answers_none_until_it_is_cleared(conn):
@@ -200,8 +249,9 @@ def test_a_launch_made_by_a_resume_answers_none_until_it_is_cleared(conn):
     conn.execute("UPDATE launches SET endpoint = NULL WHERE request_id = 'old'")
     launched(conn, "back", OLD, minute=10, resume_of="old")
     assert store.session_ids(conn, "back") == [(OLD, "resume")]
+    assert asked(conn, OLD).data["reason"] is None
     assert answer(conn, OLD) == ("none", None, None, None)
-    cleared(conn, "back", CLEARED, 15)
+    cleared(conn, "back", CLEARED, 15, left=OLD)
     assert answer(conn, CLEARED) == ("found", OLD, "earlier-id", "back")
 
 
@@ -266,8 +316,10 @@ def test_the_command_prints_the_answer_as_a_line_or_as_json(conn, stood_in, caps
         "reason": None, "current_session_id": FIRST}
 
 
-def test_none_is_an_answer_exit_0_in_words_and_a_null_id_in_json(conn, stood_in, capsys):
-    launched(conn, "r1", FIRST)
+@pytest.mark.parametrize("record_start, reason", [(True, None), (False, "order-unknown")])
+def test_none_is_an_answer_exit_0_in_words_and_a_null_id_in_json(
+        conn, stood_in, capsys, record_start, reason):
+    launched(conn, "r1", FIRST, record_start=record_start)
     stood_in(asked(conn, FIRST))
     assert cli.main(["previous"]) == codes.OK
     seen = capsys.readouterr()
@@ -275,6 +327,7 @@ def test_none_is_an_answer_exit_0_in_words_and_a_null_id_in_json(conn, stood_in,
     assert cli.main(["previous", "--json"]) == codes.OK
     shown = json.loads(capsys.readouterr().out)
     assert shown["outcome"] == "none" and shown["session_id"] is None
+    assert shown["reason"] == reason
 
 
 def test_the_command_refuses_an_unknown_caller_in_the_self_relaunch_words(stood_in,

@@ -2636,25 +2636,24 @@ nothing; it needs turns to find the caller, and no slot.
 
     moxi launcher previous [--json]
 
-The answer is the newest session id that stood where this one stands now:
-
-- when the launch has had an earlier id (a `/clear` gave the session a new one), the id it
-  had just before the current one. This comes first, so a relaunched session that was
-  cleared since answers what was cleared;
-- else, when the launch was made by a relaunch, the last session id of the launch it
-  replaced. The launch's own row names that launch, so the answer is the same while the
-  relaunch's run is still open and after old runs have left the log (`records.keep_days`);
-- else none: exit 0 and a line that starts `no previous session`.
+The launcher records which session id was current each time a ready names a new id.
+After a `/clear` or `/resume` inside the session, `previous` gives the id the current one
+took over from. If this launch started with a relaunch and is still on its first id,
+the command gives the last recorded id of the launch it replaced. That answer is
+available after old relaunch runs have left the log (`records.keep_days`).
 
 `--json` prints `outcome` (`found` or `none`), `session_id` (null for none), `how`
 (`earlier-id` or `relaunch`), `request_id` (the launch that held the answer), `reason`
-and `current_session_id`. The log keeps each id of a launch once, with the time it was
-first seen, and not which id was current when another took over. So a session that was
-taken back to an older id of its launch (`/resume` inside the session) answers none,
-with `reason` `resumed`: the log can't name the session it took over from. A resume back
-to an older id followed by a `/clear` reads like any clear, and answers the id first
-seen before the current one. A launch made by `moxi launcher resume` holds the resumed
-id alone, so it answers none until it is cleared.
+and `current_session_id`. An empty answer exits 0 and prints a line starting
+`no previous session`. The reason is null when the log records a start that replaced
+nothing, including the start of a launch made by `moxi launcher resume` or
+`moxi launcher fork`. It is `order-unknown` when the log cannot identify the
+predecessor.
+
+A launch already running at install answers `order-unknown` until its id has changed
+twice. The first ready after install establishes an id to compare the next change with.
+If the recorder misses a ready during an endpoint overlap, the next event can name a
+predecessor one step out of date.
 
 **Exit-session** exits one launched session, once it is quiet: `moxi launcher
 exit-session SESSION_ID|REQUEST_ID`. Anyone with a shell may run it. Both `show` and
@@ -6013,7 +6012,7 @@ line saying it couldn't be read.
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
 | `moxi launcher relaunch --stop RUN [--json]` | stop an armed relaunch run |
 | `moxi launcher relaunch --from-record RUN [--json]` | start again the session a failed relaunch exited |
-| `moxi launcher previous [--json]` | the session id this session replaced: the id before a `/clear`, else the last session of the launch it was relaunched from, else none |
+| `moxi launcher previous [--json]` | the session id this session replaced, when the launch log can identify it |
 | `moxi launcher exit-session SESSION_ID\|REQUEST_ID [--dry-run] [--json]` | exit a launched session |
 | `moxi launcher exits [--limit N] [--before TIME] [--json]` | the exit log, newest first |
 | `moxi launcher sessions [--limit N] [--before TIME] [--json]` | past launches, and which can be resumed |

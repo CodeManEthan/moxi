@@ -172,6 +172,8 @@ RECLAIMED = "reclaimed"
 #: before its row is written: no launch row exists to hold the refusal. Its detail is the
 #: refusal's `code`, `row`, `problem` and `hint`.
 LAUNCH_REFUSED = "launch-refused"
+#: A ready changed the session id that stands in a launch.
+SESSION_TOOK_OVER = "session-took-over"
 #: Every state, in the order a launch moves through them; `failed` may end any but the last
 #: of the others.
 STATES = ("spawning", "started", "ready", "sending", "first-sent", "failed")
@@ -1595,6 +1597,18 @@ def add_event(conn: sqlite3.Connection, kind: str, detail: Mapping[str, Any] | N
         return int(cursor.lastrowid)
 
 
+def record_session_takeover(conn: sqlite3.Connection, request_id: str, session_id: str, *,
+                            start: bool) -> None:
+    """Record the id a ready named and the id it replaced. A launch's start has no
+    predecessor. A later ready that repeats the last id adds no event."""
+    with _writing(conn):
+        recent = session_takeovers(conn, request_id) if not start else []
+        left = recent[0].session_id if recent else None
+        if session_id != left:
+            add_event(conn, SESSION_TOOK_OVER, {"left": left, "start": start},
+                      request_id=request_id, session_id=session_id)
+
+
 def add_pick(conn: sqlite3.Connection, handoff_path: str, key: str, how: str, *,
              session_id: str | None = None, request_id: str | None = None,
              at: str | None = None) -> None:
@@ -2014,6 +2028,14 @@ def last_event(conn: sqlite3.Connection, request_id: str, kind: str) -> Event | 
     if found is None:
         return None
     return Event(*found[:5], json.loads(found[5]))
+
+
+def session_takeovers(conn: sqlite3.Connection, request_id: str) -> list[Event]:
+    """The last two session takeovers of a launch, most recently recorded first."""
+    return [Event(*row[:5], json.loads(row[5])) for row in conn.execute(
+        "SELECT id, request_id, session_id, at, kind, detail_json FROM events "
+        "WHERE request_id = ? AND kind = ? ORDER BY id DESC LIMIT 2",
+        (request_id, SESSION_TOOK_OVER))]
 
 
 def picked(conn: sqlite3.Connection, key: str) -> list[str]:

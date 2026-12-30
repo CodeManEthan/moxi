@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- `moxi launcher previous [--json]` prints the session id the session it is run in
-  replaced: the id before a `/clear`, else the last session of the launch it was
-  relaunched from, else that there is none (exit 0). It reads the launch log and
-  writes nothing.
+- `moxi launcher previous [--json]` reads the session this one replaced from the launch
+  log. It gives the id just before a recorded `/clear` or `/resume`, or the last recorded
+  id of the launch that a relaunch replaced. If the order is unknown, it returns no id
+  with reason `order-unknown`. A launch already running at install answers
+  `order-unknown` until its id has changed twice. A missed ready during an endpoint
+  overlap can leave the next event's predecessor one step out of date.
 - Grok's shell commands use their own folder trust when they start another Grok.
   If Moxi can't safely merge your shell exclusions for the launch, it says why.
 - Local launches with `writing_skill` ask agents to read the applicable rules before

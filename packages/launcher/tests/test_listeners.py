@@ -19,8 +19,9 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
-                           listeners, queue_store, round_step, store, tick)
+from moxi_launcher import (first, handoffs, listen_acp, listen_codex, listen_handoff,
+                           listen_ready, listeners, previous, queue_store, round_step, store,
+                           tick)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -272,12 +273,83 @@ def test_the_endpoint_parent_is_read_once_by_its_pid_and_start_time(monkeypatch)
 # -- the claim and the ready recorder ------------------------------------------------------
 
 
+def takeovers(conn, request_id="r1"):
+    return [(event.session_id, event.detail) for event in store.events(conn, request_id)
+            if event.kind == "session-took-over"]
+
+
 def test_a_claude_ready_claims_its_launch_and_records_ready(conn, endpoint):
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     row = store.get(conn, "r1")
     assert (row.endpoint, row.state) == (PARENT, "ready")
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": True})]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("recorder_first", [True, False], ids=["recorder-first", "sender-first"])
+def test_a_launch_with_a_brief_records_one_start_in_either_ready_order(
+        conn, endpoint, target, recorder_first):
+    launch_claude(conn, target=target, brief="Read the brief.")
+    store.set_state(conn, "r1", "started")
+    assert takeovers(conn) == []
+    event = ready("claude", CLAUDE_ID, "r1")
+    delivery = SimpleNamespace(wait_started=lambda timeout: SimpleNamespace(KIND="started"))
+    session = SimpleNamespace(session_id=CLAUDE_ID, deliver=lambda *a, **k: delivery)
+    turns = SimpleNamespace(wait_ready=lambda **kwargs: session)
+
+    def send():
+        outcome = first.send(conn, "r1", turns=turns, ready_wait_s=0, first_wait_s=0)
+        assert outcome.outcome == "sent"
+
+    expected = [(CLAUDE_ID, {"left": None, "start": True})]
+    if recorder_first:
+        listen_ready.observe(event)
+        assert takeovers(conn) == expected
+        send()
+    else:
+        send()
+        assert takeovers(conn) == expected
+        listen_ready.observe(event)
+    assert takeovers(conn) == expected
+
+
+def test_ready_records_id_changes_including_resumes_to_known_ids(conn, endpoint):
+    launch_claude(conn)
+    launch_claude(conn, "other", session_id=NESTED_ID)
+    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+    assert takeovers(conn) == []
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    listen_ready.observe(load("claude", CLEARED_ID, "r1"))
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": True})]
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1", source="resume"))
+    listen_ready.observe(ready("claude", NESTED_ID, "r1", source="resume"))
+    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
+    assert takeovers(conn) == [
+        (CLAUDE_ID, {"left": None, "start": True}),
+        (CLEARED_ID, {"left": CLAUDE_ID, "start": False}),
+        (CLAUDE_ID, {"left": CLEARED_ID, "start": False}),
+        (NESTED_ID, {"left": CLAUDE_ID, "start": False}),
+    ]
+    assert takeovers(conn, "other") == []
+
+
+def test_a_ready_that_cannot_record_its_event_rolls_back_the_id_and_state(
+        conn, endpoint, monkeypatch):
+    launch_codex(conn)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("event write failed")
+
+    monkeypatch.setattr(store, "add_event", fail)
+    with pytest.raises(RuntimeError, match="event write failed"):
+        listen_ready.observe(ready("codex", THREAD_ID, "c1"))
+    row = store.get(conn, "c1")
+    assert (row.session_id, row.state) == (None, "spawning")
+    assert store.session_ids(conn, "c1") == []
 
 
 def test_a_clear_and_a_compaction_add_their_ids_to_the_launch(conn, endpoint):
@@ -312,6 +384,7 @@ def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoin
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     store.set_state(conn, "r1", "sending")
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", NESTED_ID, "r1"))
     listen_ready.observe(Event("gone", "claude", NESTED_ID, stamp("r1"), reason="exited"))
@@ -319,7 +392,7 @@ def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoin
     assert (row.endpoint, row.state) == (PARENT, "sending")
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
     assert store.resolve(conn, NESTED_ID) is None
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_nested_session_cannot_claim_even_before_the_parent(conn, endpoint):
@@ -337,12 +410,13 @@ def test_a_second_endpoint_with_the_minted_id_does_not_take_the_launch_while_the
     launch_claude(conn)
     endpoint(LIVE)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1", source="resume"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == LIVE
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_replaced_endpoint_then_a_clear_moves_the_claim_by_parent(conn, endpoint, dead):
@@ -355,7 +429,8 @@ def test_a_replaced_endpoint_then_a_clear_moves_the_claim_by_parent(conn, endpoi
     endpoint(NEW, parent=SEAT)
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == NEW
-    [moved] = store.events(conn, "r1")
+    [started, moved, cleared] = store.events(conn, "r1")
+    assert started.kind == cleared.kind == store.SESSION_TOOK_OVER
     assert (moved.kind, moved.session_id) == (store.RECLAIMED, CLEARED_ID)
     assert moved.detail == {"endpoint": NEW, "was": dead, "by": "parent"}
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
@@ -387,12 +462,13 @@ def test_a_nested_endpoint_never_takes_a_held_launch_whatever_id_it_names(
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    before = store.events(conn, "r1")
     endpoint(NESTED, parent=proc.identity(os.getppid()))
     listen_ready.observe(load("claude", session_id, "r1"))
     listen_ready.observe(ready("claude", session_id, "r1", source="resume"))
     listen_ready.observe(ready("claude", NESTED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
     assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted"), (CLEARED_ID, "clear")]
     assert store.resolve(conn, NESTED_ID) is None
 
@@ -413,11 +489,12 @@ def test_a_reused_pid_never_moves_the_claim(conn, endpoint, dead):
     seated(conn)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NEW, parent=proc.ProcId(SEAT.pid, SEAT.started + 30))
     listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_row_with_no_pid_started_never_moves(conn, endpoint, dead):
@@ -425,11 +502,12 @@ def test_a_row_with_no_pid_started_never_moves(conn, endpoint, dead):
     store.set_facts(conn, "r1", pid=SEAT.pid)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NEW, parent=SEAT)
     listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_the_launch_parent_is_compared_by_pid_and_start_time(conn):
@@ -450,10 +528,11 @@ def test_an_id_recorded_for_another_launch_does_not_reclaim(conn, endpoint, dead
     launch_claude(conn)
     endpoint(dead)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
+    before = store.events(conn, "r1")
     endpoint(NESTED)
     listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="startup"))
     assert store.get(conn, "r1").endpoint == dead
-    assert store.events(conn, "r1") == []
+    assert store.events(conn, "r1") == before
 
 
 def test_a_codex_launch_is_reclaimed_only_by_its_thread_id(conn, endpoint, dead):
@@ -468,7 +547,8 @@ def test_a_codex_launch_is_reclaimed_only_by_its_thread_id(conn, endpoint, dead)
     endpoint(NESTED)
     listen_ready.observe(ready("codex", THREAD_ID, "c1", source="resume"))
     assert store.get(conn, "c1").endpoint == NESTED
-    [moved] = store.events(conn, "c1")
+    [started, moved] = store.events(conn, "c1")
+    assert (started.kind, moved.kind) == (store.SESSION_TOOK_OVER, store.RECLAIMED)
     assert moved.detail == {"endpoint": NESTED, "was": dead}
 
 
@@ -564,7 +644,12 @@ def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
         (CLAUDE_ID, "minted"), (CLEARED_ID, "clear"), (COMPACTED_ID, "compact")]
     found = store.resolve(conn, CLEARED_ID)
     assert found.request_id == "r1" and found.newest_session_id == COMPACTED_ID
-    assert [e.kind for e in store.events(conn, "r1")] == [store.RECLAIMED]
+    assert [e.kind for e in store.events(conn, "r1")] == [
+        store.RECLAIMED, store.SESSION_TOOK_OVER, store.SESSION_TOOK_OVER]
+    assert takeovers(conn) == [
+        (CLEARED_ID, {"left": None, "start": True}),
+        (COMPACTED_ID, {"left": CLEARED_ID, "start": False}),
+    ]
 
 
 def test_a_queued_clear_alone_is_the_newest_id(conn, endpoint, sibling):
@@ -612,7 +697,8 @@ def test_a_load_and_a_ready_of_one_endpoint_arriving_at_once(
             listen_ready._drainer = None
         row = store.get(conn, request_id)
         assert (row.endpoint, row.state) == (NEW, "ready")
-        assert [e.kind for e in store.events(conn, request_id)] == [store.RECLAIMED]
+        assert [e.kind for e in store.events(conn, request_id)] == [
+            store.RECLAIMED, store.SESSION_TOOK_OVER]
         assert store.session_ids(conn, request_id) == [(minted, "minted"), (cleared, "clear")]
 
 
@@ -728,7 +814,7 @@ def test_gone_adds_an_event_for_the_held_launch(conn, endpoint):
     launch_claude(conn)
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     listen_ready.observe(Event("gone", "claude", CLAUDE_ID, stamp("r1"), reason="exited"))
-    [event] = store.events(conn, "r1")
+    [event] = [event for event in store.events(conn, "r1") if event.kind == "gone"]
     assert (event.kind, event.session_id, event.detail) == ("gone", CLAUDE_ID,
                                                             {"reason": "exited"})
 
@@ -739,6 +825,15 @@ def test_ready_never_moves_a_row_back(conn, endpoint):
     store.set_state(conn, "r1", "first-sent")
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     assert store.get(conn, "r1").state == "first-sent"
+    assert takeovers(conn) == [(CLAUDE_ID, {"left": None, "start": False})]
+
+
+def test_the_first_recorded_ready_of_a_launch_already_ready_is_a_baseline(conn, endpoint):
+    launch_claude(conn)
+    assert store.set_state(conn, "r1", "ready")
+    listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    assert takeovers(conn) == [(CLEARED_ID, {"left": None, "start": False})]
 
 
 def test_without_a_stamp_or_a_store_nothing_is_written(endpoint):
@@ -893,6 +988,25 @@ def test_an_acp_startup_ready_without_an_id_only_moves_the_state(conn, endpoint)
     row = store.get(conn, "a1")
     assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", None)
     assert store.session_ids(conn, "a1") == []
+    assert takeovers(conn, "a1") == []
+    store.learn_session(conn, "a1", ACP_ID, "acp")
+    row = store.get(conn, "a1")
+    assert previous.replaced(conn, row, ACP_ID).reason == "order-unknown"
+
+
+def test_an_acp_first_turn_can_find_an_id_before_the_idless_ready_is_recorded(
+        conn, endpoint):
+    launch_acp(conn, "claude", brief="Read the brief.")
+    seated(conn, "a1")
+    delivery = SimpleNamespace(wait_started=lambda timeout: SimpleNamespace(KIND="started"))
+    session = SimpleNamespace(session_id=ACP_ID, deliver=lambda *a, **k: delivery)
+    turns = SimpleNamespace(wait_ready=lambda **kwargs: session)
+    assert first.send(conn, "a1", turns=turns, ready_wait_s=0, first_wait_s=0).outcome == "sent"
+    listen_ready.observe(ready("claude", None, "a1"))
+    assert takeovers(conn, "a1") == []
+    row = store.get(conn, "a1")
+    assert (row.session_id, row.state) == (ACP_ID, "first-sent")
+    assert previous.replaced(conn, row, ACP_ID).reason == "order-unknown"
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

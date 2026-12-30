@@ -423,7 +423,7 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return _fail(conn, row, NO_READY, session, leaving=_CLAIMABLE, outcome="no-ready")
     session_id = getattr(session, "session_id", None)
 
-    if not store.set_state(conn, request_id, "sending"):
+    if not _claim_send(conn, row, session_id):
         now = store.get(conn, request_id)
         return Outcome(request_id, "not-claimed", session_id=session_id,
                        detail=f"the launch is {now.state if now else 'gone'}")
@@ -439,6 +439,18 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     except Exception as exc:  # noqa: BLE001  (any failure here leaves the outcome unknown)
         return _unconfirmed(conn, row, session_id, delivery, the_ref, _why(exc))
     return _settled(conn, row, session_id, delivery, the_ref, value)
+
+
+def _claim_send(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str | None) -> bool:
+    """Claim the first send. If the ready recorder has yet to move the row, record the
+    session's start with the claim."""
+    with store.writing(conn):
+        if store.set_state(conn, row.request_id, "sending", leaving=store.LEAVES["ready"]):
+            # ACP publishes ready before its id is known. The waiter can learn the id later.
+            if session_id and row.target != catalog.ACP_TARGET:
+                store.record_session_takeover(conn, row.request_id, session_id, start=True)
+            return True
+        return store.set_state(conn, row.request_id, "sending", leaving=("ready",))
 
 
 def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[float, float]:
