@@ -1138,6 +1138,7 @@ a `.cmd` or `.bat` file runs through `cmd.exe`.
 | `--serve-wait-s N` | `120` | served mode: how long the server has to answer |
 | `--name NAME` | `site` | the module part of every page name |
 | `--browser` | `chromium` | `chromium`, `firefox` or `webkit` |
+| `--fixed-text` | off | write each time of day and length in one fixed form before each shot (below) |
 
 **Pages.** A page is a URL path, named `<name>:<path>` with the path percent-encoded as
 in a URL (`site:about.html`, `site:a%20b.html`), or `<name>` for `/`. In static mode the
@@ -1163,6 +1164,25 @@ and carries `error`; one that can't be pictured at all is listed under `missing`
 runner exits 0 whenever it wrote the index, 1 when it could take no set (no browser, a
 server that never answered, git that couldn't be read), and 2 for a command line it
 refuses.
+
+**Fixed text.** A page that shows the time of day or how long something took draws other
+text in each run, so two runs of one commit give other pictures. With `--fixed-text`,
+just before each shot, the runner writes each well-formed time of day as `00:00 AM`
+under the 12-hour clock or `00:00` under the 24-hour one, and each length with its unit
+kept and zeros for its digits: `14m` reads `00m`, `3h 05m` `00h 00m`, `64.8 ms`
+`0000.0 ms` and `12 minutes ago` `00 minutes ago`. A length's whole part gets at least as
+many digits as the widest the Moxi packages print (four for `ms`, three for `d`, two for
+`s`, `m` and `h`), and a longer one keeps all of its, so a clip the real text would show
+still shows. Text that is not well formed, such as `NaN:NaN`, a raw ISO stamp or a time
+with `Z` or ` UTC`, is left as it is. The text is written in the document and in each open
+shadow root, once per shot: a page that draws its own text again is shot as it then is.
+Use it when the pictures are compared between two runs and no time or length is the
+page's content; leave it off where one is, such as opening hours or a track's length.
+The test kit's `shoot_page` (`moxi_ui.testing.browser`) does the same when given
+`fixed_text=FixedText(temp_dirs=...)`, and also writes each of `temp_dirs`, the folders
+the run's tests write under, as the one path `/tmp/test-run`, matched as given and
+resolved, with either slash. The runner has no temp folder of its own, so it writes
+times and lengths only.
 
 ## Dependencies
 
