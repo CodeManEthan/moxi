@@ -44,7 +44,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, duration, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
+import { api, duration, installed, kitStyles, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
@@ -78,11 +78,12 @@ import type { BoxHands } from "./boxes.ts";
 import { boardForProject, boxesOf, keepOrder, walkClosedWords, walkItems } from "./boxes-model.ts";
 import { NOW_STYLES, nowView } from "./now.ts";
 import type { NowHands } from "./now.ts";
+import { SUBTITLE, summaryParts } from "./now-model.ts";
 import type { Ask } from "./now-model.ts";
 import { PATH_STYLES, roundPath } from "./path.ts";
 import { roundSteps } from "./path-model.ts";
 import { timeAddress } from "./time-model.ts";
-import { roundTimes, TIME_STYLES, usualSection } from "./times.ts";
+import { roundTimes, TIME_STYLES, usualLink, usualSection } from "./times.ts";
 import { sendDrafts } from "./answers-model.ts";
 import type { TrayHost } from "./tray-view.ts";
 
@@ -142,7 +143,7 @@ function browserStore(): Store | null {
 export class RoundsPage extends LitElement {
   static properties = { route: { type: String } };
 
-  static styles = [NOW_STYLES, BOX_STYLES, PATH_STYLES, TIME_STYLES, css`
+  static styles = [kitStyles, NOW_STYLES, BOX_STYLES, PATH_STYLES, TIME_STYLES, css`
     :host { display: block; font: var(--moxi-font-size, 13px) var(--moxi-font-sans); color: var(--moxi-text);
             --moxi-rail-cell: 56px; position: relative; overflow-anchor: none; }
     button { font: inherit; color: inherit; }
@@ -157,7 +158,6 @@ export class RoundsPage extends LitElement {
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
     .keeps { white-space: pre-line; }
-    .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
     .waiting { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px;
@@ -165,9 +165,7 @@ export class RoundsPage extends LitElement {
     .waiting.none { background: none; padding-left: 0; }
     .waiting .counts { flex: 1; }
     .waiting .n { font-weight: 600; }
-    .walk { border: 1px solid var(--moxi-border-strong); background: var(--moxi-bg-raised); border-radius: 6px;
-            padding: 6px 12px; cursor: pointer; }
-    .noticebox { border: 1px solid var(--moxi-state-failed); border-radius: 8px; padding: 9px 12px;
+    .noticebox { border: 1px solid var(--moxi-state-failed); border-radius: var(--moxi-radius-lg); padding: 9px 12px;
                  margin-bottom: 20px; display: flex; flex-direction: column; gap: 4px; }
     .noticebox h2 { color: var(--moxi-state-failed); }
     .noticerow, .stall { overflow-wrap: anywhere; }
@@ -176,10 +174,10 @@ export class RoundsPage extends LitElement {
     .sheet .onhold { margin-left: 0; }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
-    .strip-head { margin-bottom: 8px; }
-    .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 24px; }
+    .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    .phonehead { margin: 18px 0 4px; }
     .card { display: flex; flex-direction: column; justify-content: flex-start; text-align: left;
-            border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
+            border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
             padding: 7px 10px; cursor: pointer; min-width: 0; }
     .card[aria-expanded="true"] { border-color: var(--moxi-accent); box-shadow: 0 0 0 1px var(--moxi-accent); }
     .card .top, .card .bottom { display: flex; gap: 8px; align-items: center; }
@@ -194,11 +192,12 @@ export class RoundsPage extends LitElement {
     .chip { background: none; border: 0; border-radius: 6px; padding: 4px 8px; cursor: pointer; color: var(--moxi-text-dim); }
     .chip[aria-pressed="true"] { background: var(--moxi-bg-sunken); color: var(--moxi-text); }
     .head .grow { flex: 1; }
-    select { font: inherit; color: inherit; background: var(--moxi-bg-raised);
-                      border: 1px solid var(--moxi-border); border-radius: 6px; padding: 4px 8px; }
+    /* The project and To pickers and the popovers' fields: the kit's 36 px field with its
+       strong edge; a text box keeps its own height. */
+    select, .answer .ruling input { box-sizing: border-box; height: 36px; font: inherit; color: inherit;
+             background: var(--moxi-bg-raised); border: 1px solid var(--moxi-border-strong);
+             border-radius: var(--moxi-radius); padding: 0 8px; }
 
-    .group { font-weight: 600; margin: 18px 0 4px; }
-    .group .dim { font-weight: 400; margin-left: 6px; }
     .board > .inner { display: grid; grid-template-columns: minmax(0, 1fr); }
     .board > .inner > * { grid-column: 1 / -1; }
     .roundrecords { display: flex; flex-wrap: wrap; gap: 6px 12px; list-style: none; margin: 0; padding: 0; }
@@ -210,7 +209,8 @@ export class RoundsPage extends LitElement {
     .closed .name { color: var(--moxi-text-dim); }
     .closedfold { margin-top: 18px; }
     .closedfold .foldin { grid-column: 1 / -1; }
-    .emptyhead { font-size: 18px; margin: 24px 0 6px; }
+    .nowsub { margin: var(--moxi-space-1) 0 0; }
+    moxi-ui-notice[data-line="cant-read"] { margin-bottom: 20px; }
 
     .foot { margin-top: 24px; color: var(--moxi-text-dim); display: flex; flex-direction: column; gap: 2px; }
 
@@ -240,8 +240,6 @@ export class RoundsPage extends LitElement {
              align-items: center; flex-wrap: wrap; }
     .pfoot .grow { flex: 1; }
     .pfoot .answer { flex-basis: 100%; }
-    .walkbtn { background: none; border: 1px solid var(--moxi-border); border-radius: 4px; cursor: pointer;
-               padding: 0 6px; }
 
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
@@ -253,10 +251,8 @@ export class RoundsPage extends LitElement {
     .sheet .sheetslug { font-size: 15px; }
     .sheet .x { float: right; background: none; border: 0; font-size: 18px; cursor: pointer; }
 
-    .btn { border: 1px solid var(--moxi-border-strong); background: var(--moxi-bg-raised); border-radius: 6px;
-           padding: 5px 10px; cursor: pointer; }
-    .btn.accent { background: var(--moxi-accent); border-color: var(--moxi-accent); color: var(--moxi-bg); }
-    .btn:disabled { opacity: 0.5; cursor: default; }
+    /* The page's buttons are the kit's (moxi-button beside btn); a disabled one is faded. */
+    .btn:disabled, .walkbtn:disabled { opacity: 0.5; cursor: default; }
     .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-basis: 100%; }
     .option.pick { cursor: pointer; background: none; text-align: left; width: 100%; font: inherit; color: inherit; }
     .option.pick[aria-pressed="true"] { border-color: var(--moxi-accent); box-shadow: 0 0 0 1px var(--moxi-accent); }
@@ -264,10 +260,9 @@ export class RoundsPage extends LitElement {
     textarea { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
                border-radius: 6px; padding: 6px 8px; width: 100%; box-sizing: border-box; min-height: 54px; resize: vertical; }
     .answer .ruling { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
-    .answer .ruling input { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
-                            border-radius: 6px; padding: 4px 8px; min-width: 0; flex: 1 1 12em; }
+    .answer .ruling input { min-width: 0; flex: 1 1 12em; }
     .receipt { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
-    .tray { border: 1px solid var(--moxi-border-strong); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px;
+    .tray { border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); padding: 10px 14px; margin-bottom: 20px;
             display: flex; flex-direction: column; gap: 8px; }
     .tray .rule { color: var(--moxi-text-dim); }
     .tray .trow { border-top: 1px solid var(--moxi-border); padding-top: 8px; display: flex; flex-direction: column; gap: 3px; }
@@ -916,25 +911,47 @@ export class RoundsPage extends LitElement {
 
   render(): TemplateResult | typeof nothing {
     const feed = this.#feed;
-    if (!feed || feed.gone) return nothing;
-    const value = feed.value;
-    if (value === null) {
-      if (feed.failure) return html`<p class="lead">${CANT_READ}</p><p class="dim">${feed.failure.why}</p>`;
-      if (feed.reading) return this.#soFar(feed);
-      return this.#slow ? html`<p class="dim">${READING}</p>` : nothing;
+    if (feed?.gone) return nothing;
+    return html`<div class="moxi-page">${this.#state(feed)}</div>`;
+  }
+
+  /** The header, then the page in the state its feed is in. The title stands in every
+   * state; the summary line once a board, or part of one, is read. */
+  #state(feed: Feed<Board> | null): TemplateResult {
+    const value = feed?.value ?? null;
+    if (!feed || value === null) {
+      if (feed?.failure) return html`${this.#header(null)}${this.#cantRead(feed.failure.why)}`;
+      if (feed?.reading) {
+        const soFar = parseBoard(feed.soFar);
+        return html`${this.#header(soFar, { reading: true })}${this.#soFar(feed, soFar)}`;
+      }
+      return html`${this.#header(null)}${this.#slow ? html`<p class="dim" data-line="reading">${READING}</p>` : nothing}`;
     }
-    if (value.state === "error") {
-      return html`<p class="lead">${CANT_READ}</p><p class="dim">${value.detail ?? ""}</p>${this.#foot(value)}`;
-    }
-    return this.#phone ? this.#phoneView(value) : this.#desk(value);
+    if (value.state === "error") return html`${this.#header(null)}${this.#cantRead(value.detail ?? "")}${this.#foot(value)}`;
+    return html`${this.#header(value)}${this.#phone ? this.#phoneView(value) : this.#desk(value)}`;
+  }
+
+  /** The title, the summary line of the picked project's counts and the sentence on what a
+   * round is. */
+  #header(value: Board | null, { reading = false } = {}): TemplateResult {
+    const parts = value === null ? [] : summaryParts(boardForProject(value, this.#project), reading);
+    return html`<header class="moxi-header"><div><h1 class="moxi-title">Rounds</h1>
+      ${parts.length ? html`<p class="moxi-summary" data-line="summary">${parts.map((one, at) =>
+        html`${at > 0 ? " · " : ""}<b>${one.n}</b> ${one.words}`)}</p>` : nothing}
+      <p class="dim nowsub">${SUBTITLE}</p></div></header>`;
+  }
+
+  /** The failure notice of a board that can't be read: today's words, its cause under them. */
+  #cantRead(why: string): TemplateResult {
+    return html`<moxi-ui-notice kind="failure" data-line="cant-read" summary=${CANT_READ}
+      cause=${why || nothing}></moxi-ui-notice>`;
   }
 
   /** The reading line while the server reads its first board, and on the desk under it
    * what it has read so far: what waits on the operator, the queue notices and the rows
    * made so far. What is pressed there opens once the board is whole. */
-  #soFar(feed: Feed<Board>): TemplateResult {
+  #soFar(feed: Feed<Board>, soFar: Board | null): TemplateResult {
     const line = html`<p class="dim" data-line="reading">${readingWords(feed.reading!)}</p>`;
-    const soFar = parseBoard(feed.soFar);
     if (soFar === null) return line;
     if (this.#phone) return html`${line}<div class="phone" data-so-far>${this.#now(soFar, { reading: true })}</div>`;
     return html`${line}
@@ -1090,7 +1107,9 @@ export class RoundsPage extends LitElement {
   #strip(value: Board): TemplateResult {
     const lengths = this.#lengths();
     const open = this.#anchor.kind === "strip" && this.#address ? this.#anchor.card : null;
-    return html`<div class="strip-head"><h2>${STRIP_HEAD}</h2> <span class="dim">${STRIP_CAPTION}</span></div>
+    return html`<section class="moxi-section stripsec" aria-labelledby="strip-head">
+      <div class="moxi-section-head strip-head"><h2 id="strip-head"><moxi-ui-icon name="time"></moxi-ui-icon>${STRIP_HEAD}</h2>
+        <span class="moxi-note">${STRIP_CAPTION}</span></div>
       ${value.recent.length === 0 ? html`<p class="dim">${STRIP_EMPTY}</p>` : html`<div class="strip">
         ${value.recent.map((entry) => {
           const card = stripCard(entry, lengths);
@@ -1103,7 +1122,7 @@ export class RoundsPage extends LitElement {
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
             <span class="bottom">${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span></span>
           </button>`;
-        })}</div>`}`;
+        })}</div>`}</section>`;
   }
 
   #openStrip(entry: Recent): void {
@@ -1115,9 +1134,10 @@ export class RoundsPage extends LitElement {
     else this.#open(address, { anchor: { kind: "strip", card } });
   }
 
+  /** No round open: the kit's empty state with the round icon, then the closed rounds. */
   #empty(value: Board): TemplateResult {
-    return html`<p class="emptyhead">${EMPTY_HEAD}</p>
-      <p class="dim">${EMPTY_TEXT}</p>${this.#closedFold(value)}`;
+    return html`<moxi-ui-empty data-part="empty" icon="round" line=${EMPTY_HEAD} detail=${EMPTY_TEXT}></moxi-ui-empty>
+      ${this.#closedFold(value)}`;
   }
 
   /** Drops a round that has left the board. A project picker does not: the set is by name. */
@@ -1230,14 +1250,17 @@ export class RoundsPage extends LitElement {
         })}`;
       },
       closed: this.#closedFold(value),
+      usualLink: nothing,
+      usualBox: nothing,
     };
-    return html`<div class="roundsarea">${usualSection(value, {
+    const usual = {
       lengths: this.#lengths(), open: this.#usualOpen, project: this.#project, reading,
       onToggle: () => {
         this.#usualOpen = !this.#usualOpen;
         this.requestUpdate();
       },
-    })}${roundsSection(view, hands)}</div>`;
+    };
+    return roundsSection(view, { ...hands, usualLink: usualLink(usual), usualBox: usualSection(value, usual) });
   }
 
   #flip(key: string): void {
@@ -1308,9 +1331,9 @@ export class RoundsPage extends LitElement {
       const round = value.rounds.find((one) => one.name === address.round);
       const droppable = round && hasOpenBuild(round, value.columns, address.stage) && this.#drop === null;
       if (this.#anchor.kind === "strip" || droppable) {
-        foot = html`${this.#anchor.kind === "strip" ? html`<button type="button" class="walkbtn"
+        foot = html`${this.#anchor.kind === "strip" ? html`<button type="button" class="walkbtn moxi-button"
             @click=${() => this.#showRound(address)}>${SHOW_LINE}</button>` : nothing}
-          ${droppable ? html`<button type="button" class="btn" @click=${() => void this.#openDrop(address.round, address.stage!)}>
+          ${droppable ? html`<button type="button" class="btn moxi-button" @click=${() => void this.#openDrop(address.round, address.stage!)}>
             Drop this build…</button>` : nothing}`;
       }
     } else if (read?.kind === "record" && (address.kind === "card" || address.kind === "switch")) {
@@ -1335,9 +1358,9 @@ export class RoundsPage extends LitElement {
     }
     const at = this.#sequenceAt();
     const walk = at !== -1 && this.#sequence.length > 1 ? html`<span class="grow"></span>
-      <button type="button" class="walkbtn" aria-label="Previous" ?disabled=${at === 0} @click=${() => this.#walk(-1)}>‹</button>
+      <button type="button" class="walkbtn moxi-button" aria-label="Previous" ?disabled=${at === 0} @click=${() => this.#walk(-1)}>‹</button>
       <span>${walkFoot(at, this.#sequence.length)}</span>
-      <button type="button" class="walkbtn" aria-label="Next" ?disabled=${at === this.#sequence.length - 1}
+      <button type="button" class="walkbtn moxi-button" aria-label="Next" ?disabled=${at === this.#sequence.length - 1}
         @click=${() => this.#walk(1)}>›</button>` : nothing;
     return html`<moxi-ui-popover class="pop ${width > POP_WIDTH ? "wide" : ""}" label=${head.title}
         @moxi-popover-close=${(event: CustomEvent<PopoverClose>) => this.#onPopClose(event)}>
@@ -1602,7 +1625,7 @@ export class RoundsPage extends LitElement {
       <div class="rule">${host.reach.comms ? RULE_LINE : RULE_LINE_ALONE}</div>
       ${tray.drafts.map((draft) => trayRow(draft, host))}
       <div class="sendrow">${this.#picker(value)}<span class="grow"></span>
-        <button type="button" class="btn accent" ?disabled=${this.#sending || going.length === 0}
+        <button type="button" class="btn accent moxi-button moxi-primary" ?disabled=${this.#sending || going.length === 0}
           @click=${() => void this.#send(going)}>${sendWords(tray.drafts, host.reach)}</button></div>
       ${this.#sendNote ? html`<div class="t-failed">${this.#sendNote}</div>` : nothing}
       ${tray.sent.length + tray.value.messages.length ? html`<div><span class="strong">Sent</span>
@@ -1631,13 +1654,13 @@ export class RoundsPage extends LitElement {
     if (ruling === null) return nothing;
     const correcting = this.#form.correcting === ruling;
     return html`<div class="acts">
-      <button type="button" class="btn" aria-expanded=${correcting ? "true" : "false"} @click=${() => {
+      <button type="button" class="btn moxi-button" aria-expanded=${correcting ? "true" : "false"} @click=${() => {
           this.#form = { ...EMPTY_FORM, correcting: correcting ? null : ruling };
           this.requestUpdate();
         }}>Not what I said…</button></div>
       ${correcting ? html`<textarea aria-label="What you said" .value=${this.#form.text} @input=${(event: Event) => {
           this.#form = { ...this.#form, text: (event.target as HTMLTextAreaElement).value };
-        }}></textarea><div class="acts"><button type="button" class="btn accent" @click=${() => {
+        }}></textarea><div class="acts"><button type="button" class="btn accent moxi-button moxi-primary" @click=${() => {
           const text = this.#form.text.trim();
           if (!text) return;
           this.#addDraft(draftOf(draft.holder, ruling, "correct", { text, about: draft.about }));
@@ -1681,7 +1704,7 @@ export class RoundsPage extends LitElement {
     const row = this.#tray.of(item.holder, item.id);
     const state = record.item?.state ?? "open";
     const answerable = this.#answerable(item, record);
-    const choose = (kind: Kind, label: string) => html`<button type="button" class="btn"
+    const choose = (kind: Kind, label: string) => html`<button type="button" class="btn moxi-button"
         aria-pressed=${this.#form.choice?.kind === kind ? "true" : "false"}
         @click=${() => { this.#form = { ...this.#form, choice: { kind, chose: null } }; this.requestUpdate(); }}>${label}</button>`;
     const box = (label: string) => html`<textarea aria-label=${label} placeholder=${label} .value=${this.#form.text}
@@ -1699,7 +1722,7 @@ export class RoundsPage extends LitElement {
     } else if (answerable && item.kind === "decision") {
       form = html`<div class="acts">${choose("accept", "Accept")}${choose("reject", "Reject")}</div>`;
     } else if (answerable && item.kind === "ruling") {
-      form = html`<div class="acts"><button type="button" class="btn"
+      form = html`<div class="acts"><button type="button" class="btn moxi-button"
           aria-expanded=${this.#form.correcting ? "true" : "false"} @click=${() => {
             this.#form = { ...EMPTY_FORM, correcting: this.#form.correcting ? null : item.id };
             this.requestUpdate();
@@ -1711,16 +1734,16 @@ export class RoundsPage extends LitElement {
     const draft = answerable ? this.#formDraft(item, record) : null;
     const parkedNow = item.kind === "question" && state === "parked";
     const acts = answerable ? html`<div class="acts">
-        <button type="button" class="btn accent" ?disabled=${draft === null} @click=${() => this.#add(item, record)}>
+        <button type="button" class="btn accent moxi-button moxi-primary" ?disabled=${draft === null} @click=${() => this.#add(item, record)}>
           ${parkedNow ? "Unpark" : "Add to answers"}</button>
-        ${draft !== null && goesOnSend(draft, reach) ? html`<button type="button" class="btn" ?disabled=${this.#sending}
+        ${draft !== null && goesOnSend(draft, reach) ? html`<button type="button" class="btn moxi-button" ?disabled=${this.#sending}
           @click=${() => void this.#sendNow(item, record)}>${sendNowWords(draft, reach)}</button>`
           : nothing}
-        ${item.kind === "question" && state === "open" ? html`${comms ? html`<button type="button" class="btn"
+        ${item.kind === "question" && state === "open" ? html`${comms ? html`<button type="button" class="btn moxi-button"
             @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "explain",
                                                             { text: this.#form.text, about: view.text }))}>
             Ask the lead to explain</button>` : nothing}
-          <button type="button" class="btn" @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "park",
+          <button type="button" class="btn moxi-button" @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "park",
                                                                                           { about: view.text }))}>
             Park</button>` : nothing}
       </div>` : nothing;
@@ -1735,7 +1758,7 @@ export class RoundsPage extends LitElement {
   #keptActs(row: Draft, value: Board, reach: Reach): TemplateResult {
     const to = recipientWords(row, reach);
     return html`<div class="sendrow">${this.#picker(value)}${to !== null && overCap(row) === null
-      ? html`<button type="button" class="btn" ?disabled=${this.#sending} @click=${() => void this.#send([row])}>
+      ? html`<button type="button" class="btn moxi-button" ?disabled=${this.#sending} @click=${() => void this.#send([row])}>
           Send now to ${to}</button>` : nothing}</div>`;
   }
 
@@ -1772,7 +1795,7 @@ export class RoundsPage extends LitElement {
 
   #dropConfirm(value: Board): TemplateResult {
     const drop = this.#drop!;
-    const keep = html`<button type="button" class="btn" @click=${() => { this.#drop = null; this.requestUpdate(); }}>
+    const keep = html`<button type="button" class="btn moxi-button" @click=${() => { this.#drop = null; this.requestUpdate(); }}>
       ${drop.receipt ? "Close" : "Keep it"}</button>`;
     if (drop.receipt) {
       return html`<div class="confirm" role="status">${dropReceipt(drop.receipt, value.today, value.home, times)
@@ -1789,7 +1812,7 @@ export class RoundsPage extends LitElement {
         ${one.rows.map((row) => html`<div class="row">${row}</div>`)}</div>`)}
       ${drop.lost ? html`<div class="t-failed">The drop got no answer (${drop.lost}), so it may or may not have run.
         Drop again sends the same drop once more, and it runs at most once.</div>` : nothing}
-      <div class="acts"><button type="button" class="btn" ?disabled=${drop.busy}
+      <div class="acts"><button type="button" class="btn moxi-button" ?disabled=${drop.busy}
         @click=${() => void this.#dropNow()}>${drop.lost ? "Drop again" : `Drop ${drop.stage}'s build`}</button>${keep}</div></div>`;
   }
 
@@ -1797,7 +1820,7 @@ export class RoundsPage extends LitElement {
 
   #phoneView(value: Board): TemplateResult {
     const lengths = this.#lengths();
-    const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
+    const recent = html`<div class="moxi-section-head phonehead"><h2><moxi-ui-icon name="time"></moxi-ui-icon>${STRIP_HEAD}</h2></div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, lengths);
       const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
       const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;

@@ -4,14 +4,17 @@ three answers, and every fault that needs no call log, with its absence."""
 
 from __future__ import annotations
 
+import shlex
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
-from uipage_kit import get, seed_grants
+from uipage_kit import SECRETS, get, log_rows, noon, seed_grants
 
 from moxi import ipc
-from moxi_connector import calllog, doctor, uipage, uipagehandlers as h
+from moxi.terminal import pasted_line
+from moxi_connector import calllog, doctor, uipage, uipagedigest, uipagehandlers as h
 
 HOST = "box.tail1234.ts.net"
 
@@ -58,6 +61,7 @@ def world(monkeypatch, config_file):
     monkeypatch.setattr(h, "installed", lambda name: w.installed.get(name, False))
     monkeypatch.setattr(h, "elsewhere", lambda: w.line)
     monkeypatch.setattr(h, "_logged", set())
+    monkeypatch.setattr(uipagedigest, "_shared", None)
     config_file("enabled = true\n")
     return w
 
@@ -150,7 +154,7 @@ def test_a_typed_address_is_its_source_and_edge(world, config_file):
     world.answer = status(url="https://door.example.com")
     got = door()
     assert (got["source"], got["edge"], got["tunnel"]) == ("public_url", "typed", "none")
-    assert got["faults"] == []
+    assert kinds(got) == ["edge"]                # no check has run
 
 
 @pytest.mark.parametrize("switch, typed, shows", [
@@ -389,16 +393,11 @@ def test_stale_shows_only_while_the_server_serves_the_address_set(world):
 @pytest.mark.parametrize("label", ["my phone", "it's", 'say "hi"', "$HOME", "back\\slash",
                                    "-dash"])
 def test_a_stale_keys_command_runs_as_its_words(world, label):
-    import shlex
-    import sys
-
     on_well(world)
     seed(grant("k1", kind="key", label=label, identity="muse", resource=OLD))
     line = fault(door(), "stale")["fix"]
     flag = [f"--label={label}"] if label.startswith("-") else ["--label", label]
     words = ["moxi", "connector", "key", *flag, "--identity", "muse"]
-    from moxi.terminal import pasted_line
-
     assert line == pasted_line(words)
     if sys.platform != "win32":
         assert shlex.split(line) == words
@@ -473,3 +472,262 @@ def test_no_reuse_for_another_revoke_or_with_the_switch_off(world, config_file):
     world.answer = ipc.NotServing
     world.tunnel = h.NONE
     assert door()["faults"] == []
+
+
+# -- the last check and today's burns, from the call log -------------------------------------
+
+CLOUD = "door.example.net"
+
+
+def checked(url: str, *, passed: bool, failed: str | None = None, unsigned_status=401,
+            at: float | None = None) -> None:
+    log_rows({"at": time.time() - 30 if at is None else at, "kind": "check", "url": url,
+              "passed": passed, "failed": failed, "steps": {},
+              "unsigned_status": unsigned_status})
+
+
+@pytest.fixture
+def served(world):
+    """On, at tunnel's Tailscale address, served there."""
+    world.tunnel = entry()
+    world.answer = status()
+    return f"https://{HOST}"
+
+
+def address() -> str:
+    return door()["address"]
+
+
+def test_no_check_has_run(served):
+    got = door()
+    assert got["last_check"] is None and kinds(got) == []
+
+
+def test_the_last_check_is_the_newest_of_the_address_set(served):
+    url = address()
+    checked(url, passed=False, failed="reach", at=time.time() - 300)
+    checked(url, passed=True, at=time.time() - 200)
+    checked("https://elsewhere.example.com", passed=False, failed="reach")
+    got = door()
+    assert got["last_check"]["passed"] is True
+    assert got["last_check"]["at"] == pytest.approx(time.time() - 200, abs=5)
+    assert (got["last_check"]["failed"], got["last_check"]["unsigned_status"]) == (None, 401)
+    assert kinds(got) == []
+
+
+def test_a_failed_check_of_an_address_no_longer_set_is_no_fault(served):
+    checked("https://old.example.com/mcp", passed=False, failed="reach")
+    got = door()
+    assert got["last_check"] is None and kinds(got) == []
+
+
+@pytest.mark.parametrize("failed, unsigned_status, words", [
+    ("register", None, "the connector's server didn't take the check"),
+    ("reach", None, "the address didn't reach this connector"),
+    ("unsigned", 404, "the call without a sign-in got status 404, not the refusal an app "
+                      "needs"),
+    ("unsigned", 401, "the call without a sign-in got status 401"),
+    ("unsigned", None, "the call without a sign-in didn't connect"),
+])
+def test_a_failed_check_names_its_step(served, failed, unsigned_status, words):
+    checked(address(), passed=False, failed=failed, unsigned_status=unsigned_status)
+    got = door()
+    assert kinds(got) == ["check"]
+    found = fault(got, "check")
+    assert found["one"] == "The last check failed" and words in found["two"]
+    assert found["fix"] == "moxi connector check"
+
+
+@pytest.mark.parametrize("status_code", [200, 204])
+def test_an_unsigned_call_that_got_a_2xx_is_its_own_fault(served, status_code):
+    checked(address(), passed=False, failed="unsigned", unsigned_status=status_code)
+    got = door()
+    assert kinds(got) == ["unsigned"]
+    found = fault(got, "unsigned")
+    assert found["one"] == "A call without a sign-in wasn't refused"
+    assert f"got status {status_code}" in found["two"] and "shut the door" in found["two"]
+    assert found["fix"] == "moxi connector check"
+
+
+def test_unsigned_comes_before_the_servers_faults(world):
+    world.tunnel = entry()
+    world.answer = ipc.NotServing
+    config = door()
+    assert kinds(config) == ["no-answer"]
+    checked(f"https://{HOST}/mcp", passed=False, failed="unsigned", unsigned_status=200)
+    checked(f"https://{HOST}", passed=False, failed="unsigned", unsigned_status=200)
+    assert kinds(door()) == ["unsigned", "no-answer"]
+
+
+@pytest.mark.parametrize("kind", ["tailscale", "cloudflare", "typed"])
+def test_a_failed_check_for_each_kind_of_address(world, config_file, kind):
+    if kind == "typed":
+        config_file(f'enabled = true\npublic_url = "https://{CLOUD}"\n')
+    else:
+        world.tunnel = entry(provider=kind, host=HOST if kind == "tailscale" else CLOUD)
+    world.answer = status(url=f"https://{HOST if kind == 'tailscale' else CLOUD}")
+    checked(address(), passed=False, failed="reach")
+    got = door()
+    assert kinds(got) == ["check"]               # and no edge: the last check failed
+
+
+def test_the_check_comes_before_the_port(world):
+    world.tunnel = entry(port=8443)
+    world.answer = status(url=f"https://{HOST}:8443")
+    checked(address(), passed=False, failed="reach")
+    assert kinds(door()) == ["check", "port"]
+
+
+@pytest.mark.parametrize("kind", ["cloudflare", "typed"])
+def test_the_edge_says_when_the_last_check_passed_or_that_none_has_run(world, config_file,
+                                                                       kind):
+    if kind == "typed":
+        config_file(f'enabled = true\npublic_url = "https://{CLOUD}"\n')
+        one = "You typed the address, so Moxi can't see what stands in front of it"
+    else:
+        world.tunnel = entry(provider="cloudflare", host=CLOUD)
+        one = "Cloudflare stands in front of the address"
+    world.answer = status(url=f"https://{CLOUD}")
+    found = fault(door(), "edge")
+    assert (found["one"], found["two"], found["fix"]) == (one, "No check has run.",
+                                                          "moxi connector check")
+    checked(address(), passed=True)
+    found = fault(door(), "edge")
+    assert found["two"].startswith("The last check passed, at ")
+
+
+def test_tailscale_has_no_edge_fault(served):
+    checked(address(), passed=True)
+    assert kinds(door()) == []
+
+
+def test_with_the_switch_off_no_day_file_is_opened(world, config_file, monkeypatch):
+    config_file("enabled = false\n")
+    checked("https://x.example.com/mcp", passed=False, failed="unsigned", unsigned_status=200)
+    log_rows({"at": time.time() - 5, "kind": "code-burned", "misses": 20,
+              "dropped": ["desk"]})
+
+    def no(*args, **kwargs):
+        raise AssertionError("a day file was opened")
+
+    monkeypatch.setattr(uipagedigest.Digest, "refresh", no)
+    monkeypatch.setattr(uipagedigest.Digest, "lines", no)
+    got = door()
+    assert got["last_check"] is None and kinds(got) == [] and world.asked == 1
+
+
+def burn(dropped, *, at: float | None = None, misses=(), redeemed: float | None = None):
+    t = noon(0) if at is None else at
+    rows = [{"at": m, "kind": "code-miss", "client": client, "tries": 3}
+            for m, client in misses]
+    if redeemed is not None:
+        rows.append({"at": redeemed, "kind": "code-redeemed", "label": "x", "client": "c",
+                     "app": "claude"})
+    rows.append({"at": t, "kind": "code-burned", "misses": 20, "dropped": dropped})
+    log_rows(*rows)
+
+
+def test_a_burn_today_says_who_typed_and_what_was_dropped(served):
+    seed_grants()
+    at = noon(0)
+    burn(["desk", None], at=at, misses=[(at - 30, SECRETS["client"])] * 3
+         + [(at - 20, "stranger")] * 2)
+    got = door()
+    assert kinds(got) == ["stale", "burned"]     # the seed was made under another address
+    found = fault(got, "burned")
+    assert found["fix"] is None
+    assert found["one"].endswith("so desk's code and a code without a label were dropped")
+    assert found["two"].startswith("Claude typed 3, an app typed 2, over ")
+    assert found["two"].endswith("Nobody got in. "
+                                 "Make a new code for each app you still want to sign in.")
+
+
+def test_a_burn_with_a_code_redeemed_before_it_doesnt_say_nobody_got_in(served):
+    at = noon(0)
+    burn([], at=at, redeemed=at - 60)
+    found = fault(door(), "burned")
+    assert found["one"] == "Many wrong sign-in codes were typed"
+    assert "Nobody got in" not in found["two"] and found["fix"] is None
+    assert "Make a new code" not in found["two"]
+
+
+@pytest.mark.parametrize(("dropped", "words"), [
+    ([None], "so a code without a label was dropped"),
+    (["desk", None, None], "so desk's code and 2 codes without a label were dropped"),
+], ids=["unlabelled", "labelled-and-unlabelled"])
+def test_a_burn_names_codes_without_labels(served, dropped, words):
+    burn(dropped)
+    found = fault(door(), "burned")
+    assert found["one"].endswith(words)
+    assert found["fix"] is None
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
+
+
+@pytest.mark.parametrize("label", ["two words", "it's", 'say "hi"', "$HOME", "back\\slash",
+                                   "-dash"])
+def test_a_burned_codes_command_runs_as_it_is(served, label):
+    at = noon(0)
+    log_rows({"at": at - 1, "kind": "code-minted", "label": label, "identity": None})
+    burn([label], at=at)
+    found = fault(door(), "burned")
+    flag = [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    words = ["moxi", "connector", "code", *flag]
+    assert found["fix"] == pasted_line(words)
+    if sys.platform != "win32":
+        assert shlex.split(found["fix"]) == words
+    assert found["one"].endswith(f"so {label}'s code was dropped")
+    assert "Make a new code" not in found["two"]
+
+
+def test_a_burn_of_several_labelled_codes_names_them_all(served):
+    burn(["desk", "phone"])
+    found = fault(door(), "burned")
+    assert found["fix"] is None
+    assert found["one"].endswith("so the codes of desk and phone were dropped")
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
+
+
+def test_a_later_burn_that_dropped_nothing_leaves_the_burn_that_dropped_a_code(served):
+    at = noon(0)
+    burn(["desk"], at=at)
+    burn(["phone"], at=at + 1)
+    burn([], at=at + 2)
+    assert fault(door(), "burned")["one"].endswith("so phone's code was dropped")
+
+
+def test_a_burned_codes_command_keeps_the_newest_identity_from_before_the_burn(served):
+    at = uipagedigest.bounds(h._today())[0] + 1
+    log_rows({"at": at - 3, "kind": "code-minted", "label": "desk", "identity": "old"},
+             {"at": at - 2, "kind": "code-minted", "label": "desk", "identity": "muse"},
+             {"at": at - 1, "kind": "code-minted", "label": "phone", "identity": "other"},
+             {"at": at + 1, "kind": "code-minted", "label": "desk", "identity": "later"})
+    burn(["desk"], at=at)
+    assert fault(door(), "burned")["fix"] == pasted_line([
+        "moxi", "connector", "code", "--label", "desk", "--identity", "muse"])
+
+
+@pytest.mark.parametrize("expired_mint", [False, True], ids=["missing-mint", "expired-mint"])
+def test_a_burned_code_without_a_live_mint_record_gives_no_command(served, expired_mint):
+    from moxi_connector.codes import LIFE
+
+    at = noon(0)
+    if expired_mint:
+        log_rows({"at": at - LIFE, "kind": "code-minted", "label": "desk", "identity": "old"})
+    burn(["desk"], at=at)
+    found = fault(door(), "burned")
+    assert found["fix"] is None
+    assert found["two"].endswith("Make a new code for each app you still want to sign in.")
+
+
+def test_a_burn_of_another_day_is_no_fault(served):
+    burn(["desk"], at=time.time() - 3 * 86_400)
+    assert kinds(door()) == []
+
+
+def test_a_burn_comes_before_reuse(served):
+    seed_grants()
+    from moxi_connector import grants as grants_mod
+
+    grants_mod.Store().revoke("0a0b0c0d", by="refresh-reuse")
+    burn(["desk"])
+    assert kinds(door()) == ["stale", "burned", "reuse"]

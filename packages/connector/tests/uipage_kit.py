@@ -151,3 +151,36 @@ def seed_grants(grants: dict | None = None, clients: dict | None = None) -> None
     path = grants_mod.grants_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(grants_mod.dump({"version": 1, "clients": clients, "grants": grants}))
+
+
+def log_rows(*rows: dict) -> None:
+    """Append `rows` to the call log in the test's state folder, each in the day file of
+    its `at` (seconds since the epoch here, written as the log writes it)."""
+    from moxi_connector import calllog
+
+    log_dir = calllog.calls_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for row in rows:
+        t = row["at"]
+        with (log_dir / f"{calllog.day(t)}.jsonl").open("ab") as fh:
+            fh.write((json.dumps({**row, "at": calllog.stamp(t)}) + "\n").encode())
+
+
+def noon(days_back: int) -> float:
+    """Noon in the shown zone, `days_back` days before today."""
+    import datetime as dt
+    import time
+
+    from moxi import times
+    from moxi_connector import uipagedigest
+
+    day = dt.date.fromisoformat(times.day(time.time())) - dt.timedelta(days=days_back)
+    return uipagedigest.bounds(day.isoformat())[0] + 12 * 3600
+
+
+def call_row(t: float, request: str, *, grant: str = "0a0b0c0d") -> dict:
+    """A granted tool call's request row at `t`, as the door writes one."""
+    return {"at": t, "kind": "request", "request": request, "method": "POST", "route": "mcp",
+            "rpc": "tools/call", "tool": "check_messages", "provider": "comms",
+            "status": 200, "ms": 41.5, "grant": grant, "client": SECRETS["client"],
+            "user_agent": "Claude-User", "returned": 2, "more_waiting": 0}

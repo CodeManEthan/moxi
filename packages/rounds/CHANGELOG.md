@@ -157,6 +157,19 @@
   newest first, at most five and how many more, why the reply didn't count and what to
   do, worded for the door it came through. When comms can't be asked, nothing is marked
   and the send gives the `rule` command for each question, at most five.
+- The Rounds page stands in the ui kit's column under the title `Rounds`, in every state
+  of the page, with a summary line of the picked project's counts: the open rounds, then
+  what waits on you, what is stuck and what is running, each the number of its list's
+  heading, a list still being read left out. No round open draws the kit's empty state,
+  and a board that can't be read the kit's failure notice.
+- Each card waiting on you has the amber diamond before its words, and `Go through in
+  order` is the page's primary button. `Last acted on` is a section with the time icon,
+  and the rounds' sentence is their section's heading, with the round icon, the link to
+  the usual times, `Expand all`, `Collapse all` and the project picker at its right.
+- The page's boxes, buttons and pickers take the ui kit's look: its strong edge and large
+  corners, its button and primary button beside the page's own class, and its 36 px
+  field for the pickers and the popovers' fields. The answers block draws as before.
+
 - The lander uses shorter notice filenames to leave room for the temporary file suffix
   within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before

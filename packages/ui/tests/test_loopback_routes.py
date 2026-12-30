@@ -739,3 +739,32 @@ def test_a_non_string_key_is_dropped():
     dropped = []
     assert project({1: "x", "total": 1}, SHAPE, on_dropped=dropped.append) == {"total": 1}
     assert dropped == ["1"]
+
+
+def test_projection_joins_a_path_only_for_a_key_it_drops_or_a_value_it_refuses(monkeypatch):
+    from moxi_ui.loopback import routes
+
+    joined = []
+    real = routes._join
+    monkeypatch.setattr(routes, "_join", lambda path, key: joined.append(key) or real(path, key))
+    rows = [{"n": n, "name": f"r{n}"} for n in range(50)]
+    assert project({"total": 50, "rows": rows, "ratio": 0.5}, SHAPE) == {
+        "total": 50, "rows": rows, "ratio": 0.5}
+    assert joined == []
+    dropped = []
+    project({"total": 1, "rows": rows + [{"n": 1, "extra": 2}]}, SHAPE,
+            on_dropped=dropped.append)
+    assert dropped == ["rows.50.extra"]
+    with pytest.raises(ProjectionError) as err:
+        project({"rows": rows + [{"name": 5}]}, SHAPE)
+    assert err.value.path == "rows.50.name"
+    assert str(err.value) == "not a string: rows.50.name"
+
+
+def test_a_refused_value_under_data_keys_and_lists_is_named_by_its_dotted_path():
+    shape = Out("table", items=Out("list", items=Out("table", items=Out("int"))))
+    for value, path in (({"a": [{"x": 1}, {"y": "2"}]}, "a.1.y"), ({"": [{"": "2"}]}, "0."),
+                        ({"a": [{"": None}]}, "a.0."), ({"a": 5}, "a")):
+        with pytest.raises(ProjectionError) as err:
+            project(value, shape)
+        assert err.value.path == path
