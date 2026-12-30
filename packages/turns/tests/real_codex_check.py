@@ -18,9 +18,10 @@ The cases:
             window's own process terminated from outside.
     killed  the same in a process of its own, which is then killed outright: nothing of
             the app-server's or the window's tree is left within 10 s.
-    load    the whole host by `run_codex_host.py`, below its Windows refusal, once with
-            `--no-window` and once with a window. Whether Codex makes a thread with no
-            sign-in isn't known, so it prints what came: loaded, or the host's reason.
+    load    the whole host by `run_codex_host.py`, its refusal of this system included,
+            once with `--no-window` and once with a window. Whether Codex makes a thread
+            with no sign-in isn't known, so it prints what came: loaded, or the host's
+            reason.
             Where it loads, the host is killed outright and the thread's rollout file is
             read: its count of lines, whether its last line is whole JSON, and whether the
             opening item turns put in is there.

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Codex launches on Windows run under turns' Codex host, as on Linux and macOS, a headless
+  launch without an identity included, beside a turns that gives `codex_host_refusal`.
+  Where turns gives a reason its host can't start (on Windows: no Unix sockets, a socket
+  path too long for Codex, or a Codex older than 0.172.0), a Codex launch with a comms
+  identity, any Codex resume or fork, and a Codex launch in a terminal or slot with turns'
+  `codex` extra installed are refused (`not-yet`, exit 3) before anything starts, with
+  turns' reason; a headless launch without an identity is `codex exec`, with the reason in
+  its warning, and a window without the extra opens plain Codex. Beside an older turns,
+  a headless launch stays `codex exec` where Python has no Unix sockets, as before.
+  `keep_warm` and `recycle_on_expiry` are still refused where Python has no Unix sockets.
 - A launch in a project goes without the start text of each package the project leaves
   out, and `start_text_off = []` on the launch or its preset no longer brings one back: a
   launch's own list only adds to the project's. A resume, a relaunch, a queued run and a
@@ -30,6 +40,18 @@
   in words and a command you can copy when it can be run on its own. The Modules page
   shows the launcher's short line, and each of its four timers has a name and says
   what it is for.
+- A windowed Codex launch gives its saved seat instructions in the new thread's start
+  context after `/clear`.
+- Turns' Codex host uses launch instructions in place of the Codex config's
+  `developer_instructions` when it starts, resumes or forks a thread.
+- Under turns' Codex host, a Codex seat's instructions now travel as the thread's
+  developer instructions instead of in its start context, so they are no longer cut
+  there. This holds for every Codex seat, with or without a comms name; one with a
+  comms name needs a comms whose Codex wrapper takes `--instructions-file`, and is as
+  before with an older one. The start context keeps the identity block and the launch
+  lines. The instructions are read at launch, relaunch and resume, no longer at every
+  start and clear. `presets check` no longer warns such a seat at 4,500 characters.
+  With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
 - `moxi launcher show` and the page's session state line show when handoff before
   expiry is on and when its prompt went. The `session.clock` doctor row counts live
   launches with the setting on whose sessions the cache watcher doesn't cover.

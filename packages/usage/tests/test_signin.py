@@ -860,6 +860,8 @@ def test_accounts_limits_and_doctor_say_the_change_and_its_fixes_from_one_text(
 
     row = doctor.accounts_row()
     assert row.state == "warn" and row.fix == ways
+    assert row.problem == "An account's folder is now signed in to another account"
+    assert (row.fix_words, row.fix_command) == (None, None)
     assert row.detail.endswith(f"Main (main): signed in; {said_change}")
 
 
@@ -876,6 +878,8 @@ def test_doctors_row_names_a_change_and_ignored_keys_with_both_fixes(tmp_path, m
     assert row.state == "warn" and "removable: row 1 (main): name" in row.detail
     ways = signin.fix(read(NOW + HOUR, persist=False)["main"])
     assert ways and row.fix.startswith(ways + " Also remove those keys")
+    assert row.problem == ("An account's folder is now signed in to another account, and "
+                           "some account settings are ignored")
 
 
 def moxi_commands(text):

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Every warning and failure of `moxi doctor directories` opens with a plain sentence,
+  and gives its remedy as words and, where one command runs as it stands and leaves
+  nothing worse, that command apart from them. The backup row has a sentence for each
+  state behind it; its command is a run by hand, `moxi directories backup KIND`, except
+  where the command must be filled in, and for a root that is gone or lacks its marker,
+  where `--new-root` stays in the words after what it does. A failed backup's record
+  carries its sentence and words too. A kinds file or config that can't be read keeps
+  its own fix; the pointer to `moxi config directories` that followed it is gone. The
+  texts the backup command prints are as they were.
+- The announcement gives the module's short line, `named folders for every project, such
+  as media`, and the backup timer's title and purpose for the Services page; it announces
+  schema 6 for them. The timer's unit file is unchanged.
 - turns' start count (`moxi.turns.start_previews`) now gets directories' start line for a
   launch's folder, the one a start there gives, without testing an archive folder or
   writing anything; a folder that isn't there yet counts as the start once it is made.

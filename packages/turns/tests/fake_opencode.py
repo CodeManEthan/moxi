@@ -180,6 +180,9 @@ class FakeOpenCode:
         self.select_answers: list = []
         #: Every session a select-session ask named, in order.
         self.selected: list = []
+        #: Set: `POST /session` answers only once it is set, as OpenCode answers its first
+        #: session only once it has installed its plugins' packages.
+        self.create_gate: threading.Event | None = None
         #: False: the server has no ask routes.
         self.ask_routes = True
         #: The open asks by request id, each `(kind, properties)`.
@@ -296,6 +299,8 @@ class FakeOpenCode:
                 return self.reply(handler, answer[0], answer[1])
             return self.reply(handler, 200, body=True)
         if method == "POST" and path == "/session":
+            if self.create_gate is not None:
+                self.create_gate.wait(60)
             return self.reply(handler, 200, self.create_session((body or {}).get("title")))
         parts = path.strip("/").split("/")
         if self.ask_routes and parts[0] in ("permission", "question"):

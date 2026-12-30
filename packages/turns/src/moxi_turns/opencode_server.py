@@ -76,6 +76,13 @@ DRAIN_WAIT = 2.0
 GONE_WAIT = 10.0
 #: How long one request may take before it counts as unanswered.
 REQUEST_TIMEOUT = 10.0
+#: How long the launch's session request, the first a server takes, may take while the
+#: server runs. With a plugin in its config OpenCode installs the plugin's packages
+#: before it answers it (1.19.6: 60 MB, one to two minutes measured), so the bound fits
+#: a slow network.
+FIRST_START_WAIT_S = 900.0
+#: How long that request may take before the host says in its terminal what it waits for.
+FIRST_START_SAY_S = 5.0
 #: The longest an event stream may stay silent before it counts as cut. The server sends
 #: `server.heartbeat` every 10 s (measured on 1.18.34, also while a tool runs), so this
 #: is three heartbeats.
@@ -255,13 +262,13 @@ def _untie(proc: subprocess.Popen, *, wait: bool) -> None:
 class Http:
     """Requests to one server, with its password. Every answer is (status, body)."""
 
-    def __init__(self, url: str, password: str | None, timeout: float = REQUEST_TIMEOUT):
+    def __init__(self, url: str, password: str | None, timeout: float | None = None):
         parts = urlsplit(url)
         self.url = url
         self.host = parts.hostname or "127.0.0.1"
         self.port = parts.port or 80
         self.password = password
-        self.timeout = timeout
+        self.timeout = REQUEST_TIMEOUT if timeout is None else timeout
 
     def headers(self) -> dict:
         h = {"content-type": "application/json", "accept": "application/json"}
@@ -402,6 +409,8 @@ class EventStream:
 __all__ = [
     "DRAIN_WAIT",
     "EventStream",
+    "FIRST_START_SAY_S",
+    "FIRST_START_WAIT_S",
     "GONE_WAIT",
     "Http",
     "LAST_LINES",

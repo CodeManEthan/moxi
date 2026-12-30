@@ -21,7 +21,8 @@ The leader speaks Grok's wire as its client sees it: `_x.ai/sessions/list` neste
 `session/prompt`. As Grok 1.0.116 does, it tells nothing when `/clear` opens a session:
 the session is listed, and its first notice comes when its first turn starts. A test
 drives the person's side through `Control`: a turn typed in the window, `/clear`,
-`/resume`, an approval opened and answered, a request Grok sends, a list held back.
+`/resume`, an approval opened and answered, a request Grok sends, a list or a load held
+back.
 
 On Linux the client ends with SIGTERM when the thread that started it ends, as Grok's
 does. When its leader goes, the client stays: it joins the next leader and says
@@ -73,6 +74,9 @@ DEFAULT_CASE = {
     # A leader keeps a window that joins it waiting until `let_window_in`, so it holds
     # no session of the window's until then.
     "window_waits": False,
+    # A leader holds each client's `session/load` until `let_load_in`: the session is
+    # neither replayed nor told to that client until then.
+    "load_waits": False,
     # The leader leaves its starter's tree (POSIX: a second fork).
     "leader_detach": False,
     # Sessions of another Grok window: listed, never resident here.
@@ -261,6 +265,8 @@ class Leader:
         self.list_released = threading.Event()
         #: Set by `let_window_in`, which a window waits for with `window_waits`.
         self.window_let_in = threading.Event()
+        #: Set by `let_load_in`, which a load waits for with `load_waits`.
+        self.load_let_in = threading.Event()
         self.server = listen(sock)
         with open(lock_of(sock), "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
@@ -371,6 +377,9 @@ class Leader:
         if what == "let_window_in":
             self.window_let_in.set()
             return True
+        if what == "let_load_in":
+            self.load_let_in.set()
+            return True
         if what == "release_list":
             self.list_released.set()
             return True
@@ -478,6 +487,14 @@ class Leader:
         self.answer(peer, rid, {"result": {"sessions": rows}})
 
     def load(self, peer, rid, params):
+        if case()["load_waits"] and not self.load_let_in.is_set():
+            threading.Thread(target=lambda: (self.load_let_in.wait(),
+                                             self.load_now(peer, rid, params)),
+                             daemon=True).start()
+            return
+        self.load_now(peer, rid, params)
+
+    def load_now(self, peer, rid, params):
         sid = params.get("sessionId")
         with self.lock:
             session = self.sessions.get(sid)

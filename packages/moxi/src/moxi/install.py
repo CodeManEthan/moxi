@@ -79,7 +79,9 @@ environment, whatever installed it, under the same hold of the core lock. It is 
 doctor's fix for a setup that last ran at another version (`moxi._settle.setup_command`).
 A module not installed here is refused (exit 3), and so is any other option given with it
 (exit 2). A module that declares no `SETUP` is said, and nothing is recorded. A `SETUP` that
-fails leaves the record as it was, and the exit is 1.
+fails leaves the record as it was, and the exit is 1. It writes no unit; on launchd it loads
+each of the module's units whose plist is current and which launchd has not loaded, as an
+install does, and a load that fails makes the exit 1.
 
 `--units-only` installs nothing and reaches no index either: of step 3 it runs only the
 module's units (`python -m moxi._settle MODULE --units-only`), under the same hold of the
@@ -87,7 +89,8 @@ core lock, with no home move, `SETUP`, `setup.json` write, skills, install choic
 It writes a timer that will run only when the person at the keyboard says yes, holds it
 with one line otherwise, and restarts a daemon only when its own unit text changes
 (`moxi._settle.units_only`). It is the fix for a unit the plan would add, change or
-remove (`moxi.units.write_fix`). It takes `--replace` and no other option (exit 2); a
+remove (`moxi.units.write_fix`), and, on launchd, for one whose plist is current and
+which launchd has not loaded: it loads it, and says so. It takes `--replace` and no other option (exit 2); a
 module not installed here is refused (exit 3). It exits 1 when a unit failed, else 3 when
 it held a timer for the person, else 0.
 """

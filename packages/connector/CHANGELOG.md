@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Each failing or warning doctor row of the connector opens with a plain sentence and
+  gives its remedy as words and, where one command runs as it stands, that command, which
+  `Copy` takes alone; the detail keeps what the check saw, and no row's name, state or
+  order changed. A process or health row that gets no status says what the control socket
+  did: nothing listened, no answer came in time, something else answered, or the socket
+  couldn't be used. The address row while the switch is off says that a public address
+  forwards to a port nothing of the user's holds, and its remedy says what removing it
+  stops. The address row while on tells a `public_url` that doesn't read and a tunnel
+  entry that gives no address from no address at all; the edge row's words follow the
+  last check; the grants row's follow stale sign-ins, stale keys or both. The providers
+  row gives one fault its own words and several faults words true of all. A row a
+  provider gives through its status names that module and points to its own checks
+  (`moxi doctor MODULE`), and the rows the connector raises over a provider's
+  declarations and its own `startup` row say what is refused and what to do. The record
+  a door that can't listen leaves says why for each reason it gives.
+- `moxi connector check`, and `code` and `key` when they can't reach the process, give the
+  fix the doctor's process row gives for the same silence of the control socket, from one
+  place: `moxi connector enable` when nothing listens; the restart's words and
+  `moxi doctor connector` when no answer came in time or the socket couldn't be used; the
+  restart's words alone when something else answered.
+- The announcement gives the Modules page its short line, `an MCP server for the Claude
+  apps`, and the server's title, purpose and what stops without it (`ANNOUNCES` 6). The
+  unit files and their digest are unchanged.
 - `moxi connector enable` starts a server that is down. After it sets the switch it asks
   the server for up to 5 s; then it reads the server's unit once. One that isn't running
   is started again once; one that runs, or whose state can't be read, is still starting:

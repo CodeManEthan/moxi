@@ -21,7 +21,8 @@ The closed sets:
   unit's newest entries, at most `JOURNAL_MAX` of them, as JSON.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
-  `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`; and `bootsession`, the fixed
+  `kill SIGTERM gui/<uid>/<label>`, `print gui/<uid>` and `print gui/<uid>/<label>`
+  (read only: the domain, or one label's state); and `bootsession`, the fixed
   read-only `sysctl -n kern.bootsessionuuid`, the machine's boot session.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
   /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
@@ -109,6 +110,7 @@ _SYSTEMD_UNIT = re.compile(r"[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]*\.(service|time
 _PROPERTIES = re.compile(r"[A-Za-z]+(,[A-Za-z]+)*")
 _DOMAIN = re.compile(r"gui/[0-9]+")
 _TARGET = re.compile(r"gui/[0-9]+/[A-Za-z0-9._-]+")
+_DOMAIN_OR_TARGET = re.compile(r"gui/[0-9]+(?:/[A-Za-z0-9._-]+)?")
 _USER = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -401,7 +403,7 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
         "disable": _launchctl("disable", _TARGET),
         "kickstart": _launchctl("kickstart", _TARGET, head=("-k",)),
         "kill": _launchctl("kill", _TARGET, head=("SIGTERM",)),
-        "print": _launchctl("print", _DOMAIN),
+        "print": _launchctl("print", _DOMAIN_OR_TARGET),
     },
     "schtasks": {
         "/create": _schtasks("/create"),

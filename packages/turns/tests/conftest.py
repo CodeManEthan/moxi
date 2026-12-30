@@ -11,6 +11,7 @@ the test made."""
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import os
 import shutil
@@ -18,7 +19,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import console_script, short_root
+from moxi.paths import windows_dirs
+from moxi_dev.testing import console_script, short_dir, short_root, started_env
 
 from fake_harness import FakeHarness
 from moxi_turns import listeners
@@ -67,6 +69,20 @@ def codex_not_asked(monkeypatch):
     from moxi_turns import codex_user
 
     monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+
+
+@pytest.fixture(autouse=True)
+def codex_version_not_read(monkeypatch):
+    """Where a test stands Windows in, the Codex host's refusal reads no version: no test
+    starts the `codex` the machine has, and none starts with a read or Winsock's answer
+    kept from another. A test that wants a read sets `codex_host._version_output`."""
+    from moxi_turns import codex_host
+
+    monkeypatch.setattr(codex_host, "_version_output", lambda argv, env: None)
+    monkeypatch.setattr(codex_host, "_VERSIONS", {})
+    codex_host._has_unix_sockets.cache_clear()
+    yield
+    codex_host._has_unix_sockets.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -132,15 +148,46 @@ def stub_claude(monkeypatch, tmp_path_factory):
     return state
 
 
+#: The names of the runtime roots made in `long_temp_root`, each used once: a process a
+#: test left running can hold its root's files open past the test on Windows.
+_ROOT_NUMBERS = itertools.count()
+
+#: A Codex app-server's socket under a runtime root, its nonce made up.
+_CODEX_SOCKET = os.path.join("turns", "v2", "codex-" + "x" * 12, "codex-app.sock")
+
+
+@pytest.fixture(scope="session")
+def long_temp_root():
+    """None where Codex's socket fits under `turns_env`'s root in the run's own short
+    directory: always off Windows, and on Windows with the account's usual temp directory.
+    Else a short directory in the account's local temp directory, for the runtime roots of
+    a run whose `TEMP` is too long for the 107 bytes that socket's path may take. It is
+    made here, outside every test's fence, and removed when the session ends."""
+    from moxi_turns import unix_link
+
+    usual = os.path.realpath(short_root())
+    # The test's own short directory and `turns_env`'s, one character each.
+    if unix_link.refusal(os.path.join(usual, "x", "t", _CODEX_SOCKET)) is None:
+        yield None
+        return
+    local_temp_dir = Path(windows_dirs(started_env())[1]) / "Temp"
+    with short_dir("m", root=local_temp_dir) as where:
+        yield where
+
+
 @pytest.fixture
-def turns_env(monkeypatch):
+def turns_env(monkeypatch, long_temp_root):
     """The test's runtime root, a new folder in the test's short directory, and its config
     home in it, so every socket under it keeps one short length whatever pytest's temp
     root or a run's counter make of their own paths. On Windows the short directory is in
     the user's profile, and Codex's socket path may take 107 bytes: with this folder's
     one-character name, and nothing between it and turns' own folders, a user name of 20
-    characters fits, the longest Windows gives a local account."""
-    root = Path(short_root()) / "t"
+    characters fits, the longest Windows gives a local account. Where the run's `TEMP` is
+    too long for that, the root is in `long_temp_root`."""
+    if long_temp_root is None:
+        root = Path(short_root()) / "t"
+    else:
+        root = long_temp_root / str(next(_ROOT_NUMBERS))
     root.mkdir(mode=0o700)
     (root / "cfg").mkdir()
     monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root))

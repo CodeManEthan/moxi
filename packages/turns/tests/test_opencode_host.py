@@ -9,6 +9,7 @@ import logging
 import os
 import stat
 import sys
+import threading
 import time
 
 import pytest
@@ -16,7 +17,7 @@ import pytest
 import fake_opencode
 from fake_opencode import DROP_ADMITTED, DROP_UNADMITTED, FakeOpenCode
 from moxi_dev.testing import PROC_WAIT_S, console_script
-from moxi_turns import opencode, opencode_plugin
+from moxi_turns import opencode, opencode_plugin, opencode_server
 from moxi_turns.client import TurnsError
 from moxi_turns.results import (Agent, Ended, Failed, Lost, Ran, Refused, Started,
                                 TurnEnded)
@@ -58,7 +59,9 @@ class InProc:
 
     def start(self):
         self.fake = FakeOpenCode(password=self.env["OPENCODE_SERVER_PASSWORD"],
-                                 store=self.world.store, auto=self.world.auto).start()
+                                 store=self.world.store, auto=self.world.auto)
+        self.fake.create_gate = self.world.create_gate
+        self.fake.start()
         self.world.servers.append(self)
         self.world.configs.append(json.loads(self.env["OPENCODE_CONFIG_CONTENT"]))
         return self
@@ -91,6 +94,8 @@ class World:
         self.configs: list[dict] = []
         self.auto = True
         self.made = 0
+        #: Handed to each fake: set, its `POST /session` answers only once it is set.
+        self.create_gate: threading.Event | None = None
 
     def factory(self, binary, *, env, cwd, on_line=None):
         self.made += 1
@@ -179,6 +184,52 @@ def test_no_instructions_lays_the_options_alone(host):
 
 
 # -- the session ---------------------------------------------------------------------------
+
+def _slow_first_session(monkeypatch, world_of):
+    """Every request but the session's counts unanswered after 0.3 s; the session's is
+    answered once the test sets the gate it returns."""
+    monkeypatch.setattr(opencode_server, "REQUEST_TIMEOUT", 0.3)
+    monkeypatch.setattr(opencode_server, "FIRST_START_SAY_S", 0.2, raising=False)
+    gate = threading.Event()
+    world_of.create_gate = gate
+    return gate
+
+
+def test_the_first_session_is_waited_for_past_the_request_bound_and_said(
+        turns_env, tmp_path, monkeypatch, capsys):
+    world = World(tmp_path)
+    gate = _slow_first_session(monkeypatch, world)
+    threading.Timer(1.0, gate.set).start()
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05))
+    try:
+        s = opencode._run(h)
+        assert s.session_id == h.session_id and world.made == 1
+        assert h.http.timeout == 0.3, "the other requests keep their bound"
+    finally:
+        end_endpoint(h.endpoint)
+    said = capsys.readouterr().err
+    assert said.count("Waiting for OpenCode to make its first session") == 1
+    assert "up to 15 minutes" in said
+
+
+def test_a_server_that_ends_while_its_first_session_is_awaited_fails_the_launch(
+        turns_env, tmp_path, monkeypatch):
+    world = World(tmp_path)
+    gate = _slow_first_session(monkeypatch, world)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05))
+    threading.Timer(1.0, lambda: world.servers[-1].kill()).start()
+    try:
+        with pytest.raises(opencode.OpenCodeOffline,
+                           match="the opencode server ended before it answered"):
+            opencode._run(h)
+    finally:
+        gate.set()
+        h.close()
+
 
 def test_the_session_answer_says_neither_window_nor_guards(host):
     s, h, world = host()

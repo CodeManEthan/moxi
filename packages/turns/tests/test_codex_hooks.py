@@ -28,6 +28,28 @@ from hook_asks import serve_hooks, use_ipc_hooks
 SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
 
 
+@pytest.mark.parametrize("window,source,agent_id,stamp", [
+    (True, "startup", None, True),
+    (True, "clear", "subagent", True),
+    (True, "clear", None, False),
+    (False, "clear", None, True),
+])
+def test_a_foreign_start_outside_the_windows_clear_gets_no_seat_context(
+        tmp_path, window, source, agent_id, stamp):
+    seat = tmp_path / "seat.md"
+    seat.write_text("The seat instructions.\n", encoding="utf-8")
+    env = {"MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE": str(seat)} if stamp else {}
+    host = CodexHarness(tmp_path, window=window, env=env,
+                        instructions="Comms instructions.\n\nThe seat instructions.\n")
+    host.session_id = "held-thread"
+    answer = codex_hooks.answer_hook(host, {
+        "event": "SessionStart", "source": source,
+        "session_id": "windows-new-thread", "agent_id": agent_id,
+    })
+
+    assert answer.reply == {"ok": True}
+
+
 class HookHarness(FakeHarness):
     name = "codex"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler"})
@@ -73,6 +95,32 @@ def _ping(monkeypatch, path, event, data, *extra):
     monkeypatch.setattr(sys, "stdout", stdout)
     assert codex_hooks.main(["--socket", str(path), event, *extra]) == 0
     return stdout.getvalue()
+
+
+def test_the_windows_clear_gets_the_seat_snapshot_without_moving_the_host(
+        monkeypatch, tmp_path, turns_env):
+    text = "The seat instructions.\n" * 500 + "The last line.\n"
+    seat = tmp_path / "seat.md"
+    seat.write_text(text, encoding="utf-8")
+    env = {"MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE": str(seat)}
+    host = CodexHarness(tmp_path, window=True, env=env,
+                        instructions=f"Comms instructions.\n\n{text}")
+    host.session_id = "held-thread"
+    seat.write_text("Edited after launch.", encoding="utf-8")
+    endpoint = Endpoint(HookHarness(), registry=_registry(),
+                        session_id=host.session_id).open()
+    server = serve_hooks(host, endpoint)
+    try:
+        output = _ping(monkeypatch, server.address, "SessionStart",
+                       {"session_id": "windows-new-thread", "source": "clear"})
+        assert json.loads(output)["hookSpecificOutput"] == {
+            "hookEventName": "SessionStart", "additionalContext": text,
+        }
+        assert host.session_id == "held-thread"
+        assert "MOXI_TURNS_CODEX_WINDOW_CLEAR_FILE" not in host.env
+    finally:
+        server.stop()
+        end_endpoint(endpoint)
 
 
 def test_session_hooks_render_listener_context_through_turns_hook_code(
