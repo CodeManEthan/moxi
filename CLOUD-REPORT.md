@@ -1,311 +1,154 @@
-# B5 build report: connector page acts
+## Fix pass (upc-b5-f1)
 
-Stage B5 of the Connector page, one package, `connector`. Branch `claude/cloud-build-upc-b5`, base
-`4deba3e786c73e6bd26651a0b2cd5288feddd501` (the brief's build base `83fac67` is in its history; no
-B5 slice was on it). Five slices, each committed and pushed with its tests green, then one fix the
-hand-in lint found. All runs were in this cloud sandbox on Linux (4 cores), as a non-root user, in
-the tests' own homes under the repo's fence.
+Builder: a cloud session, on branch `claude/cloud-build-upc-b5-f1`, from e4f97ad669 (the
+first cloud builder's tip; the same files as ece04817a0). Two commits, then this report:
 
-## S1: `shut`, with the output of `moxi connector disable` pinned
+- cdd3472c5 `connector: the page acts' tests hold on Windows too` (points 1 and 2)
+- 51e25a749 `connector: enable leaves a server that is still starting` (point 3)
 
-Commit `212cde6f6` "connector: move disable's two steps into shut".
+Every change is under `packages/connector`. Nothing outside the scope was changed. Nothing
+outside the scope needed changing either.
 
-Built: a new `moxi_connector.shut` with `revoke_every_grant(by=...)`, which returns
-`Revoked(count, row_error)`, and `switch_off(by=...)`. `cli._off` now calls both through
-`cli.revoke_every_grant` and `cli._set_switch`, which keep the verb's `redirect_stdout` around their
-own call. `shut` prints nothing and swaps no stream. The revoke row's failure is returned, not
-printed, and the verb prints it to stderr as it did before.
+### Point 1: `b"held\n"` on Windows
 
-The output was pinned before the move, with three new tests in `test_cli.py` over a real grants
-file. They were green at the base and green after the move:
-`test_disable_prints_what_it_did` (exact stdout lines, empty stderr, grants revoked by `disable`, one
-`revoke` row with count 2), `test_disable_prints_a_revoke_that_failed_and_still_turns_off`, and
-`test_disable_prints_a_revoke_row_it_couldnt_write`. New `test_shut.py` has 5 tests.
+`tests/test_uipage_shut.py` and `tests/test_uipage_address.py` now compare
+`holder.stdout.readline().strip()` with `b"held"`. I went through every test file this
+build added or changed (`git diff --name-only 4deba3e78 e4f97ad669 -- packages/connector`)
+for other line compares. The only other one is `test_uipage_acts_server.py`'s
+`rb"ready [0-9a-f]{32}\n"`. That line comes from ui's `loopback/serve.py`, which writes
+`ready <id>` and one LF to the stdout's bytes, below the text layer, so no CR shows up on
+Windows. It was not among the reds, and I left it as it is.
 
-Runs: the connector suite at the base, 1130 passed. After S1, 1138 passed (-n 2). ruff clean, names
-clean.
+### Point 2: the env check on Windows (no fault of the product)
 
-The next slice needs to know: `shut.switch_off` goes through `moxi.config.set_value`, which prints
-the core's unit lines through `apply_units(say=print)`. In a page server those lines go to the
-server's stdout, which the runner sends to stderr, its log (decision 3).
+The cause: `moxi.paths` places the state folder from `MOXI_<M>_STATE_HOME`,
+`MOXI_<M>_HOME` or `MOXI_HOME`, and failing those from the platform default. On Windows
+that default is `<Local>\moxi\state\M`. `<Local>` is `WIN_PD_OVERRIDE_LOCAL_APPDATA`, or
+else the shell's known folder (`paths.windows_dirs`; it never reads `LOCALAPPDATA`).
+`XDG_STATE_HOME` is read only on Linux and macOS. ui's check (`moxi_ui.terminal.check`)
+works out connector's `places` (`Layout.state_dir/config_dir/runtime_dir`) under the
+recorded environment and under this process's environment, and compares the two. On
+Windows a terminal whose `XDG_STATE_HOME` differs therefore places every folder in the
+same spot, and 202 is the right answer. **A differing environment that matters on Windows
+is not let through.** No variable that moves a folder escapes the check, because the check
+compares the resolved folders, not the variables. So this is no fault of the product.
 
-## S2: the check before a write, the status route, Revoke and Check again
+The fix: the test now sets `MOXI_HOME` to another folder in the terminal's environment.
+`MOXI_HOME` places every module's folders on every system, and the test fence sets no
+module home that would come before it. So the 422 is proven on Windows too. This is shown
+here on Linux; the Windows run is owed (below).
 
-Commit `c75cb7d7e` "connector: the page's Revoke and Check again, and the status route".
+### Point 3: `enable` and a server that is still starting (lead-notes #b5-slow-start)
 
-Built:
-- A new `moxi_connector.uipageacts` with `JOBS` (ui's `loopback.jobs.Jobs`, interface 5) and these
-  routes, declared in `uipage.PAGE` in sorted order:
-  - `POST /api/revoke {grant, job}`
-  - `POST /api/check {job}` (single)
-  - `GET /api/status?job=`
-- Every route has `gateway` false and none is confirmed. Acts declare `returns={}`, as services' do.
-- A handler checks `job` (32 lower-case hex characters, else 400). Then it calls
-  `refuse_elsewhere()`, which is `uipagehandlers.elsewhere()` over the same `places` the Door reads,
-  and answers 422 with ui's line. Then it submits the job and answers 202 with the status link.
-- A job id reused for another act gives 422 `REUSED`.
-- Revoke decides inside one `Store.change`:
-  - no file, or no such grant: `unknown`; one revoked already: `already`. Neither writes, since
-    the change raises inside the update, so the file's bytes stay as they were.
-  - otherwise: revoked with `revoked_by` `page` and a `revoke` row.
-  - It fails as `unreadable` (ValueError), `write` (OSError) or `raised`.
-- Check again uses the address the answering server gives. It is refused as `off`, `no-answer`,
-  `unknown` or `no-address`. Otherwise it runs `probe.check`, a new function in `probe` that both the
-  verb and the page call: the probe plus its `check` row, returning `Checked`. `cli._check` now uses
-  it, and its output is unchanged.
-- The status answer is the common keys plus `{job, act, phase, outcome, code, refusal, passed,
-  failed, unsigned_status, steps}`.
+`cli._on` now follows the ruling's four steps:
+1. After it sets the switch it asks for up to `ENABLE_WAIT` = 5 s, as before.
+2. With no answer it reads the unit once: `listen.server_unit_state()`, the daemon's own
+   row from `moxi.units.status`, read the way `socket_unit_state` reads the socket row (a
+   thread, at most `UNIT_READ_WAIT` 2 s; a raise, a timeout or no row gives `unknown`). Two
+   cases:
+   - `active` or `unknown`: it prints `The connector's server is still starting.`
+     (`STILL_STARTING`) to stderr and asks until `STARTING_WAIT` = 30 s after step 1
+     began.
+   - Any other state: it goes straight on to the restart.
+3. After a restart it asks for up to `RESTART_WAIT` = 30 s (was 10). With no answer it
+   exits 1, as before.
+4. Right before any restart, `_answers(0)` asks once more. That always makes one ask.
 
-Tests:
-- `test_uipage_acts.py`, 25 tests: every Revoke outcome and code, a job id refused, a press sent
-  twice, a press reused for another act, the status of an unknown job, an act from another home
-  refused with nothing written, ui's own check refusing a different `XDG_STATE_HOME`, ui's check
-  that can't load, every Check again refusal, passed, failed for each unsigned answer, and the route.
-- `test_uipage.py` now covers the acts too: none is gateway or confirmed, and no answer, act or
-  read holds a seeded secret or the text of a failed place check.
-- `test_uipage_acts_server.py`: `test_the_page_server_doesnt_exit_idle_while_a_job_runs`. It runs a
-  real `python -P -m moxi_ui.loopback.serve` process of a module made for the test that announces
-  `moxi_connector.uipage:PAGE`, with an idle time of 0.5 s. A Revoke waits on the grants file's lock,
-  which the test holds. The server stays alive through 6 idle times and the job reads `running`.
-  Once the lock is let go the job ends `revoked`, and the server exits 0, idle. It passed 5 times
-  out of 5 at -n 2, about 5 s each.
+The clock is `cli._now`/`cli._sleep`, so tests can stand in for it. `socket_unit_state`
+and the new `server_unit_state` share one reader, `listen._unit_state(kind, …)`. The
+`socket_unit_state` it gives is unchanged.
 
-Runs: the connector suite passed, 1167. ruff clean. names clean after two renames (MX3).
+Tests (`tests/test_enable.py`). They use the real 5/30/30 s, a fake clock that moves only
+when `enable` sleeps between asks, and a stand-in for `moxi.units.status`:
+- a running unit that answers after 12 s: no restart, no `started again` line,
+  exactly one read at 5 s, exit 0
+- a stopped unit: restarted once, at 5 s
+- a running one that never answers: one restart, at 30 s, then exit 1 at 60 s, with
+  stderr `STILL_STARTING`, the restart's line, `STILL_DOWN` and the fix
+- an unreadable state (the read raises): treated as running, no restart
+- a server that answers just before the restart: left alone. Two cases: a stopped unit
+  whose server begins to answer while the unit is read, and a running one that begins
+  after the last ask of the 30 s
+- a restarted one that answers after 20 s: exit 0, at 25 s, `started again` first
 
-The next slice needs to know: tests swap `uipageacts.JOBS` for a runner of their own and close it to
-wait. Nothing submitted after `close` runs.
+In the old tests, `World` now stands in for the unit's state too: inactive for
+"stopped", active for "hangs", which is given a quick `STARTING_WAIT`.
 
-## S3: Shut off, its three steps, the switch step and what it reads after it
+Text: cli.py's docstring now names the steps and constants, and the `enable` help
+description now names 5 s, 30 s and 30 s. Before, it named no times. The README's
+`enable` item and the changelog's Unreleased entry give the new times and the new line.
+I did not change the design's 5.2 or section 9, and I did not run the live proof: neither
+is mine.
 
-Commit `490b2aa79` "connector: the page's Shut off".
+### Runs (all on a Linux cloud sandbox, x86_64, Python 3.12, 4 cores; none on the test machines)
 
-Built: `POST /api/shut-off {job}` (single) runs `SHUT_STEPS` in order, each whatever the one before
-did. Each step is reported as it starts (`running`) and as it ends.
-- `revoke`: `shut.revoke_every_grant(by="page")`. Fails as `unreadable`, `write` or `raised`.
-- `switch`: `shut.switch_off(by="the connector's page")`.
-  - A `ConfigError` with exit 75 is `locked`; any other `ConfigError` is `config`; any other
-    exception is `raised`. An `Applied` that isn't ok is `units`.
-  - Then it asks the control socket every 0.1 s for up to `SWITCH_WAIT` (5 s). It is done only on
-    `nobody`. Otherwise it ends `still-on` (the server answered) or `unknown`.
-- `address`: in S3, an entry is removed with `confirm` answering yes, none is `skipped`, and an
-  unreadable record is `record`. Any raise is read again, and an entry gone is `done`/`gone`.
-- The job ends `failed` when any step failed, else `done`.
+| run | result |
+|---|---|
+| `pytest packages/connector/tests/test_enable.py` | 15 passed |
+| the three Windows-red files + test_enable + test_cli, `-n 2` | 100 passed |
+| `pytest packages/connector -n 2` (whole plain suite) | **1212 passed**, 0 failed, 33 s |
+| `pytest packages/connector -m browser -n 2` (Chromium) | **1 passed** (test_browser_signin.py), 0 failed |
+| `ruff check packages/connector` | All checks passed |
+| `moxi-dev check --only names packages/connector` | exit 0 |
 
-Tests, `test_uipage_shut.py`, 14:
-- A posted Shut off revokes every grant by `page`, turns the switch off, reads nobody, reports each
-  step and leaves no live sign-in.
-- Each step is reported as it starts and ends.
-- Every revoke code, with the next steps still running.
-- Every switch code, with no exception text in the answer.
-- `units`, `still-on` and `unknown`, each after the full wait.
-- A switch step held behind the core lock, which another process holds. The act answers 202 at
-  once and reads `running` with revoke done. The switch is already written false while it waits.
-- A sign-in made between the steps stays live in `/api/signins` and the page's Revoke ends it.
-- Shut off is single.
+No red anywhere, so the base needed no comparison. The static check (`moxi-dev check
+--static`) and lint did not run here: the brief runs them on mac1-vm through
+`vm-static.sh`. They are listed as owed.
 
-Runs: all 14 passed 5 times out of 5 at -n 2, and the suite passed, 1181. ruff and names clean.
-
-Found while building: a core lock held by another thread of the same process doesn't hold the
-step, because `core_lock` is taken `nested=True`. The test holds it from a process of its own, as
-an install does.
-
-## S4: Shut off's address step, every row of its table
-
-Commit `e9339175d` "connector: Shut off's address step codes every failure of the remove". The
-hand-in fix to its tests is commit `ac004eab2`, below.
-
-Built: `address_failure(exc, before)` reads tunnel's record again, then takes the first match:
-- `record`: the record can't be read
-- `unit`: the entry is gone, it was a Cloudflare one, and the error was `ApplyError` or unexpected
-- done with code `gone`: any other entry that is gone
-- `locked`: `LockTimeout`
-- `busy`: `Busy`
-- `half`: the entry is left `removing`
-- `unread`: `ReadError`
-- `kept`: `ApplyError`
-- `refused`: `Refused`
-- `raised`: anything else
-
-tunnel's errors are known by class name (and their bases), since the connector reaches tunnel only
-through its interface. `ADDRESS_FIXES` maps each code to the commands section 5 gives.
-
-Tests, `test_uipage_address.py`, 16, against the real tunnel module (`acts`, `record`, `locks`,
-`api.remove`) over a fake Tailscale provider in place of `provider.get("tailscale")` and a fake
-Cloudflare step:
-- removed, skipped, and gone already;
-- `record` before the remove, `record` after it, `unit`, `locked`, `busy`, `half`, `unread`,
-  `kept`, `refused` and `raised`, each reached for real through tunnel;
-- each row's command run in that state, in process, with `--yes` (decision 12). `remove` and
-  `repair` exit 0 and the entry is gone. `moxi doctor tunnel` runs and names the fault;
-- every code has its commands;
-- a core `LockTimeout` is read as `locked`;
-- a posted Shut off with an entry takes it down, with all three steps done.
-
-How each state was reached:
-- `locked`: tunnel's lock is held by another process, and the test wraps `locks.held` with a 0.2 s
-  timeout in place of its 60 s.
-- `busy`: the fake's serve config flips on every read, so the plan changes twice under the lock.
-
-Runs: 16 passed 5 times out of 5 at -n 2, and the suite passed, 1197.
-
-## S5: `moxi connector enable` starts a server that is down
-
-Commit `a22b2538b` "connector: enable starts a server that is down".
-
-Built, in `cli._on`:
-- After the switch it asks the control socket (`_answers`, every 0.1 s, each ask at most
-  `checks.ASK_WAIT`) for up to `ENABLE_WAIT` = 5 s.
-- With no answer, from a stopped or a hung server, it calls `moxi.units.restart("connector",
-  ["server"])` once and asks for up to `RESTART_WAIT` = 10 s more.
-- Answered after a restart, it prints `The connector's server was started again.` first, then what
-  it printed before.
-- Not answered, it prints the core's lines to stdout, then what the restart said, `STILL_DOWN` and
-  `  fix: moxi doctor connector` to stderr, and exits 1. A restart that raises is a restart that
-  said its error.
-- A server that answers is never restarted.
-
-`checks.RESTART` is now `moxi connector enable`, so the doctor's process row and `check`, `code` and
-`key` name it. README (Commands) and CHANGELOG (two bullets at the top of Unreleased: enable, and
-the page server's acts) say so.
-
-Tests: `test_enable.py`, 8:
-- a server that answers is left alone;
-- a stopped one and a hung one are each started again once, with the line first;
-- with the switch off before, enable turns it on and starts the server;
-- a restart that fails, as not ok and as ok-but-still-down, ends in 1 with its words and the doctor;
-- a restart that raises;
-- the doctor's row names enable.
-
-The two old `test_cli.py` enable tests gained an answering control socket. Its `fix` assertion and
-the one in `test_doctor.py` now read `moxi connector enable`. All 8 passed 5 times out of 5 at
--n 2, and the suite passed, 1205.
-
-## Hand-in checks
-
-- Whole connector suite, last run at the tip: 1205 passed (-n 2, about 30 s).
-- Connector browser tests in Chromium (`-m browser`): 1 passed (`test_browser_signin.py`).
-- Tests of other packages that read the connector: 533 passed in comms (`test_api.py`,
-  `test_asks.py`, `test_connector_tools.py`, `test_settings.py`, `test_steer_told.py`,
-  `test_mcp_listen.py`), and 159 passed in memory (`test_connector.py`, `test_recent_sessions.py`).
-- `moxi-dev check --static` at `a22b2538b`: exit 0 (names, ruff, refs, release, pronouns, machine,
-  times, reads, starts all pass).
-- `moxi-dev check --only lint`:
-  - First run: it failed for connector, because `test_uipage_address` imported `moxi_tunnel`
-    directly, which the import contract for an optional module forbids. Commit `ac004eab2` fixed it:
-    the test loads tunnel through `moxi.modules.load` and takes its parts by `importlib`, as
-    `test_uipage_tunnel.py` does.
-  - Rerun at the fix with `moxi-dev check --only lint packages/connector`: lint pass, exit 0.
-  - The same whole run also failed for moxi-dev: `tests/test_kit.py:960 DEP001 '_wmi'`. This
-    branch doesn't touch moxi-dev (no diff from the base), so that failure was already there at the
-    base.
-- Render test: none added. This stage changes no `web/` folder, `page.py` or `pagehandlers.py`. The
-  connector's page has no web build yet (that is B6).
-
-## Decisions the design left open
-
-1. **Revoke's `already` and `unknown` end the job `done`, not `refused`.** Only failures are
-   `failed`. Weight: minor. It forecloses nothing; B8 words them from `outcome`.
-2. **The status answer carries `unsigned_status`**, beside the keys section 5 lists. Check again
-   gives it, and 6.5 words "got status N" from it. Minor; it adds one key.
-3. **`shut` swaps no stream, but `set_value` prints the core's unit lines** to the process's stdout.
-   In a page server that is its log. The design names `set_value`, so I kept it. Minor; it
-   forecloses nothing.
-4. **Shut off's `steps` lists only the steps that have started.** One waiting to run isn't listed.
-   The confirm lines come from the Door read (6.5). Minor.
-5. **An address entry gone already is `done` with code `gone`**, so the page can tell it from a
-   removal ("Tunnel no longer held an address"). A skipped step is state `skipped`. Minor.
-6. **`ADDRESS_FIXES`** holds each address code's commands on the server side, as data for the tests
-   and the page. The status answer still carries only codes. Minor.
-7. **Check again when the socket stops answering during the probe** is refused `no-answer`
-   (NotServing) or `unknown` (any other IPC error), and no row is written. Minor.
-8. **tunnel's errors are read by class name** over the exception's bases, because the connector may
-   not import tunnel. Minor. A renamed tunnel error would fall to `raised`.
-9. **The switch step's `units`** is decided before the socket is asked, and ends the step there.
-   Minor.
-10. **`enable` prints its started-again line before the core's unit lines** (the design says
-    "first"). On a failure the core's lines still go to stdout. Minor.
-11. **The real page-server test serves the connector's declaration under a module made for the
-    test**, because the connector announces no page before B8. Minor. When B8 announces the page,
-    the test can serve `connector` itself.
-12. **The table's commands are run in the tests with `--yes`**, since a test has no terminal. A
-    person at the terminal answers y. Minor.
-13. **For `half`, tunnel's `repair` ends the state only when the live config is gone or still as
-    applied.** When a failed removal leaves the port partly changed, repair holds the entry and
-    prints a by-hand fix (`tailscale funnel --https=443 off`, then `moxi tunnel remove
-    connector/mcp --forget`). That still meets rule 8 ("names what does"), but it is less than
-    section 5's "repair finishes an entry left removing". The test drives the case repair finishes.
-    Weight: medium, for B8's words. It forecloses nothing.
-14. **An act's job id must be lower-case hex**, and the status route refuses any other with a 400.
-    Minor.
-15. **A job id reused for another act is a 422** with the line `This press was already used for
-    another act; press again.` That is the jobs module's example (`Refused`), not a 409. Minor.
-
-No restriction or lost capability was added. No switch was added, so none is recorded. There is no
-deploy step.
+Skills: none was here. I took CONTRIBUTING.md and `git log` for the repo's ways. The
+commit messages follow the log's style (`connector: …`, a plain body, `[skip ci]` last),
+with no trailers.
 
 ## The cloud session
 
-- **The notes copy:**
-  - Where it was and its size: `/home/user/moxi-notes`, beside the checkout. 746M by `du -sh`,
-    35,858 files (`.git` left out).
-  - How long its clone took: I can't tell; it was there at the first command.
-  - Files read in full: `notes/designs/ui-page-connector/cloud-prompt-b5.md`,
-    `brief-b5-build-1.md`, `base-b5-1.md`, `note-b5.md` and `slices-b5.txt`.
-  - Files read in part: `design.md` (sections 1, 3, 4, 5 with 5.2, 6.5 and 9), `lead-notes.md` (its
-    B5 lines), and `b1-build.md` and `b3-build.md` (searched for B5 notes; nothing bore on B5).
-- **Named but not in the copy** (I could go on without each):
-  - the drawing `~/crafts/moxi-ui/pages/connector/`, named in `design.md`'s opening. It isn't
-    needed: the acts aren't drawn in B5.
-  - `~/tmp/fleet-helper/msg/qk-upc-b1-calls.txt`, named in `lead-notes.md`. `note-b5.md` carries
-    its point (the real-process test).
-  - `b5-build.md`: it doesn't exist yet, so this file stands in for it.
-- **What a builder on the lead's computer does that this session didn't:**
-  - The rounds commands (claim, next, check, merge-target, finish, switch): there is no round store
-    here.
-  - Windows (mini-2) and macOS (mac-1) runs and proofs.
-  - Firefox and WebKit browser runs, and a render set.
-  - The commit step with `moxi repo rules` and its Commit-Check trailer: commits here carry
-    `[skip ci]` and no trailers.
-  - The skills: module-shaping and commit aren't here. Without module-shaping, I kept the new
-    public surface (`shut`, `uipageacts`, `probe.check`) in the package that uses it, with
-    `__all__` and module docstrings, and followed CONTRIBUTING.md's CHANGELOG rules. I read
-    CONTRIBUTING.md after S5, not before the first code as the brief asks, and checked the build
-    against it.
-- **Installs and workarounds:**
-  - `/etc/uv/uv.toml` with `native-tls`, the `checker` user, uv and the CA bundle: about 1 minute.
-  - `tini` from apt, in the background: about 1 minute.
-  - Playwright asked for revision 1248 and the sandbox has 1243, so I symlinked
-    `/opt/pw-browsers/*-1243` under both names in `/home/checker/.cache/ms-playwright`: about 2
-    minutes.
-  - One full connector run past 120 s was moved to the background by the harness; I waited for it.
-- **Times (UTC):**
-  - First command: 2026-12-29 23:31:29.
-  - Last code push: 2026-12-30 00:15:56. This report's push follows it.
-  - Test and check runs took about 14 minutes of the roughly 45 minutes of wall time: suites about
-    3 min, repeats about 2 min, static 3 min, lint about 5 min, comms and memory about 1 min.
-- **Tokens:** taken at 2026-12-30 00:16:02 UTC from
-  `/root/.claude/projects/-home-user/f5a94520-4eef-510d-aec8-4739ec68f9eb.jsonl`, summed once per
-  message id. They cover the session up to that time, not the report's own writing.
-
-  | figure | count |
-  |---|---|
-  | input_tokens | 262 |
-  | cache_read_input_tokens | 25,121,733 |
-  | cache_creation_input_tokens | 255,633 |
-  | output_tokens | 101,356 |
-  | requests | 138 |
+- **The notes copy:** `/home/user/moxi-notes`, beside the moxi checkout. 752M, 36242
+  files. The session started with it cloned, so I can't tell how long the clone took.
+  Files I read: `notes/designs/ui-page-connector/cloud-prompt-upc-b5-f1-fix.md`,
+  `cloud-brief-upc-b5-f1-fix.md`, `b5-live.md` (its fault 1 to 4 sections, and its first
+  part), and `b5-build.md`'s headings. The ruling is quoted whole in the brief, so I didn't
+  need lead-notes.md. Files I was sent to that weren't there: none were missing for this
+  work. `verify-b5-upc-b5-vb1.md` is there; I didn't need it. The helper scripts under
+  `/home/jpluto/tmp` (vm-suite.sh, vm-static.sh, mini2-turn.sh) aren't here; the prompt
+  says so.
+- **What this session could not do that a builder on the lead's computer does:**
+  - the moxi rounds commands (claim, next, check, merge-target, finish, switch): no round
+    store here
+  - test machines (mini-2, mac-1, mini-1, mac1-vm) and `moxi remote run`: none reachable
+  - vm-static.sh, so no `moxi-dev check --static` and no lint
+  - the commit step's `moxi repo rules`: I committed in the log's style
+  - skills: none here
+- **Installed or worked around:**
+  - `/etc/uv/uv.toml` native-tls, a `checker` user, uv and the CA bundle copied, safe
+    directory: about 1 min
+  - tini by apt: under 1 min
+  - Chromium 1243 symlinked as revision 1248 under `/home/checker/.cache/ms-playwright`
+    (both chromium and chromium_headless_shell): under 1 min
+  - A safety check refused an `rm -rf` of a command substitution. I removed the temp
+    folders by their literal paths instead, which cost nothing
+- **Times (UTC, 2026-12-30):** first command 04:31:02. First push (the two code commits)
+  04:37:40. Last push: the report's commit, right after 04:43. Test and check runs took
+  about 5 of the roughly 13 minutes: the plain suite 33 s plus the uv build, the browser
+  tier 3 s, and the focused runs, ruff and names under a minute each.
+- **Tokens,** read at 04:42:55 from
+  `/root/.claude/projects/-home-user/01966e2e-ee72-5132-9bff-c445eb7f025b.jsonl`, counted
+  once per message id: input 89, cache read 3938797, cache creation 81441, output 22118,
+  requests 47.
 
 ## Hand-in
 
-state: done
-left: none
-owed: Windows (mini-2) run of the changed tests, in a work folder: `timeout -s INT -k 30 900 uv run --locked python -m pytest packages/connector/tests/test_shut.py packages/connector/tests/test_cli.py packages/connector/tests/test_doctor.py packages/connector/tests/test_enable.py packages/connector/tests/test_uipage.py packages/connector/tests/test_uipage_acts.py packages/connector/tests/test_uipage_acts_server.py packages/connector/tests/test_uipage_address.py packages/connector/tests/test_uipage_shut.py -n 2`, and the timed ones five times: `test_uipage_acts_server.py`, `test_uipage_shut.py`, `test_enable.py`, `test_uipage_address.py`
-owed: macOS (mac-1) run of the same command, and the same five repeats
-owed: the live proof of 5.2 on Linux, Windows and macOS, in a test home with a real supervisor (this sandbox has no systemd user manager, so it is owed on Linux too): `moxi install connector`, `moxi connector enable`, then stop the server's unit (`moxi services stop connector/server` where services is installed, otherwise the system's own stop of the connector's unit), then `moxi connector enable` prints `The connector's server was started again.` and `moxi connector status` shows the process answering
-owed: connector browser tests in Firefox and WebKit: `timeout -s INT -k 30 1200 uv run --locked python -m pytest packages/connector -m browser --ui-browser firefox` and the same with `--ui-browser webkit`
-owed: `moxi rounds check moxi/ui-page-connector B5 --wait` by the lead or the queue, at the tip
+state: left
 
-All five slices are built: S1 `212cde6f6`, S2 `c75cb7d7e`, S3 `490b2aa79`, S4 `e9339175d` with
-`ac004eab2`, S5 `a22b2538b`. Nothing is uncommitted. The design puts the drawn acts, the page's
-words, 5.1's security text and the announcement in B8, so none of them is here. Decision 13 (what
-repair does with a half removal) is for B8's words. The brief's finish is the lead's to queue.
+left: the static check and lint on the touched files, on mac1-vm (from the worktree):
+`/home/jpluto/tmp/rl-checks/vm-static.sh`
+owed: Windows, the three formerly red tests and test_enable on mini-2:
+`MINI2_WAIT_S=600 /home/jpluto/tmp/queue-keeper/mini2-turn.sh moxi remote run mini-2 -- uv run --locked python -m pytest packages/connector/tests/test_uipage_shut.py packages/connector/tests/test_uipage_address.py packages/connector/tests/test_uipage_acts.py packages/connector/tests/test_enable.py`
+owed: the connector's whole suite on mini-2 (Windows):
+`/home/jpluto/tmp/queue-keeper/mini2-turn.sh moxi remote run mini-2 -- uv run --locked python -m pytest packages/connector -n 2`
+owed: the connector's whole suite on mac-1 (macOS):
+`flock -w 600 -E 75 /home/jpluto/tmp/moxi-lead/waits/mac-1.lock moxi remote run mac-1 -- uv run --locked python -m pytest packages/connector -n 2`
+owed: the connector's browser test in Firefox and WebKit:
+`uv run --locked python -m pytest packages/connector -m browser --browser firefox --browser webkit`
+owed: the live proof at this tip on mac1-vm, mac-1 and mini-2, by the ruling: on mac-1
+the first `enable` after an install shows one server process and no `started again` line,
+three times in a row (`b5-live/live.py` through `linux.sh`, `mac.sh`, `win.sh`)
+owed: design 5.2 and section 9's `enable` line in the records (the lead's)
