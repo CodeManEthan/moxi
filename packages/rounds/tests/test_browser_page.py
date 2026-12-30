@@ -2255,7 +2255,7 @@ def test_the_title_stands_above_the_slow_line_while_the_first_feed_waits(shell, 
         f"window.heldTopics = {json.dumps({'rounds.rounds': json.dumps(told)})}")
     ui_page.add_init_script(HELD_TOPICS)
     waiting = []
-    ui_page.route(BOARD_ROUTE, waiting.append)
+    ui_page.route(BOARD_ROUTE, lambda route: waiting.append(route))
     ui_page.goto("/m/rounds/")
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.get_by_text("Reading…", exact=True)).to_be_visible()
