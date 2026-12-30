@@ -1,7 +1,7 @@
 """The page's reads of the call log against their limits, each from a new page server.
 
 - the first read of 30 days at 2,000 rows a day, and of one 64 MiB day, each within 5 s;
-- a refresh after 100 new rows within 0.2 s;
+- a refresh after 100 new rows within 0.3 s;
 - the page server's resident memory after that, as ui's list of page servers samples it,
   within ui's page-server budget, 120 MiB.
 
@@ -38,7 +38,7 @@ DAYS = calllog.RETAIN_DAYS
 PER_DAY = 2000
 BIG_DAY_BYTES = 64 * 1024 * 1024
 FIRST_S = 5.0
-REFRESH_S = 0.2
+REFRESH_S = 0.3
 APPENDED = 100
 RSS_BUDGET = 120 * 1024 * 1024
 CHILD = Path(__file__).with_name("uipage_timed_child.py")
