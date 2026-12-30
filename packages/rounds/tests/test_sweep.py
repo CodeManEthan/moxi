@@ -730,10 +730,15 @@ def test_switched_off_by_the_config_command_a_session_s_start_takes_nothing(
 
 @pytest.fixture
 def no_turns(monkeypatch):
-    """turns not installed: importing it fails."""
+    """turns not installed: importing it fails, and Moxi finds no turns module."""
+    from moxi import modules
+
     for name in [name for name in sys.modules if name.split(".")[0] == "moxi_turns"]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "moxi_turns", None)
+    modules.reset()
+    yield
+    modules.reset()
 
 
 @pytest.fixture
@@ -757,8 +762,9 @@ def test_with_nothing_set_and_turns_not_installed_a_timer_run_takes_the_quiet_sc
     # The pass runs in the timer's own process: it starts no other.
     monkeypatch.setattr(moxi.proc, "spawn", Mock(side_effect=AssertionError("spawned")))
     (tree.root / "new.txt").write_text("new and not committed", encoding="utf-8")
-    with pytest.raises(ImportError):
-        import moxi_turns  # noqa: F401 -- the import fails, as with turns not installed
+    from moxi import modules
+
+    assert modules.load("turns").state != modules.PRESENT
 
     assert sweep_timer.main([]) == 0
 
