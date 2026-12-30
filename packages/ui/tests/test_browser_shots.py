@@ -110,3 +110,29 @@ def test_a_served_site_is_shot_from_its_own_server(repo, tmp_path):
     check_files(index, out)
     with socket.socket() as probe:
         assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_with_fixed_text_two_pages_of_other_times_are_shot_the_same(tmp_path):
+    root = tmp_path / "times"
+    (root / "site").mkdir(parents=True)
+    git(root, "init", "-q", "-b", "main")
+    for name, shown in (("one.html", "9:05 PM, 64.8 ms"), ("two.html", "10:42 AM, 1234.5 ms")):
+        (root / "site" / name).write_text(
+            f"<!doctype html><title>t</title><p style='font: 16px sans-serif'>Seen at {shown}</p>")
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", "the site")
+    git(root, "commit", "-q", "--allow-empty", "-m", "nothing")
+
+    def files(out: Path, *more: str) -> dict[str, bytes]:
+        done, index = shoot(root, out, "--site", "site", "--pages",
+                            "site:one.html,site:two.html", *more)
+        assert done.returncode == 0, done.stderr
+        return {page["page"]: b"".join((out / name).read_bytes() for shot in page["shots"]
+                                       for name in shot.get("files", []))
+                for page in index["pages"]}
+
+    plain = files(tmp_path / "plain")
+    fixed = files(tmp_path / "fixed", "--fixed-text")
+
+    assert plain["site:one.html"] != plain["site:two.html"]
+    assert fixed["site:one.html"] == fixed["site:two.html"]

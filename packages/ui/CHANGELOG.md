@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi ui shots --fixed-text`, and the test kit's `shoot_page(fixed_text=FixedText(...))`,
+  write each well-formed time of day (`00:00 AM`, `00:00`), length (`00m`, `00h 00m`,
+  `0000.0 ms`) and the run's temp folder in one fixed form just before each take, through
+  open shadow roots, so two runs of one commit draw the same text. Both are off unless
+  asked for; `NaN:NaN`, a raw ISO stamp and a time with `Z` still show.
 - Explain UI doctor warnings and failures in plain language, with a copyable command
   when it can run on its own. Describe the browser shell in Services.
 - A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
