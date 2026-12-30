@@ -327,7 +327,13 @@ def test_an_empty_store_is_an_answer_and_a_failed_listing_deletes_nothing(
     result = run()
     assert result.lanes["claude"]["state"] == index.HELD
     assert won_by_lane() == {"claude": 10}
-    assert doctor_index().state == "warn"
+    found = doctor_index()
+    assert found.state == "warn"
+    assert (found.problem, found.fix_words, found.fix_command) == (
+        "Some sessions could not be read on the last pass, so their counts are from an "
+        "earlier pass",
+        "Make each source the detail names readable, then index the sessions again",
+        "moxi usage index")
 
 
 # --- an index made before the cloud lane ----------------------------------------------------

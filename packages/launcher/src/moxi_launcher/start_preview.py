@@ -19,8 +19,11 @@ with none:
 
 - **the seat text** (route `launch`): the text of the composition's `instructions_file`
   where it has one (over ACP, under turns' OpenCode host, behind comms' terminal
-  wrapper), else of its `prompt_file` (Claude Code's and Pi's system prompt file);
-- **a Codex session's block and instructions** under turns' host, and **an ACP session's
+  wrapper), else of its `prompt_file` (Claude Code's and Pi's system prompt file). Under
+  turns' Codex host that file holds the seat's instructions alone, which the host gives
+  as the thread's developer instructions, and the part's note is `HOSTED_NOTE`;
+- **a Codex session's block**, with its instructions where the launch did not give them
+  to the host, under turns' host, and **an ACP session's
   launch lines**, by the function the seat listener's `start` row uses
   (`listen_codex.held_text`). The session id isn't known before the launch, so it is
   `NO_SESSION_ID`, of a UUID's length: a tool whose ids have another length gets a text
@@ -67,6 +70,12 @@ SKILL = "moxi-handoff"
 SKILL_FILE = "SKILL.md"
 #: How long the launch log's lock is waited for, in seconds.
 LOG_WAIT_S = 1.0
+#: The notes of the seat text's parts: the block with the instructions, the
+#: instructions a Codex launch gave turns' host, and the block such a launch's start row
+#: keeps.
+SEAT_NOTE = "its name and instructions"
+HOSTED_NOTE = "its instructions"
+NAME_NOTE = "its name"
 #: The launch settings this preview reads.
 SKILLS_SETTING = "skills"
 TARGET_SETTING = "target"
@@ -139,9 +148,10 @@ def preview(request) -> list | None:
     env = dict(getattr(request, "env", None) or {}) or dict(os.environ)
     harness = str(getattr(request, "harness", "") or "")
     out = []
+    hosted = _instructions_hosted(settings)
     if start.seat_text:
         out.append(part(kind="text", text=start.seat_text, route="launch",
-                        note="its name and instructions"))
+                        note=HOSTED_NOTE if hosted else SEAT_NOTE))
     held = _held(harness, start, settings, env)
     if held is not None:
         text, note = held
@@ -197,7 +207,7 @@ def _held(harness: str, start: LaunchStart, settings: Mapping[str, object],
     if target == "acp":
         note = "its session id"
     elif harness == "codex" and start.composed_mode == "host":
-        note = "its name and instructions"
+        note = NAME_NOTE if _instructions_hosted(settings) else SEAT_NOTE
         if start.writing_start is not None:
             return start.writing_start, note
     else:
@@ -215,6 +225,14 @@ def _held(harness: str, start: LaunchStart, settings: Mapping[str, object],
                                   session_id=NO_SESSION_ID, handoff_dir_of=handoff_dir_of,
                                   warn=False)
     return (text, note) if text else None
+
+
+def _instructions_hosted(settings: Mapping[str, object]) -> bool:
+    """Whether the launch gave its seat's instructions to turns' Codex host
+    (`compose.common.INSTRUCTIONS_HOSTED`, which only a Codex launch records)."""
+    from .compose.common import INSTRUCTIONS_HOSTED
+
+    return settings.get(INSTRUCTIONS_HOSTED) is True
 
 
 def _handoff_lines(start: LaunchStart, settings: Mapping[str, object], env) -> str:

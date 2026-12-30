@@ -8,13 +8,16 @@ project's), and a short reminder at each prompt, and starts its ingest child as 
 run. comms, the launcher, notes and repo are optional links.
 """
 
-ANNOUNCES = 1
+# The announcement's version. It speaks schema 6, which adds the `ingest` timer's words for
+# a person (`title` and `purpose` in `TIMERS`).
+ANNOUNCES = 6
 INTERFACES = frozenset({2, 3, 4, 5})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"
 SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's transcripts, "
            "read where the harness keeps them")
+SHORT_SUMMARY = "searches your past sessions"
 OPTIONAL = {
     "comms": "Each agent's own recent sessions at its start: each session's comms "
              "identity, so the start lists show an agent its own recent sessions and "
@@ -85,6 +88,9 @@ DOCTOR = "moxi_memory.doctor:rows"
 #: switch by its setting's `label`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
+                     "title": "Memory catch-up read",
+                     "purpose": "Reads the session transcripts that changed since the last "
+                                "walk into memory's index, so they can be searched.",
                      "doc": "read the transcripts that changed since the last walk "
                             "(sessions that run no hooks, such as Claude Desktop's Cowork "
                             "sessions, are searched only after a walk)"}}

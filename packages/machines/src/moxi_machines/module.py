@@ -11,12 +11,16 @@ return. Its doctor rows (`DOCTOR`) read the
 record and turns' start plan, and reach no machine.
 """
 
+#: The announcement schema machines speaks: 6 adds the watch timer's words for a person
+#: (`title` and `purpose` in `TIMERS`).
+ANNOUNCES = 6
 INTERFACES = frozenset({1, 2})
 API = "moxi_machines.api"
 #: What `moxi machines` runs, in process, as `main(argv, prog="moxi machines")`.
 CLI = "moxi_machines.cli:main"
 SUMMARY = ("A record of your machines: how to reach each over ssh, its system and what it "
            "is for, checked over ssh and shown to every session at its start")
+SHORT_SUMMARY = "your machines and how to reach each over ssh"
 OPTIONAL = {
     "comms": "The watch tells the queue owner when a watched machine stops answering, and "
              "when it answers again, under machines' reserved name; without comms the "
@@ -34,7 +38,11 @@ RESERVED_NAMES = ["machines"]
 #: The timer the core writes once its switch is on: one pass of the watch.
 TIMERS = {"watch": {"command": "moxi-machines-watch", "args": [], "every": "5m",
                     "switch": "watch.enabled",
-                    "doc": "tell the queue owner when a watched machine stops answering"}}
+                    "doc": "tell the queue owner when a watched machine stops answering",
+                    "title": "Machine watch",
+                    "purpose": "Asks the machines with a watched role whether they "
+                               "answer, and with comms installed tells the queue owner "
+                               "when one stops answering and when it answers again."}}
 #: The config schema: the `machines` table, read at each use.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then each machine's table.

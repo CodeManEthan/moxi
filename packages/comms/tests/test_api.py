@@ -58,6 +58,16 @@ def test_the_codex_wrapper_takes_a_resume():
     assert parsed.resume == "thread-old"
 
 
+def test_the_codex_wrapper_takes_an_instructions_file():
+    """A caller reads the constant to know `moxi comms codex --name N` takes
+    `--instructions-file F`; a comms without it takes no file from its caller."""
+    from moxi_comms.adapters.codex_wrapper import build_parser
+
+    assert api.CODEX_INSTRUCTIONS_FILE is True
+    parsed = build_parser().parse_args(["--name", "n", "--instructions-file", "seat.md"])
+    assert parsed.instructions_file == "seat.md"
+
+
 def test_the_terminal_wrapper_takes_a_name_and_the_tools_command_line():
     """A caller reads the constant to know `moxi comms terminal` is there: `--harness`,
     `--name`, scope and director flags, then the tool's own command line after `--`,
@@ -237,7 +247,7 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER", "WRAPPERS",
+        "CODEX_INSTRUCTIONS_FILE", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner",
