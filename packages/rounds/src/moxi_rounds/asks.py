@@ -10,7 +10,9 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
 - `record(plan, message_id)`, after the post: records each new question asked by the
   sender, from `comms:<message id>`, holding no stage, with no options and with the
   send's references; and writes a `question.put` event on each question put by ref,
-  with the same pointer.
+  with the same pointer. When the request named the send's recipients (`to`), each
+  put carries them, and a new question gets a put of its own beside its `question.asked`,
+  with the same pointer and `to`, so who it was put to is kept (`app_holds`).
 - `replied(reply)`, after a person's reply posts: finds the open questions the message
   it replies to put, and with none answers nothing and asks comms nothing. Else it asks
   comms about the reply, the person mark first (`attributed`) and the operator's words
@@ -53,6 +55,7 @@ its line.
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import sys
@@ -66,8 +69,10 @@ from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError, UnfencedTest
 
-#: The event that says a message put a question already recorded to the user.
+#: The event that says a message put a question to the user.
 PUT = "question.put"
+
+_logger = logging.getLogger("rounds.asks")
 
 #: The block's headings.
 KEPT = "Questions kept in rounds (answer by id):"
@@ -319,6 +324,9 @@ def prepare(request: Mapping) -> dict:
     see = list(pointers.added(see))
     plan = {"target": target, "sender": str(request.get("sender") or ""), "ask": ask,
             "asks": [[name, question.id] for name, question in kept], "see": see}
+    to = request.get("to")
+    if isinstance(to, (list, tuple)):
+        plan["to"] = [str(one) for one in dict.fromkeys(to) if isinstance(one, str)]
     return {"refusal": None, "uses_rounds": True, "block": _block(kept, ask, see),
             "notes": notes, "plan": plan, **read}
 
@@ -394,7 +402,17 @@ def record(plan, message_id) -> dict:
     commands: list[str] = []
     settings = own.load()
     see = [str(one) for one in plan.get("see") or ()]
+    to = plan.get("to")
+    to = [str(one) for one in to] if isinstance(to, list) else None
+    puts: list[tuple[str, str]] = []
     for sentence in plan.get("ask") or ():
+        again = _asked_from(target, sentence, pointer, settings)
+        if again is not None:
+            name, question_id, already_put = again
+            lines.append(f"recorded as {name} {question_id}")
+            if to is not None and not already_put:
+                puts.append((name, question_id))
+            continue
         try:
             asked = asking.ask(target, sentence, by=sender, origin=pointer,
                                blocks=questions.NONE if "/" in target else None,
@@ -406,9 +424,21 @@ def record(plan, message_id) -> dict:
             commands.append(_ask_command(target, sentence, pointer, see=see))
             continue
         lines.append(f"recorded as {asked.name} {asked.id}")
+        if to is not None:
+            puts.append((asked.name, asked.id))
+    for holder, question_id in puts:
+        # Who the new question was put to; the question is recorded and on the list
+        # whether or not this is written.
+        try:
+            put(holder, question_id, record=pointer, by=sender, to=to, settings=settings)
+        except UnfencedTest:
+            raise
+        except (RoundsError, OSError) as exc:
+            _logger.warning("%s %s: who it was put to is not recorded: %s", holder,
+                            question_id, getattr(exc, "reason", exc))
     for holder, question_id in plan.get("asks") or ():
         try:
-            put(holder, question_id, record=pointer, by=sender, settings=settings)
+            put(holder, question_id, record=pointer, by=sender, to=to, settings=settings)
         except UnfencedTest:
             raise
         except RoundsError as exc:
@@ -419,21 +449,54 @@ def record(plan, message_id) -> dict:
     return {"lines": lines, "failed": "; ".join(failed) or None, "commands": commands}
 
 
-def put(holder: str, question_id: str, *, record: str, by: str, settings=None,
+def put(holder: str, question_id: str, *, record: str, by: str, to=None, settings=None,
         wait_s: float = write.WAIT_S) -> dict:
     """Write one `question.put` event on `question_id` of `holder`: the message `record`
-    put it to the user. The event written."""
+    put it to the user, sent to the names `to` when they are known (None: unknown). The
+    event written."""
     project, slug = folders.split(holder) if "/" in holder else (holder, None)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
 
     def event(view, result):
-        return write.Entry(PUT, {"id": question_id, "record": record},
+        fields = {"id": question_id, "record": record}
+        if to is not None:
+            fields["to"] = [str(one) for one in to]
+        return write.Entry(PUT, fields,
                            log=write.ROUND if slug is not None else write.PROJECT)
 
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                            event=event, wait_s=wait_s)
     return written.events[0]
+
+
+def _asked_from(target: str, sentence: str, pointer: str, settings
+                ) -> tuple[str, str, bool] | None:
+    """The question `target`'s log already holds as `sentence` asked from `pointer`, as
+    its holder, its id and whether a put from that pointer names its recipients; None
+    when there is none. A record that runs again after a post reuses it."""
+    project, slug = folders.split(target) if "/" in target else (target, None)
+    try:
+        home = folders.home(project, settings)
+        path = (log.round_log(home.round_dir(slug)) if slug is not None
+                else log.project_log(home.rounds_dir))
+        if f'"{pointer}"'.encode() not in Path(path).read_bytes():
+            return None
+        events = log.read(path)
+    except UnfencedTest:
+        raise
+    except (OSError, RoundsError, ValueError):
+        return None
+    wanted = folded(sentence)
+    for question in states.fold(events).questions:
+        if question.id is not None and question.origin == pointer and folded(
+                question.text or "") == wanted:
+            already = any(event.get("type") == PUT and event.get("id") == question.id
+                          and event.get("record") == pointer and "to" in event
+                          for event in events)
+            name = f"{home.project}/{slug}" if slug is not None else home.project
+            return name, question.id, already
+    return None
 
 
 def _put_by(pointer: str, settings) -> list[tuple[str, states.Question, states.State,
