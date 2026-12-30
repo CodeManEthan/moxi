@@ -543,7 +543,10 @@ behalf, and `moxi uninstall` removes what it wrote:
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   On macOS each step that boots a job out (a changed unit, a removed one, a stop or a
   disable) waits until launchd has ended it, at most 5 s, before anything loads it again;
-  at that bound the step fails and says so.
+  at that bound the step fails and says so. A start of a job launchd still has loaded
+  answers at once; one that finds a job launchd is still ending (a bootout by hand, say)
+  waits for it to go, at most 5 s, then loads it, and fails with words that say so when
+  it is still there.
   On Windows a task runs with your user and system PATH, read at each start. On Linux and
   macOS a unit runs with the PATH your terminal last recorded, written into each unit and
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets

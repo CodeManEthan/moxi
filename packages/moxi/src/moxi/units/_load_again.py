@@ -62,8 +62,8 @@ def gone(listed: Callable[[], bool | None]) -> bool | None:
 
     `launchctl bootout` returns before launchd has ended the job, and a `bootstrap` of
     the same label until then fails (exit 5) or finds it "already loaded". Every path of
-    the launchd backend that boots a job out, and every load that finds the label still
-    there, waits here."""
+    the launchd backend that boots a job out, and every load refused while the label is
+    still there in a state that is not one of a loaded job's, waits here."""
     deadline = time.monotonic() + UNLOADED_WAIT_S
     while True:
         now = listed()

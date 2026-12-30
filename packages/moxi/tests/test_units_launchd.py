@@ -49,6 +49,11 @@ class FakeLaunchctl:
     returns, as launchd still ending the job (-1: it never goes); `ending` holds the labels
     so listed now, each with the reads left. A `bootstrap` of a label still listed fails
     with exit 5, as a real one does.
+
+    `print gui/<uid>/<label>` prints the label as a real launchd does (`LABEL_PRINT`):
+    `SIGTERMed` while it is ending, `running` with a pid, else `not running`; `states`
+    maps a label to the state to print in their place (None: no state line at all). A
+    label that is not listed is "Could not find service", exit 113.
     """
 
     def __init__(self):
@@ -61,6 +66,7 @@ class FakeLaunchctl:
         self.pids = iter(range(4000, 5000))
         self.lingers: dict[str, int] = {}
         self.ending: dict[str, int] = {}
+        self.states: dict[str, str | None] = {}
 
     def __call__(self, cmd, *, env=None, timeout=None):
         assert cmd[0] == "launchctl" and env is None
@@ -73,6 +79,14 @@ class FakeLaunchctl:
         if (verb, label) in self.fail:
             code, err = self.fail[(verb, label)]
             return subprocess.CompletedProcess(cmd, code, "", err)
+        if verb == "print" and label is not None:
+            if label not in self.loaded:
+                return self.error(cmd, 113, f'Could not find service "{label}" in domain '
+                                            f"for user gui: {UID}")
+            pid = self.loaded[label][0]
+            state = self.states.get(label, "SIGTERMed" if label in self.ending
+                                    else "running" if pid else "not running")
+            return subprocess.CompletedProcess(cmd, 0, label_print(label, state, pid), "")
         if verb == "print":
             printed = self.print()
             for ending, left in list(self.ending.items()):
@@ -129,6 +143,72 @@ class FakeLaunchctl:
     def verbs(self) -> list[tuple[str, ...]]:
         """The calls, without the domain reads."""
         return [c for c in self.calls if c[0] != "print"]
+
+    def label_reads(self) -> int:
+        """How many times one label's state was read."""
+        return sum(1 for c in self.calls if c[0] == "print" and c[1] != DOMAIN)
+
+
+#: `launchctl print gui/<uid>/<label>` of a KeepAlive agent, as macOS 27 prints it (a
+#: probe's whole output, its machine's paths and ids replaced). The job's own `state`
+#: line has one tab in front; the coalitions' nested ones say `active` also while the
+#: job is ending.
+LABEL_PRINT = """\
+gui/501/{label} = {{
+\tactive count = 0
+\tpath = /private/var/folders/T/{label}.plist
+\ttype = LaunchAgent
+{state}
+\tprogram = /bin/sh
+\targuments = {{
+\t\t/bin/sh
+\t\t-c
+\t\texit 3
+\t}}
+
+\tdefault environment = {{
+\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin
+\t}}
+
+\tenvironment = {{
+\t\tOSLogRateLimit => 64
+\t\tXPC_SERVICE_NAME => {label}
+\t}}
+
+\tdomain = gui/501 [100002]
+\tasid = 100002
+\tminimum runtime = 10
+\texit timeout = 5
+\truns = 1
+{pid}\tlast exit code = 3
+
+\tresource coalition = {{
+\t\tID = 1001
+\t\ttype = resource
+\t\tstate = active
+\t\tactive count = 1
+\t\tname = {label}
+\t}}
+
+\tjetsam coalition = {{
+\t\tID = 1002
+\t\ttype = jetsam
+\t\tstate = active
+\t\tactive count = 1
+\t\tname = {label}
+\t}}
+
+\tspawn type = daemon (3)
+\tproperties = keepalive | runatload | inferred program
+}}
+"""
+
+
+def label_print(label: str, state: str | None, pid: int | None = None) -> str:
+    """`LABEL_PRINT` of `label` in `state` (None: with no state line), with `pid`."""
+    return LABEL_PRINT.format(label=label,
+                              state="" if state is None else f"\tstate = {state}\n",
+                              pid=f"\tpid = {pid}\n" if pid else "")
 
 
 SETTINGS = """
@@ -2220,15 +2300,97 @@ def test_a_start_during_a_bootout_by_hand_waits_and_loads_the_plist_again(mac):
     started = act(mac, "start", ref)
     assert started.ok, started.lines
     assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))] * 2
+    assert mac.ctl.label_reads() == 1  # SIGTERMed: ending, so it waited
     assert RELAY in mac.ctl.loaded and not mac.ctl.ending
 
 
-def test_a_bootstrap_refused_with_exit_5_while_the_label_stays_is_already_loaded(mac):
+@pytest.mark.parametrize("state", ["running", "SIGTERMed", "spawn scheduled", "not running"])
+def test_a_labels_state_is_its_own_line_never_a_nested_one(state):
+    """The coalitions' nested `state = active` is there in every state, ending too."""
+    printed = label_print(RELAY, state, 4242 if state in ("running", "SIGTERMed") else None)
+    assert printed.count("state = active") == 2
+    assert _launchd._label_state(printed) == state
+
+
+def test_a_print_with_no_state_of_its_own_reads_none_and_a_signal_wins():
+    assert _launchd._label_state(label_print(RELAY, None)) is None
+    assert _launchd._label_state("") is None
+    both = label_print(RELAY, "running").replace("\ttype =", "\tstate = SIGTERMed\n\ttype =")
+    assert _launchd._label_state(both) == "SIGTERMed"
+
+
+def no_wait(*args):
+    raise AssertionError("a loaded job was waited for")
+
+
+@pytest.mark.parametrize("state", ["running", "not running", "waiting", "spawn scheduled"])
+def test_a_start_of_a_loaded_job_is_already_loaded_at_once(mac, monkeypatch, state):
+    """A job that runs, has stopped (a timer, one that ended), waits, or waits for
+    launchd's restart after a crash: one bootstrap, one domain read, one read of the
+    label, and no wait."""
     ref = installed(mac)["relay"]
     pid = mac.ctl.loaded[RELAY][0]
+    mac.ctl.states[RELAY] = state
+    monkeypatch.setattr(_load_again, "gone", no_wait)
     started = act(mac, "start", ref)
-    assert started.ok and mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))]
+    assert started.ok, started.lines
+    assert mac.ctl.calls == [("bootstrap", DOMAIN, str(ref.paths[0])), ("print", DOMAIN),
+                             ("print", f"{DOMAIN}/{RELAY}")]
     assert mac.ctl.loaded[RELAY][0] == pid
+
+
+def test_an_enable_and_a_start_id_of_a_running_daemon_answer_at_once(mac, monkeypatch):
+    ref = installed(mac)["relay"]
+    monkeypatch.setattr(_load_again, "gone", no_wait)
+    assert act(mac, "enable", ref).ok and mac.ctl.label_reads() == 1
+    mac.ctl.calls.clear()
+    assert mac.backend.start_id(RELAY, mac.fence).ok
+    assert [c[0] for c in mac.ctl.calls] == ["bootstrap", "print", "print"]
+
+
+def test_a_label_still_ending_at_the_bound_fails_the_start_with_its_words(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = -1
+    started = act(mac, "start", ref)
+    assert not started.ok
+    [line] = started.lines
+    assert f"{RELAY} was still ending (state = SIGTERMed) 0.3 s after" in line
+    assert f"`launchctl print {DOMAIN}/{RELAY}` looks again" in line
+    assert f"`launchctl bootstrap {DOMAIN} {ref.paths[0]}` starts it" in line
+    assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))]
+
+
+@pytest.mark.parametrize("state, said", [("frozen", "the state 'frozen'"),
+                                         (None, "no state")])
+def test_a_state_moxi_cant_read_fails_at_the_bound_never_ok(mac, state, said):
+    """A later macOS that words it otherwise is loud: the job stays listed, and the
+    start fails with what it read."""
+    ref = installed(mac)["relay"]
+    mac.ctl.states[RELAY] = state
+    started = act(mac, "start", ref)
+    assert not started.ok
+    [line] = started.lines
+    assert f"still lists 0.3 s later, with {said}, which Moxi can't read" in line
+    assert f"`launchctl print {DOMAIN}/{RELAY}` looks again" in line
+    assert "starts it" in line
+
+
+def test_a_failed_read_of_the_label_waits_and_loads_one_that_goes(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.fail[("print", RELAY)] = (1, "Could not print")
+    mac.ctl.lingers[RELAY] = 2
+    mac.backend._boot_out(RELAY, mac.fence)  # a bootout by hand: still ending
+    started = act(mac, "start", ref)
+    assert started.ok, started.lines
+    assert mac.ctl.verbs() == [("bootstrap", DOMAIN, str(ref.paths[0]))] * 2
+
+
+def test_an_unknown_state_of_a_label_that_goes_is_loaded_again(mac):
+    ref = installed(mac)["relay"]
+    mac.ctl.ending[RELAY] = 3
+    mac.ctl.states[RELAY] = "frozen"
+    started = act(mac, "start", ref)
+    assert started.ok and RELAY in mac.ctl.loaded and not mac.ctl.ending
 
 
 def test_a_bootstrap_that_fails_after_the_label_went_fails_the_start(mac):

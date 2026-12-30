@@ -12,7 +12,8 @@ The state, created by `SharedLaunchctl.reset`:
                `ProgramArguments` of the plist it was loaded from
     boot, asid the login: `sysctl` prints `boot`, `print gui/<uid>` names `asid` in its
                security context; None makes that read fail
-    calls      every call, as its argv after the program
+    calls      every call, as its argv after the program; `print gui/<uid>/<label>`
+               names the label's own state, `running` with a pid, else `not running`
     fail       {verb: stderr}: that verb fails with exit 5
     ghost      `bootout` answers done but leaves the job loaded, and the next `print`
                alone does not list it, so a `bootstrap` right after it is told "already
@@ -94,6 +95,14 @@ def answer(state: Path, cmd: list[str]) -> tuple[int, str, str]:
         data["calls"].append(cmd)
         if verb in data["fail"]:
             out["r"] = (5, "", data["fail"][verb])
+        elif verb == "print" and args[0].count("/") == 2:
+            label = args[0].rsplit("/", 1)[1]
+            job = data["loaded"].get(label)
+            if job is None or label == data.get("hidden"):
+                out["r"] = (113, "", f'Could not find service "{label}" in domain')
+            else:
+                state = "running" if job.get("pid") else "not running"
+                out["r"] = (0, f"{args[0]} = {{\n\tstate = {state}\n}}\n", "")
         elif verb == "print":
             hidden = data.get("hidden")
             data["hidden"] = None
