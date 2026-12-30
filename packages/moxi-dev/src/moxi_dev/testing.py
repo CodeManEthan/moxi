@@ -447,7 +447,10 @@ runs; `moxi-dev check` sets them for each suite, and a contributor may set them 
   carry it), `ran` (the tests whose run ended, a teardown reported, each counted once,
   so a rerun counts once and an ordinary skip counts) and `agree`. The entry is written
   as soon as the cut is made, with `ran` null, so a run ended at its bound still says
-  what it collected; the run's end writes it whole. Under xdist each worker makes the
+  what it collected; the run's end writes it whole. A write at the cut that the system
+  refuses passes in silence (xdist's workers replace the same file at once, which
+  Windows can refuse): another worker's says the same, and the end writes the entry
+  whole. Under xdist each worker makes the
   same cut of the same collection and hands its entry to the controller, which counts
   each ended test once and writes `agree` false when two workers' entries differ. A part
   left with no test still writes its entry, which proves the empty half to the check.
@@ -1998,6 +2001,23 @@ class _TimedSplit:
                 config.workeroutput[_HELD_KEY] = held
 
 
+def _early_part_write(path: Path, found: Mapping[str, object]) -> None:
+    """Write a part's entry into the durations file at `path` before its tests run. A
+    write the system refuses passes in silence: xdist's workers replace the same file at
+    once, which Windows can refuse, another worker's write says the same, and the run's
+    end writes the entry whole."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps({"format": 1, "part": {**found, "ran": None,
+                                                         "agree": True}},
+                                   sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+
+
 class _Part:
     """Keeps one part of what the rest of the selection left (module doc, Selection)."""
 
@@ -2021,13 +2041,7 @@ class _Part:
         if given:
             # Written at once, so a run ended at its bound still says what it collected;
             # each xdist worker writes the same, and the run's end writes the whole file.
-            path = Path(given)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            part = path.with_name(f"{path.name}.{os.getpid()}.part")
-            part.write_text(json.dumps({"format": 1, "part": {**found, "ran": None,
-                                                             "agree": True}},
-                                       sort_keys=True) + "\n", encoding="utf-8")
-            os.replace(part, path)
+            _early_part_write(Path(given), found)
         kept_ids = {id(item) for item in keep}
         dropped = [item for item in items if id(item) not in kept_ids]
         if dropped:

@@ -359,7 +359,10 @@ beside it, then a rename), so a kill in the middle of a write leaves the last on
 has `format` 1, `tip` (HEAD's commit), `base` (the commit `--base`, else `main`,
 names), `part`, `packages` (the pick's folders), `steps` (the lock's, each whole-tree
 step's, the stamps', the web's, the sync's and the lint's results, by the summary's
-words), `complete` and `sessions`. It is first written once the packages are picked,
+words), `complete` and `sessions`. The first thing a part does, before it reads the
+base, the workspace or git, is remove what an earlier run left at PATH, so a check that
+stops before its first write leaves no receipt; one that can't be removed stops the
+check with exit 2 before anything runs. It is first written once the packages are picked,
 with `sessions` null; then, before the first session runs, with every session of the
 plan, the touched suites and then the dependent files' sessions; then again as each
 session ends, and once more as the check ends, however it ends. Each session has its
@@ -1267,6 +1270,16 @@ class Receipt:
             raise CheckError(f"could not write the receipt {self.path} ({exc})") from exc
 
 
+def _clear_receipt(path: Path) -> None:
+    """Remove what an earlier run left at the receipt's `path`, so that a check that ends
+    before its first write leaves no receipt that reads complete; CheckError when it
+    can't be removed."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise CheckError(f"could not remove the earlier receipt {path} ({exc})") from exc
+
+
 def session_entry(package: Package, role: str, files: Sequence[str],
                   selector: Mapping[str, object], browser: str | None) -> dict:
     """A receipt's entry for one session before it runs: what it is and how it selects;
@@ -1403,6 +1416,8 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
     kept: Receipt | None = None
     with _signals_end_the_check():
         try:
+            if receipt is not None:
+                _clear_receipt(receipt)
             if not static:
                 env, result.temp_why, result.is_temproot_given = temp_env(env)
                 _swept(sweep)
