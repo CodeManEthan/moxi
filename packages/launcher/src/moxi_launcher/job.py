@@ -80,7 +80,9 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    answer, with no other read between. The pane check is the quiet read's person signs:
    copy mode, or a client active within the run's person window (`relaunch.person_s`, an
    old session's longer one); the pane's own output (the
-   dialog drawing itself) never holds. A failed check presses nothing: `exit-pending`. A
+   dialog drawing itself) never holds. A self run reads its session's ask again right
+   before the answer, after the pane: while it stands a client's activity does not hold,
+   copy mode still does; an ask that ended since the wait counts no more. A failed check presses nothing: `exit-pending`. A
    turns that answers `gone` at the dialog leaves the pane check alone, recorded
    `turns-gone`. The answer: `ended` goes on, `mismatch` or `not-ended` end the run
    `not-exited`, `gone` or `no-pane` end it `relaunch-failed`. No dialog and no end of the
@@ -1345,9 +1347,12 @@ class RelaunchJob:
         except api.SlotsError as exc:
             self.end("exit-pending", "unreadable", f"the pane could not be read at the "
                                                    f"exit dialog: {_words(exc)}")
+        # The ask is read after the pane, right before the answer: one that ended since
+        # the wait counts no more.
         person = quiet.judge(None, None, pane, now=self.wall(),
                              person_s=self.person_window(),
-                             count_activity=self.count_activity).hold("person")
+                             count_activity=self.count_activity,
+                             person_asked=self.read_ask()).hold("person")
         if person is not None:
             self.end("exit-pending", "person", f"{person.detail}; the exit dialog was left "
                                                "for them")

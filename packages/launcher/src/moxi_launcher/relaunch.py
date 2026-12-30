@@ -887,7 +887,9 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
 
 def status(run_id: str, *, conn: sqlite3.Connection | None = None,
            slots_api: Any | None = None) -> Result:
-    """The run and its events, the latest `wait` first. It exits as a director's call
+    """The run and its events, the latest `wait` first, with "asked for by the person"
+    beside it while the person's ask the job last read stands (`asked_at` in the JSON,
+    None otherwise). It exits as a director's call
     that followed the run would: an ended run by its outcome (`outcome_result`), an open
     one 75. An open run whose job is gone (`store.run_stale`) has no end coming: it says
     so and exits 1. That run, and one ended `exit-pending`, also names the `--from-record`
@@ -900,6 +902,7 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
     stale = store.run_stale(run, lambda j: job.gone(j, slots_api=slots_api))
     waits = [e for e in events if e.kind == "wait"]
     latest = waits[-1] if waits else None
+    asked_at = _asked_at(events) if run.open else None
     lines = [run_line(run, _ended(events))]
     repair = f"moxi launcher relaunch --from-record {run_id}"
     if stale:
@@ -913,16 +916,21 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
     elif run.outcome == "exit-pending":
         lines.append(f"the session was left at its exit dialog: {repair} launches it again "
                      "once a person has answered the dialog and the session has exited")
+    asked = (f"asked for by the person at {times.moment(asked_at, show_seconds=True)}"
+             if asked_at is not None else None)
     if latest is not None and not stale:
         lines.append(f"waiting on: {latest.detail.get('word')}: "
                      f"{latest.detail.get('detail')} "
-                     f"(since {times.moment(latest.at, show_seconds=True)})")
+                     f"(since {times.moment(latest.at, show_seconds=True)})"
+                     + (f"; {asked}" if asked else ""))
+    elif asked and not stale:
+        lines.append(asked)
     lines += [f"{times.moment(e.at, show_seconds=True)} {e.kind}{_detail(e.detail)}"
               for e in events]
     data = {"run": run.as_json(), "outcome": run.outcome or run.state,
             "wait": None if latest is None else {"at": latest.at, **latest.detail},
             "events": [{"at": e.at, "kind": e.kind, "detail": e.detail} for e in events],
-            "job_gone": stale}
+            "job_gone": stale, "asked_at": asked_at}
     code = (exits.ERROR if stale else exits.TEMPFAIL if run.open
             else outcome_result(run).exit_code)
     return Result(code, tuple(lines), run, data)
@@ -1035,6 +1043,18 @@ def _came_back_line(run: store.Run, ended: Mapping[str, Any]) -> str:
     if run.new_request_id:
         said += f"; new launch {run.new_request_id}"
     return said
+
+
+def _asked_at(events: Sequence[store.RunEvent]) -> float | None:
+    """The time of the person's ask the run's job last read standing (`ASKED`), or None
+    when it read none or found it ended since (`ASK_ENDED`)."""
+    for event in reversed(events):
+        if event.kind == ASK_ENDED:
+            return None
+        if event.kind == ASKED:
+            at = event.detail.get("asked_at")
+            return float(at) if isinstance(at, (int, float)) else None
+    return None
 
 
 def _ended(events: Sequence[store.RunEvent]) -> Mapping[str, Any] | None:
