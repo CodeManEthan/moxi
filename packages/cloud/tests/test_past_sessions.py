@@ -10,6 +10,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,7 +42,8 @@ def sid(n: int) -> str:
 def git_cmd(cwd, *args, stdin=None) -> str:
     done = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c",
-         "init.defaultBranch=main", "-C", os.fspath(cwd), *args],
+         "init.defaultBranch=main", "-c", "core.longpaths=true", "-C", os.fspath(cwd),
+         *args],
         input=stdin, capture_output=True, check=False)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     return done.stdout.decode("utf-8", "replace")
@@ -62,10 +64,15 @@ class Repo:
         git_cmd(self.bare, "config", "uploadpack.allowAnySHA1InWant", "true")
 
     def put(self, rel: str, size: int | None = None) -> None:
-        file = self.src / rel
-        file.parent.mkdir(parents=True, exist_ok=True)
         size = size if size is not None else self.rand.choice([200, 5000, 60000, 300000])
-        file.write_bytes(self.rand.randbytes(size))
+        self.write(rel, self.rand.randbytes(size))
+
+    def write(self, rel: str, data: bytes) -> None:
+        """Write `rel` in the work tree, by its long form, so a path over Windows' limit
+        is written there too."""
+        file = Path(past_sessions.long_form(self.src / rel))
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
 
     def add(self, n: int, *, start_dir: str = ACME_DIR, changed: float = NOW - DAY_S,
             under: str = "-home-you-acme", beside: int = 3, name: str | None = None,
@@ -130,14 +137,25 @@ def held(clone: Path) -> dict[str, bytes]:
     return out
 
 
+#: `clone_dir` as the command has it, before `made` moves the clone.
+REAL_CLONE_DIR = past_sessions.clone_dir
+
+
 @pytest.fixture
 def made(tmp_path, monkeypatch):
+    """A made-up sessions repo for the project's row, with the command's clone in a short
+    folder of the temp directory: under the test's home, named after the test, a pulled
+    file's path would pass Windows' 260 characters in tests that aren't about that."""
     repo = Repo(tmp_path)
     monkeypatch.setattr(past_sessions, "remote_url", lambda name: repo.bare.as_uri())
     monkeypatch.setenv(session.REMOTE_ENV, "true")
     session.record_project(PROJECT)
     set_row(f'{{ sessions_repo = "{SESSIONS_REPO}", sessions_folders = ["{ACME_DIR}"] }}')
-    return repo
+    short_dir = Path(tempfile.mkdtemp(prefix="ps-"))
+    monkeypatch.setattr(past_sessions, "clone_dir",
+                        lambda name, env=None: short_dir / REAL_CLONE_DIR(name, env).name)
+    yield repo
+    past_sessions._remove(short_dir)
 
 
 def set_row(value: str, name: str = PROJECT) -> None:
@@ -566,8 +584,7 @@ def test_a_pull_brings_one_session_whole_and_sessions_read_opens_it(made, monkey
     monkeypatch.setattr(time, "time", lambda: NOW)
     wanted_id = made.add(1, changed=NOW - 3600)
     made.add(2, changed=NOW - 7200)
-    (made.src / made.rows[wanted_id]["path"]).write_bytes(
-        transcript(wanted_id, "where is the parser"))
+    made.write(made.rows[wanted_id]["path"], transcript(wanted_id, "where is the parser"))
     commit = made.commit()
     assert cli.main(["past-sessions", wanted_id[:8]]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -730,3 +747,96 @@ def test_a_pull_fetches_only_the_asked_paths_in_one_pack(made, monkeypatch):
                     for s in (sid(2), sid(4)))}
     want = {git_cmd(made.bare, "rev-parse", f"main:{rel}").strip() for rel in asked}
     assert blobs() - before_blobs == want
+
+
+# -- paths over Windows' limit ---------------------------------------------------------
+
+def test_every_git_gets_long_paths_on_windows_and_only_there(monkeypatch, tmp_path):
+    argv = past_sessions.git_argv(tmp_path, ["status"], step="status")
+    assert ("core.longpaths=true" in argv) == (os.name == "nt")
+    monkeypatch.setattr(past_sessions, "_windows", lambda: True)
+    argv = past_sessions.git_argv(tmp_path, ["fetch", "-q"], step="fetch")
+    assert argv[1:] == ["-c", "core.longpaths=true", "-C", os.fspath(tmp_path), "fetch", "-q"]
+    monkeypatch.setattr(past_sessions, "_windows", lambda: False)
+    argv = past_sessions.git_argv(tmp_path, ["fetch", "-q"], step="fetch")
+    assert argv[1:] == ["-C", os.fspath(tmp_path), "fetch", "-q"]
+
+
+def test_a_long_form_is_windows_own(monkeypatch):
+    if os.name != "nt":
+        assert past_sessions.long_form("/a/b") == "/a/b"
+    monkeypatch.setattr(past_sessions, "_windows", lambda: True)
+    assert past_sessions.long_form("C:\\a\\b") == "\\\\?\\C:\\a\\b"
+    assert past_sessions.long_form("C:/a/b") == "\\\\?\\C:\\a\\b"
+    assert past_sessions.long_form("\\\\host\\share\\x") == "\\\\?\\UNC\\host\\share\\x"
+    assert past_sessions.long_form("\\\\?\\C:\\a") == "\\\\?\\C:\\a"
+    monkeypatch.setattr(past_sessions, "_windows", lambda: False)
+    assert past_sessions.long_form("/a/b") == "/a/b"
+
+
+def test_a_pulled_file_that_can_t_be_opened_is_named_with_its_reason(made, monkeypatch,
+                                                                    capsys):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    asked = made.add(1, changed=NOW - 3600)
+    made.commit()
+    refused = os.fspath(clone() / f"-home-you-acme/{asked}/tool-results/r1.txt")
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if os.fspath(path) == refused:
+            raise OSError(2, "No such file or directory", os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(past_sessions, "open", fake_open, raising=False)
+    assert cli.main(["past-sessions", asked]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:] == [f"moxi sessions read {asked}",
+                       f"can't be opened here: {refused} (No such file or directory)"]
+    assert cli.main(["past-sessions", asked, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["unopened"] == [{"path": refused, "reason": "No such file or directory"}]
+    with monkeypatch.context() as windows:
+        windows.setattr(past_sessions, "_windows", lambda: True)
+        long_path = "C:\\" + "x" * 300
+        why = past_sessions._why_unopened(long_path, OSError(2, "No such file or directory"))
+        assert why == ("No such file or directory; its path has 303 characters, and "
+                       "Windows opens one of 260 or more only with long paths switched on")
+        assert past_sessions._why_unopened("C:\\x", OSError(2, "gone")) == "gone"
+
+
+def test_a_pulled_file_over_260_characters_is_read_whole_or_named(made, monkeypatch,
+                                                                 capsys):
+    """The clone in its own place under the test's home, and a project folder with a long
+    name: the session file's path passes 260 characters on every system. Where the
+    machine opens such a path (Linux, macOS, Windows with long paths switched on) it is
+    read whole; where it can't, the pull names it with its reason."""
+    sessions_cli = pytest.importorskip("moxi_sessions.cli")
+    _sessions_schema()
+    monkeypatch.setattr(past_sessions, "clone_dir", REAL_CLONE_DIR)
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    under = "-home-you-acme-" + "-".join(["a-project-folder-with-a-long-name"] * 6)
+    asked = made.add(1, changed=NOW - 3600, under=under)
+    made.write(made.rows[asked]["path"], transcript(asked, "the long way round"))
+    made.commit()
+    assert cli.main(["past-sessions", asked[:8]]) == 0
+    out = capsys.readouterr().out.splitlines()
+    session_file = os.fspath(clone().joinpath(under, f"{asked}.jsonl"))
+    assert len(session_file) > 260
+    beside = Path(past_sessions.long_form(clone().joinpath(under, asked)))
+    assert sorted(p.relative_to(beside).as_posix() for p in beside.rglob("*")
+                  if p.is_file()) == ["subagents/agent-2.jsonl",
+                                      *(f"tool-results/r{k}.txt" for k in range(3))]
+    try:
+        with open(session_file, "rb") as fh:
+            whole = fh.read()
+    except OSError:
+        whole = None
+    if whole is not None:
+        assert out[1:] == [f"moxi sessions read {asked}"]
+        assert whole == transcript(asked, "the long way round")
+        assert sessions_cli.main(["read", asked]) == 0
+        assert "the long way round" in capsys.readouterr().out
+    else:
+        assert out[1] == f"moxi sessions read {asked}"
+        assert any(line.startswith(f"can't be opened here: {session_file} (")
+                   for line in out[2:])

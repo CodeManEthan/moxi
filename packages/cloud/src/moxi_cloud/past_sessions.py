@@ -32,7 +32,12 @@ pulled paths, each with the content of the newest commit fetched, and nothing el
    sizes, each part a sparse set, a checkout and a clean. A step that fails for another
    reason than the network, a refusal or its time limit has the clone removed, made
    again and the steps tried once more.
-5. When the remote refuses git, it prints `attach: <owner/name> (past sessions)` and,
+5. Every git gets `-c core.longpaths=true` on Windows, so a pulled file whose path passes
+   Windows' limit of 260 characters is still fetched, checked out and cleaned; no git
+   setting of the user's or the system's is changed. The clone is removed through each
+   path's long form (`\\\\?\\` there), and a pull names every pulled file it can't then
+   open, with the reason, instead of leaving it out silently.
+6. When the remote refuses git, it prints `attach: <owner/name> (past sessions)` and,
    on the next line, that the repo is to be attached and not cloned, and the command
    run again; it exits 3.
 
@@ -78,6 +83,10 @@ BY = "moxi cloud past-sessions"
 ARCHIVES_KEY = "claude.archives"
 #: The address a sessions repo is fetched from, by its `owner/name`.
 URL = "https://github.com/{repo}.git"
+#: What every git of the command gets on Windows, where a path may pass 260 characters.
+LONG_PATHS = ("-c", "core.longpaths=true")
+#: The longest path Windows opens while long paths aren't switched on for programs.
+WINDOWS_PATH_LIMIT = 260
 #: The words of git's error text that say the remote refused it (git runs in the C
 #: locale for these, so its words are English).
 REFUSED_WORDS = ("could not read username", "authentication failed", "repository not found",
@@ -298,7 +307,24 @@ def git_argv(clone: Path, args: Sequence[str], *, step: str,
     program = core_git.find()
     if program is None:
         raise GitFailed(step, "other", "git is not on PATH")
-    return [program, "-C", os.fspath(cwd if cwd is not None else clone), *args]
+    return [program, *(LONG_PATHS if _windows() else ()), "-C",
+            os.fspath(cwd if cwd is not None else clone), *args]
+
+
+def _windows() -> bool:
+    return os.name == "nt"
+
+
+def long_form(path: str | os.PathLike) -> str:
+    """`path` as Windows opens it whatever its length: absolute and with the `\\\\?\\`
+    prefix (`\\\\?\\UNC\\` for a share). Elsewhere `path` as it is."""
+    text = os.fspath(path)
+    if not _windows() or text.startswith("\\\\?\\"):
+        return text
+    text = ntpath.abspath(text)
+    if text.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + text[2:]
+    return "\\\\?\\" + text
 
 
 def run_git(clone: Path, args: Sequence[str], *, step: str, timeout_s: float,
@@ -368,7 +394,7 @@ def clear_left(clone: Path) -> None:
     new = _side(clone, ".new")
     if os.path.lexists(new):
         _remove(new)
-    git_dir = clone / ".git"
+    git_dir = long_form(clone / ".git")
     for top, _dirs, names in os.walk(git_dir):
         for name in names:
             if name.endswith(".lock"):
@@ -383,7 +409,7 @@ def _remove(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink()
         return
-    shutil.rmtree(path, onexc=again)
+    shutil.rmtree(long_form(path), onexc=again)
 
 
 def make_clone(clone: Path, repo: str) -> None:
@@ -595,13 +621,15 @@ def list_sessions(env: Mapping[str, str] | None = None, *, cwd: str | None = Non
 @dataclass
 class Pull:
     """What a pull did: the sessions it asked for, each part's line, the archive folders
-    sessions reads them from, and the line that says why those weren't set, if any."""
+    sessions reads them from, the line that says why those weren't set, if any, and each
+    pulled file that can't be opened here with its reason."""
 
     found: Found
     asked: list[Listed] = field(default_factory=list)
     parts: list[str] = field(default_factory=list)
     archives: list[str] = field(default_factory=list)
     archives_why: str = ""
+    unopened: list[tuple[str, str]] = field(default_factory=list)
 
 
 def resolve(asked: Sequence[str], rows: Sequence[Listed], listed: Sequence[Listed],
@@ -665,6 +693,40 @@ def archive_dirs(clone: Path, pulled: Iterable[Pulled]) -> list[str]:
     return out
 
 
+def _why_unopened(path: str, exc: OSError) -> str:
+    why = exc.strerror or str(exc)
+    if _windows() and len(path) >= WINDOWS_PATH_LIMIT:
+        why += (f"; its path has {len(path)} characters, and Windows opens one of "
+                f"{WINDOWS_PATH_LIMIT} or more only with long paths switched on")
+    return why
+
+
+def unopened(clone: Path, rows: Iterable[Listed]) -> list[tuple[str, str]]:
+    """Each file of `rows`' sessions in the clone that can't be opened by its path as
+    `moxi sessions read` opens it, with the reason, in order."""
+    out: list[tuple[str, str]] = []
+
+    def note(path: str, exc: OSError) -> None:
+        out.append((path, _why_unopened(path, exc)))
+
+    for row in rows:
+        files_now = [os.fspath(clone.joinpath(*row.path.split("/")))]
+        beside_dir = os.fspath(clone.joinpath(*row.path[:-len(".jsonl")].split("/")))
+        walked = long_form(beside_dir)
+        if os.path.isdir(walked):
+            for top, _dirs, names in os.walk(walked, onerror=lambda e: note(
+                    beside_dir + (e.filename or walked)[len(walked):], e)):
+                files_now += [os.path.join(beside_dir + top[len(walked):], name)
+                              for name in sorted(names)]
+        for path in files_now:
+            try:
+                with open(path, "rb") as fh:
+                    fh.read(1)
+            except OSError as exc:
+                note(path, exc)
+    return out
+
+
 def add_archives(paths: Sequence[str]) -> tuple[list[str], str]:
     """Add `paths` to sessions' `claude.archives`, keeping what is there; the folders it
     then holds, and the reason when it couldn't be set."""
@@ -721,6 +783,7 @@ def pull(asked: Sequence[str] = (), *, every: bool = False,
             if say is not None:
                 say(line)
         found.pulled = pulled
+        done.unopened = unopened(found.clone, done.asked)
 
     _locked(found, work)
     done.archives, done.archives_why = add_archives(archive_dirs(found.clone, found.pulled))
@@ -734,6 +797,7 @@ def pull_lines(done: Pull) -> list[str]:
         out.append(f"moxi sessions read {row.session}")
         out += [f"left out of {row.session}: {p} (the repo holds it back)"
                 for p in row.left_out]
+    out += [f"can't be opened here: {path} ({why})" for path, why in done.unopened]
     if done.archives_why:
         out.append(f"archives: skipped ({done.archives_why})")
     if not done.asked:
@@ -748,7 +812,8 @@ def pull_json(done: Pull) -> dict:
             "pulled": [{"session": r.session, "path": r.path,
                         "read": f"moxi sessions read {r.session}",
                         "left_out": list(r.left_out)} for r in done.asked],
-            "archives": done.archives, "archives_skipped": done.archives_why or None}
+            "archives": done.archives, "archives_skipped": done.archives_why or None,
+            "unopened": [{"path": path, "reason": why} for path, why in done.unopened]}
 
 
 def _head(clone: Path) -> str:

@@ -235,6 +235,13 @@ nothing else:
   the pulled sessions less their `left_out` files, checks the commit out with force and
   runs `git clean -fdx`. A step that fails for another reason than the network, a
   refusal or its time limit has the clone made again and the steps tried once more.
+- On Windows every git of the command runs with `-c core.longpaths=true`, so a pulled
+  file whose path passes 260 characters, deep under a project folder with a long name,
+  is still fetched, checked out and cleaned; no git setting of yours or the system's is
+  changed. Each pulled file is then opened as `moxi sessions read` opens it, and one that
+  can't be (on Windows, a path over the limit while long paths aren't switched on for
+  programs) is named with its reason in a `can't be opened here:` line, and in
+  `unopened` with `--json`; it is never left out silently.
 
 ## Fire a task
 
