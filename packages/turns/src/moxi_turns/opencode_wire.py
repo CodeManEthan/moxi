@@ -6,6 +6,9 @@ turn ledger, the hold and the asks once, and asks its wire wherever it writes a 
 
 `Wire1` speaks OpenCode 1 (measured on 1.18 and 1.19): its server under
 `opencode serve`, its window under `opencode attach`, its routes under `/session`.
+`Wire2` speaks OpenCode 2: its window is `opencode --server URL --session ID`, its
+routes are under `/api`, and its heartbeat comes every 15 s. `wire_for` picks one by the
+major version `opencode --version` gave.
 """
 
 from __future__ import annotations
@@ -16,6 +19,8 @@ import time
 
 #: The HTTP route a window looks at to learn whether its server still answers.
 HEALTH_1 = "/global/health"
+#: OpenCode 2's: its `/global/health` answers any caller with a web page.
+HEALTH_2 = "/api/info"
 
 
 def mint_message_id(n: int = 1) -> str:
@@ -151,10 +156,56 @@ class Wire1:
         return mint_message_id()
 
 
+class Wire2(Wire1):
+    """OpenCode 2's server: `opencode serve`, `opencode --server`, `/api` routes. The
+    routes it does not name here are `Wire1`'s."""
+
+    major = 2
+    #: Clear and compact are not offered on OpenCode 2.
+    can = Wire1.can - {"clear", "compact"}
+    #: Three of 2.x's 15 s heartbeats.
+    silence = 45.0
+    health = HEALTH_2
+    sessions = "/api/session"
+
+    @staticmethod
+    def serve_argv(binary: str) -> list:
+        return [binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs",
+                "--log-level", "info"]
+
+    @staticmethod
+    def window_argv(binary: str, url: str, session_id: str) -> list[str]:
+        """OpenCode 2's window on one session of a running server; it takes the
+        password from the environment."""
+        return [binary, "--server", url, "--session", str(session_id)]
+
+    @staticmethod
+    def session_request(*, resume: str | None, fork: str | None) -> tuple:
+        if resume is not None:
+            return f"loading session {resume}", "GET", f"/api/session/{resume}", None
+        if fork is not None:
+            return f"forking session {fork}", "POST", f"/api/session/{fork}/fork", {}
+        return "creating the session", "POST", "/api/session", {}
+
+
+#: The wires by the major version each speaks.
+WIRES = {1: Wire1, 2: Wire2}
+
+
+def wire_for(major: int | None) -> Wire1 | None:
+    """The wire for OpenCode's major version, or None for one turns doesn't run."""
+    found = WIRES.get(major) if major is not None else None
+    return found() if found is not None else None
+
+
 __all__ = [
     "HEALTH_1",
+    "HEALTH_2",
+    "WIRES",
     "Wire1",
+    "Wire2",
     "context_of",
     "idle_from_status",
     "mint_message_id",
+    "wire_for",
 ]

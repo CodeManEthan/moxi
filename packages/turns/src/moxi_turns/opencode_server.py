@@ -16,7 +16,9 @@ Measured on OpenCode 1.18.34, and each one a rule here:
   * **The address comes from the server.** `--port 0` lets the server choose, and it
     says where it listens on its log (`opencode server listening on http://...`).
   * **The log is read, and drained, continuously.** A pipe nobody drains would stall the
-    server's logging. Each line goes to `on_line` (the host logs it at debug level).
+    server's logging. Each line goes to `on_line` (the host logs it at debug level),
+    with the host's password replaced by `***`, and the last 20 are kept (`last_lines`)
+    for a server that ends before it listens.
   * **The child dies with the host**, by the parent-death signal (`procs.die_with_parent`),
     and is signalled only through the handle that spawned it. On Linux and macOS a stop
     signals the server's own process group; Windows has none, so there a stop ends the
@@ -26,6 +28,7 @@ Measured on OpenCode 1.18.34, and each one a rule here:
 from __future__ import annotations
 
 import base64
+import collections
 import contextlib
 import http.client
 import json
@@ -46,6 +49,14 @@ log = logging.getLogger("moxi.turns.opencode.server")
 
 #: How long the server may take to say where it listens.
 LISTEN_WAIT = 60.0
+#: How many of the server's last log lines `Server` keeps, for a server that ends before
+#: it listens.
+LAST_LINES = 20
+#: The server environment variables that hold the host's password, masked in every line
+#: the server prints.
+PASSWORD_ENVS = ("OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD")
+#: What a password is replaced by.
+MASK = "***"
 #: The HTTP user OpenCode's basic auth expects.
 USERNAME = "opencode"
 #: How long one request may take before it counts as unanswered.
@@ -81,6 +92,9 @@ class Server:
                  argv: list | None = None):
         self.binary = binary
         self.argv = list(argv) if argv is not None else serve_argv(binary)
+        self._secrets = [env[name] for name in PASSWORD_ENVS if env.get(name)]
+        #: The last `LAST_LINES` lines the server printed, its password masked.
+        self.last_lines: collections.deque = collections.deque(maxlen=LAST_LINES)
         self.env = env
         self.cwd = cwd
         self.log_path = Path(log_path) if log_path else None
@@ -93,6 +107,7 @@ class Server:
     def start(self) -> "Server":
         self.url = None
         self._listening.clear()
+        self.last_lines.clear()
         self.process = subprocess.Popen(
             self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
@@ -107,10 +122,12 @@ class Server:
         sink = self.log_path.open("ab") if self.log_path else None
         try:
             for raw in proc.stdout:
+                line = self.mask(raw.decode(errors="replace"))
                 if sink is not None:
-                    sink.write(raw)
+                    sink.write(line.encode())
                     sink.flush()
-                line = raw.decode(errors="replace")
+                if proc is self.process:
+                    self.last_lines.append(line.rstrip("\r\n"))
                 if self.url is None and proc is self.process:
                     m = LISTENING.search(line)
                     if m:
@@ -124,6 +141,12 @@ class Server:
         finally:
             if sink is not None:
                 sink.close()
+
+    def mask(self, text: str) -> str:
+        """`text` with the host's password replaced by `MASK`."""
+        for secret in self._secrets:
+            text = text.replace(secret, MASK)
+        return text
 
     def wait_listening(self, timeout: float = LISTEN_WAIT) -> str | None:
         deadline = time.monotonic() + timeout
@@ -312,5 +335,6 @@ class EventStream:
             log.exception("the stream's close could not be handled")
 
 
-__all__ = ["EventStream", "Http", "LISTEN_WAIT", "NoAnswer", "REQUEST_TIMEOUT", "SILENCE",
-           "Server", "Unreachable", "USERNAME", "serve_argv"]
+__all__ = ["EventStream", "Http", "LAST_LINES", "LISTEN_WAIT", "MASK", "NoAnswer",
+           "PASSWORD_ENVS", "REQUEST_TIMEOUT", "SILENCE", "Server", "Unreachable",
+           "USERNAME", "serve_argv"]
