@@ -472,7 +472,8 @@ class Sessions:
         and a row counted again takes a new mark.
 
         `placed` names a round and a stage instead (`round`, `stage`): the row is then
-        untimed, added now, and counts until it is given an end or dropped. `gone` is the
+        untimed, added now, and counts until it is given an end or dropped; the project's
+        note that its cloud takes nothing (`TAKES_NOTHING`) refuses it. `gone` is the
         sweep: it is given each untimed row of another branch added `UNTIMED_SWEEP_S` or
         more ago, with the file's lock not held, and says whether its stage no longer
         holds its place. The add, in its one update of the file, drops each such row that
@@ -494,7 +495,8 @@ class Sessions:
             rows.pop(branch, None)
             named.pop(branch, None)
             untimed.pop(branch, None)
-            added = len(set(rows) | set(untimed)) < at_once
+            added = len(set(rows) | set(untimed)) < at_once and not (
+                unended is not None and self._noted(raw, wait_s))
             if added and unended is not None:
                 untimed[branch] = {**unended, "added_s": _now()}
             elif added:

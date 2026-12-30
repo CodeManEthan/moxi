@@ -353,6 +353,15 @@ TYPES = _types(
               ("step", "stage", "role", "worker", "queued", "brief", "brief_sha256",
                "harness"),
               required=("step",)),
+    # Where a build is placed, written before its build step is marked for the queue:
+    # the `stage`, the `place` (`here` or `cloud`) and `why`; the number of the fit's
+    # line that kept it here (`line`), the `brief` read (`slices`, `chars`), the week's
+    # words (`week`), the count's row (`branch`, for a cloud placing) and `at_once`; and
+    # `here_marked`, set by a placing made by hand: true marks the build to build here.
+    EventType("build.placed",
+              ("stage", "place", "why", "line", "brief", "week", "branch", "at_once",
+               "here_marked"),
+              required=("stage", "place", "why")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
