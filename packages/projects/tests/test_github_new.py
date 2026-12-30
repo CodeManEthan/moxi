@@ -449,6 +449,45 @@ def test_a_ticked_check_on_a_repo_not_connected_or_not_answered_says_it_is_off(
 
 
 @needs_git
+def test_a_ticked_check_on_a_repo_gh_stopped_on_and_not_read_again_says_it_is_off(
+        gh, tmp_path, site, monkeypatch):
+    monkeypatch.setattr(github_new, "CREATE_S", 4.0)
+    monkeypatch.setattr(github_new, "REREAD_S", 1.0)
+    _offer_mark(site)
+    # `gh repo create` hangs and so does the second read of the name: neither answers.
+    gh.plan(sleep_s={"repo": 60, "repos": 60})
+    root = _project(tmp_path)
+    answer = _create(visibility="public", public_check=True)
+    assert (answer["state"], answer["marked"]) == ("timeout", False)
+    assert answer["enable"] == f"moxi publishing enable {root} --github someone/robotics"
+    assert [c["words"][1] for c in gh.calls() if c["words"][0] == "api"][-1] == (
+        "repos/someone/robotics")
+    assert _marked(root) is None
+
+
+@needs_git
+def test_one_read_of_origin_with_a_slow_git_stays_inside_its_budget(tmp_path, monkeypatch):
+    import moxi.git
+
+    root = tmp_path / "no-origin"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    given = []
+    real = moxi.git.run
+
+    def slow_git(at, *words, timeout_s, **options):
+        # Each call spends most of a 1 s budget before git starts.
+        given.append(timeout_s)
+        time.sleep(min(0.6, timeout_s))
+        return real(at, *words, timeout_s=max(timeout_s - 0.6, 0.01), **options)
+
+    monkeypatch.setattr(moxi.git, "run", slow_git)
+    assert github_new._origin(str(root), 1.0) in ("", None)
+    assert len(given) in (1, 2)
+    # The second call gets what the first left, not the whole budget again.
+    assert sum(given[1:]) <= 1.0 - 0.6
+
+
+@needs_git
 def test_too_little_time_left_starts_no_mark(gh, tmp_path, site, monkeypatch):
     monkeypatch.setattr(github_new, "CREATE_S", 6.0)
     monkeypatch.setattr(github_new, "REREAD_S", 0.5)
@@ -500,6 +539,12 @@ def test_a_mark_public_that_answers_out_of_shape_raises(site, said):
         contributions.load().mark_public(object(), "a/b")
 
 
+def test_the_line_gh_failed_on_is_its_last():
+    assert github_new.last_line("warning: slow\n\nerror: it failed \n\n") == (
+        "error: it failed")
+    assert github_new.last_line("\n \n") == ""
+
+
 def test_no_token_leaves_in_a_line():
-    assert TOKEN not in github_new.first_line(f"HTTP 401 bad credentials {TOKEN}\n")
+    assert TOKEN not in github_new.last_line(f"HTTP 401 bad credentials {TOKEN}\n")
     assert "[token]" in github_new.scrub(f"github_pat_{'a' * 30}")

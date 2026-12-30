@@ -199,9 +199,13 @@ export function githubSaid(acted: Acted<Created>, key: string, { asked, account,
   }
 }
 
+/** The characters PowerShell ends a single-quoted string at, each doubled inside one: the
+ * same four as the core's `pasted_line`. */
+const PS_QUOTES = /['\u2018\u2019\u201a\u201b]/g;
+
 /** `word` as one word this system's shell takes, PowerShell's with `windows`, else a
  * POSIX shell's: bare when it holds only safe characters, else in single quotes. */
 export function shellWord(word: string, windows: boolean): string {
   if (/^[A-Za-z0-9_./\\:~+-]+$/.test(word)) return word;
-  return windows ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
+  return windows ? `'${word.replace(PS_QUOTES, (quote) => quote + quote)}'` : `'${word.replace(/'/g, "'\\''")}'`;
 }

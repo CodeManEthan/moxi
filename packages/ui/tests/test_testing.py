@@ -347,6 +347,38 @@ def test_a_shell_keeps_a_tests_fake_harness_ahead_of_its_stand_in(
     assert os.path.samefile(shutil.which("claude", path=env["PATH"]), fake)
 
 
+def test_a_shell_finds_a_gh_signed_in_nowhere_and_no_token(tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("gh-shell")
+    with short_dir("outer-gh-") as outer:
+        called = outer / "called"
+        console_script(outer, "gh", f"open({str(called)!r}, 'a').write('gh\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        monkeypatch.setenv("GH_TOKEN", "made-up")
+        write_stand_ins(home)
+        env = shell_env(home, extra={"GITHUB_TOKEN": "made-up", "GH_ENTERPRISE_TOKEN": "x"})
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"} & set(env)
+        found = shutil.which("gh", path=env["PATH"])
+        assert found is not None and Path(found).parent == home / "bin"
+        done = subprocess.run([found, "api", "user"], env=env, capture_output=True,
+                              text=True, timeout=30, check=False)
+        assert done.returncode == 4
+        assert "gh auth login" in done.stderr
+        assert not called.exists()
+
+
+def test_a_shell_keeps_a_tests_own_gh_ahead_of_its_stand_in(tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("own-gh-shell")
+    fake_dir = tmp_path_factory.mktemp("own-gh")
+    fake = console_script(fake_dir, "gh", "print('the test fake')\n")
+    write_stand_ins(home)
+    env = shell_env(home, extra={"PATH": os.pathsep.join((str(fake_dir), os.environ["PATH"]))})
+    assert os.path.samefile(shutil.which("gh", path=env["PATH"]), fake)
+
+
 def test_a_shell_without_a_harness_program_finds_no_fake_or_outer_program(
         tmp_path_factory, monkeypatch):
     from moxi import harnesses, proc

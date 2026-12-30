@@ -64,8 +64,7 @@ _LISTEN = """(name) => {
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    """A site holding a fake module that contributes the `refuse` kind `shelf`, and a
-    `gh` signed in nowhere first on the shell's PATH, for the add form's account read."""
+    """A site holding a fake module that contributes the `refuse` kind `shelf`."""
     site = tmp_path_factory.mktemp("site")
     (site / "fake_shelves").mkdir()
     (site / "fake_shelves" / "__init__.py").write_text("", encoding="utf-8")
@@ -76,9 +75,7 @@ def ui_shell_options(tmp_path_factory) -> dict:
                                    encoding="utf-8")
     (info / "entry_points.txt").write_text(
         "[moxi.projects]\nshelves = fake_shelves.projects_link\n", encoding="utf-8")
-    return {"site": [str(site)],
-            "env": {"PATH": os.pathsep.join([str(kit.signed_out_gh(site / "gh-bin")),
-                                             os.environ.get("PATH", "")])}}
+    return {"site": [str(site)]}
 
 
 def fake_site(base: Path, package: str, entry: str, source: str) -> Path:
