@@ -185,3 +185,103 @@ def test_the_cure_names_only_the_senders_comms_gives(real_heard):
     real_heard.answers[5] = operator_words(5, author="stranger", senders=("only-one",))
 
     assert "a message of only-one that relays them" in heard.of_message("comms:5").fix
+
+
+# -- the case, and a reply's cause and cure -------------------------------------------------
+
+#: One answer of comms for each case, as `operator_words` gives it.
+CASES = {
+    heard.OWN_LANE: operator_words(5, author="operator", tier="operator"),
+    heard.NOT_COUNTED: operator_words(5, author="someone-else",
+                                      why="someone-else sent it."),
+    heard.NOT_STANDING: operator_words(5, author=SENDERS[1], tier="chosen",
+                                       why="it was chosen."),
+    heard.NO_WORDS: operator_words(5),
+}
+
+
+@pytest.mark.parametrize("cause", list(CASES))
+def test_each_cause_is_told_apart_once(cause):
+    assert heard.case(CASES[cause]) == cause
+
+
+def test_a_counted_name_comms_cant_verify_is_not_standing():
+    assert heard.case(operator_words(5, attribution="claimed")) == heard.NOT_STANDING
+
+
+@pytest.mark.parametrize("cause, fix", [
+    (heard.OWN_LANE, "have the operator say it from the comms page's send box"),
+    (heard.NOT_COUNTED, "point --record at a message of relay-app or helper-relay"),
+    (heard.NOT_STANDING, "helper-relay must be provisioned as a standing identity"),
+    (heard.NO_WORDS, "ask relay-app to send the operator's words again"),
+])
+def test_a_rulings_cure_keeps_its_wording_for_each_case(real_heard, cause, fix):
+    real_heard.answers[5] = CASES[cause]
+
+    assert heard.of_message("comms:5").fix.startswith(fix)
+
+
+@pytest.mark.parametrize("cures", ["cli", "tool", "connector", None])
+def test_a_reply_from_the_operators_lane_is_told_to_reply_from_their_own_terminal(cures):
+    got = heard.unmarked(CASES[heard.OWN_LANE], cures=cures)
+
+    assert got == heard.Unmarked(
+        "it came from the operator's own lane with neither the person mark nor the "
+        "operator's words",
+        "Reply again from your own terminal, or more briefly from the comms page")
+
+
+@pytest.mark.parametrize("cures", ["cli", "tool", "connector", None])
+def test_a_reply_from_a_sender_comms_doesnt_count_is_told_nothing_to_send(cures):
+    got = heard.unmarked(CASES[heard.NOT_COUNTED], cures=cures)
+
+    assert got == heard.Unmarked(
+        "someone-else may not carry the operator's words",
+        "Nothing to send: it stays open until the operator answers, or a name that may "
+        "carry their words does (relay-app or helper-relay)")
+
+
+def test_a_reply_cure_names_only_the_senders_comms_gives():
+    got = heard.unmarked(operator_words(5, author="stranger", senders=()), cures="tool")
+
+    assert got.cure.endswith("or a name that may carry their words does")
+
+
+@pytest.mark.parametrize("cures", ["cli", "tool", "connector", None])
+def test_a_reply_from_a_name_not_standing_is_told_to_have_it_provisioned(cures):
+    got = heard.unmarked(CASES[heard.NOT_STANDING], cures=cures)
+
+    assert got == heard.Unmarked(
+        "helper-relay may carry the operator's words but was not a verified standing "
+        "identity when it sent",
+        "Have helper-relay provisioned as a standing identity, then reply again with the "
+        "operator's words")
+
+
+@pytest.mark.parametrize("cures, field", [
+    ("tool", ": in the words field"),
+    ("connector", ": in the words field"),
+    ("cli", ": in a message file (--message-file)"),
+    (None, ""),
+    ("page", ""),
+])
+def test_a_reply_with_no_words_is_told_where_its_door_takes_them(cures, field):
+    got = heard.unmarked(CASES[heard.NO_WORDS], cures=cures)
+
+    assert got == heard.Unmarked(
+        "relay-app may carry the operator's words and sent none that count",
+        f"Reply again with the operator's exact words{field}")
+
+
+@pytest.mark.parametrize("cause", list(CASES))
+def test_only_the_last_two_causes_ask_for_words_and_only_a_door_names_a_field(cause):
+    asks_words = {heard.unmarked(CASES[cause], cures=door).cure
+                  for door in ("cli", "tool", "connector", None)}
+
+    if cause in (heard.OWN_LANE, heard.NOT_COUNTED):
+        assert not any("with the operator's" in one for one in asks_words)
+        assert len(asks_words) == 1
+    else:
+        assert all("with the operator's" in one for one in asks_words)
+    assert not any("field" in one or "--message-file" in one for one in asks_words
+                   if cause != heard.NO_WORDS)

@@ -2255,6 +2255,33 @@ then the question carries a mark, and holds what it held:
 A ruling of the question, or a reopen, ends both marks, and an answered mark ends a
 replied one.
 
+**A reply marks only as the operator's answer.** A reply comms hands over marks the
+questions its message put only when comms marks it as sent by the person at their own
+terminal or page, or when it carries the operator's words from a name that may carry
+them (comms' `operator_words`). rounds asks comms the person mark first and the words
+second, and asks nothing when the message put no question still open. A reply with
+neither marks nothing and messages nobody; its sender gets one line, and the send exits
+0:
+
+    Still open: <ids>. This reply marked nothing: <cause>. <cure>.
+
+The ids are the open questions its message put, newest first, at most five, then how
+many more. The cause is said once, with its cure:
+
+| Why it didn't count | The cure |
+|---|---|
+| the operator's own lane, with no person mark and no words | reply again from your own terminal, or more briefly from the comms page |
+| the sender may not carry the operator's words | nothing to send: it stays open until the operator answers, or a name that may carry their words does |
+| the sender may carry them but wasn't a verified standing identity when it sent | have the name provisioned as a standing identity, then reply again with the operator's words |
+| the sender may carry them and sent none that count | reply again with the operator's exact words: in the words field for comms' tools and the chat's, in a message file (`--message-file`) at the terminal |
+
+A comms or a daemon that keeps no person mark gives none, and the words decide; a
+hand-over that doesn't say which door the reply came through names no field. When comms
+can't be asked (not installed or too old, its daemon offline, no such message), nothing
+is marked: the send says `not marked` with the reason, and gives for each question, at
+most five, the `moxi rounds rule ROUND Q<n> --text TEXT --record comms:<id>` that
+copies the words from the reply once comms answers.
+
 **Who is told:** the question's asker, the comms name that sent the asking message or
 recorded the question; when it can't be told (no comms name, a send-only name, or comms
 refuses the send), the round's own lead, then the project's lead. A send comms takes

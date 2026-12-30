@@ -17,6 +17,13 @@
   lists and is refused, naming the key. If you armed the sweep and use
   `--refs --remove`, run `moxi config set rounds sweep.refs_armed true` once. A finish
   and a drop still remove the refs of the build they end.
+- A reply to a message that put a question marks it answered or replied to only when
+  comms marks the reply as sent by the person at their own terminal or page, or when it
+  carries the operator's words from a name that may carry them. Any other reply marks
+  nothing and messages nobody: its sender gets one line with the open questions' ids,
+  newest first, at most five and how many more, why the reply didn't count and what to
+  do, worded for the door it came through. When comms can't be asked, nothing is marked
+  and the send gives the `rule` command for each question, at most five.
 - The lander uses shorter notice filenames to leave room for the temporary file suffix
   within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before
