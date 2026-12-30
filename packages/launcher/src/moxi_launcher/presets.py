@@ -1444,7 +1444,8 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
 #: The one row a preset may hold as an empty list, `[]`: there an empty list says that
-#: nothing is off, over a list `[defaults]` gives.
+#: the launch itself leaves nothing out, over a list `[defaults]` gives. What its
+#: project leaves out stays out.
 EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
