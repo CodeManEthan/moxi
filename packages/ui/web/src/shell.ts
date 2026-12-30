@@ -6,10 +6,12 @@
 // hides it again. For `/m/<module>/<route>` it places `<moxi-<module>-page
 // route="<route>">`. Moving between panels is `history.pushState`; the push stream and the
 // top line stay. Everything is built with DOM calls and text nodes, never HTML strings. On
-// the phone it hides Settings, which only the desk reaches, and its signed-out notice
-// links to the gateway's sign-in page. There the band holds only the pages the phone
+// the phone it hides Settings, which only the desk reaches, and a session that ends takes
+// the page to the gateway's sign-in page (`location.replace`, past any page's hold), where
+// the desk shows its signed-out notice. There the band holds only the pages the phone
 // reads, each module's row saying so (`has_phone_page`), and ends with its foot: `This
-// phone is <name>`, the name read once from `/gw/phone`, and `Sign out`. An installed
+// phone is <name>`, the name read once from `/gw/phone`, and `Sign out`, which posts
+// `/api/signout` and on an answer that doesn't sign out says so under it. An installed
 // module's page that isn't one is not placed: the panel holds the desk line, which says it
 // opens at the desk, and a link to Home. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
@@ -127,6 +129,8 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** On the phone, `POST /api/signout`: the answer's status, 0 for none. */
+  signOut(): Promise<number>;
   /** On the phone, the device's name from `GET /gw/phone`; null when it gave none. */
   phoneName(): Promise<string | null>;
   /** The install choices due for review (`GET /m/ui/api/settings/review`); null when the read
@@ -240,6 +244,21 @@ export function phoneNameOf(status: number, data: unknown): string | null {
   if (status !== 200 || typeof data !== "object" || data === null) return null;
   const { name } = data as { name?: unknown };
   return typeof name === "string" && name.trim() !== "" ? name.trim() : null;
+}
+
+/** The dim line under `Sign out` for the status `/api/signout` answered (0 for no answer)
+ * from the computer at `host`; null when the phone is signed out (200) or was already
+ * (403), and the shell goes to the sign-in page. */
+export function signOutLine(status: number, host: string): string | null {
+  if (status === 200 || status === 403) return null;
+  if (status === 0) return "Not signed out: no answer from the computer.";
+  if (status === 503) return `Not signed out: Moxi on ${host} has no address for phones right now.`;
+  return `Not signed out: the computer answered ${status}.`;
+}
+
+/** The gateway's sign-in page, with a new `n` each time so no cached answer serves it. */
+export function signInPath(n: string): string {
+  return `/signin?n=${n}`;
 }
 
 /** The desk line's words, for a page at `title` the phone doesn't read. */
@@ -1305,6 +1324,7 @@ export function boot(deps: ShellDeps): void {
   // On the phone the band ends with its foot: the phone's name, read once at boot, and
   // `Sign out`, the band's last stop.
   let phoneName: string | null = null;
+  let notSignedOut: string | null = null;
   const signOut = el("button", "Sign out");
   signOut.type = "button";
   signOut.className = "moxi-signout";
@@ -1318,6 +1338,11 @@ export function boot(deps: ShellDeps): void {
       box.append(named);
     }
     box.append(signOut);
+    if (notSignedOut !== null) {
+      const line = el("p", notSignedOut);
+      line.dataset.line = "not-signed-out";
+      box.append(line);
+    }
     return box;
   };
 
@@ -1499,8 +1524,37 @@ export function boot(deps: ShellDeps): void {
   const redraw = (): void => { renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
   // While a page holds, the browser's own prompt covers a load of another document.
+  // An ended session's way to the sign-in page passes it: nothing held can be sent.
+  let leaving = false;
   addEventListener("beforeunload", (event) => {
-    if (gate.held) event.preventDefault();
+    if (gate.held && !leaving) event.preventDefault();
+  });
+  /** On the phone, an ended session: no old rows stay in view, and the sign-in page takes
+   * this one's place in the history. */
+  const toSignIn = (): void => {
+    if (leaving) return;
+    leaving = true;
+    panel.replaceChildren();
+    location.replace(signInPath(freshN()));
+  };
+  let signingOut = false;
+  signOut.addEventListener("click", () => {
+    if (signingOut) return;
+    signingOut = true;
+    notSignedOut = null;
+    renderBand();
+    signOut.focus();
+    void deps.signOut().then((status) => {
+      signingOut = false;
+      notSignedOut = signOutLine(status, location.hostname);
+      if (notSignedOut === null) {
+        toSignIn();
+        return;
+      }
+      // The band stays open, with the line under Sign out.
+      renderBand();
+      signOut.focus();
+    });
   });
   deps.setNavigator(go);
   // Each event that reads the review again starts the read before it asks for a draw, so
@@ -1524,6 +1578,10 @@ export function boot(deps: ShellDeps): void {
   }
   deps.onSession((signedIn) => {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
+    if (deps.gateway && !signedIn) {
+      toSignIn();
+      return;
+    }
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
     if (!signedIn) return;

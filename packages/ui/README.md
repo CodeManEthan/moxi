@@ -194,6 +194,12 @@ paired under, read once from `/gw/phone` as the page loads, and `Sign out`. With
 from it the foot is `Sign out` alone. Settings is not on the phone, so Tab goes from the
 band's last name to `Sign out`, and from it closes the band.
 
+`Sign out` posts `/api/signout`. On a 200, or a 403 for a session already ended, the page
+goes to the gateway's sign-in page; on any other answer the band stays open with a dim
+line under it: `Not signed out: no answer from the computer.`, `Not signed out: Moxi on
+<computer> has no address for phones right now.` for a 503, or `Not signed out: the
+computer answered <status>.`
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
@@ -813,7 +819,8 @@ setAddress("ui", "settings/ui/more");  // the page's own address, in place
   the page (a link in the shell, `navigate()`, Back and Forward) calls `ask(go)` and does
   nothing else; `go()` releases the hold and makes the move. The shell's own redraw on a
   modules or session event waits for the release, and a load of another document gets the
-  browser's prompt. One page holds at a time: a second `holdLeave` replaces the first.
+  browser's prompt, except on the phone when the session ends and the page goes to sign in.
+  One page holds at a time: a second `holdLeave` replaces the first.
 - `setAddress(module, route)` writes the page's own address in place of the current
   history entry, so Back leaves the page, and the shell neither draws the page again nor
   asks it. It throws a `TypeError` when `module`'s panel isn't the one shown, or the route
@@ -918,6 +925,14 @@ When a request's session is not live (never signed in, signed out, ended, or sen
 its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
 on the gateway comes without it: the gateway takes the header out of every answer a
 module or the shell itself sends there.
+
+On the phone the client counts the session ended only on a 403 with that mark, a push
+stream refused with it, or no key in the browser; `api`, `upload` and the push stream share
+the one rule, and each still ignores a refusal of a key another sign-in replaced since.
+A 403 without the mark is one refused read, and the page stays. An ended session takes the
+page to `/signin` with `location.replace`, past a page's `holdLeave`, since nothing held
+can be sent, and leaves no old rows in view. At the desk an empty 403 shows the signed-out
+notice, as before.
 
 On the phone the shell mounts no side panel, at any width, so a tablet gets none either;
 Home counts what needs you for itself there, as it does with no shell.

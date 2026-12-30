@@ -51,7 +51,7 @@ import { showToast } from "./toast.ts";
 import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
-import { fetchOpener, isOldKey, TabPush } from "./push.ts";
+import { endsSession, fetchOpener, refusalMarked, TabPush } from "./push.ts";
 import type { Opener } from "./push.ts";
 import { Gate } from "./hold-model.ts";
 import { waitedMs } from "./wait-model.ts";
@@ -881,7 +881,7 @@ const reading = new ReadingCount((count) => {
   else root.removeAttribute(READING_MARK);
 }, (fn, ms) => setTimeout(fn, ms));
 
-const push = new TabPush(here.gateway ? watched(fetchOpener(key)) : fetchOpener(key), markSignedOut);
+const push = new TabPush(here.gateway ? watched(fetchOpener(key, true)) : fetchOpener(key), markSignedOut);
 
 // --- the contract -----------------------------------------------------------------------
 
@@ -964,10 +964,12 @@ async function fetched(target: string, init: RequestInit): Promise<ApiResult> {
     return { status: 0, data: null };
   }
   heard(reachOf(answer.status, (answer.headers.get("Content-Type") ?? "").includes("json")));
-  // The shell's refusal of the cookie or the key is an empty 403. One that answers a key
-  // another sign-in has replaced since it was sent says nothing of the session now.
+  // The shell's refusal of the cookie or the key is an empty 403, on the phone one with the
+  // gateway's mark (`endsSession`). One that answers a key another sign-in has replaced
+  // since it was sent says nothing of the session now.
   const sent = new Headers(init.headers).get("X-Moxi-Key");
-  if (answer.status === 403 && text === "" && (sent === null || !isOldKey(sent, key()))) markSignedOut();
+  if (endsSession(here.gateway, { status: answer.status, empty: text === "", marked: refusalMarked(answer.headers),
+                                  sent, stored: key() })) markSignedOut();
   let data: any = null;
   if (text !== "" && (answer.headers.get("Content-Type") ?? "").includes("json")) {
     try {
@@ -1010,7 +1012,9 @@ export function upload(module: string, path: string, file: Blob,
       const json = (request.getResponseHeader("Content-Type") ?? "").includes("json");
       heard(reachOf(request.status, json));
       const text = request.responseText;
-      if (request.status === 403 && text === "" && !isOldKey(value, key())) markSignedOut();
+      const marked = refusalMarked({ get: (name) => request.getResponseHeader(name) });
+      if (endsSession(here.gateway, { status: request.status, empty: text === "", marked, sent: value,
+                                      stored: key() })) markSignedOut();
       let data: any = null;
       if (text !== "" && json) {
         try {
@@ -1722,6 +1726,18 @@ if (document.getElementById("moxi-shell") !== null) {
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
     gate,
+    signOut: async () => {
+      const value = key();
+      if (!value) {
+        markSignedOut();
+        return 403;
+      }
+      const answer = await fetched("/api/signout", { method: "POST", credentials: "same-origin", cache: "no-store",
+                                                     headers: { "X-Moxi-Key": value, Accept: "application/json",
+                                                                "Content-Type": "application/json" },
+                                                     body: "{}" });
+      return answer.status;
+    },
     phoneName: async () => {
       const value = key();
       if (!value) return null;
