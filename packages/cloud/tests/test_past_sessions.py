@@ -112,12 +112,22 @@ class Repo:
         return git_cmd(self.bare, "rev-parse", "main").strip()
 
     def tree(self, commit: str = "main") -> dict[str, bytes]:
-        out = {}
+        """Each file of `commit` and the digest of its bytes, read by one git."""
         listing = git_cmd(self.bare, "ls-tree", "-r", "-z", "--name-only", commit)
-        for rel in filter(None, listing.split("\0")):
-            data = subprocess.run(["git", "-C", os.fspath(self.bare), "show",
-                                   f"{commit}:{rel}"], capture_output=True, check=True)
-            out[rel] = hashlib.sha1(data.stdout).hexdigest()
+        rels = list(filter(None, listing.split("\0")))
+        asked = "".join(f"{commit}:{rel}\n" for rel in rels).encode("utf-8")
+        data = subprocess.run(["git", "-C", os.fspath(self.bare), "cat-file", "--batch"],
+                              input=asked, capture_output=True, check=True).stdout
+        out, at = {}, 0
+        for rel in rels:
+            # Each object comes as "<id> blob <size>\n", its bytes, and one "\n".
+            head_end = data.index(b"\n", at)
+            _, kind, size = data[at:head_end].split()
+            assert kind == b"blob", (rel, kind)
+            start = head_end + 1
+            out[rel] = hashlib.sha1(data[start:start + int(size)]).hexdigest()
+            at = start + int(size) + 1
+        assert at == len(data)
         return out
 
 
