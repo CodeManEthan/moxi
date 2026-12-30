@@ -501,3 +501,368 @@ def test_the_backward_reads_and_the_window_read_a_2x_session(db):
     earlier = window(source, turns=1, before=seen.before)
     assert {r.turn_id for r in earlier.records} == {user.id}
     assert second.id in {r.at["id"] for r in earlier.records}
+
+
+# --- a 1.x session OpenCode 2 copied into its own store ---------------------------------
+
+#: A session OpenCode 1.19.6 wrote, with a text answer and a tool call, and the copy
+#: OpenCode 2.7.0 made of it at its first start: message rows only, an assistant's
+#: content in its own `data.content`. A stand-in model made up every answer.
+USER_1 = "msg_2c6e80470001F0BTfof7Omst5n"
+STEP_1 = "msg_2c6e808c600156HeVqpz3ia3vn"
+STEP_2 = "msg_2c6e80cd4001rBJxaJu4x1Kbvm"
+MODEL_2 = {"providerID": "standin", "id": "fake-1", "variant": "default"}
+TOKENS = {"input": 100, "output": 5, "reasoning": 2, "cache": {"write": 0, "read": 20}}
+ASSISTANT_1 = {"parentID": USER_1, "role": "assistant", "mode": "build", "agent": "build",
+               "path": {"cwd": "/work/project", "root": "/"}, "cost": 0,
+               "tokens": {"total": 127, **TOKENS}, "modelID": "fake-1",
+               "providerID": "standin"}
+ROWS_1 = [
+    (USER_1, {"role": "user", "time": {"created": 1798633423984}, "agent": "build",
+              "model": {"providerID": "standin", "modelID": "fake-1"},
+              "summary": {"diffs": []}},
+     [("prt_2c6e80479001Lq6bhUE9Jy1u10", {"type": "text",
+                                          "text": "USE-SHELL: run the echo"})]),
+    (STEP_1, {**ASSISTANT_1, "time": {"created": 1798633425094, "completed": 1798633426128},
+              "finish": "tool-calls"},
+     [("prt_2c6e80cad001DWSk2rxJDiVS1Z", {"type": "step-start"}),
+      ("prt_2c6e80cb20017PjETSdzsjbIFx", {
+          "type": "tool", "tool": "invalid", "callID": "call_1",
+          "state": {"status": "completed",
+                    "input": {"tool": "shell",
+                              "error": "Model tried to call unavailable tool 'shell'."},
+                    "output": "The arguments provided to the tool are invalid.",
+                    "metadata": {"truncated": False}, "title": "Invalid Tool",
+                    "time": {"start": 1798633426109, "end": 1798633426113}}}),
+      ("prt_2c6e80cc8001V2aoYawX1dgipl", {"reason": "tool-calls", "type": "step-finish",
+                                          "tokens": {"total": 127, **TOKENS}, "cost": 0})]),
+    (STEP_2, {**ASSISTANT_1, "time": {"created": 1798633426132, "completed": 1798633426193},
+              "finish": "stop"},
+     [("prt_2c6e80cfc001IddhmPVIuIZMEA", {"type": "step-start"}),
+      ("prt_2c6e80d00001d1w7LQrfdycHfY", {"type": "text", "text": "Stand-in answer 2.",
+                                          "time": {"start": 1798633426176,
+                                                   "end": 1798633426182}}),
+      ("prt_2c6e80d0a001S5BOPabSS4sOXI", {"reason": "stop", "type": "step-finish",
+                                          "tokens": {"total": 127, **TOKENS},
+                                          "cost": 0})]),
+]
+ROWS_2 = [
+    (0, "user", USER_1, 1798633423984,
+     {"text": "USE-SHELL: run the echo", "time": {"created": 1798633423984}}),
+    (1, "assistant", STEP_1, 1798633425094,
+     {"agent": "build", "model": MODEL_2, "content": [{
+         "type": "tool", "id": "call_1", "name": "invalid",
+         "state": {"status": "completed",
+                   "input": {"tool": "shell",
+                             "error": "Model tried to call unavailable tool 'shell'."},
+                   "content": [{"type": "text",
+                                "text": "The arguments provided to the tool are invalid."}],
+                   "metadata": {"truncated": False}},
+         "time": {"created": 1798633426109, "completed": 1798633426113}}],
+      "finish": "tool-calls", "cost": 0, "tokens": TOKENS,
+      "time": {"created": 1798633425094, "completed": 1798633426129}}),
+    (2, "assistant", STEP_2, 1798633426132,
+     {"agent": "build", "model": MODEL_2,
+      "content": [{"type": "text", "text": "Stand-in answer 2."}], "finish": "stop",
+      "cost": 0, "tokens": TOKENS,
+      "time": {"created": 1798633426132, "completed": 1798633426194}}),
+]
+
+
+@pytest.fixture
+def copied(tmp_path):
+    """A database where OpenCode 1.19.6 wrote a session and OpenCode 2.7.0 copied it."""
+    first = OpenCodeDb(tmp_path / "opencode")
+    old = first.session(title="echo", version="1.19.6", at=1798633423.0)
+    for mid, data, parts in ROWS_1:
+        ms = data["time"]["created"]
+        first.put("message", {"id": mid, "session_id": old.id, "time_created": ms,
+                              "time_updated": ms, "data": json.dumps(data)})
+        for pid, pdata in parts:
+            first.put("part", {"id": pid, "message_id": mid, "session_id": old.id,
+                               "time_created": ms, "time_updated": ms,
+                               "data": json.dumps(pdata)})
+    first.write()
+    second = OpenCode2Db(tmp_path / "opencode", start=1798633500.0)
+    row = dict(first.rows["session"][old.id])
+    second.put("session_v2", {**{c: None for c in ("fork_session_id", "fork_boundary",
+                                                   "time_busy", "time_idle",
+                                                   "idle_outcome")},
+                              **row, "path": "", "tokens_input": 200, "tokens_output": 10})
+    for seq, mtype, mid, ms, data in ROWS_2:
+        second.put("session_message", {"id": mid, "session_id": old.id, "type": mtype,
+                                       "seq": seq, "time_created": ms, "time_updated": ms,
+                                       "data": json.dumps(data)})
+    second.write()
+    return first, second, old.id
+
+
+def shown(records):
+    """What a read shows of a turn: each message's text, each call and each result."""
+    out = []
+    for r in records:
+        if r.kind == "message":
+            out.append(("message", r.role, r.text))
+        elif r.kind == "tool_call":
+            out.append(("tool_call", r.call_id, r.name, json.dumps(r.input)))
+        elif r.kind == "tool_result":
+            out.append(("tool_result", r.call_id, r.output, r.is_error))
+    return out
+
+
+def test_a_session_2x_copied_from_1x_reads_its_answers_and_tool_calls(copied):
+    first, _second, sid = copied
+    with Snapshot(first.path) as snap:
+        assert snap.store_of(sid) == STORE_2
+        got = list(snap.records(sid))
+    assert shown(got) == [
+        ("message", "user", "USE-SHELL: run the echo"),
+        ("message", "assistant", ""),
+        ("tool_call", "call_1", "invalid",
+         json.dumps({"tool": "shell",
+                     "error": "Model tried to call unavailable tool 'shell'."})),
+        ("tool_result", "call_1", "The arguments provided to the tool are invalid.", False),
+        ("message", "assistant", "Stand-in answer 2.")]
+    call = next(r for r in got if r.kind == "tool_call")
+    assert call.at == {"table": "session_message.content", "id": f"{STEP_1}:0"}
+    assert call.time == 1798633426.109
+    # The same as the 1.x rows read, call and result included.
+    conn = sqlite3.connect(first.path)
+    try:
+        conn.execute("DROP TABLE session_part")
+        conn.execute("DROP TABLE session_inbox")
+        conn.execute("DROP TABLE session_message")
+        conn.execute("DROP TABLE session_v2")
+    finally:
+        conn.close()
+    with Snapshot(first.path) as snap:
+        assert shown(snap.records(sid)) == shown(got)
+
+
+def test_a_2x_message_reads_its_parts_when_it_has_any_else_its_content(db):
+    s = db.session()
+    s.user("think, then call")
+    inline = s.message("assistant", {
+        "agent": "build", "model": MODEL_2, "finish": "tool-calls",
+        "content": [{"type": "reasoning", "text": "which one?",
+                     "time": {"created": 1793354500000, "completed": 1793354500001}},
+                    {"type": "text", "text": "calling"},
+                    {"type": "tool", "id": "call_x", "name": "shell",
+                     "state": {"status": "error", "input": {"command": "false"},
+                               "error": {"type": "tool.execution", "message": "exit 1"}},
+                     "time": {"created": 1793354500002, "completed": 1793354500003}},
+                    "not an item"]})
+    both = s.assistant()
+    both.text("from the part")
+    both.update({"content": [{"type": "text", "text": "from the content"}]})
+    got = read(db.write(), s.id)
+    of_inline = [r for r in got if r.at["id"].startswith(inline.id)]
+    assert [(r.kind, r.at["id"]) for r in of_inline] == [
+        ("message", inline.id), ("message", f"{inline.id}:0"),
+        ("tool_call", f"{inline.id}:2"), ("tool_result", f"{inline.id}:2"),
+        ("malformed", f"{inline.id}:3"), ("request", inline.id)]
+    assert of_inline[0].text == "calling"
+    assert of_inline[1].reasoning is True and of_inline[1].text == "which one?"
+    assert of_inline[3].output == "exit 1" and of_inline[3].is_error is True
+    assert [r.text for r in got if r.kind == "message" and r.at["id"] == both.id] == [
+        "from the part"]
+
+
+def test_a_whole_read_gives_a_copied_message_once_from_the_1x_store(copied):
+    first, second, sid = copied
+    whole = since(first.path)
+    requests = [r for r in whole.records if r.kind == "request"]
+    assert [r.request_id for r in requests] == ["prt_2c6e80cad001DWSk2rxJDiVS1Z",
+                                                "prt_2c6e80cfc001IddhmPVIuIZMEA"]
+    assert {r.at["table"] for r in whole.records} <= {"message", "part"}
+    # A read of the one session reads the 2.x copy, which wins there.
+    one = since(first.path, session_id=sid)
+    assert [r.request_id for r in one.records if r.kind == "request"] == [STEP_1, STEP_2]
+    # A new turn in 2.x comes in the whole read; the copies stay out.
+    handle = second.sessions2.setdefault(sid, type(second.session())(second, sid))
+    handle.seq = 2
+    handle.user("and now in two")
+    reply = handle.assistant()
+    reply.text("two's own answer")
+    reply.complete(input_tokens=7, output=3)
+    second.write()
+    later = since(first.path, whole.cursor)
+    assert [r.request_id for r in later.records if r.kind == "request"] == [reply.id]
+    assert later.gone == 0
+    # Once the 1.x rows are gone, the copies count: gone sends the caller back to a
+    # whole read, which reads them from the 2.x store.
+    conn = sqlite3.connect(first.path)
+    try:
+        conn.execute("DELETE FROM part")
+        conn.execute("DELETE FROM message")
+        conn.commit()
+    finally:
+        conn.close()
+    gone = since(first.path, later.cursor)
+    assert gone.gone >= 1
+    again = since(first.path)
+    assert [r.request_id for r in again.records if r.kind == "request"] == [
+        STEP_1, STEP_2, reply.id]
+
+
+def test_a_dropped_1x_store_reads_as_gone(copied):
+    first, _second, _sid = copied
+    whole = since(first.path)
+    conn = sqlite3.connect(first.path)
+    try:
+        for table in ("part", "message", "session"):
+            conn.execute(f"DROP TABLE {table}")
+    finally:
+        conn.close()
+    assert since(first.path, whole.cursor).gone >= 3
+
+
+def test_a_completed_compaction_ends_at_its_rows_own_time(db):
+    s = db.session()
+    s.user("go")
+    done = s.compaction(status="completed", used={"input": 100, "output": 5,
+                                                  "reasoning": 2,
+                                                  "cache": {"read": 20, "write": 0}})
+    row = dict(done.row)
+    row["time_updated"] = row["time_created"] + 49
+    db.put("session_message", row)
+    running = s.compaction(status="running")
+    got = read(db.write(), s.id)
+    [request] = [r for r in got if r.kind == "request"]
+    assert request.at["id"] == done.id
+    assert request.start_time == row["time_created"] / 1000
+    assert request.time == row["time_updated"] / 1000
+    assert request.input_tokens == 120 and request.output_tokens == 7
+    assert not [r for r in got if r.kind == "request" and r.at["id"] == running.id]
+
+
+# --- the forward cursor after a fork -----------------------------------------------------
+
+def fork(db: OpenCode2Db, source, *, stamps: str = "source"):
+    """A fork of `source` as OpenCode 2.7.0 makes one: each source message copied with id
+    `msg_<id>_<seq>`, then a notice `msg_fork_notice_<session id>`. `stamps` "source"
+    gives the copies the source's times, "now" the time of the fork."""
+    made = db.session(title="(fork #1)", fork_of=source.id)
+    copies = []
+    for row in sorted((r for r in db.rows["session_message"].values()
+                       if r["session_id"] == source.id), key=lambda r: r["seq"]):
+        at = row["time_created"] / 1000 if stamps == "source" else None
+        copy = made.message(row["type"], row["data"], seq=row["seq"], at=at,
+                            message_id=f"msg_{made.id[4:]}_{row['seq']}")
+        copies.append(copy.id)
+        made.seq = max(made.seq, row["seq"])
+    made.message("synthetic", {"text": "<fork-notice>a fork</fork-notice>"},
+                 message_id=f"msg_fork_notice_{made.id}")
+    return made, copies
+
+
+def ids_read(got):
+    """The message rows a forward read read, by id."""
+    return {r.at["id"] for r in got.records if r.at["table"] in ("message", "session_message")}
+
+
+def test_after_a_fork_a_delete_and_a_new_message_read_as_gone(db):
+    s, _user, _first, second = one_turn(db)
+    fork(db, s)
+    db.write()
+    start = since(db.path)
+    db.delete(second.id)
+    s.user("one more")
+    got = since(db.write(), start.cursor)
+    assert got.gone >= 1
+
+
+def test_after_a_fork_a_new_message_stamped_behind_the_cursor_is_read(db):
+    s, *_ = one_turn(db)
+    fork(db, s)
+    db.write()
+    start = since(db.path)
+    late = s.user("from a clock set back", at=1793354400.0)
+    got = since(db.write(), start.cursor)
+    assert ids_read(got) == {late.id} and got.gone == 0
+
+
+def test_a_second_forks_copies_are_each_read_once_whatever_their_stamps(db):
+    s, *_ = one_turn(db)
+    fork(db, s, stamps="now")
+    db.write()
+    start = since(db.path)
+    again, copies = fork(db, s)                      # the source's times, behind the cursor
+    got = since(db.write(), start.cursor)
+    assert ids_read(got) == {*copies, f"msg_fork_notice_{again.id}"}
+    assert got.gone == 0
+    s.user("later")
+    after = since(db.write(), got.cursor)
+    assert ids_read(after) <= {r["id"] for r in db.rows["session_message"].values()
+                               if r["session_id"] == s.id} and after.gone == 0
+
+
+def test_after_a_fork_a_message_written_further_never_reads_as_gone(db):
+    s, *_ = one_turn(db)
+    fork(db, s)
+    db.write()
+    cursor = since(db.path).cursor
+    s.user("go on")
+    reply = s.assistant()
+    db.write()
+    for step in range(3):
+        reply.text(f"piece {step}")
+        db.write()
+        got = since(db.path, cursor)
+        assert got.gone == 0 and reply.id in ids_read(got)
+        cursor = got.cursor
+    reply.complete(output=4)
+    got = since(db.write(), cursor)
+    assert got.gone == 0 and ids_read(got) == {reply.id}
+
+
+def test_a_deleted_fork_reads_as_gone(db):
+    s, *_ = one_turn(db)
+    made, copies = fork(db, s)
+    db.write()
+    start = since(db.path)
+    for mid in [*copies, f"msg_fork_notice_{made.id}"]:
+        db.delete(mid)
+    s.user("one more")
+    got = since(db.write(), start.cursor)
+    assert got.gone == len(copies) + 1
+
+
+def test_the_marks_of_a_fork_round_trip_and_a_mark_without_them_reads_forks_once(db):
+    s, *_ = one_turn(db)
+    made, copies = fork(db, s)
+    db.write()
+    whole = since(db.path)
+    assert whole.cursor.second.forks == (
+        (f"msg_{made.id[4:]}", len(copies)), (f"msg_fork_notice_{made.id}", 1))
+    assert "_" not in whole.cursor.second.m[4:]
+    assert Cursor.from_dict(json.loads(json.dumps(whole.cursor.to_dict()))) == whole.cursor
+    older = whole.cursor.to_dict()
+    del older["second"]["forks"]
+    s.user("one more")
+    db.write()
+    got = since(db.path, Cursor.from_dict(older))
+    assert ids_read(got) >= {*copies, f"msg_fork_notice_{made.id}"} and got.gone == 0
+    stuck = {**older, "second": {**older["second"], "m": f"msg_fork_notice_{made.id}"}}
+    got = since(db.path, Cursor.from_dict(stuck))
+    assert not got.cursor.second.m.startswith("msg_fork")
+    late = s.user("from a clock set back", at=1793354400.0)
+    assert late.id in ids_read(since(db.write(), got.cursor))
+    bad = whole.cursor.to_dict()
+    bad["second"]["forks"] = [["x", "one"]]
+    assert Cursor.from_dict(bad) is None
+
+
+def test_the_1x_cursor_has_no_fork_marks_and_reads_as_before(tmp_path):
+    first = OpenCodeDb(tmp_path / "opencode")
+    s = first.session()
+    s.user("go")
+    first.write()
+    whole = since(first.path)
+    assert whole.cursor.second is None
+    assert set(whole.cursor.to_dict()) == {"ino", "size", "mtime_ns", "wal", "t",
+                                           "t_messages", "t_parts", "m", "count",
+                                           "session"}
+    late = s.user("from a clock set back", at=1793354000.0)
+    got = since(first.write(), whole.cursor)
+    assert ids_read(got) == {late.id}

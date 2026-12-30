@@ -86,6 +86,12 @@ subagent's) carry the child's id as `agent_id` as well as `session_id`.
   its type is in `KNOWN_MESSAGE_TYPES_2`, and so is a part of a type not in
   `KNOWN_PART_TYPES_2`. A row whose `data` is not a JSON object is **malformed**.
 
+A 2.x message with no part rows holds its content itself, in `data.content` (OpenCode 2
+copies a 1.x session so, under the same ids): its text, reasoning and tool items are read
+as its parts would be, in order, each with `at` `{"table": "session_message.content",
+"id": "<message id>:<index>"}`. Parts win where a message has any. A compaction's request,
+which holds no `time.completed`, ends at its row's `time_updated`.
+
 A 2.x subagent's session has its parent in `parent_id`, as on 1.x. A fork is a session of
 its own with no parent (its source is in `fork_session_id`, which is not a parent), so it
 lists and reads as a top-level session, as a 1.x fork does.
@@ -97,15 +103,31 @@ on every insert and update, so the cursor keeps the highest `time_updated` read 
 messages and parts, the ids of the rows stamped exactly that, and the highest message
 `id` read (OpenCode's message ids grow with time). A row stamped from a clock stepped back
 past the cursor is not seen until it changes again, unless it is a new message by `id`.
-`gone` counts the message rows read earlier that are no longer there. A database with a
-2.x store keeps the same marks for that store apart (`Cursor.second`); a fork's copied
-messages carry ids that don't grow with time, and are found by their time.
+`gone` counts the message rows read earlier that are no longer there, and every row of a
+store read earlier that the database no longer holds. A database with a 2.x store keeps
+the same marks for that store apart (`Cursor.second`). In a read of the whole database a
+2.x message whose id the 1.x store also holds (a session OpenCode 2 copied) comes once,
+from the 1.x store, which holds its real steps; once the 1.x row is gone, `gone` says so
+and a whole read takes the copy. A read of one session reads its 2.x rows.
+
+On 2.x, `m` and its count look only at ordinary message ids (`msg_` and no other
+underscore), which grow with time. A fork's rows don't: its notice is
+`msg_fork_notice_<session id>` and its copies `msg_<id>_<seq>`, which sort above the
+ordinary ids, or below them where a later fork's id is smaller. They are counted apart, by
+group (`Mark.forks`: a copy's `msg_<id>`, a notice alone), and a group that is new or whose
+count moved is read again whole, whatever stamps its rows carry; a group whose count fell
+adds the rows it lost to `gone`. Finding the ordinary ids takes one scan of the store's
+message ids per read that reads, in Python, since the authorizer allows no `GLOB` or
+`LIKE`. What stays unseen: within one fork's group, rows deleted and as many
+added between two reads; OpenCode writes a fork's copies once, so only a revert of one
+copy and the same number of new copies under the same `msg_<id>` would.
 
 sqlite3 is imported on first use, so importing this module costs nothing until a read.
 """
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -596,6 +618,13 @@ _NAMED_2 = {
 _NAMED_PART_2 = frozenset({"type", "text", "id", "name", "state", "time"})
 
 
+#: An ordinary 2.x message id, one that grows with time.
+_PLAIN_ID_2 = re.compile(r"msg_[0-9A-Za-z]+")
+
+#: Where a 2.x message keeps the content it holds itself (`at`'s table for its items).
+_CONTENT_2 = "session_message.content"
+
+
 def _part_id(prow: tuple) -> str:
     """A 2.x part's id: its message's id and its ordinal."""
     return f"{prow[0]}:{prow[2]}"
@@ -620,7 +649,8 @@ def _tool_output(state: Mapping[str, Any]) -> Any:
 
 def _request_2(message: tuple, data: Mapping[str, Any], context: Mapping[str, Any],
                *, keep_raw: bool) -> Request:
-    """A 2.x assistant or compaction message as its one request."""
+    """A 2.x assistant or compaction message as its one request. A compaction that ended
+    holds no `time.completed`, so its row's own `time_updated` is taken as its end."""
     mid, created = message[0], message[4]
     when = data.get("time") if isinstance(data.get("time"), dict) else {}
     tokens = data.get("tokens")
@@ -631,13 +661,16 @@ def _request_2(message: tuple, data: Mapping[str, Any], context: Mapping[str, An
     final = _is_int(when.get("completed")) or isinstance(data.get("finish"), str) \
         or data.get("status") in ("completed", "failed")
     start = when.get("created") if _is_int(when.get("created")) else created
+    ended = when.get("completed")
+    if not _is_int(ended) and message[2] == "compaction" and final:
+        ended = message[5]
     extra = {key: value for key, value in data.items()
              if key not in ("time", "content", "tokens", "cost", "model", "summary")}
     extra["message_time"] = _seconds(start)
     return Request(
         harness=OPENCODE, session_id=context["session_id"], agent_id=context["agent_id"],
         at={"table": "session_message", "id": mid},
-        time=_seconds(when.get("completed")) if _is_int(when.get("completed")) else UNKNOWN,
+        time=_seconds(ended) if _is_int(ended) else UNKNOWN,
         turn_id=context["turn_id"], raw_kind=f"message/{message[2]}", extra=extra,
         raw=_row(COLUMNS["session_message"], message, data) if keep_raw else None,
         request_id=mid, model=context["model"], provider=context["provider"],
@@ -648,6 +681,36 @@ def _request_2(message: tuple, data: Mapping[str, Any], context: Mapping[str, An
         reasoning_output_tokens=reasoning if final else UNKNOWN,
         cost_usd=_number(data, "cost") if final else UNKNOWN,
         start_time=_seconds(start), sidechain=False, synthetic=False, final=final)
+
+
+def _pieces_2(message: tuple, data: Mapping[str, Any], parts: Iterable[tuple], *,
+              keep_raw: bool) -> Iterator[tuple]:
+    """The pieces of a 2.x assistant or compaction message, each as `(at, time, data,
+    why, raw bytes, raw row)`: its `session_part` rows when it has any, else the items of
+    its own `data.content`, where OpenCode 2 keeps the content of a message it copied
+    from OpenCode 1's store. An item's `at` is `{"table": "session_message.content",
+    "id": "<message id>:<index>"}`, its time its own `time.created`, else the message's."""
+    parts = list(parts)
+    for prow in parts:
+        pdata, pwhy = _decode(prow[7])
+        yield ({"table": "session_part", "id": _part_id(prow)}, _seconds(prow[5]), pdata,
+               pwhy, _bytes(prow[7]),
+               _row(COLUMNS["session_part"], prow, pdata) if keep_raw and pdata is not None
+               else None)
+    content = data.get("content")
+    if parts or not isinstance(content, list):
+        return
+    for index, item in enumerate(content):
+        where = {"table": _CONTENT_2, "id": f"{message[0]}:{index}"}
+        raw = json.dumps(item, separators=(",", ":")).encode("utf-8")
+        if not isinstance(item, dict):
+            yield where, _seconds(message[4]), None, NOT_OBJECT, raw, None
+            continue
+        when = item.get("time")
+        created = when.get("created") if isinstance(when, dict) else None
+        yield (where, _seconds(created if _is_int(created) else message[4]), item, None,
+               raw, {"table": _CONTENT_2, "message_id": message[0], "index": index,
+                     "data": item} if keep_raw else None)
 
 
 def message_records_2(message: tuple, parts: Iterable[tuple], *, turn_id: Any,
@@ -693,25 +756,23 @@ def message_records_2(message: tuple, parts: Iterable[tuple], *, turn_id: Any,
     texts: list[str] = []
     kinds: list[str] = []
     after: list[Record] = []
-    for prow in parts:
-        pdata, pwhy = _decode(prow[7])
+    for where, when, pdata, pwhy, praw, prow_raw in _pieces_2(message, data, parts,
+                                                              keep_raw=keep_raw):
         pcommon = {"harness": OPENCODE, "session_id": session_id, "agent_id": agent_id,
-                   "at": {"table": "session_part", "id": _part_id(prow)},
-                   "time": _seconds(prow[5]), "turn_id": turn_id}
+                   "at": where, "time": when, "turn_id": turn_id}
         if pdata is None:
-            after.append(Malformed(**pcommon, raw_kind="part", raw=_bytes(prow[7]),
-                                   why=pwhy))
+            after.append(Malformed(**pcommon, raw_kind="part", raw=praw, why=pwhy))
             continue
         ptype = pdata.get("type")
         if not isinstance(ptype, str):
-            after.append(Malformed(**pcommon, raw_kind="part", raw=_bytes(prow[7]),
+            after.append(Malformed(**pcommon, raw_kind="part", raw=praw,
                                    why=BAD_STRUCTURE))
             continue
         kinds.append(ptype)
         pcommon["raw_kind"] = f"part/{ptype}"
         pcommon["extra"] = {key: value for key, value in pdata.items()
                             if key not in _NAMED_PART_2}
-        pcommon["raw"] = _row(COLUMNS["session_part"], prow, pdata) if keep_raw else None
+        pcommon["raw"] = prow_raw
         if ptype == "text":
             if isinstance(pdata.get("text"), str):
                 texts.append(pdata["text"])
@@ -723,8 +784,7 @@ def message_records_2(message: tuple, parts: Iterable[tuple], *, turn_id: Any,
         elif ptype == "tool":
             state = pdata.get("state")
             if not isinstance(state, dict):
-                after.append(Malformed(**{**pcommon, "raw": _bytes(prow[7])},
-                                       why=BAD_STRUCTURE))
+                after.append(Malformed(**{**pcommon, "raw": praw}, why=BAD_STRUCTURE))
                 continue
             name, tool_input = _text(pdata, "name"), state.get("input")
             call_id = _text(pdata, "id")
@@ -1255,17 +1315,27 @@ def _is_int(value: Any) -> bool:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Mark:
     """Where a forward read of one store got to: `t`, `t_messages`, `t_parts`, `m` and
-    `count` as `Cursor` names them. A 2.x part's id is `<message id>:<ordinal>`."""
+    `count` as `Cursor` names them. A 2.x part's id is `<message id>:<ordinal>`.
+
+    On 2.x, `m` and `count` look only at ordinary message ids (`msg_` and no other
+    underscore), and `forks` counts the other rows apart, by group: a fork's notice
+    (`msg_fork_notice_<session id>`) alone, a fork's copies (`msg_<id>_<seq>`) by their
+    `msg_<id>`. None, as on 1.x and in a mark written before, has no count of them."""
 
     t: int | None
     t_messages: tuple[str, ...]
     t_parts: tuple[str, ...]
     m: str | None
     count: int
+    forks: tuple[tuple[str, int], ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"t": self.t, "t_messages": list(self.t_messages),
-                "t_parts": list(self.t_parts), "m": self.m, "count": self.count}
+        out: dict[str, Any] = {"t": self.t, "t_messages": list(self.t_messages),
+                               "t_parts": list(self.t_parts), "m": self.m,
+                               "count": self.count}
+        if self.forks is not None:
+            out["forks"] = [list(pair) for pair in self.forks]
+        return out
 
     @classmethod
     def from_dict(cls, obj: Any) -> Mark | None:
@@ -1279,10 +1349,17 @@ class Mark:
                       and all(isinstance(v, str) for v in obj[key])
                       for key in ("t_messages", "t_parts"))
               and "m" in obj and (obj["m"] is None or isinstance(obj["m"], str)))
+        forks = obj.get("forks")
+        if forks is not None:
+            ok = ok and isinstance(forks, list) and all(
+                isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                and _is_int(pair[1]) for pair in forks)
         if not ok:
             return None
         return cls(t=obj["t"], t_messages=tuple(obj["t_messages"]),
-                   t_parts=tuple(obj["t_parts"]), m=obj["m"], count=obj["count"])
+                   t_parts=tuple(obj["t_parts"]), m=obj["m"], count=obj["count"],
+                   forks=tuple((pair[0], pair[1]) for pair in forks)
+                   if forks is not None else None)
 
 
 #: A store read to no row yet.
@@ -1299,7 +1376,7 @@ class Cursor:
     * `t`: the highest `time_updated` read over messages and parts, None before any row;
       `t_messages` and `t_parts` the ids of the rows read that are stamped exactly `t`.
     * `m`: the highest message `id` read, and `count` the number of message rows with
-      `id <= m` at that read.
+      `id <= m` at that read (on 2.x, ordinary ids alone: see `Mark`).
     * `session`: the session the cursor was read for, or None for the whole database.
     * `second`: the same marks for the 2.x store (`Mark`), None when no read found one;
       `t` to `count` above are the 1.x store's.
@@ -1391,9 +1468,10 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
     cursor saw, nothing is read. Otherwise one read transaction selects, in each store the
     database holds, every message whose row is stamped after the cursor's `t` (or at `t`
     and not read then), every message with an `id` above its `m`, and every message owning
-    a part that meets the same time test, and reads each whole: the 1.x store's records
-    first, then the 2.x store's. A read for one session reads only the store that holds
-    it. Raises Unreadable.
+    a part that meets the same time test (on 2.x also every row of a fork group that is
+    new or whose count moved), and reads each whole: the 1.x store's records first, then
+    the 2.x store's, without the messages the 1.x store also holds. A read for one session
+    reads only the store that holds it. Raises Unreadable.
     """
     path = Path(path)
     ino, size, mtime_ns = _stat(path)
@@ -1421,13 +1499,21 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
         second = cursor.second if cursor is not None else None
         new_first, new_second = first, second
         for store in reversed(STORES):
-            if store not in present:
-                continue
             mark = first if store == STORE_1 else second
+            if store not in present:
+                if mark is not None:
+                    gone += mark.count + sum(count for _group, count in mark.forks or ())
+                if store == STORE_1:
+                    new_first = None
+                else:
+                    new_second = None
+                continue
             if cursor is not None and mark is None:
                 mark = _NO_MARK
+            copies = (STORES[STORE_1][1] if store == STORE_2 and session_id is None
+                      and STORE_1 in present else None)
             got, new, lost = _read_store(snap, store, mark, session_id, wanted=wanted,
-                                         keep_raw=keep_raw)
+                                         keep_raw=keep_raw, copies=copies)
             records.extend(got)
             gone += lost
             if store == STORE_1:
@@ -1443,21 +1529,75 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
                  session=row)
 
 
+def _plain_2(message_id: str) -> bool:
+    """Whether a 2.x message id is an ordinary one, which grows with time: `msg_` and no
+    other underscore."""
+    return _PLAIN_ID_2.fullmatch(message_id) is not None
+
+
+def _fork_group(message_id: str) -> str:
+    """The group a 2.x message id that is not an ordinary one is counted in: a fork's
+    copy (`msg_<id>_<seq>`) its `msg_<id>`, any other (a fork's notice) its own id."""
+    head, _sep, tail = message_id.rpartition("_")
+    if tail.isdigit() and _PLAIN_ID_2.fullmatch(head):
+        return head
+    return message_id
+
+
+def _ids_2(snap: Snapshot, messages_table: str, scope: str, scoped: tuple
+           ) -> tuple[list[str], dict[str, list[str]]]:
+    """Every message id of the 2.x store (or of one session in it): the ordinary ones
+    sorted, and the others by their group."""
+    plain: list[str] = []
+    groups: dict[str, list[str]] = {}
+    for (mid,) in snap.query(f"SELECT id FROM {messages_table} WHERE 1{scope}", scoped):
+        if _plain_2(mid):
+            plain.append(mid)
+        else:
+            groups.setdefault(_fork_group(mid), []).append(mid)
+    plain.sort()
+    return plain, groups
+
+
 def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str | None, *,
-                wanted: frozenset[str] | None, keep_raw: bool
+                wanted: frozenset[str] | None, keep_raw: bool, copies: str | None = None
                 ) -> tuple[list[Record], Mark, int]:
     """One store's part of a forward read: its records, its new mark, and how many of its
-    message rows read earlier are gone."""
+    message rows read earlier are gone. `copies` names the 1.x message table when a 2.x
+    message whose id it also holds is read from there, and gives no records here."""
     _sessions, messages_table, parts_table = STORES[store]
     snap.require(messages_table, parts_table)
     second = store == STORE_2
     scope = " AND session_id = ?" if session_id is not None else ""
     scoped: tuple = (session_id,) if session_id is not None else ()
     cols = ", ".join(COLUMNS[messages_table])
+    plain: list[str] = []
+    groups: dict[str, list[str]] = {}
+    if second:
+        plain, groups = _ids_2(snap, messages_table, scope, scoped)
     if mark is None or (mark.t is None and mark.m is None):
         messages = snap.query(f"SELECT {cols} FROM {messages_table} WHERE 1{scope}", scoped)
+    elif second:
+        messages = _changed(snap, mark, cols, scope, scoped, store=store)
+        have = {message[0] for message in messages}
+        counted = dict(mark.forks) if mark.forks is not None else None
+        wanted_ids = [mid for mid in plain[bisect.bisect_right(plain, mark.m)
+                                           if mark.m is not None and _plain_2(mark.m)
+                                           else 0:]]
+        for group, ids in groups.items():
+            if counted is None or counted.get(group) != len(ids):
+                wanted_ids.extend(ids)
+        missing = [mid for mid in wanted_ids if mid not in have]
+        for chunk in _chunks(missing):
+            messages.extend(snap.query(f"SELECT {cols} FROM {messages_table} WHERE id IN "
+                                       f"({_marks(len(chunk))})", chunk))
     else:
         messages = _changed(snap, mark, cols, scope, scoped, store=store)
+    copied: set[str] = set()
+    if copies is not None:
+        for chunk in _chunks([message[0] for message in messages]):
+            copied.update(mid for (mid,) in snap.query(
+                f"SELECT id FROM {copies} WHERE id IN ({_marks(len(chunk))})", chunk))
     if second:
         messages.sort(key=lambda message: (message[4], message[3], message[0]))
     else:
@@ -1471,6 +1611,8 @@ def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str |
         stamped["message"].update(mark.t_messages)
         stamped["part"].update(mark.t_parts)
     m = mark.m if mark is not None else None
+    if second and m is not None and not _plain_2(m):
+        m = None                    # a mark written before forks were counted apart
 
     def stamp(table: str, rid: str, updated: Any) -> None:
         nonlocal t
@@ -1491,6 +1633,10 @@ def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str |
             stamp("message", message[0], message[5])
             for part in parts:
                 stamp("part", _part_id(part), part[6])
+            if _plain_2(message[0]) and (m is None or message[0] > m):
+                m = message[0]
+            if message[0] in copied:
+                continue
             turn = (message[0] if message[2] in _TURN_TYPES_2
                     else snap._turn_2(message[1], message[3]))
             mapped = message_records_2(message, parts, turn_id=turn, agent_id=agent_id,
@@ -1502,11 +1648,23 @@ def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str |
                 stamp("part", part[0], part[4])
             mapped = message_records(message, parts, agent_id=agent_id, keep_raw=keep_raw,
                                      skill_loads=skill_loads)
-        if m is None or message[0] > m:
-            m = message[0]
+            if m is None or message[0] > m:
+                m = message[0]
         records.extend(record for record in mapped
                        if wanted is None or record.kind in wanted)
 
+    if second:
+        gone = 0
+        if mark is not None and mark.m is not None:
+            gone = max(0, mark.count - bisect.bisect_right(plain, mark.m))
+        if mark is not None and mark.forks is not None:
+            gone += sum(max(0, count - len(groups.get(group, ())))
+                        for group, count in mark.forks)
+        new = Mark(t=t, t_messages=tuple(sorted(stamped["message"])),
+                   t_parts=tuple(sorted(stamped["part"])), m=m,
+                   count=bisect.bisect_right(plain, m) if m is not None else 0,
+                   forks=tuple(sorted((group, len(ids)) for group, ids in groups.items())))
+        return records, new, gone
     gone = 0
     if mark is not None and mark.m is not None:
         left = snap.query(f"SELECT count(*) FROM {messages_table} WHERE id <= ?{scope}",
@@ -1524,7 +1682,8 @@ def _read_store(snap: Snapshot, store: str, mark: Mark | None, session_id: str |
 def _changed(snap: Snapshot, mark: Mark, cols: str, scope: str, scoped: tuple, *,
              store: str = STORE_1) -> list[tuple]:
     """The message rows the mark has not seen in their current state: their own row
-    changed or new, or one of their parts changed or new."""
+    changed or new, or one of their parts changed or new. On 1.x a message with an id
+    above `m` is new too; on 2.x `_read_store` finds new ids itself."""
     _sessions, messages_table, parts_table = STORES[store]
     part_id = "(message_id || ':' || ordinal)" if store == STORE_2 else "id"
     t = mark.t if mark.t is not None else -1
@@ -1532,7 +1691,7 @@ def _changed(snap: Snapshot, mark: Mark, cols: str, scope: str, scoped: tuple, *
                  f"({_marks(len(mark.t_messages))})))")
     clauses = [time_test]
     args: list[Any] = [t, t, *mark.t_messages]
-    if mark.m is not None:
+    if mark.m is not None and store == STORE_1:
         clauses.append("id > ?")
         args.append(mark.m)
     rows = snap.query(f"SELECT {cols} FROM {messages_table} WHERE "
