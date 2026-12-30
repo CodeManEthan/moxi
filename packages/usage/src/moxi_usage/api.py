@@ -214,22 +214,26 @@ Guesses and results (under interface 24; `moxi_usage.usual`):
 
 * `save_guess(group, opened_at, *, repo, guess)`: save a `GroupGuess` (the usual ranges
   as they stood, the whole and one part's, each a `UsualRange` with how many groups it
-  rests on) as the guess of one opening, made in `repo`. Saved once: a guess on record
-  is returned as it is.
+  rests on, and the label names of the part, `parts`) as the guess of one opening, made
+  in `repo`. Saved once, while the opening is open: a guess on record is returned as it
+  is, closed or not, and a first guess on a closed opening raises ValueError.
 * `save_result(group, *, opened_at=None, repo=None, cloud_checks=0, now=None)`: save
   what a closed opening used as its runs stand now, as a `GroupResult`: the total and
   each part's, the runs counted and not counted, the cloud checks the caller sent that
   left no run record, whether it is complete and the accounts its counted runs ran on.
   Saved once: a result on record is returned as it is. An open opening raises
   ValueError.
-* `usual_ranges(repo, *, part)`: the repo's usual ranges as they stand, the whole and
-  `part`'s, as `UsualRanges`: each the 10th to the 90th percentile of the newest 40
+* `usual_ranges(repo, *, parts)`: the repo's usual ranges as they stand, the whole and
+  that of one part, as `UsualRanges`. `parts` is one label name or several that make
+  the part, trimmed, without repeats, in any order; a part's size in an opening is the
+  sum over those names. Each range is the 10th to the 90th percentile of the newest 40
   openings of the repo that closed as finished with a complete saved result, and
   unknown (no rough guess) while fewer than 20 are; with how many landed openings were
   looked at, how many of them were left out, how many used had a cloud check and the
   accounts they ran on.
-* `guess_group(group, repo, *, opened_at, part, now=None)`: open the group at
-  `opened_at` and save the repo's ranges as they stand as its guess.
+* `guess_group(group, repo, *, opened_at, parts, now=None)`: open the group at
+  `opened_at` and save the repo's ranges as they stand as its guess, with the names
+  of the part it was made from.
 * `held(record)`: how a `GroupRecord`'s result stands against its guess, as `Held`:
   `state` is one of `HELD_STATES`. Only a complete result with a guess whose range is
   known is judged (`is_judged`), by size alone: `inside`, `above` or `below`. An

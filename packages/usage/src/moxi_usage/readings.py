@@ -354,7 +354,7 @@ STEPS: Sequence[str] = (
     """
     ALTER TABLE usage_group_openings ADD COLUMN repo TEXT;
     ALTER TABLE usage_group_openings ADD COLUMN guessed_at REAL;
-    ALTER TABLE usage_group_openings ADD COLUMN guess_part TEXT;
+    ALTER TABLE usage_group_openings ADD COLUMN guess_parts TEXT;
     ALTER TABLE usage_group_openings ADD COLUMN guess_low REAL;
     ALTER TABLE usage_group_openings ADD COLUMN guess_high REAL;
     ALTER TABLE usage_group_openings ADD COLUMN guess_builds INTEGER;
