@@ -4,11 +4,11 @@
 //
 // Under the shell's top line: the title `Connector`, with the Door's state line as its
 // summary (`words.ts`); then the groups, in their order (`frame.ts`), each a section with
-// its heading. Door, Today, Signed in and Refused are drawn.
+// its heading: Door, Today, Signed in, Refused and Offers.
 //
-// - The reads: `/api/door`, `/api/calls`, `/api/signins` and `/api/refused`, on opening,
-//   when the tab is shown, and every 30 s while it is shown; an earlier day's list, while
-//   it is open, with them. A first read shows nothing for 400 ms, then `Reading…`. A read
+// - The reads: `/api/door`, `/api/calls`, `/api/signins` and `/api/refused`, and with
+//   comms installed comms' `/api/roster`, on opening, when the tab is shown, and every 30 s
+//   while it is shown; an earlier day's list, while it is open, with them. A first read shows nothing for 400 ms, then `Reading…`. A read
 //   that fails, or answers `error`, stands as one failure notice in its own group; the
 //   other group stays.
 // - The address (`frame.ts`): one thing is open at a time, and the page writes it with
@@ -39,6 +39,9 @@ import {
 } from "./refused.ts";
 import type { Refused, RefusedLine } from "./refused.ts";
 import {
+  byModule, closedLine as offersLine, identities, offered, onComms, OWN_NAME, parseRosterNames, ROSTER_UNREADABLE,
+} from "./offers.ts";
+import {
   doorLines, faultViews, isOff, parseDoor, proofLine, stateLine, stateMark, TURN_ON_FIRST, turnOnSteps,
 } from "./words.ts";
 import type { Door, DoorLine, FaultView, Step } from "./words.ts";
@@ -47,7 +50,24 @@ const TAG = "moxi-connector-page";
 export const TITLE = "Connector";
 
 /** The groups this page draws. */
-const DRAWN: readonly GroupKey[] = ["door", "today", "signed-in", "refused"];
+const DRAWN: readonly GroupKey[] = ["door", "today", "signed-in", "refused", "offers"];
+/** Comms' module, whose roster names the connector's own names. */
+const COMMS = "comms";
+
+/** Comms' roster, as Offers needs it: the names it lists. */
+interface Roster {
+  state: "up" | "error";
+  detail: string | null;
+  names: Set<string>;
+}
+
+function parseRoster(data: unknown): Roster | null {
+  const names = parseRosterNames(data);
+  if (names !== null) return { state: "up", detail: null, names };
+  const state = typeof data === "object" && data !== null ? (data as Record<string, unknown>).state : null;
+  // An offline comms lists no one; any other answer can't be read.
+  return state === "offline" ? { state: "up", detail: null, names: new Set() } : null;
+}
 
 const OPEN = "Open";
 const CLOSE = "Close";
@@ -93,6 +113,9 @@ const STYLES = css`
   .days [aria-current="true"] { font-weight: 600; }
   .refused { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
   .refused li { overflow-wrap: anywhere; }
+  .offers h3 { font-size: var(--moxi-font-size); margin: 12px 0 4px; }
+  .offers ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+  .offers li { overflow-wrap: anywhere; }
   [data-cell="did"] moxi-ui-mark[state="waiting"] { --moxi-text-dim: var(--moxi-warn); }
 `;
 
@@ -109,6 +132,7 @@ export class ConnectorPage extends LitElement {
   #signins: Reader<Signins> | null = null;
   #calls: Reader<Calls> | null = null;
   #refused: Reader<Refused> | null = null;
+  #roster: Reader<Roster> | null = null;
   /** The list of the earlier day open in Today or Refused, with its day. */
   #day: { kind: "today" | "refused"; day: string; reader: Reader<Calls> | Reader<Refused> } | null = null;
   /** The route given, opened once the reads are in; null once it is. */
@@ -134,6 +158,7 @@ export class ConnectorPage extends LitElement {
     this.#signins = new Reader(() => api(MODULE, "api/signins"), parseSignins, () => this.#read());
     this.#calls = new Reader(() => api(MODULE, "api/calls"), parseCalls, () => this.#read());
     this.#refused = new Reader(() => api(MODULE, "api/refused"), parseRefused, () => this.#read());
+    if (installed(COMMS)) this.#roster = new Reader(() => api(COMMS, "api/roster"), parseRoster, () => this.#read());
     this.#refresh();
     this.#refreshTimer = setInterval(() => {
       if (document.visibilityState === "visible") this.#refresh();
@@ -147,11 +172,13 @@ export class ConnectorPage extends LitElement {
     this.#signins?.close();
     this.#calls?.close();
     this.#refused?.close();
+    this.#roster?.close();
     this.#day?.reader.close();
     this.#door = null;
     this.#signins = null;
     this.#calls = null;
     this.#refused = null;
+    this.#roster = null;
     this.#day = null;
     this.#waited.stop();
     clearInterval(this.#refreshTimer);
@@ -171,6 +198,7 @@ export class ConnectorPage extends LitElement {
     void this.#signins?.refresh();
     void this.#calls?.refresh();
     void this.#refused?.refresh();
+    void this.#roster?.refresh();
     void this.#day?.reader.refresh();
   }
 
@@ -206,6 +234,7 @@ export class ConnectorPage extends LitElement {
     if (refused !== null && this.#refused?.error === null && (holdsAny(refused) || refused.earlier.length > 0)) {
       kinds.add("refused");
     }
+    if (offered(door) && this.#door?.error === null) kinds.add("offers");
     const days = kind === "today" ? calls?.earlier : kind === "refused" ? refused?.earlier : [];
     return { kinds, days: days ?? [] };
   }
@@ -288,6 +317,7 @@ export class ConnectorPage extends LitElement {
     if (key === "door") return this.#door;
     if (key === "today") return this.#calls;
     if (key === "refused") return this.#refused;
+    if (key === "offers") return this.#door;
     return this.#signins;
   }
 
@@ -304,6 +334,7 @@ export class ConnectorPage extends LitElement {
       if (read === null || read.error !== null) return read !== null;
       return read.value !== null && (holdsAny(read.value) || read.value.earlier.length > 0);
     }
+    if (key === "offers") return this.#door?.error === null && offered(this.#door.value);
     return true;
   }
 
@@ -326,6 +357,7 @@ export class ConnectorPage extends LitElement {
       if (key === "door") return this.#doorBody(value as Door);
       if (key === "today") return this.#todayBody(value as Calls);
       if (key === "refused") return this.#refusedBody(value as Refused);
+      if (key === "offers") return this.#offersBody(value as Door);
       return this.#signinsBody(value as Signins);
     });
   }
@@ -365,6 +397,39 @@ export class ConnectorPage extends LitElement {
       : groupState<unknown>(reader, this.#waited.waitedMs());
     return html`<p class="dim" data-line="day">${dayWords(day, times)}</p>${this.#stated(state,
       (value) => (kind === "today" ? this.#callTable(value as Calls) : this.#refusedList(value as Refused)))}`;
+  }
+
+  // -- Offers ------------------------------------------------------------------------------
+
+  #offersBody(door: Door): TemplateResult {
+    const open = this.#isOpen("offers");
+    return html`<moxi-ui-row data-row="offers" name=${offersLine(door)} toggles ?open=${open}
+        @moxi-row-toggle=${() => this.#toggle("offers")}>
+        <moxi-ui-mark slot="acts" class="door-mark" plain state="idle"></moxi-ui-mark>
+        <button slot="acts" type="button" class="moxi-button moxi-small moxi-quiet" data-action="open-offers"
+          aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle("offers")}>${open ? CLOSE
+          : OPEN}</button>
+      </moxi-ui-row>
+      ${open ? html`<div class="offers" data-part="offers">${byModule(door.tools ?? []).map((group) => html`
+        <h3 data-module=${group.module}>${group.module}</h3>
+        <ul>${group.tools.map((tool) => html`<li data-tool=${tool.name}>${tool.title === null
+          ? html`<span data-line="tool">${tool.name}</span>` : html`<span data-line="tool">${tool.title}</span>
+          <span class="dim" data-line="name">${tool.name}</span>`}</li>`)}</ul>`)}
+        ${this.#roster !== null ? this.#comms() : nothing}</div>` : nothing}`;
+  }
+
+  /** With comms installed: the name the connector sends under, and each name of its own
+   * that comms' roster lists, opening that agent on comms' page. */
+  #comms(): TemplateResult {
+    const day = this.#day?.kind === "today" ? (this.#day.reader as Reader<Calls>).value : null;
+    const names = identities(this.#signins?.value ?? null, [this.#calls?.value ?? null, day]);
+    const roster = this.#roster?.error === null ? this.#roster.value : null;
+    const links = roster === null ? [] : onComms(names, roster.names);
+    return html`<p class="dim" data-line="own-name">${OWN_NAME}</p>
+      ${this.#roster?.error != null ? html`<p class="dim" data-line="roster">${ROSTER_UNREADABLE}</p>` : nothing}
+      ${links.length ? html`<p class="days" data-part="on-comms">${links.map((one) => html`<button type="button"
+        class="moxi-link" data-agent=${one.name} @click=${() => navigate(COMMS, one.route)}>${one.text}</button>`)}</p>`
+        : nothing}`;
   }
 
   // -- Refused -----------------------------------------------------------------------------
