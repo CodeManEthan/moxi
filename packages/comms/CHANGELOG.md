@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **On OpenCode 2 the cold-cache hold can work.** comms' ACP adapter reads the database
+  from `opencode debug paths` and the default agent's model from `opencode --standalone
+  debug agents` and `--standalone debug config`, none of which starts OpenCode's
+  background service; with the database read and cache listing `opencode-2`, the daemon
+  asks cache for the clock. A fact that can't be read is none and stops nothing.
+- On OpenCode 2 a roster launch whose row names models is refused before the bind, in
+  words that say why and what to do: 2.x gives a model's price only on its running
+  server, and comms never takes a model whose price it doesn't know. It runs no model
+  listing there, which would start OpenCode's background service.
 - **Mail to an OpenCode 2 session goes in, with comms' `cache` extra installed.** Before,
   every send to one was refused, since its cache read `unknown`. A session's host now
   names the kind of store the session is kept in (`cache_store` in turns' `session`
@@ -17,8 +26,8 @@
   answer, as turns' `session` answer carries it), and asks `opencode --version` only
   when the agent reported none and the configured command is OpenCode itself; only a
   line that is a version and nothing else counts. On OpenCode 1 it asks `db path` and
-  `debug config` as before. On OpenCode 2 it asks nothing more, so it no longer starts
-  OpenCode's background service with `opencode debug config`, and it names the store.
+  `debug config` as before. On OpenCode 2 it no longer starts OpenCode's
+  background service with `opencode debug config`, and it names the store.
   When it can't tell the version it asks nothing more, and a send to the session is
   refused with words that say comms couldn't tell which OpenCode this is.
 - A reply that carries the operator's words, such as one from a name in `[words] from`,

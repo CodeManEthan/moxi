@@ -207,11 +207,26 @@ and says when a 2.x is newer than the newest turns was tried on (2.7.0). On 2.x:
 - With a window the host follows `/new` once its first prompt makes the session, and a
   fork made in the window. A window whose server was lost is closed and opened again on
   the new server.
-- Clear and compact answer `unsupported` and are not offered, the listeners' context at
-  a followed new session waits for the next delivery, and `tool_points()` answers
-  `after: false`. The `session` answer carries neither `cache_source` nor `agent_model`:
-  on 2.x the host runs no OpenCode command that can start OpenCode's background
-  service.
+- Moxi's clear creates the new session, follows it, and closes the window and opens it
+  on the new session: no route asks OpenCode 2's window to show another one. That close
+  is the host's own and doesn't end the session; a window the person closed by then
+  still does. Mail handed in during the clear goes to the new session. Compact posts
+  `POST /api/session/ID/compact` with no model and ends with `Ready(compact)`, or fails
+  with OpenCode's words; a server with no compact route offers no compact.
+- The listeners' text at a clear, a followed `/new` or a compaction waits in the idle
+  session's inbox as one synthetic item of turns' (`steer`, `resume: false`): it starts
+  nothing, opens no turn and goes in with the person's next prompt. When a delivery of
+  the host's comes first, the item is taken out and its text goes in front of the
+  delivery's.
+- turns' plugin registers OpenCode 2's `execute.after` tool hook too, so the after-tool
+  rows' text goes into a call's result, and `tool_points()` reads the placed plugin as
+  on 1.x.
+- The `session` answer carries `cache_store` (`opencode-2`), `cache_source`, the
+  database named by the `db` line of `opencode debug paths`, and `agent_model`, the
+  default agent and its model, from the host's own server (`GET /api/agent` and
+  `GET /api/config`). A read that fails leaves its key out, said in one log line; it
+  never stops a start. On 2.x the host runs no OpenCode command that can start
+  OpenCode's background service: only `--version` and `debug paths`.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
 copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
