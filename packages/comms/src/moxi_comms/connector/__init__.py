@@ -41,7 +41,8 @@ importing this package raises `ImportError` with the reason.
   `start` read, for the process's life: a config change takes effect at the next start.
 * Every call of the four tools, a refused one too, is recorded in `chat_activity` for the
   identity it acts for (`_caller`): its start before the call is picked, its end once
-  the tool has answered.
+  the tool has answered. Then the call goes to the asks provider's optional `completed`
+  (`asks`), in a thread the answer doesn't wait for.
 * `gate` is comms' mint gate (`gate`).
 * A name with a wake route (`wakes`) rings by its webhook only while a live sign-in can
   act as it (`is_live`, by `on_identities`' last set), and never by `claude`. A set that
@@ -81,10 +82,12 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import threading
 from collections.abc import Mapping
 
 from moxi import modules
 
+from .. import asks as asks_mod
 from .. import chat_activity
 from .. import chat_address as address_mod
 from .. import config as config_mod
@@ -536,13 +539,24 @@ class Comms:
 
 async def _ended(request: str | None, env) -> None:
     """Write a call's end (`chat_activity.call_ended`) off the loop, even while the call
-    is being cancelled."""
+    is being cancelled, then hand the completed call to the asks provider's optional
+    callback (`asks.completed`) in a thread of its own, which the answer doesn't wait
+    for."""
     job = asyncio.ensure_future(asyncio.to_thread(chat_activity.call_ended, request,
                                                   env=env))
     try:
         await asyncio.shield(job)
     except asyncio.CancelledError:
         pass
+    if not job.done() or job.cancelled() or job.exception() is not None:
+        return
+    done = job.result()
+    if done is None:
+        return
+    call = {"identity": done.identity, "tool": done.tool, "request": done.request,
+            "start": done.start, "end": done.end, "seq": done.seq}
+    threading.Thread(target=asks_mod.completed, args=(call,), kwargs={"env": env},
+                     name="comms-call-completed", daemon=True).start()
 
 
 def _rings() -> bool:

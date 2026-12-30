@@ -282,13 +282,45 @@ def test_ask_is_checked_posted_with_the_block_and_recorded(rig, stub, planner):
     assert code == 0, out
     (prep,) = stub.of("prepare")
     assert prep[1] == {"sender": "planner", "ask": ["Which branch?"], "asks": [],
-                       "on": "moxi", "folder": os.getcwd()}
+                       "on": "moxi", "folder": os.getcwd(), "to": ["operator"]}
     msg = posted(rig)[-1]
     assert body_of(msg) == "Which branch should I take?\n\n" + BLOCK
     (rec,) = stub.of("record")
     assert rec[1] == {"n": 1} and rec[2] == str(msg.id)
     lines = out.splitlines()
     assert lines[0].startswith(f"sent {msg.id}") and lines[1] == "recorded as moxi P7"
+
+
+def test_the_request_names_every_recipient_the_send_resolved_once(rig, stub, planner):
+    code, out = send(rig, "operator,herald,operator", "--ask", "Which branch?")
+    assert code == 0, out
+    (prep,) = stub.of("prepare")
+    assert prep[1]["to"] == ["operator", "herald"]
+
+
+def test_a_completed_call_reaches_a_provider_that_takes_it_and_no_other(
+        monkeypatch, caplog):
+    call = {"identity": "claude-app", "tool": "agents", "request": "r1", "start": 1.0,
+            "end": 2.0, "seq": 2}
+    without = Stub()
+    monkeypatch.setattr(asks, "active", lambda env=None: without)
+    asks.completed(call)
+    assert without.calls == []
+    got = []
+    taker = Stub()
+    taker.completed = got.append
+    monkeypatch.setattr(asks, "active", lambda env=None: taker)
+    asks.completed(call)
+    assert got == [call] and got[0] is not call
+
+    def fails(_call):
+        raise RuntimeError("down")
+
+    taker.completed = fails
+    asks.completed(call)
+    assert "the asks provider's completed failed" in caplog.text
+    monkeypatch.setattr(asks, "active", lambda env=None: None)
+    asks.completed(call)
 
 
 def test_asks_refs_are_split_and_handed_on(rig, stub, planner):

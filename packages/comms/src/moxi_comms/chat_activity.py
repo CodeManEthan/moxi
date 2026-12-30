@@ -255,30 +255,29 @@ def call_started(identity: str, tool: str, *, env=None,
 
 
 def call_ended(request: str | None, *, env=None,
-               clock: Callable[[], float] = time.time) -> bool:
+               clock: Callable[[], float] = time.time) -> Call | None:
     """Write the end of the call `call_started` answered `request` for: it becomes its
-    identity's latest completed call. False, logged, when it couldn't be written, and for
-    a request the record no longer holds."""
+    identity's latest completed call, which this returns. None, logged, when it couldn't
+    be written, and for a request the record no longer holds."""
     if request is None:
-        return False
+        return None
 
-    def end(doc: dict) -> bool:
+    def end(doc: dict) -> Call | None:
         call = doc["calls"].pop(request, None)
         if call is None:
-            return False
+            return None
         seq, at = _tick(doc, clock)
         identity = str(call.get("identity") or "")
-        doc["completed"][identity] = {"request": request, "tool": call.get("tool"),
-                                      "start": call.get("start"),
-                                      "start_seq": call.get("start_seq"),
-                                      "end": at, "seq": seq}
-        return True
+        row = {"request": request, "tool": call.get("tool"), "start": call.get("start"),
+               "start_seq": call.get("start_seq"), "end": at, "seq": seq}
+        doc["completed"][identity] = row
+        return _call(identity, row)
 
     try:
-        return bool(_write(end, env=env))
+        return _write(end, env=env)
     except (OSError, files.LockTimeout) as exc:
         log.warning("the end of call %s couldn't be recorded: %s", request, exc)
-        return False
+        return None
 
 
 def received(identity: str, digest, ids: Iterable, *, by: str, env=None,

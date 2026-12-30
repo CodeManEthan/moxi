@@ -23,8 +23,10 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `person`); interface 14 is 13 plus what a send that asks to steer is told
 #: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
-#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`. Interface 16 is
+#: 15 plus the chat's activity (`api.chat_activity`) and where a process stands
+#: (`api.session_place`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 #: The announcement schema comms speaks: 6 adds the delivery daemon's words for a
 #: person (`title`, `purpose` and `needed_by` in `DAEMONS`).
 ANNOUNCES = 6
