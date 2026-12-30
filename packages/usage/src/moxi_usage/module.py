@@ -41,8 +41,10 @@
 #: Interface 23 is 19 plus the labels of runs and their groups: `group` and `part` on
 #: `begin_job`, `label_run`, `open_group`, `close_group`, `group_openings`,
 #: `group_usage_points` and their types.
+#: Interface 24 is 23 plus the guess and the result saved for each opening of a group:
+#: `save_guess`, `save_result`, `group_records`, `repo_records` and their types.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 17 to 23 don't promise 16's names. One written against 1
+#: doesn't promise it, as 17 to 24 don't promise 16's names. One written against 1
 #: still loads.
 INTERFACES = frozenset({
     1,
@@ -68,6 +70,7 @@ INTERFACES = frozenset({
     21,
     22,
     23,
+    24,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
