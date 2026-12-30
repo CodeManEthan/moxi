@@ -10,17 +10,32 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import importlib
 
 import pytest
 
-from moxi import files
+from moxi import files, modules
 from moxi_connector import uipageacts, uipagehandlers
 
-tunnel_acts = pytest.importorskip("moxi_tunnel.acts")
-from moxi_tunnel import cli as tunnel_cli  # noqa: E402
-from moxi_tunnel import cloudflare, locks, provider, record  # noqa: E402
-from moxi_tunnel.errors import ApplyError, ReadError  # noqa: E402
-from moxi_tunnel.record import Entry  # noqa: E402
+# tunnel is an optional module of the connector: the test reaches it as the code does,
+# through `moxi.modules.load`, and its parts by name once it loads.
+if not modules.load("tunnel", interface=1).ok:
+    pytest.skip("tunnel isn't installed", allow_module_level=True)
+
+
+def _part(name: str):
+    return importlib.import_module(f"moxi_tunnel.{name}")
+
+
+tunnel_acts = _part("acts")
+tunnel_cli = _part("cli")
+cloudflare = _part("cloudflare")
+locks = _part("locks")
+provider = _part("provider")
+record = _part("record")
+ApplyError = _part("errors").ApplyError
+ReadError = _part("errors").ReadError
+Entry = record.Entry
 
 KEY = "connector/mcp"
 HOST = "box.tail1234.ts.net"
