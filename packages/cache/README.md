@@ -5,7 +5,7 @@ a session's cache one of five kinds, `warm`, `cold`, `fresh`, `no-cache` or `unk
 with its age and the lifetime it counts, and a reason code whenever it gives `no-cache` or
 `unknown`. It reads Claude Code sessions through the sessions module's transcript reader,
 Codex threads from their rollout files, OpenCode sessions from OpenCode's database,
-opened read-only, and Pi sessions from their session files through sessions' Pi reader.
+opened read-only (OpenCode 1's tables and OpenCode 2's, through sessions' reader), and Pi sessions from their session files through sessions' Pi reader.
 Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
 watcher keeps a clock record for every live Claude Code session and every OpenCode and
@@ -258,7 +258,11 @@ Codex host runs, each with the `sessions` folder of the Codex home the host's ap
 uses, and the watcher keeps their records from turns' list alone too. `api.TIMED_HARNESSES`
 names the harnesses the watcher times, `claude` and `opencode`, and
 `api.TIMED_HEADLESS_HARNESSES` the ones it times too whose cache settings a launcher may
-offer only where it refuses them on a launch with a window, `codex`. Its
+offer only where it refuses them on a launch with a window, `codex`. `api.STORES`
+names the kinds of session store, beyond each harness's own, whose clock a read gives:
+`opencode-2`, OpenCode 2's store, where the last request is the newest assistant
+message's and counts from its creation; a host that names its session's store compares
+it with that list, and an older cache that has no `STORES` lists none. Its
 unit is written by the core, so it needs a supervisor the core writes units for: a
 systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 

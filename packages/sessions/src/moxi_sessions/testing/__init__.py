@@ -12,7 +12,7 @@ files' figures in lines of its own.
   included, with `write_imports` for the imports file beside the sessions root and
   `spawn_meta` for a spawned thread's line 1.
 * `OpenCodeDb`: an OpenCode database with the columns OpenCode writes, written in one
-  transaction.
+  transaction; `OpenCode2Db` the same for OpenCode 2's store, alone or beside the first.
 * `PiSession`: a Pi session file, with `fork` for a fork's file and `research_pair`, a
   parent and its fork rebuilt with the figures of two real Pi files (their ids, times and
   usage; the prompt shortened and the folder a made-up one).
@@ -37,7 +37,7 @@ from .cowork import CoworkAudit
 from .grok import GrokSession, grok_usage
 from .muse import MuseSession, muse_usage
 from .archives import NEVER_ANSWERS, archive_tests, forget_archive_answers
-from .opencode import OpenCodeDb
+from .opencode import OpenCode2Db, OpenCodeDb
 from .pi import PiSession, fork, pi_usage, research_pair
 from .today import today_at
 
@@ -46,6 +46,6 @@ __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spaw
 __all__ += ["CopilotSession", "helper_run"]
 __all__ += ["GrokSession", "grok_usage"]
 __all__ += ["MuseSession", "muse_usage"]
-__all__ += ["CoworkAudit", "OpenCodeDb", "today_at"]
+__all__ += ["CoworkAudit", "OpenCode2Db", "OpenCodeDb", "today_at"]
 __all__ += ["PiSession", "fork", "pi_usage", "research_pair"]
 __all__ += ["archive_tests", "forget_archive_answers", "NEVER_ANSWERS"]
