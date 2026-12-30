@@ -1,0 +1,28 @@
+{
+  "tip": "b48e5f7223eb79abeb3db84b48fef70a43e35919",
+  "base": "236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "command": "uv run --locked moxi-dev check --base 236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "exit": 1,
+  "packages": {
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_launch.py::test_a_start_into_an_ended_slot_reuses_its_pane",
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts",
+    "packages/slots/tests/test_live_launch.py::test_wait_ended_wakes_when_the_pane_dies",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_reaches_a_state_dir_with_awkward_characters"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "slots": 0
+  },
+  "duration_s": 439,
+  "notes": "git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248. The 4 slots failures (tmux dead_status/hook timing under 4 workers) all passed alone; readers launcher and services passed (1 skipped among readers).",
+  "failure_text": {
+    "packages/slots/tests/test_live_launch.py::test_a_start_into_an_ended_slot_reuses_its_pane": "        slots.create()\n        first = go(1, \"sh\", \"-c\", \"exit 3\", env=base, cwd=tmp_path)\n        assert first.exec == \"started\"\n        ended(first)\n>       assert slots.show(1).state == ENDED and slots.show(1).dead_status == 3\nE       AssertionError: assert ('ended' == 'ended'\nE         \nE           ended and None == 3)\nE        +  where None = Slot(number=1, name=None, state='ended', hold=None, launchable=True, idle=True, attached=0, label='agent', pane_id='%1...:31211', status_trusted=True, ended=None, scope=None), created=1798591930.2370145, crashed=False, home_runs_shell=True).dead_status\nE        +    where Slot(number=1, name=None, state='ended', hold=None, launchable=True, idle=True, attached=0, label='agent', pane_id='%1...:31211', status_trusted=True, ended=None, scope=None), created=1798591930.2370145, crashed=False, home_runs_shell=True) = <function show at 0x7f7473f45300>(1)\nE        +      where <function show at 0x7f7473f45300> = slots.show\n\ntests/test_live_launch.py:239: AssertionError",
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts": "\n    def test_a_missing_cwd_or_unknown_program_fails_and_never_starts(server, base, tmp_path):\n        slots.create()\n        placed = go(1, \"true\", env=base, cwd=tmp_path / \"gone\")\n        assert placed.exec == \"failed\"\n        assert placed.exec_line.startswith(f\"failed: cwd: {tmp_path / 'gone'}: \")\n        assert placed.dead_status == 127\n        placed = go(1, \"no-such-program-here\", env=base, cwd=tmp_path)\n        assert placed.exec == \"failed\"\n        assert placed.exec_line.startswith(\"failed: argv[0]: no-such-program-here\")\n>       assert placed.dead_status == 127\nE       assert None == 127\nE        +  where None = Placed(slot=1, pane_id='%1', window_id='@1', exec='failed', exec_line=\"failed: argv[0]: no-such-program-here is not found on the launch's PATH\", dead_status=None, made_new=False).dead_status\n\ntests/test_live_launch.py:298: AssertionError",
+    "packages/slots/tests/test_live_launch.py::test_wait_ended_wakes_when_the_pane_dies": "            waits.append(\"signalled\" if got.ok else \"failed\")\n            return got\n    \n        monkeypatch.setattr(tmux, \"attempt\", counted)\n        placed = go(1, \"sh\", \"-c\", \"sleep 0.5; exit 4\", env=base, cwd=tmp_path)\n        started = time.monotonic()\n        got = launch.wait_ended(1, pane_id=placed.pane_id, timeout_s=10)\n>       assert (got.ended, got.dead_status, got.gone) == (True, 4, False)\nE       assert (True, None, False) == (True, 4, False)\nE         \nE         At index 1 diff: None != 4\nE         Use -v to get more diff\n\ntests/test_live_launch.py:393: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_reaches_a_state_dir_with_awkward_characters": "\ntests/test_live_runs.py:159: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_the_hook_reaches_a_state_dir_with_awkward_characters.<locals>.<lambda> at 0x7f1de5caa7a0>\ntimeout = 20.0, what = 'the record in the odd directory'\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the record in the odd directory"
+  }
+}
