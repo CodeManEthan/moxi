@@ -6,7 +6,9 @@
 // or its launch state while that is not known), the failure reason, the folder, the
 // request id, where it ran and its comms name, and for a live launch the session's state
 // cell. An ended launch whose joined `/api/sessions` entry says `resumable` carries
-// `resume`, the session id `Resume` opens Home's box on.
+// `resume`, the session id `Resume` opens Home's box on; an ended launch whose row says
+// `again` carries `again`, the request id `Run again` opens Home's box on. A row with no
+// `again`, from a launcher that sends none, has no `Run again`.
 //
 // The section stands last on the desk, under its own heading: `Launches`, today's count
 // and `the newest that ended`, with `All launches` and `Past sessions` at its right. With
@@ -48,6 +50,8 @@ export interface HomeLaunch {
   request: string;
   /** The time of day for a launch made today, else its date. */
   time: string;
+  /** When the launch was made, with the clock time on older days too. */
+  fullTime: string;
   /** What it is called on Home (`titledName`), and the tooltip that names it in full. */
   name: string;
   title: string;
@@ -69,6 +73,9 @@ export interface HomeLaunch {
   session: string | null;
   /** The session id `Resume` opens Home's box on; null when this launch cannot be resumed. */
   resume: string | null;
+  /** The request id `Run again` opens Home's box on; null when this launch cannot run
+   * again. */
+  again: string | null;
   /** Its session's pin key, `<harness>/<session id>`; null for a launch with no session id. */
   pin: string | null;
 }
@@ -78,6 +85,12 @@ export interface HomeLaunch {
 export function launchTime(at: string, times: Times, now: TimeAt): string {
   if (Number.isNaN(Date.parse(at))) return "";
   return times.day(at) === times.day(now) ? times.clock(at) : times.date(at, { now });
+}
+
+/** Both action links start with their visible words and name the launch and its time. */
+export function launchActionLabel(action: "Resume" | "Run again", row: HomeLaunch): string {
+  const label = `${action} ${row.name}`;
+  return row.fullTime ? `${label}, launched ${row.fullTime}` : label;
 }
 
 /** A launch's state in a word: before its session started, its launch state with
@@ -129,11 +142,20 @@ export function resumeSession(item: LaunchItem, past: Past | undefined): string 
   return past.session_id;
 }
 
+/** The request id `Run again` opens Home's box on: only an ended launch whose row says
+ * the reader may run it again (`again`). */
+export function againRequest(item: LaunchItem): string | null {
+  return item.again && stateWord(item) === "ended" ? item.request : null;
+}
+
 export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
                            pasts?: ReadonlyMap<string, Past>): HomeLaunch {
+  const time = launchTime(item.at, times, now);
+  const fullTime = time && times.day(item.at) !== times.day(now) ? `${time}, ${times.clock(item.at)}` : time;
   return {
     request: item.request,
-    time: launchTime(item.at, times, now),
+    time,
+    fullTime,
     name: titledName(item.title, undefined,
                      { name: item.name, identity: item.identity, folder: folderOf(item.cwd), started_at: item.at },
                      times),
@@ -149,6 +171,7 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
     where: [item.where, item.identity].filter((part) => part).join(" · "),
     session: item.live ? item.session : null,
     resume: resumeSession(item, pasts?.get(item.request)),
+    again: againRequest(item),
     pin: item.session ? pinKey(item.harness, item.session) : null,
   };
 }

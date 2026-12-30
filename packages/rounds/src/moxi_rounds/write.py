@@ -35,7 +35,8 @@ ran, with this result), which is true whatever else was written.
 to a round, the log as it then stands is asked whether its close waits for anything,
 and when it does not the closing event is appended too (`Written.closed`). That is
 asked after every write to a round, so a close that stopped short is made by the next
-one. Then the callbacks in `ON_APPEND` (or `on_append`) run, with the lock still held.
+one. Then the callbacks in `ON_APPEND` (or `on_append`) run, followed by `after_append`,
+with the lock still held.
 With the module's callbacks, the generated files are rebuilt after the lock is
 released; passing `on_append` replaces that render as well as the callbacks. A close,
 callback or render that raises does not undo the events, which are on disk by then:
@@ -243,6 +244,7 @@ def record(where: Where, *, by: str,
            long_act: bool = False, with_project: bool = False, opens: bool = False,
            wait_s: float = WAIT_S, at: str | None = None,
            on_append: Sequence[Callable[[Written], None]] | None = None,
+           after_append: Callable[[Written], None] | None = None,
            render_wait_s: float | None = None,
            env=None) -> Written:
     """Run one verb's write on `where` and return what it wrote.
@@ -264,6 +266,7 @@ def record(where: Where, *, by: str,
     - `wait_s`: how long to wait for each lock before `Locked`.
     - `at`: the events' time, as `log.stamp` writes one; now when left out.
     - `on_append`: the after-append callbacks, in place of `ON_APPEND` and the render.
+    - `after_append`: an additional callback, run with the lock still held.
     - `render_wait_s`: how long the generated files wait for their render lock; the
       module's `WAIT_S` when left out, read when this call starts.
 
@@ -272,6 +275,8 @@ def record(where: Where, *, by: str,
     if long_act and act is None:
         raise ValueError("a long act needs the act")
     callbacks = ON_APPEND if on_append is None else tuple(on_append)
+    if after_append is not None:
+        callbacks = (*callbacks, after_append)
     render = on_append is None
     if render_wait_s is None:
         render_wait_s = WAIT_S

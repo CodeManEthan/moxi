@@ -80,6 +80,16 @@
   group may take them. When the dropped stage is commissioned again, the group holds
   again only those of its fixes no other group took, the hold is back, and the
   commission names each fix it left out.
+- Every queued build is placed before its mark, here or in a Claude cloud session, and
+  the place and its reason are recorded as `build.placed` and shown by `moxi rounds show`
+  and on the board. A build that fits takes one of its project's `cloud_build.at_once`
+  places in a count of its own on this machine, while one is free and the week is under
+  `cloud_build.week_stop`; taking its mark off, or dropping it, gives the place back.
+  `moxi rounds place ROUND B<n> --here --record PTR` marks a build to build here and
+  `--cloud --record PTR` takes that mark off, both only while the build is not marked
+  for the queue and no claim holds it. The launcher's queue is given, for a build placed
+  in the cloud, the command that sends it. With `cloud_build.start` empty, as it ships,
+  every build is placed here and nothing else changes.
 - `moxi rounds render --at base` shoots a page whose render test the build itself added:
   where the base lacks the test the tip's set names for a page, or holds its file without
   that test, the tip's test file is written over the base's detached worktree before the
@@ -163,6 +173,19 @@
   newest first, at most five and how many more, why the reply didn't count and what to
   do, worded for the door it came through. When comms can't be asked, nothing is marked
   and the send gives the `rule` command for each question, at most five.
+- The Rounds page stands in the ui kit's column under the title `Rounds`, in every state
+  of the page, with a summary line of the picked project's counts: the open rounds, then
+  what waits on you, what is stuck and what is running, each the number of its list's
+  heading, a list still being read left out. No round open draws the kit's empty state,
+  and a board that can't be read the kit's failure notice.
+- Each card waiting on you has the amber diamond before its words, and `Go through in
+  order` is the page's primary button. `Last acted on` is a section with the time icon,
+  and the rounds' sentence is their section's heading, with the round icon, the link to
+  the usual times, `Expand all`, `Collapse all` and the project picker at its right.
+- The page's boxes, buttons and pickers take the ui kit's look: its strong edge and large
+  corners, its button and primary button beside the page's own class, and its 36 px
+  field for the pickers and the popovers' fields. The answers block draws as before.
+
 - The lander uses shorter notice filenames to leave room for the temporary file suffix
   within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before

@@ -25,6 +25,7 @@
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
   a pipe the parent keeps open, and the child ends when the parent goes. With
   `detached=True` it starts a child that is meant to outlive it, logging to a file.
+  A detached console program on Windows gets its own console without a window.
 - `exec_env` gives a process about to exec into a program the same `"fd"` lifeline,
   for a parent that becomes its child rather than spawning one.
 - `lifeline` is what a Moxi child started with `lifeline="fd"` (or a plain stdin
@@ -1121,8 +1122,9 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     unless the lifeline is `"stdin"`.
 
     With `detached=True` the child is meant to outlive this process: it starts in a new
-    session (POSIX) or as a detached process in a new process group outside any job
-    (Windows), its stdin is `/dev/null`, and its stdout and stderr are appended to
+    session on POSIX. On Windows it starts in a new process group, outside the caller's
+    job if the job allows breakaway. A console program gets its own console without a
+    window. The child's stdin is `/dev/null`, and its stdout and stderr are appended to
     `output` (created 0600; `/dev/null` when None). The child's pid is returned at once;
     its `Popen` is kept in this process, so `status(pid)` can read how it ended.
     A lifeline, `stdout` or `stderr` with `detached=True` raises `ValueError`.
@@ -1706,7 +1708,7 @@ def _spawn_detached(argv: Argv, *, env, cwd, output,
             proc = subprocess.Popen(command, start_new_session=True, **common,
                                     **_fds(extra_fds))
         else:
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             if suspended:
                 flags |= _CREATE_SUSPENDED
             try:

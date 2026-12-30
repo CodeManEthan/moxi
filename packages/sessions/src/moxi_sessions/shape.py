@@ -50,6 +50,7 @@ SHAPE = 1
 OTEL_CONVENTIONS = "1.41.0"
 
 #: The harnesses, as `Record.harness` names them.
+CHAT = "chat"
 CLAUDE = "claude"
 CODEX = "codex"
 OPENCODE = "opencode"
@@ -58,7 +59,7 @@ MUSE = "muse"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
 COPILOT = "copilot"
-HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI, COPILOT)
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI, COPILOT, CHAT)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -691,7 +692,7 @@ def _document_value(value: Any) -> Any:
 
 
 __all__ = [
-    "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
+    "SHAPE", "OTEL_CONVENTIONS", "CHAT", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
     "ANTIGRAVITY", "PI", "COPILOT", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",

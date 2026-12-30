@@ -191,6 +191,9 @@ TAKES_NOTHING = "takes nothing"
 #: so a Moxi that knows no such key still counts the row and drops the key when it writes
 #: the file. The row then counts until its time is over.
 REQUEST_FOR = "request "
+#: How old an untimed row must be, in seconds, before an add asks whether its stage still
+#: holds its place: a row another round has just added, and not yet recorded, is kept.
+UNTIMED_SWEEP_S = 600.0
 #: How long a try waits for the request's lock, in seconds.
 REQUEST_LOCK_S = 5.0
 #: How many times a check asks for the round's lock, while it is held, to record a session
@@ -294,6 +297,13 @@ class Sessions:
     (`TAKES_NOTHING`), which counts for nothing once its time has come and, as a row does,
     never for longer than `wait_s` from now.
 
+    A row may also be **untimed**: added with `placed` (`add`), it holds the branch, the
+    time it was added (`added_s`) and the round and stage it was added for, and no end. It
+    counts in `add`'s limit, in `others` and in `going` until a later `add` of its branch
+    gives it an end, `remove` drops it, or an add's sweep finds its stage no longer holds
+    the place; every other change keeps it as it is. A file with no untimed row, as a
+    check's is, reads and is written as it was before untimed rows were known.
+
     The file is `kind`'s (`sessions_file`), so each kind of send has a count of its own."""
 
     def __init__(self, repo: str, env=None,
@@ -316,6 +326,33 @@ class Sessions:
         now_s = _now()
         return {branch: until_s for branch, until_s in cls._loaded(raw).items()
                 if isinstance(until_s, int | float) and until_s > now_s}
+
+    @staticmethod
+    def _untimed_row(value: object) -> dict | None:
+        """The untimed row `value` is, or None: when it was added, in seconds since the
+        epoch, and the round and stage it was added for."""
+        if not isinstance(value, dict):
+            return None
+        added_s, round_name, stage = value.get("added_s"), value.get("round"), value.get("stage")
+        if (isinstance(added_s, bool) or not isinstance(added_s, int | float)
+                or not isinstance(round_name, str) or not round_name.strip()
+                or not isinstance(stage, str) or not stage.strip()):
+            return None
+        return {"added_s": added_s, "round": round_name, "stage": stage}
+
+    @classmethod
+    def _untimed(cls, raw: bytes | None) -> dict[str, dict]:
+        """The untimed rows of `raw`, by branch. A key that is the note or names a request
+        is never one."""
+        found = {}
+        for key, value in cls._loaded(raw).items():
+            if (not isinstance(key, str) or not key or key == TAKES_NOTHING
+                    or key.startswith(REQUEST_FOR)):
+                continue
+            row = cls._untimed_row(value)
+            if row is not None:
+                found[key] = row
+        return found
 
     @classmethod
     def _noted(cls, raw: bytes | None, wait_s: float = float("inf")) -> dict:
@@ -376,10 +413,16 @@ class Sessions:
 
     @staticmethod
     def _written(rows: Mapping[str, float], noted: Mapping,
-                 requests: Mapping[str, Mapping]) -> bytes:
+                 requests: Mapping[str, Mapping],
+                 untimed: Mapping[str, Mapping] | None = None) -> bytes:
+        """The file of `rows`, the untimed rows `untimed` of branches no timed row has,
+        the requests of `rows` and the note `noted`. With no untimed row it is the file as
+        it was written before such rows were known."""
         named = {f"{REQUEST_FOR}{branch}": dict(one) for branch, one in requests.items()
                  if branch in rows}
-        return json.dumps({**rows, **named,
+        unended = {branch: dict(row) for branch, row in (untimed or {}).items()
+                   if branch not in rows}
+        return json.dumps({**rows, **unended, **named,
                            **({TAKES_NOTHING: noted} if noted else {})}).encode()
 
     @classmethod
@@ -395,50 +438,72 @@ class Sessions:
         except OSError:
             return 0
         rows = self._rows(raw)
+        unended = set(self._untimed(raw)) - set(rows)
         latest_s = _now() + wait_s
         if any(until_s > latest_s for until_s in rows.values()):
             def change(raw: bytes | None) -> bytes:
                 kept = self._bounded(raw, wait_s)
-                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept))
+                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept),
+                                     self._untimed(raw))
 
             try:
                 files.update(self.file, change)
             except OSError:
                 # Not written down, such a row would hold its place for good.
                 rows = {one: until_s for one, until_s in rows.items() if until_s <= latest_s}
-        return len(set(rows) - {branch})
+        return len((set(rows) | unended) - {branch})
 
     def going(self) -> tuple[str, ...]:
-        """The branches whose sessions count now, in order. A file that can't be read
-        counts none."""
+        """The branches whose sessions or untimed rows count now, in order. A file that
+        can't be read counts none."""
         try:
             raw = self.file.read_bytes()
         except OSError:
             return ()
-        return tuple(sorted(self._rows(raw)))
+        return tuple(sorted(set(self._rows(raw)) | set(self._untimed(raw))))
 
     def add(self, branch: str, *, wait_s: float, at_once: int,
-            request: Mapping | None = None) -> bool:
+            request: Mapping | None = None, placed: Mapping | None = None,
+            gone: Callable[[Mapping], bool] | None = None) -> bool:
         """Count the session of `branch` for `wait_s` seconds, unless `at_once` others are
-        going; whether it is counted now. A branch has one row at most. `request` names
-        the round, the stage and the request's line (`n`); the row then says which request
-        it is for, and a row counted again takes a new mark. Raises `NoResult` where the
-        file can't be written, since a session no count holds has no bound."""
+        going; whether it is counted now. A branch has one row at most, and its own row,
+        timed or not, is taken over rather than counted. `request` names the round, the
+        stage and the request's line (`n`); the row then says which request it is for,
+        and a row counted again takes a new mark.
+
+        `placed` names a round and a stage instead (`round`, `stage`): the row is then
+        untimed, added now, and counts until it is given an end or dropped; the project's
+        note that its cloud takes nothing (`TAKES_NOTHING`) refuses it. `gone` is the
+        sweep: it is given each untimed row of another branch added `UNTIMED_SWEEP_S` or
+        more ago, with the file's lock not held, and says whether its stage no longer
+        holds its place. The add, in its one update of the file, drops each such row that
+        is still the same row (the same branch, added at the same time) before it counts.
+        A `gone` that fails keeps its row, as a refused place costs less than one given
+        twice. Raises `NoResult` where the file can't be written, since a session no count
+        holds has no bound."""
         added = False
         stored = None if request is None else self._stored_request(request)
+        unended = None if placed is None else self._placed_row(placed)
+        swept = self._swept(branch, gone)
 
         def change(raw: bytes | None) -> bytes:
             nonlocal added
             rows = self._bounded(raw, wait_s)
             named = self._requests(raw)
+            untimed = {one: row for one, row in self._untimed(raw).items()
+                       if one not in rows and swept.get(one) != row}
             rows.pop(branch, None)
             named.pop(branch, None)
-            added = len(rows) < at_once
-            if added:
+            untimed.pop(branch, None)
+            added = len(set(rows) | set(untimed)) < at_once and not (
+                unended is not None and self._noted(raw, wait_s))
+            if added and unended is not None:
+                untimed[branch] = {**unended, "added_s": _now()}
+            elif added:
                 rows[branch] = _now() + wait_s
                 if stored is not None:
                     named[branch] = stored
-            return self._written(rows, self._noted(raw, wait_s), named)
+            return self._written(rows, self._noted(raw, wait_s), named, untimed)
 
         try:
             files.update(self.file, change)
@@ -450,15 +515,52 @@ class Sessions:
                 "again") from None
         return added
 
-    def remove(self, branch: str) -> None:
-        """Count the session of `branch` no more. Never raises for the file: a row that
-        stays ends by itself."""
+    @classmethod
+    def _placed_row(cls, placed: Mapping) -> dict:
+        """The round and stage an untimed row is added for."""
+        row = cls._untimed_row({"added_s": 0.0, "round": placed.get("round"),
+                                "stage": placed.get("stage")})
+        if row is None:
+            raise ValueError("an untimed row names its round and stage")
+        return {"round": row["round"], "stage": row["stage"]}
+
+    def _swept(self, branch: str, gone: Callable[[Mapping], bool] | None) -> dict[str, dict]:
+        """The untimed rows of other branches, `UNTIMED_SWEEP_S` old or more, that `gone`
+        says hold nothing any more, as read now, by branch. Reads no row with no `gone`."""
+        if gone is None:
+            return {}
+        try:
+            raw = self.file.read_bytes()
+        except OSError:
+            return {}
+        now_s = _now()
+        found = {}
+        for one, row in self._untimed(raw).items():
+            if one == branch or one in self._rows(raw) or now_s - row["added_s"] < UNTIMED_SWEEP_S:
+                continue
+            try:
+                drops = bool(gone(dict(row)))
+            except UnfencedTest:
+                raise
+            except Exception:  # noqa: BLE001 - a log that can't be read keeps its row
+                drops = False
+            if drops:
+                found[one] = row
+        return found
+
+    def remove(self, branch: str, *, untimed_only: bool = False) -> None:
+        """Count the session of `branch` no more; with `untimed_only`, only an untimed row
+        of `branch` goes, and one given an end stays. Never raises for the file: a row
+        that stays ends by itself, or is swept."""
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
             named = self._requests(raw)
-            rows.pop(branch, None)
-            named.pop(branch, None)
-            return self._written(rows, self._noted(raw), named)
+            untimed = self._untimed(raw)
+            if not untimed_only:
+                rows.pop(branch, None)
+                named.pop(branch, None)
+            untimed.pop(branch, None)
+            return self._written(rows, self._noted(raw), named, untimed)
 
         try:
             if self.file.exists():
@@ -522,7 +624,7 @@ class Sessions:
             if rows.get(branch) == until_s and named.get(branch) == request:
                 rows.pop(branch, None)
                 named.pop(branch, None)
-            return self._written(rows, self._noted(raw), named)
+            return self._written(rows, self._noted(raw), named, self._untimed(raw))
 
         try:
             if self.file.exists():
@@ -546,7 +648,8 @@ class Sessions:
         if bounded["until_s"] < noted["until_s"]:
             def change(raw: bytes | None) -> bytes:
                 kept = self._bounded(raw, wait_s)
-                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept))
+                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept),
+                                     self._untimed(raw))
 
             try:
                 files.update(self.file, change)
@@ -562,7 +665,7 @@ class Sessions:
         noted = {"why": why, "until_s": _now() + found.left_s}
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
-            return self._written(rows, noted, self._kept(raw, rows))
+            return self._written(rows, noted, self._kept(raw, rows), self._untimed(raw))
 
         try:
             files.update(self.file, change)
@@ -1687,6 +1790,6 @@ __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", 
            "NONE", "NoResult", "NoRoom", "POLL_S", "REFUSED", "REQUEST_FOR", "REQUESTS_MAX",
            "RUNNING", "SENDING", "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING",
            "TakesNothing",
-           "TurnTaken", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
+           "TurnTaken", "UNCLEAR", "UNSENT", "UNTIMED_SWEEP_S", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",
            "sent_unended", "sessions_file", "standing", "starts", "turn_lock"]

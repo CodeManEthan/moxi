@@ -569,6 +569,8 @@ _ROW = {
     "started": _MAYBE_FLOAT,
     "by_program": _MAYBE_BOOL,
     "name": _MAYBE_SAYS,
+    "title": _MAYBE_SAYS,
+    "app": _MAYBE,
     "model": _MAYBE,
     "activity": SAID,
     "prompt": MESSAGE,

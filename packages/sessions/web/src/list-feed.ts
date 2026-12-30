@@ -48,6 +48,8 @@ export interface ListRow {
   by_program: boolean | null;
   /** A name typed for the session in its harness, else null. */
   name: string | null;
+  title?: string | null;
+  app?: string | null;
   model: string | null;
   activity: Said | null;
   /** The newest message of the whole session that its record marks as typed, else null. */

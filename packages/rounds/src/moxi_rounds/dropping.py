@@ -70,8 +70,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (build_usage, builds, checking, ci_refs, closing, ending, folders, index,
-               log, moving, open_builds, pointers, questions, removal, render_step, sweeping, waits,
+from . import (build_place, build_usage, builds, checking, ci_refs, closing, ending, folders,
+               index, log, moving, open_builds, pointers, questions, removal, render_step,
+               sweeping, waits,
                write)
 from . import finished as finished_lines
 from . import numbers as counted
@@ -272,6 +273,8 @@ def drop(name: str, *, by: str, record: str | None, run_by: str,
     build_usage.after_write(name, written.events, written.round_events)
     event = written.events[-1]
     ended = [one for one in builds.builds(written.view.state) if one.ended is None]
+    for one in ended:
+        build_place.let_go(written.view.state, one.stage)
     cleaned = _remove_dirs(written.view.state, name, ended, settings)
     refs = tuple(ref for one in ended
                  for ref in ci_refs.remove(written.view.state, one, settings))
@@ -361,6 +364,7 @@ def drop_build(name: str, stage_id: str, *, by: str, record: str | None, run_by:
         raise NoRound(name) from None
     build_usage.after_write(name, written.events, written.round_events)
     build = builds.current(written.view.state, stage_id)
+    build_place.let_go(written.view.state, stage_id)
     cleaned = _remove_dirs(written.view.state, name, [build], settings)
     return BuildDropped(name=name, stage=stage_id, by=by, record=record,
                         event=written.events[0], removed=cleaned.removed,

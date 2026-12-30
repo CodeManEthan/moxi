@@ -95,7 +95,7 @@ def cut_work_dir(cwd: Any, redact: Callable[..., str]) -> str | None:
 
 LIST_DESCRIPTION = (
     "List recent agent sessions on this machine (Claude Code, Codex, OpenCode, Muse "
-    "Code, Grok Build, Antigravity, Pi, Copilot CLI), newest "
+    "Code, Grok Build, Antigravity, Pi, Copilot CLI, Chat), newest "
     "change first: each session's id, harness, kind (main, or program for one a program "
     "started), start, last change, name and the last part of its folder. A stored copy "
     "of a cloud Claude Code session has is_cloud true and its claude.ai/code link. Use "
@@ -137,6 +137,7 @@ LIST_OUTPUT = {
                 "started": _NULLABLE_STR, "changed": _NULLABLE_STR,
                 "changed_shown": _NULLABLE_STR,
                 "name": _NULLABLE_STR, "folder": _NULLABLE_STR,
+                "app": _NULLABLE_STR, "title": _NULLABLE_STR,
             },
             "required": ["session", "harness", "held_in", "is_cloud", "link", "kind",
                          "started", "changed", "changed_shown", "name", "folder"],
@@ -158,7 +159,9 @@ def render_list_sessions(value: Mapping[str, Any]) -> str:
     rows = value["sessions"]
     lines = [value["source"]]
     for n, row in enumerate(rows, 1):
-        label = row["name"] or row["folder"] or "-"
+        label = row.get("title") or row["name"] or row["folder"] or "-"
+        if row.get("app"):
+            label = f"{label} · {row['app']}"
         held_in = row.get("held_in")
         if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
@@ -218,7 +221,7 @@ class Lister:
         name = row.get("name")
         shown_name = (redact(name, between=lambda text: cut_local(text, self.env))
                       if isinstance(name, str) else None)
-        return {
+        out = {
             "session": row["session"], "harness": row["harness"],
             "held_in": row.get("held_in") or LIVE,
             "is_cloud": row.get("is_cloud") is True,
@@ -230,6 +233,11 @@ class Lister:
             "name": None if shown_name == UNSCANNED else shown_name,
             "folder": cut_work_dir(row.get("folder"), redact),
         }
+        if row["harness"] == "chat":
+            title = row.get("title")
+            shown = redact(title) if isinstance(title, str) else None
+            out.update(app=row.get("app"), title=None if shown == UNSCANNED else shown)
+        return out
 
     @staticmethod
     def _unlisted(root: Mapping[str, Any], redact: Redactor,
