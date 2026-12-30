@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A group of small fixes stops holding its packages' other fixes once the lander has
+  merged its build, with or without a `finish.done` after it, and at once when its build
+  is dropped, though its round stays open. The dropped build's fixes wait again, and
+  `moxi rounds fix list` says beside each that its group's build was dropped; another
+  group may take them. When the dropped stage is commissioned again, the group holds
+  again only those of its fixes no other group took, the hold is back, and the
+  commission names each fix it left out.
 - `moxi rounds render --at base` shoots a page whose render test the build itself added:
   where the base lacks the test the tip's set names for a page, or holds its file without
   that test, the tip's test file is written over the base's detached worktree before the

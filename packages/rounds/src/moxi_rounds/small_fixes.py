@@ -12,13 +12,19 @@ sends one of a group back to wait, and `fix.off` takes a waiting one off with th
 Each fix is *waiting*, *in a group* (its round named), *fixed* or *taken off*. Fixed and
 "back because the group's round ended without landing" are read from the group's own
 round log, so no event is written for them: the group's build finished makes its fixes
-fixed, and the round dropped, or closed with its build unfinished, sends every one back.
-A fix keeps the time it was added through every return. A name used once is never free
+fixed, and so does its merge by the lander (`queue.landed`) with no `finish.done` after
+it; the round dropped, or closed with its build unfinished, sends every one back. A build
+of the group dropped while its round stays open sends back every fix it holds then, each
+said to be back because its group's build was dropped; a later claim may take one of
+them into another group, and a fix is in one group at a time. When the dropped stage is
+commissioned again, the group holds again only those of its fixes no other group took,
+and the commission names the ones it left out (`left_out_lines`). A fix keeps the time it was added through every return. A name used once is never free
 again.
 
 **The plan** (`plan`) is what `moxi rounds fix group` prints and what the pass makes.
 A waiting fix is held, and named with why, while one of its packages has an open group
-(from its claim until its build is finished or its round has ended), while its `--after`
+(from its claim until its build is finished, merged by the lander or dropped, or its
+round has ended; from the dropped stage's commission again on), while its `--after`
 build has not finished (for good, when that build can never finish), while an open build
 of the project changes one of its files (read from that build's branch against its
 merge base), and when it alone names more files than a group holds. The free ones are
@@ -99,6 +105,9 @@ MOST = "small_fixes_most"
 LEAST = "small_fixes_least"
 DAYS = "small_fixes_days"
 
+#: The event of a round's log that says the lander merged its build.
+LANDED_BY_THE_LANDER = "queue.landed"
+
 #: The events, all in the project's log.
 ADDED = "fix.added"
 CLAIMED = "fix.grouped"
@@ -126,11 +135,13 @@ STATE_WORDS = {WAITING: "waiting", IN_GROUP: "in a group", FIXED: "fixed",
                OFF: "taken off"}
 
 #: How a group reads: claimed, its round not opened yet or opened with no build; its
-#: build commissioned; its build finished; or ended without landing.
+#: build commissioned; its build finished or merged by the lander; ended without
+#: landing; or its build dropped with its round still open, and not commissioned again.
 OPEN = "open"
 BUILDING = "building"
 LANDED = "landed"
 ENDED = "ended"
+DROPPED = "dropped"
 
 #: The flow a group's round follows, the note it carries, and the stem of its slug.
 FLOW = "fix"
@@ -161,7 +172,9 @@ class Fix:
     """One small fix as the list holds it now: its `name`, `packages`, `files`, `text`,
     the pointer `see` and the build `after`, when and by whom it was added, its `state`
     (one of `STATE_WORDS`), the round of its group (`round_name`) while in a group or
-    once fixed, and the reason it was taken off or last sent back (`reason`)."""
+    once fixed, the reason it was taken off or last sent back (`reason`), and the round
+    of the group whose dropped build sent it back to wait (`dropped_from`), while it
+    waits."""
 
     name: str
     packages: tuple[str, ...]
@@ -174,6 +187,7 @@ class Fix:
     after: str | None = None
     round_name: str | None = None
     reason: str | None = None
+    dropped_from: str | None = None
 
     def age_s(self, now: str) -> int:
         """How long it has waited since it was added, in seconds, at `now`."""
@@ -198,7 +212,7 @@ class Fix:
 class Claim:
     """A group as its `fix.grouped` claimed it: its `round_name`, `<project>/<slug>`, its
     `packages`, `branch` and the `names` of its fixes, when it was claimed, and how it
-    reads now (`outcome`: `OPEN`, `BUILDING`, `LANDED` or `ENDED`). `emptied` is one
+    reads now (`outcome`: `OPEN`, `BUILDING`, `LANDED`, `ENDED` or `DROPPED`). `emptied` is one
     that ended because every fix was sent back before its build was commissioned."""
 
     round_name: str
@@ -236,8 +250,10 @@ class Listing:
 
 def outcome(home: folders.Home, round_name: str) -> str:
     """How the group's round `round_name` reads from its own log: `LANDED` once a
-    build of it finished, `ENDED` once it ended without that, `BUILDING` once a build
-    was commissioned, a round whose log can't be read included, else `OPEN`, a round not
+    build of it finished or the lander merged it (`queue.landed`, with or without a
+    `finish.done` after it), `ENDED` once it ended without that, `DROPPED` while the
+    last build of it commissioned was dropped, `BUILDING` once a build was
+    commissioned, a round whose log can't be read included, else `OPEN`, a round not
     opened yet included."""
     slug = round_name.partition("/")[2]
     try:
@@ -247,11 +263,17 @@ def outcome(home: folders.Home, round_name: str) -> str:
     except RoundsError:
         return BUILDING
     folded = states.fold(events)
-    if questions.finished_stages(folded):
+    if questions.finished_stages(folded) or any(
+            one.get("type") == LANDED_BY_THE_LANDER and isinstance(one.get("stage"), str)
+            for one in events):
         return LANDED
     if folded.status in (states.DROPPED, states.CLOSED):
         return ENDED
-    return BUILDING if _commissioned(events) is not None else OPEN
+    builds = [one.get("type") for one in events
+              if one.get("type") in ("build.commissioned", "build.dropped")]
+    if builds and builds[-1] == "build.dropped":
+        return DROPPED
+    return BUILDING if builds else OPEN
 
 
 def _commissioned(events: Iterable[Mapping]) -> Mapping | None:
@@ -262,8 +284,11 @@ def _commissioned(events: Iterable[Mapping]) -> Mapping | None:
 def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing:
     """The list a project's log `events` holds, each group's round read by
     `outcome_of`. A group not commissioned yet that every one of its fixes was sent back
-    from reads `ENDED`. An event that names no fix the list holds, or that its fix's
-    state does not take, changes nothing."""
+    from reads `ENDED`. A claim takes a fix that waits, or one in another group that has
+    not landed: a claim is written only for fixes that wait (`_claim`), so the other
+    group's build was dropped then, though it may have been commissioned again since.
+    An event that names no fix the list holds, or that its fix's state does not take,
+    changes nothing."""
     events = list(events)
     outcomes = {}
     for event in events:
@@ -277,7 +302,14 @@ def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing
         # In a group whose round ended or landed, a fix reads as that says.
         if one.state != IN_GROUP:
             return one.state
-        return {LANDED: FIXED, ENDED: WAITING}.get(outcomes.get(one.round_name), IN_GROUP)
+        return {LANDED: FIXED, ENDED: WAITING, DROPPED: WAITING}.get(
+            outcomes.get(one.round_name), IN_GROUP)
+
+    def takes(one: Fix, round_name: str) -> bool:
+        # Whether a claim of `round_name` takes `one` (see the docstring).
+        return now_of(one) == WAITING or (
+            one.state == IN_GROUP and one.round_name != round_name
+            and outcomes.get(one.round_name) != LANDED)
 
     for event in events:
         kind = event.get("type")
@@ -297,7 +329,7 @@ def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing
                                 at=str(event.get("at")),
                                 outcome=outcomes[event["round"]]))
             for one in names:
-                if one in fixes and now_of(fixes[one]) == WAITING:
+                if one in fixes and takes(fixes[one], event["round"]):
                     fixes[one] = replace(fixes[one], state=IN_GROUP,
                                          round_name=event["round"], reason=None)
         elif kind == BACK and name in fixes:
@@ -311,7 +343,12 @@ def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing
                                       reason=event.get("reason"))
     for name, one in fixes.items():
         state = now_of(one)
-        if state == WAITING and one.state == IN_GROUP:
+        if state == WAITING and one.state == IN_GROUP and \
+                outcomes.get(one.round_name) == DROPPED:
+            fixes[name] = replace(one, state=WAITING, reason=(
+                f"its group {one.round_name}'s build was dropped"), round_name=None,
+                dropped_from=one.round_name)
+        elif state == WAITING and one.state == IN_GROUP:
             fixes[name] = replace(one, state=WAITING, reason=(
                 f"its group {one.round_name} ended without landing"), round_name=None)
         elif state == FIXED:
@@ -902,6 +939,35 @@ def _is_whole(home: folders.Home, claim: Claim) -> bool:
             and _commissioned(events) is not None)
 
 
+def left_out_lines(round_name: str, *, settings=None) -> list[str]:
+    """A line for each small fix the group's round `round_name` claimed and holds no
+    longer, with where it is now, once a build of the round was dropped and its stage
+    commissioned again. None for a round that is no group's, one with no build dropped,
+    and one whose logs can't be read."""
+    try:
+        project, _slug = folders.split(round_name)
+        home, listed = read(project, settings=settings)
+        claim = next((one for one in reversed(listed.claims)
+                      if one.round_name == round_name), None)
+        if claim is None or claim.outcome != BUILDING:
+            return []
+        events = _round_events(home, claim) or []
+    except RoundsError:
+        return []
+    if not any(one.get("type") == "build.dropped" for one in events):
+        return []
+    kept = set(listed.left_in(claim))
+    lines = []
+    for name in claim.names:
+        found = listed.find(name)
+        if name in kept or found is None:
+            continue
+        where = (f" {found.round_name}" if found.round_name
+                 and found.state in (IN_GROUP, FIXED) else "")
+        lines.append(f"small fix left out: {name}, {STATE_WORDS[found.state]}{where}")
+    return lines
+
+
 def description(claim: Claim) -> str:
     """A group's round's description: how many fixes, of which packages, and the
     note."""
@@ -1477,6 +1543,8 @@ def list_as_text(plan_: Plan) -> str:
         lines.append(f"{package}:")
         for one in by_package[package]:
             lines.append(f"  {one.line(now)}")
+            if one.dropped_from is not None:
+                lines.append(f"    back: {one.reason}")
             held = plan_.held.get(one.name)
             if held is not None:
                 lines.append(f"    held: {held}")
