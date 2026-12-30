@@ -18,7 +18,12 @@
   and its outcome must be there, a session that ended with failed tests must be answered
   by a failed or rerun test, and a receipt with no session is never green. A cut or
   unusable part waits for its peer, whose red still decides, until the deadline; a part
-  whose command refuses the part flags writes a mark that ends the pair at once.
+  whose command refuses the part flags writes a mark that ends the pair at once, and
+  every request at that tip then goes whole. A pair none of whose parts can bring a
+  result any more (a refused start, or a part never sent whose place is gone) ends at
+  once. A part's place is given back by its own end alone, never by the pair's outcome,
+  and an unsent part keeps its booking for a resume, also at a full cloud among a
+  project's places and across the split's record.
   An older rounds keeps the new request in its history and reads the outcome as a whole
   check's. A result's branch is read by the commit `git ls-remote` names, so readers in
   one worktree never take each other's fetch. Turn the setting on only once the part

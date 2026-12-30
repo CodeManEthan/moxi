@@ -3115,9 +3115,12 @@ one, so a project whose `at_once` is 1 never sends a pair. Both parts are sent o
 the other, each with its own `check.sending` and `check.sent` by its part's branch, and
 nothing waits for a result in between. A part that was sent, or may have been, is never
 sent again; one still unsent after a restart is sent while its place is still booked for
-it. A part whose start is refused gives back its own place only, and a part whose branch
-holds a result gives back its own place at once, whatever its peer does. Nothing is pushed
-to the request's own branch.
+it, also where the project's other sessions fill its places, and also where it was booked
+just before the split was recorded. A part's place is given back by its own end alone: a
+refused start, a result on its branch, usable or not, or the end of its booking's time;
+never by the pair's outcome or its peer's, so a part whose session may still be going
+keeps its place after the pair is red, and an unsent part of an open pair keeps its own
+for the resume. Nothing is pushed to the request's own branch.
 
 The pair is one check: it is red as soon as a part's result is red, whatever its peer
 says, and otherwise waits for both until the request's `deadline` (its `wait_s` from the
@@ -3130,8 +3133,14 @@ package's own suite session in each receipt and its outcome in each result, a se
 ended with failed tests answered by a failed or rerun test, each session's tests counted
 and digested the same before the cut, parts 1/2 and 2/2, and the two halves adding up to
 the whole; a receipt with no session is never green. Anything that differs, a part cut or
-missing at the deadline, makes the pair unfinished and names why; the next request goes
-whole, and `--again` asks for a fresh pair. Only then are the ordinary rules applied. One
+missing at the deadline, makes the pair unfinished and names why. A part whose start was
+refused, or that was never sent and whose place is no longer its own, can bring nothing:
+once no part may still bring a result, the pair ends unfinished at once, with that named
+in `parts`, and a part that may have started is waited for. After a pair that ended
+unfinished the next request goes whole, and `--again` asks for a fresh pair; after a part
+whose command takes no parts, every request at that tip goes whole, `--again` too. Neither
+such pair counts as a cut of the cloud among a project's places: the whole check goes
+there as any does. Only then are the ordinary rules applied. One
 `check.ran` or `check.unfinished` is recorded for the pair, under the request's own
 branch, with `parts` naming each part's branch, result commit, status and reason, and
 every reader of a check reads it as a whole check's.

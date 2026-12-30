@@ -846,7 +846,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
           picked: set[tuple[str, str]], if_due: bool,
           pinned: tuple[str, str] | None = None,
           cut: Callable[[states.State, Mapping, Read], tuple[str, str] | None] | None = None,
-          pick: Mapping | None = None) -> CloudChecked:
+          pick: Mapping | None = None, gone: Callable | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
     `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
@@ -854,7 +854,9 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     there, and refuses a build that is no longer there or has none. `cut` says of a read
     with no result, by the round's state and the request, with which cause and why the
     request ended with none; it is then recorded so, by the read it was judged by. `pick`
-    is what a cut's record says of the check's pick (`checking._pick_fields`). Changes not
+    is what a cut's record says of the check's pick (`checking._pick_fields`). `gone` says
+    of a part of a pair with no result why it can bring none (`cloud_split.read_pair`;
+    by the round's log alone without it). Changes not
     committed in the worktree refuse neither the read nor the record beside a newest
     request that was sent, or may have been, and has no recorded end
     (`cloud_send.sent_unended`); they refuse a request asked for here."""
@@ -912,7 +914,8 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         try:
             if is_split(found.request):
                 return cloud_split.read_pair(look.worktree, view.state, found.request,
-                                             remote=str(table["remote"]), now_s=_now())
+                                             remote=str(table["remote"]), now_s=_now(),
+                                             gone=gone or cloud_split.refused)
             return read_result(look.worktree, remote=str(table["remote"]),
                                branch=str(found.request["branch"]), tip=look.tip,
                                base=look.merge_base)
