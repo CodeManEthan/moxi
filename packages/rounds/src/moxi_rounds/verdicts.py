@@ -305,9 +305,9 @@ def _generated_unmet(report: Path, round_dir: Path) -> Unmet | None:
     from . import rendering
 
     shown = path(report, round_dir)
-    if shown not in (rendering.NOTE_FILE, rendering.RETRO_FILE):
+    if shown.casefold() not in (rendering.NOTE_FILE, rendering.RETRO_FILE):
         return None
-    stem = shown.removesuffix(".md")
+    stem = Path(shown).stem
     return Unmet(f"{shown} in the round's folder is a file rounds writes itself, and "
                  "writes again whole after a write to the round (the numbers when it "
                  "ends), so a report there would be lost",

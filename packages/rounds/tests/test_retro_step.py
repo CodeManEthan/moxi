@@ -131,26 +131,50 @@ def test_the_round_closes_on_the_retro_report(round_dir, capsys):
     assert steps.one(after, "retro").state == steps.DONE
 
 
-@pytest.mark.parametrize("name", ["retro.md", "round-note.md"])
+@pytest.mark.parametrize("name, suggested", [
+    ("retro.md", "retro-report.md"),
+    ("round-note.md", "round-note-report.md"),
+    ("Retro.md", "Retro-report.md"),
+    ("ROUND-NOTE.md", "ROUND-NOTE-report.md"),
+])
 def test_a_report_named_as_a_file_rounds_writes_is_refused_and_the_retro_kept(
-        round_dir, capsys, name):
+        round_dir, capsys, name, suggested):
     built(round_dir)
     written = report(round_dir, name)
+    given = round_dir / name
+    given_before = given.read_bytes()
+    generated = round_dir / name.casefold()
+    generated_before = generated.read_bytes() if generated.exists() else None
     before = log.round_log(round_dir).read_bytes()
 
     assert main(["verdict", ROUND, written]) != 0
 
     said = capsys.readouterr()
     assert f"{name} in the round's folder is a file rounds writes itself" in said.err
-    assert f"{name.removesuffix('.md')}-report.md" in said.err
+    assert suggested in said.err
     assert log.round_log(round_dir).read_bytes() == before
-    renamed = round_dir / "retro-report.md"
-    (round_dir / name).rename(renamed)
+    assert given.read_bytes() == given_before
+    assert (generated.read_bytes() if generated.exists() else None) == generated_before
+    renamed = round_dir / suggested
+    given.rename(renamed)
 
     assert main(["verdict", ROUND, str(renamed)]) == 0
 
     assert folded(round_dir).status == "closed"
     assert renamed.read_text(encoding="utf-8").startswith("# What went wrong")
+
+
+@pytest.mark.parametrize("name", ["Retro.md", "ROUND-NOTE.md"])
+def test_a_report_with_a_reserved_name_outside_the_round_is_kept(round_dir, name):
+    built(round_dir)
+    elsewhere = round_dir.parent
+    written = report(elsewhere, name)
+    before = (elsewhere / name).read_bytes()
+
+    assert main(["verdict", ROUND, written]) == 0
+
+    assert folded(round_dir).status == "closed"
+    assert (elsewhere / name).read_bytes() == before
 
 
 def test_a_retro_recorded_before_it_is_due_counts_once_the_rest_is_done(round_dir):
