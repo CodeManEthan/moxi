@@ -1,5 +1,6 @@
 """The check's pick of other packages' browser test files that draw what a change makes a
-page show: a module's declared words."""
+page show: a module's declared words, and a page, component or form another package's
+browser test opens."""
 
 from __future__ import annotations
 
@@ -172,3 +173,138 @@ def test_without_chromium_the_drawing_files_leave_their_browser_tests_out(words_
     cmd = next(cmd for cmd, cwd, _ in runs.calls if "pytest" in cmd and cwd.name == "ui")
     assert cmd[-4:-2] == ["-m", "not browser and " + check.WITH_BROWSER]
     assert "ui's browser tests are left out" in capsys.readouterr().err
+
+
+# A changed page, component or form: projects' add form, opened by launcher's Home tests.
+
+PAGES = {
+    "moxi": ("moxi", [], {}, {"dev": ["pytest"]}),
+    "projects": ("moxi-projects", ["moxi>=0.1,<0.2"], {}, {}),
+    "launcher": ("moxi-launcher", ["moxi>=0.1,<0.2"], {}, {}),
+    "moxi-dev": ("moxi-dev", ["moxi", "pytest", "pytest-xdist"], {}, {}),
+}
+
+ADD = "packages/projects/web/src/add.ts"
+VIEWS = "packages/projects/web/src/views.ts"
+ADDED_TEST = "packages/launcher/tests/test_browser_home_added.py"
+
+PAGE_SOURCES = {
+    ADD: 'import { row } from "./views.js";\nconst TAG = "moxi-projects-add";\n'
+         'customElements.define(TAG, class extends HTMLElement {});\n'
+         'new CustomEvent("moxi-projects-added", {});\nnew CustomEvent("moxi-ui-shell", {});\n',
+    VIEWS: 'export const row = "Add project";\n',
+    "packages/projects/web/src/card.ts": 'const TAG = "moxi-projects-card";\n',
+    "packages/projects/src/moxi_projects/__init__.py": "",
+    "packages/projects/src/moxi_projects/page.py": "ROUTES = ()\n",
+    "packages/launcher/tests/test_browser_unrelated.py":
+        BROWSER + "def test_it():\n    assert 'moxi-projects-added-later moxi-ui-shell'\n",
+    "packages/launcher/tests/test_browser_card.py":
+        BROWSER + "def test_it():\n    assert 'moxi-projects-card'\n",
+    "packages/launcher/tests/test_browser_route.py":
+        BROWSER + "from home_helper import opened\n\n\ndef test_it():\n    opened()\n",
+    "packages/launcher/tests/home_helper.py": "def opened():\n    return '/m/projects/api/list'\n",
+    "packages/launcher/tests/test_plain_add.py": "def test_it():\n    assert 'moxi-projects-add'\n",
+}
+
+ADDED = BROWSER + "def test_it():\n    assert 'moxi-projects-added'\n"
+
+
+@pytest.fixture
+def pages_repo(tmp_path):
+    """A workspace where launcher's browser tests open projects' page, committed on main,
+    with `work` checked out."""
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "maintenance.auto", "false")
+    git(root, "config", "gc.auto", "0")
+    write_workspace(root, PAGES)
+    for path, text in PAGE_SOURCES.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "start")
+    git(root, "switch", "-q", "-c", "work")
+    return root
+
+
+def test_a_changed_component_picks_the_browser_files_that_name_what_it_defines(pages_repo):
+    # views.ts defines no name: add.ts imports it, and add.ts's own names stand for it.
+    commit_file(pages_repo, ADDED_TEST, ADDED)
+    git(pages_repo, "branch", "-f", "main", "HEAD")
+    commit_file(pages_repo, VIEWS, 'export const row = "New project";\n')
+    assert _picked(pages_repo) == [
+        ("launcher", "tests/test_browser_home_added.py",
+         ("projects via page moxi-projects-added",)),
+    ]
+
+
+def test_a_changed_page_server_picks_the_files_that_open_its_route(pages_repo):
+    commit_file(pages_repo, "packages/projects/src/moxi_projects/page.py", "ROUTES = (1,)\n")
+    assert _picked(pages_repo) == [
+        ("launcher", "tests/test_browser_route.py", ("projects via page /m/projects/",))]
+
+
+def test_a_reader_test_main_holds_alone_ends_the_check_red_by_name(pages_repo, capsys):
+    (pages_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// the form asks for a folder\n")
+    git(pages_repo, "switch", "-q", "main")
+    commit_file(pages_repo, ADDED_TEST, ADDED)
+    git(pages_repo, "switch", "-q", "work")
+    runs = Runs()
+    result = run_check(pages_repo, runs, base="main", target="main", with_dependents=False,
+                       probe=lambda python, env: None)
+    assert result.code == 1
+    assert result.behind == ["launcher/tests/test_browser_home_added.py"]
+    assert ("moxi-dev check: main holds launcher/tests/test_browser_home_added.py, which "
+            "reads projects via page moxi-projects-added, and this tree lacks it; merge "
+            "main, then check again\n") in capsys.readouterr().out
+    assert "| behind: launcher/tests/test_browser_home_added.py |" in result.line()
+    # No test runs out of main's tree: no session runs the file this tree lacks.
+    assert not [cmd for cmd, _, _ in runs.calls
+                if str(Path("tests", "test_browser_home_added.py")) in cmd]
+
+
+def test_an_older_form_here_is_named_and_one_changed_here_is_not(pages_repo):
+    commit_file(pages_repo, ADDED_TEST, ADDED)
+    git(pages_repo, "branch", "-f", "main", "HEAD")
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// changed\n")
+    git(pages_repo, "switch", "-q", "main")
+    commit_file(pages_repo, ADDED_TEST, ADDED + "# a step more\n")
+    git(pages_repo, "switch", "-q", "work")
+    packages = check.load_workspace(pages_repo)
+    changed = check.changed_paths(pages_repo, "main")
+    touched = check.pick(packages, changed, with_dependents=False)
+    found, why = page_readers.behind(pages_repo, packages, touched, changed, base="main")
+    assert why is None
+    assert [(one.file, one.is_older) for one in found] == [
+        ("tests/test_browser_home_added.py", True)]
+    assert "holds an older form of it" in found[0].said("main")
+    commit_file(pages_repo, ADDED_TEST, ADDED + "# changed here too\n")
+    found, _ = page_readers.behind(pages_repo, packages, touched,
+                                   check.changed_paths(pages_repo, "main"), base="main")
+    assert found == ()
+
+
+def test_a_tip_that_cant_be_read_is_said_and_fails_nothing(pages_repo):
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// changed\n")
+    packages = check.load_workspace(pages_repo)
+    changed = check.changed_paths(pages_repo, "main")
+    found, why = page_readers.behind(pages_repo, packages, [], changed, base="main",
+                                     target="gone")
+    assert found == () and why == "gone names no commit here"
+
+
+def test_pick_says_a_reader_test_main_holds_alone_on_stderr(pages_repo, monkeypatch, capsys):
+    commit_file(pages_repo, ADD, PAGE_SOURCES[ADD] + "// changed\n")
+    git(pages_repo, "switch", "-q", "main")
+    commit_file(pages_repo, ADDED_TEST, ADDED)
+    git(pages_repo, "switch", "-q", "work")
+    monkeypatch.chdir(pages_repo)
+    assert check.main(["--pick"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["readers"] == []
+    assert captured.err.splitlines() == [
+        "moxi-dev check: main holds launcher/tests/test_browser_home_added.py, which reads "
+        "projects via page moxi-projects-added, and this tree lacks it; merge main, then "
+        "check again"]
