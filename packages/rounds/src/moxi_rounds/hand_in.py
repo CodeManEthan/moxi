@@ -4,10 +4,15 @@ files the build changed, recorded as one `build.handed_in` event.
 **The block** is a hand-off file, or the last `## Hand-in` section of a build report.
 Blank lines and a fence (```) are skipped. Its first line is `state: ...`, kept as
 written (`done`, `left`, `blocked: <why>`). Then come key lines, each optional, in any
-order: `left:` (work the brief asks for that was not done) and `owed:` (work that is
-not the job's but must happen for the build to count); `none` reads as empty. A
-`files:` line is not the count: it is kept as typed, in `files_typed`, and named. The
-key lines end at the first line that is none of them; what follows is prose.
+order and as often as needed: `left:` (work the brief asks for that was not done) and
+`owed:` (work that is not the job's but must happen for the build to count). A key may
+stand under a list mark, in bold or with a capital (`- **Owed:** ...`). Each key line
+is one item; the lines straight under it, with no blank line between, are its wrapped
+text, and list items there are items of their own. Under a key with no value, its list
+may follow a blank line. A value of `none` alone is nothing, and takes no wrapped text:
+`none of the runs were made` is an item. A `files:` line is not the count: it is kept as
+typed, in `files_typed`, and named. The key lines end at the first line that is none of
+these; what follows is prose.
 
 **The count** is read from git, never typed: every path the build's tip differs in
 from its merge-base with the target (`Git.numstat`), less the paths the repo's
@@ -16,6 +21,8 @@ one removed). A binary file is counted. `total` is the plain changed-path count.
 git can't be read, the count is None and `uncounted` says why. Nothing stops on it.
 
 `parse(text)` gives the `Block`, or None when the text holds no `state:` line.
+`owed_lines(record)` gives each item a record owes, a record written before items were
+kept giving its one `owed` string.
 `count(git, base, tip, globs)` gives the count. `hand_in(target, stage, file, ...)`
 records one. `of_build(state, build)` gives a build's records, `newest(state, stage)`
 the newest of the stage's current build, and `line(record)` the line `next` and `show`
@@ -52,20 +59,28 @@ _EMPTY = ("none", "")
 
 _STAGE = re.compile(r"B[1-9][0-9]*")
 _KEY = re.compile(r"([a-z]+):\s*(.*)\Z")
+#: A list mark at a line's start: `-`, `*`, `+`, or a number and `.` or `)`.
+_MARK = re.compile(r"(?:[-*+]|[0-9]+[.)])\s+")
+#: A key line after the state line: the key, bare or in bold (`**owed:**`,
+#: `**owed**:`, `__owed:__`), any case, then its value.
+_ITEM_KEY = re.compile(
+    r"(?:(?P<b>\*\*|__)(?P<k1>[a-z]+)(?::(?P=b)|(?P=b):)|(?P<k2>[a-z]+):)\s*(?P<v>.*)\Z",
+    re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Block:
     """A hand-in block: its `state` as written, what it `left` and what is `owed` (each
     the text after its key, joined by `; ` for several lines, empty for `none`), the
-    `files:` line as typed (`files_typed`, None for none), and `where` it was read
-    (`HAND_OFF` or `REPORT`)."""
+    `files:` line as typed (`files_typed`, None for none), `where` it was read
+    (`HAND_OFF` or `REPORT`), and each item owed on its own (`owed_lines`)."""
 
     state: str
     left: str = ""
     owed: str = ""
     files_typed: str | None = None
     where: str = HAND_OFF
+    owed_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,28 +113,88 @@ def _section(text: str) -> tuple[list[str], str]:
     return body, REPORT
 
 
+def _key_line(line: str) -> tuple[str, str] | None:
+    """The key of `KEYS` and the value a stripped `line` holds, its list mark and bold
+    taken off and the key lower-cased; None for a line that is no key line."""
+    found = _ITEM_KEY.match(_MARK.sub("", line, count=1))
+    if found is None:
+        return None
+    key = (found.group("k1") or found.group("k2")).lower()
+    return (key, found.group("v").strip()) if key in KEYS else None
+
+
+def _is_none(value: str) -> bool:
+    return value.rstrip(".").strip().lower() in _EMPTY
+
+
+def _items(lines: list[str]) -> dict[str, list[str]]:
+    """Each key's items from the lines after the state line, as the module docstring
+    reads them: `none` dropped from `left` and `owed`, `files` kept as typed."""
+    kept: dict[str, list[str]] = {key: [] for key in KEYS}
+    key = None          # the key the line before belongs to
+    open_ = False       # whether a line straight under it continues it
+    awaits = False      # an empty key whose list may follow a blank line
+    for raw in lines:
+        one = raw.strip()
+        if not one or one.startswith("```"):
+            open_ = False
+            continue
+        found = _key_line(one)
+        if found is not None:
+            key, value = found
+            kept[key].append(value)
+            open_ = not (key != "files" and value and _is_none(value))
+            awaits = not value
+            continue
+        marked = _MARK.match(one)
+        if key is not None and marked and (open_ or awaits):
+            item = one[marked.end():].strip()
+            items = kept[key]
+            if items and not items[-1]:
+                items[-1] = item
+            else:
+                items.append(item)
+            open_ = True
+            continue
+        if key is not None and open_ and not one.startswith("#"):
+            items = kept[key]
+            items[-1] = f"{items[-1]} {one}".strip()
+            awaits = False
+            continue
+        break
+    return kept
+
+
 def parse(text: str) -> Block | None:
     """The block `text` holds (see the module docstring), or None when its first line
     that is not blank or a fence is not a `state:` line with a value."""
     lines, where = _section(text)
-    said = [one.strip() for one in lines
+    said = [n for n, one in enumerate(lines)
             if one.strip() and not one.strip().startswith("```")]
-    first = _KEY.match(said[0]) if said else None
+    first = _KEY.match(lines[said[0]].strip()) if said else None
     if first is None or first.group(1) != "state" or not first.group(2).strip():
         return None
-    kept: dict[str, list[str]] = {key: [] for key in KEYS}
-    for one in said[1:]:
-        found = _KEY.match(one)
-        if found is None or found.group(1) not in KEYS:
-            break
-        kept[found.group(1)].append(found.group(2).strip())
+    kept = _items(lines[said[0] + 1:])
 
-    def joined(key):
-        return "; ".join(one for one in kept[key] if one.lower() not in _EMPTY)
+    def items(key):
+        return tuple(one for one in kept[key] if not _is_none(one))
 
     typed = kept["files"]
-    return Block(state=first.group(2).strip(), left=joined("left"), owed=joined("owed"),
-                 files_typed="; ".join(typed) if typed else None, where=where)
+    owed = items("owed")
+    return Block(state=first.group(2).strip(), left="; ".join(items("left")),
+                 owed="; ".join(owed),
+                 files_typed="; ".join(typed) if typed else None, where=where,
+                 owed_lines=owed)
+
+
+def owed_lines(record: Mapping) -> list[str]:
+    """Each item a hand-in record owes: its `owed_lines`, or for a record written
+    before they were kept, its `owed` as one item; none for nothing owed."""
+    lines = record.get("owed_lines")
+    if isinstance(lines, (list, tuple)):
+        return [str(one) for one in lines if str(one).strip()]
+    owed = str(record.get("owed") or "").strip()
+    return [] if _is_none(owed) else [owed]
 
 
 def count(git: Git, base: str, tip: str, globs: Iterable[str]) -> dict:
@@ -215,12 +290,16 @@ def files_said(files: Mapping | None, declared: int | None = None) -> str:
 
 
 def line(record: Mapping, declared: int | None = None) -> str:
-    """The line `next` and `show` print for a hand-in record, after `hand-in: `."""
+    """The line `next` and `show` print for a hand-in record, after `hand-in: `. It
+    names the one item owed, or how many when there are several: `owed_lines` gives
+    each, for the lines under it."""
     count_ = (files_said(record.get("files"), declared) if record.get("files") is not None
               else f"not counted: {record.get('uncounted') or 'git was not read'}")
+    owed = owed_lines(record)
+    owes = (owed[0] if len(owed) == 1 else f"{len(owed)}, each below" if owed
+            else "none")
     said = [str(record.get("state")), count_,
-            f"left: {record.get('left') or 'none'}",
-            f"owed: {record.get('owed') or 'none'}"]
+            f"left: {record.get('left') or 'none'}", f"owed: {owes}"]
     if record.get("files_typed") is not None:
         said.append(f"a typed files line was not read as the count: "
                     f"{record['files_typed']}")
@@ -309,7 +388,8 @@ def hand_in(target: str, stage: str, file: str | Path | None, *, by: str,
         if result.get("type") == HANDED_IN:
             return None
         fields = {"stage": stage, "state": block.state, "left": block.left,
-                  "owed": block.owed, "files": result["files"],
+                  "owed": block.owed, "owed_lines": list(block.owed_lines),
+                  "files": result["files"],
                   "files_typed": block.files_typed, "block": block.where,
                   "base": result["base"], "tip": result["tip"],
                   "file": str(path.resolve()) if path is not None else None}
@@ -333,4 +413,4 @@ def hand_in(target: str, stage: str, file: str | Path | None, *, by: str,
 
 __all__ = ["Block", "HANDED_IN", "HAND_OFF", "HEADING", "HandedIn", "KEYS", "NONE",
            "REPORT", "after_build", "count", "declared_files", "files_said", "hand_in",
-           "line", "newest", "of_build", "parse"]
+           "line", "newest", "of_build", "owed_lines", "parse"]
