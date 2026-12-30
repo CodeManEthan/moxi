@@ -1,0 +1,26 @@
+{
+  "tip": "777b9241d08e8bc02c502dbbbefa098629c85a1d",
+  "base": "a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "command": "uv run --locked moxi-dev check --base a06ab10f1b36e0a380e8e502ac364e7e763c373e",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed",
+    "services": "passed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_page.py::test_the_launcher_works_without_the_ui",
+    "packages/launcher/tests/test_contract.py::test_the_package_keeps_the_module_contract"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "services": 1
+  },
+  "duration_s": 2095,
+  "failure_text": {
+    "packages/launcher/tests/test_page.py::test_the_launcher_works_without_the_ui": "        assert out[\"refused\"].startswith(\"the launcher's page server needs the ui module\")\n>       assert out[\"findings\"] == []\nE       assert ['src/moxi_la...xt, past 100'] == []\nE         \nE         Left contains one more item: \"src/moxi_launcher/doctor.py:1600: check 10: a failing or warning doctor row's problem has 104 characters of fixed text, past 100\"\nE         Use -v to get more diff\n\ntests/test_page.py:1965: AssertionError",
+    "packages/launcher/tests/test_contract.py::test_the_package_keeps_the_module_contract": "    def test_the_package_keeps_the_module_contract():\n>       assert [str(finding) for finding in check(ROOT)] == []\nE       assert ['src/moxi_la...xt, past 100'] == []\nE         \nE         Left contains one more item: \"src/moxi_launcher/doctor.py:1600: check 10: a failing or warning doctor row's problem has 104 characters of fixed text, past 100\"\nE         Use -v to get more diff\n\ntests/test_contract.py:14: AssertionError"
+  },
+  "notes": "Both launcher failures are the module-contract finding doctor.py:1600 (check 10, 104 chars of fixed text, past 100); both failed their rerun too. git 2.43.0 (PPA blocked); no repo-fallback failures seen. Browser tests ran with preinstalled Chromium."
+}
