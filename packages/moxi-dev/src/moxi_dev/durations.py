@@ -136,6 +136,40 @@ def load_temp(path: Path) -> dict[str, Any] | None:
     return chosen if isinstance(chosen, dict) else None
 
 
+#: The fields of a part's collection a `durations.json` holds under `MOXI_TEST_PART`, each
+#: a count but `digest`, the SHA-256 of the ordered ids before the cut.
+PART_COUNTS = ("collected", "selected", "ran")
+
+
+def load_part(path: Path) -> dict[str, Any] | None:
+    """What a run under `MOXI_TEST_PART` says of its collection, as its `durations.json`
+    records it (`moxi_dev.testing`, Selection): `part`, the counts of `PART_COUNTS`
+    (`ran` None until the run ends), `digest`, `omitted` and whether every xdist worker
+    collected the same (`agree`); None when it records none or there is no file. A count
+    that is not a whole number of 0 or more reads as None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    found = data.get("part") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        return None
+    shown: dict[str, Any] = {
+        name: value if isinstance(value, int) and not isinstance(value, bool)
+        and value >= 0 else None
+        for name in PART_COUNTS for value in [found.get(name)]}
+    digest = found.get("digest")
+    shown["digest"] = digest if isinstance(digest, str) else None
+    part = found.get("part")
+    shown["part"] = part if isinstance(part, str) else None
+    omitted = found.get("omitted")
+    shown["omitted"] = ({tier: count for tier, count in omitted.items()
+                         if isinstance(tier, str) and isinstance(count, int)}
+                        if isinstance(omitted, dict) else {})
+    shown["agree"] = found.get("agree") is not False
+    return shown
+
+
 def summarize(runs: Mapping[str, PackageRun]) -> Summary:
     times = sorted((test_seconds(entry) for run in runs.values()
                     for entry in run.tests.values()), reverse=True)
