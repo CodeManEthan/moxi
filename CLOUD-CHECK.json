@@ -1,0 +1,23 @@
+{
+  "tip": "9e9b326e9e70eb6f285edcda4feab815e835d6e1",
+  "base": "b297ffe2cc9d52bcaa0c392c40161df6f6942b09",
+  "command": "uv run --locked moxi-dev check --base b297ffe2cc9d52bcaa0c392c40161df6f6942b09",
+  "exit": 0,
+  "packages": {
+    "turns": "passed",
+    "services": "passed",
+    "fleet": "passed",
+    "tracker": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "services": 1,
+    "fleet": 0,
+    "tracker": 0
+  },
+  "duration_s": 1437,
+  "notes": "All static steps and suites passed, browser tests included (Chromium 1243 linked as 1248). git 2.43.0 is older than 2.54 (git-core PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
