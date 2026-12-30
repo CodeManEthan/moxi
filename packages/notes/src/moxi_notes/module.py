@@ -6,13 +6,18 @@ live, its handoffs folder, the inbox one-offs, the frontmatter reader and valida
 `moxi notes`.
 """
 
-ANNOUNCES = 1
+#: The announcement schema notes speaks: 6 adds the snapshot timer's words for a person
+#: (`title` and `purpose` in `TIMERS`).
+ANNOUNCES = 6
 INTERFACES = frozenset({1, 2, 3})
 API = "moxi_notes.api"
 CHOICES = "moxi_notes.module:choices"
 #: What `moxi notes` runs, in process, as `main(argv, prog="moxi notes")`.
 CLI = "moxi_notes.cli:main"
 SUMMARY = 'Where each session keeps its notes, snapshots of the notes repo, and the secret gates that guard it.'
+SHORT_SUMMARY = "session notes and snapshots of the notes repo"
+#: notes has no page of its own: its snapshot commits show on repo's page.
+SHOWN_ON = {"repo": "its snapshot shows"}
 OPTIONAL = {
     "projects": "A project's own notes folder, the topic kind, and projects' remove check: "
                 "a project is not removed while that would move its notes.",
@@ -41,7 +46,11 @@ QUESTIONS_YES = ("guard.home_paths",)
 #: on: a snapshot outside agent sessions. It runs one pass and takes no settle duty.
 TIMERS = {"snapshot": {"command": "moxi-notes-snapshot", "args": [], "every": "15m",
                        "switch": "snapshot.timer",
-                       "doc": "commit a snapshot of the notes outside agent sessions"}}
+                       "doc": "commit a snapshot of the notes outside agent sessions",
+                       "title": "Notes snapshot timer",
+                       "purpose": "Commits a snapshot of your notes outside agent "
+                                  "sessions, and with exports set up also exports them "
+                                  "and lands cloud sessions' notes."}}
 #: Asks before taking over an occupied notes folder. For a folder setup can use, it
 #: previews the snapshot and sets up the gates, clean filter and snapshot spec.
 SETUP = "moxi_notes.setup:setup"
