@@ -88,6 +88,7 @@
     moxi rounds land --repo KEY
     moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
+    moxi rounds place ROUND STAGE [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
@@ -3435,6 +3436,9 @@ def _hand_in(args, out) -> int:
     said = "handed in" if done.written else "already handed in, nothing written"
     print(f"{done.name} {args.stage}: {said}", file=out)
     print(f"hand-in: {hand_in.line(record)}", file=out)
+    owed = hand_in.owed_lines(record)
+    for item in owed if len(owed) > 1 else ():
+        print(f"  owed: {item}", file=out)
     if record.get("tip"):
         base = record.get("base") or "?"
         print(f"counted: {str(base)[:12]}..{str(record['tip'])[:12]}", file=out)
@@ -4660,6 +4664,38 @@ def _serve(args, out) -> int:
     return serving.main(probe_only=args.probe)
 
 
+# -- place -------------------------------------------------------------------------------
+
+def _declare_place(verbs) -> None:
+    said = ("Say where a stage's build would be placed now, here on this computer or in a "
+            "Claude cloud session, and why: the first thing that keeps it here, read from "
+            "the stage, its project's cloud_build settings and, where cloud_build."
+            "week_stop is above 0, the week usage reads of cloud_build.account. What "
+            "reads the brief is not known until its brief is given. Nothing is written "
+            "to the round; where the week is read, usage's own store of readings is "
+            "opened as at any read of it, and no account's reading is refreshed. This "
+            "is a preview: no build is placed by it, or by the cloud_build settings.")
+    parser = verbs.add_parser("place", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the answer as data, not as lines")
+
+
+def _place(args, out) -> int:
+    import json
+
+    from . import build_place
+
+    found = build_place.of_stage(args.target, args.stage)
+    if args.as_json:
+        print(json.dumps(found.as_dict(), indent=2), file=out)
+    else:
+        for line in found.lines():
+            print(line, file=out)
+    return codes.OK
+
+
 # -- show --------------------------------------------------------------------------------
 
 def _declare_show(verbs) -> None:
@@ -4879,6 +4915,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_land,
     _declare_quiet,
     _declare_throughput,
+    _declare_place,
     _declare_serve,
     _declare_show,
     _declare_list,
@@ -4908,6 +4945,7 @@ _VERBS: dict[str, Callable] = {
     "merge-target": _merge_target,
     "next": _next,
     "open": _open,
+    "place": _place,
     "precheck": _precheck,
     "queue": _queue,
     "quiet": _quiet,

@@ -155,27 +155,38 @@ class Session:
             self.save()
 
     def save(self):
-        """Put home on the watcher's own branch in the clone, as each pass does."""
+        """Put home on the watcher's own branch in the clone, as each pass does: one commit
+        with no parent and home's texts, made by one git process."""
         ref, home = f"refs/heads/{notesedits.BRANCH_PREFIX}own", dict(self.home.texts)
         if home == self.saved:
             return
-        env = {**os.environ, "GIT_INDEX_FILE": str(self.path.parent / "own-index")}
-
-        def own(*args, given=""):
-            return subprocess.run(["git", *args], cwd=self.path, env=env, check=True,
-                                  input=given.encode(), capture_output=True).stdout.decode().strip()
-
-        own("read-tree", "--empty")
-        own("update-index", "--index-info", given="".join(
-            f"100644 {text}\t{path}\n" for path, text in home.items()))
-        own("update-ref", ref, own("commit-tree", own("write-tree"), "-m", "saved"))
+        lines = [f"commit {ref}", "committer a <a@example.invalid> now", "data 5", "saved",
+                 "deleteall"]
+        for path, text in home.items():
+            quoted = path.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            lines.append(f'M 100644 {text} "{quoted}"')
+        subprocess.run(["git", "fast-import", "--quiet", "--force", "--date-format=now"],
+                       cwd=self.path, check=True, capture_output=True,
+                       input="".join(f"{line}\n" for line in lines).encode())
         self.saved = home
 
     def note(self, name):
         return self.path / "notes" / name
 
     def text(self, blob):
-        return git(self.path, "cat-file", "blob", blob).stdout
+        return self.texts([blob])[blob]
+
+    def texts(self, blobs):
+        """Each blob's bytes, read by one git process."""
+        ran = subprocess.run(["git", "cat-file", "--batch"], cwd=self.path, check=True,
+                             capture_output=True, input="".join(f"{blob}\n" for blob in blobs).encode())
+        out, at = {}, 0
+        for blob in blobs:
+            head_end = ran.stdout.index(b"\n", at)
+            size = int(ran.stdout[at:head_end].split()[2])
+            out[blob] = ran.stdout[head_end + 1:head_end + 1 + size]
+            at = head_end + 2 + size
+        return out
 
     def upstream(self, **notes):
         for name, (last, first) in notes.items():
@@ -242,9 +253,9 @@ class Session:
     def at_home(self):
         """What home has, by the last line of each text; `first/last` when the first line
         was changed as well."""
-        out = {}
+        out, texts = {}, self.texts(list(self.home.texts.values()))
         for path, blob in self.home.texts.items():
-            lines = self.text(blob).decode().split("\n")
+            lines = texts[blob].decode().split("\n")
             out[path.removeprefix("notes/")] = (
                 lines[-2] if lines[0] == "1" else f"{lines[0]}/{lines[-2]}")
         return out

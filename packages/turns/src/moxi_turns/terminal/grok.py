@@ -338,6 +338,8 @@ class Way:
         self._activity: dict[str, str] = {}
         #: Sessions a `_x.ai/sessions/changed` named busy since the last list.
         self._busy_seen: set[str] = set()
+        #: Sessions whose turn start or end this client heard since the last list.
+        self._heard: set[str] = set()
         #: A count of the turn starts seen, and for each session with a turn whose end
         #: wasn't heard yet, the count at its start: a list asked after that start which
         #: shows the session idle, or no more, ends the turn. Kept when a client goes.
@@ -595,6 +597,7 @@ class Way:
             before = self._resident if self._resident is not None else set()
             before_activity = self._activity
             busy_seen, self._busy_seen = self._busy_seen, set()
+            heard, self._heard = self._heard, set()
             self._resident, self._activity = resident, activity
             self._cwds.update(cwds)
             new = resident - before - self._open_sessions - self._loading
@@ -622,9 +625,19 @@ class Way:
                 self._follow_locked(sid, source)
             # A turn in a session followed now, the first one typed after /clear among
             # them: it began before this client loaded the session, so its start was
-            # never heard. One the list already shows over ends below, at once.
+            # never heard. So did one in the shown session while this client's load of it
+            # is still unanswered (a list asked before /clear and answered after it
+            # showed the session idle, and it was followed then): Grok tells a client
+            # nothing of a session it hasn't loaded. One the list already shows over ends
+            # below, at once.
+            unheard = [sid for sid, _source in follow]
+            current = self.current
+            if (current is not None and current not in unheard
+                    and current not in self._open_sessions
+                    and current not in self._open_turns and current not in heard):
+                unheard.append(current)
             told = []
-            for sid, _source in follow:
+            for sid in unheard:
                 if activity.get(sid) not in BUSY_ACTIVITY and sid not in busy_seen:
                     continue
                 if sid not in self._open_turns:
@@ -813,6 +826,7 @@ class Way:
                 if self._running.get(sid, (None,))[0] != running:
                     started = running
                     self._turn_seen_locked(sid)
+                    self._heard.add(sid)
                 self._running[sid] = (running, running_text
                                       if isinstance(running_text, str) else None)
         if started is not None:
@@ -832,6 +846,7 @@ class Way:
             running = self._running.pop(sid, None)
             self._queued.pop(sid, None)
             self._open_turns.pop(sid, None)
+            self._heard.add(sid)
         prompt_id = update.get("prompt_id")
         stop_reason = update.get("stop_reason")
         self.side.on_turn_ended(sid, prompt_id if isinstance(prompt_id, str)

@@ -27,7 +27,7 @@ WRAPPERS = {
     "terminal": ["terminal", "--harness", "grok", "--name", "worker"],
 }
 #: The wrappers that take the caller's own instructions file.
-TAKES_INSTRUCTIONS = ("acp", "opencode", "terminal")
+TAKES_INSTRUCTIONS = ("acp", "codex", "opencode", "terminal")
 
 
 @pytest.fixture

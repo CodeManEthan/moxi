@@ -77,6 +77,36 @@ async def _get(app, path: str, query: bytes) -> tuple[int, bytes]:
     return sent["status"], sent["body"]
 
 
+async def _post(app, path: str, body: bytes) -> tuple[int, bytes]:
+    sent = {"status": 0, "body": b""}
+    asked = [False]
+    where = scope(path)
+    where["method"] = "POST"
+    where["headers"] = [*where["headers"], (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii"))]
+
+    async def receive():
+        if not asked[0]:
+            asked[0] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            sent["body"] += message.get("body", b"")
+
+    await app(where, receive, send)
+    return sent["status"], sent["body"]
+
+
+def post(path: str, body: dict) -> tuple[int, dict | None]:
+    """One POST of `body` as JSON to `path` on a fresh app: its status and its JSON."""
+    status, raw = asyncio.run(_post(served(), path, json.dumps(body).encode("utf-8")))
+    return status, (json.loads(raw) if raw else None)
+
+
 def get_raw(path: str, **query) -> tuple[int, bytes]:
     """One GET of `path` on a fresh app: its status and its body's bytes."""
     return asyncio.run(_get(served(), path, urlencode(query).encode("ascii")))

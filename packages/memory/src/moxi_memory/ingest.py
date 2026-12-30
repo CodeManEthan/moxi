@@ -3012,13 +3012,19 @@ def main(argv: list[str] | None = None) -> int:
         report = run(mode, harness, session_id, asked=args.asked, before_walk=lower_priority)
     except Exception as exc:  # noqa: BLE001 - a failed child leaves a record and exits
         if isinstance(exc, old_sessions.PartialDamage):
-            problem, fix = exc.problem, exc.fix
+            doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {exc.problem}",
+                          key=RECORD, problem="An ingest stopped, as the index in use is "
+                                              "damaged in part", fix=exc.fix)
+        elif isinstance(exc, old_sessions.IndexStays) and exc.is_newer:
+            doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {exc}", key=RECORD,
+                          problem="An ingest stopped, as a newer memory wrote the index",
+                          fix_words="Update memory", fix_command=["moxi", "install", "memory"])
         else:
-            problem = str(exc)
-            fix = (old_sessions.UPDATE_LINE if isinstance(exc, old_sessions.IndexStays)
-                   and exc.is_newer else "moxi memory ingest")
-        doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {problem}", key=RECORD,
-                      fix=fix)
+            doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {exc}", key=RECORD,
+                          problem="An ingest stopped before it finished, so recent sessions "
+                                  "may not be searchable",
+                          fix_words="Start an ingest again",
+                          fix_command=["moxi", "memory", "ingest"])
         print(f"moxi-memory-ingest: {exc}", file=sys.stderr)
         return 1
     if not report.busy:

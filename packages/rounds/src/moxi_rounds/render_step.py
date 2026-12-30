@@ -70,13 +70,18 @@ with the round's lock held only to read and to append:
    it reads the gate again, with the round's lock, and refuses where it no longer holds.
    The kept worktree, `WORKTREE` in the scratch folder, is a detached worktree of the
    repo, moved to each half's commit and cleaned of everything git does not track
-   (`check_out`), so each half holds nothing but its own commit; one that is gone is
-   made again, a stale registration pruned. The scratch folder (`scratch_place`) and the
+   (`check_out`); one that is gone is made again, a stale registration pruned. The
+   scratch folder (`scratch_place`) and the
    worktree in it (`worktree_problem`) are proven the build's before either is moved or
    removed; a folder that fails the proof is kept and named. The tip half runs there at
    `S` into the set's staging folder, `<S, 12 hex>.new`; then, where it took a set that lists pages, the base half is readied
    (`prepare_base`, the one place that does so) and runs there at `M` into the set's
-   `base` folder, asked for the pages the tip's index lists. Each half's output goes to
+   `base` folder, asked for the pages the tip's index lists. If the base lacks a test
+   named in that index, `prepare_base` lays the tip's whole test file over the checkout
+   before the command runs (`_lay_tip_tests`). This covers a missing file or a missing
+   test function or class in the file. The index gives a pytest node id relative to
+   a run's package. The run names the files it lays and those it refuses because the
+   destination is a link or leads out of the worktree. Each half's output goes to
    a `render-<n>.log` of its own in the scratch folder, under `render.timeout_s`. Its
    words are split with no shell and filled from the table's own `{memory_mib}` and
    `{workers}` (`command_of`) and from `checking.PLACEHOLDERS` and
@@ -1546,6 +1551,94 @@ def worktree_problem(root: Path, place: Path) -> str | None:
     return None
 
 
+#: A test's or its class's name in a pytest node id: what follows `::`, its parameters cut.
+_NODE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _holds(text: str, names: Sequence[str]) -> bool:
+    """Whether the test file's `text` holds a `def` or `class` of each of `names`."""
+    for name in names:
+        bare = _NODE_NAME.match(name)
+        if bare is None or re.search(rf"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+"
+                                     rf"{re.escape(bare.group(0))}\b", text,
+                                     re.MULTILINE) is None:
+            return False
+    return True
+
+
+def _inside(place: Path, target: Path) -> bool:
+    """Whether a file written at `target` stays in the folder `place`: `target` is no
+    link, and its parent folder, links followed, lies under `place`'s own."""
+    if target.is_symlink():
+        return False
+    try:
+        return target.parent.resolve().is_relative_to(place.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _lay_tip_tests(root: Path, place: Path, *, tip: str, base: str, tip_index: Path,
+                   pages: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Write into the detached worktree `place`, checked out at `base` from the repo at
+    `root`, each test file of `tip` that the tip's set's index `tip_index` names for one
+    of `pages` and that the base lacks, or holds without the test (the module's
+    docstring says how one is found). A file so replaced is the tip's whole, so the
+    base's other tests in it are then the tip's versions too. A file whose place in
+    the worktree is a link, or whose folder there leads out of `place` by a link, is
+    not written. The repo paths written and those refused, each in order; nothing
+    where the index can't be read or is not a tip's."""
+    laid: list[str] = []
+    refused: list[str] = []
+    try:
+        index = json.loads(tip_index.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return laid, refused
+    if not isinstance(index, dict) or index.get("version") != INDEX_VERSION \
+            or index.get("at") != AT_TIP:
+        return laid, refused
+    packages = [str(run["package"]) for run in index.get("runs") or ()
+                if isinstance(run, Mapping) and isinstance(run.get("package"), str)
+                and run["package"] and "/" not in run["package"]]
+    tests = {record["page"]: record["test"] for record in index.get("pages") or ()
+             if isinstance(record, Mapping) and isinstance(record.get("page"), str)
+             and isinstance(record.get("test"), str)}
+    git = Git(root)
+    listed: list[str] | None = None
+    for page in pages:
+        file_part, *test_names = str(tests.get(page) or "").split("::")
+        parts = file_part.split("/")
+        if not test_names or not file_part.endswith(".py") or any(
+                part in ("", ".", "..") for part in parts):
+            continue
+        if listed is None:
+            try:
+                listed = git._run("ls-tree", "-r", "--name-only", "-z", tip)[1].split("\0")
+            except GitError:
+                return laid, refused
+        found = [path for path in listed for package in dict.fromkeys(packages)
+                 if path == f"{package}/{file_part}"
+                 or path.endswith(f"/{package}/{file_part}")]
+        if len(found) != 1 or found[0] in laid or found[0] in refused:
+            continue
+        path = found[0]
+        answer = git.answer("cat-file", "blob", f"{base}:{path}")
+        if answer.code == 0 and _holds(answer.out.decode("utf-8", "replace"), test_names):
+            continue
+        try:
+            data = git._bytes("cat-file", "blob", f"{tip}:{path}")
+        except GitError:
+            continue
+        target = place.joinpath(*PurePosixPath(path).parts)
+        if not _inside(place, target):
+            refused.append(path)
+            continue
+        from moxi import files
+
+        files.atomic_write(target, data, mode=0o644)
+        laid.append(path)
+    return laid, refused
+
+
 def _drop_worktree(root: Path, place: Path) -> None:
     """Remove the detached worktree at `place` of the repo at `root`, whatever is in
     it, once `worktree_problem` has proven it. Raises `NotReady` when git can't remove
@@ -1605,12 +1698,20 @@ def check_out(root: Path, place: Path, commit: str) -> None:
                        "left")
 
 
-def prepare_base(root: Path, place: Path, merge_base: str) -> None:
-    """Make the kept worktree at `place`, of the repo at `root`, ready for the base
-    half: `merge_base` checked out, holding nothing but it (`check_out`). Every step
-    that readies the base half is here and nowhere else. Raises `NotReady` when it
-    can't be made."""
+def prepare_base(root: Path, place: Path, merge_base: str, *, tip: str,
+                 tip_index: Path, pages: Sequence[str],
+                 say: Callable[[str], None] | None = None) -> None:
+    """Check out and clean the base half, then lay and name the tip's missing tests."""
     check_out(root, place, merge_base)
+    laid, refused = _lay_tip_tests(root, place, tip=tip, base=merge_base,
+                                   tip_index=tip_index, pages=pages)
+    if laid and say is not None:
+        say(f"the base {merge_base[:12]} takes the tip's {', '.join(laid)}, which "
+            "it lacks, to shoot its pages")
+    if refused and say is not None:
+        say(f"the base {merge_base[:12]} does not take the tip's "
+            f"{', '.join(refused)}: its place there is a link or leads out "
+            "of the base's tree, so its pages are shot without it")
 
 
 def remove_worktree(root: Path, scratch: Path, *, lock: Path | None = None) -> str | None:
@@ -1715,7 +1816,8 @@ def render(name: str, stage: str, *, by: str,
     module's docstring says how).
     `max_pages` is the sample's cap for this run, in place of the recorded one.
     `wait` says whether to wait for a place of the machine's check lock while none can be
-    taken, and `say` gets the waiting lines.
+     taken, and `say` gets the waiting lines and the test files the base half lays or
+     refuses.
 
     Raises `BadArgument` for no stage or a cap below 0; what `folders.home` raises for
     a round that can't be found; and `Refused` with every condition that does not hold
@@ -1846,7 +1948,8 @@ def render(name: str, stage: str, *, by: str,
                 base_dir.mkdir()
                 base_argv = argv_of(AT_BASE, found.base, base_dir, listed, found.base)
                 try:
-                    prepare_base(found.root, cwd, found.base)
+                    prepare_base(found.root, cwd, found.base, tip=found.tip,
+                                 tip_index=shots / INDEX_FILE, pages=listed, say=say)
                 except RoundsError as exc:
                     from moxi import files
 

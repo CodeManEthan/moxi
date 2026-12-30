@@ -1578,6 +1578,7 @@ def _group_usage_results(group: str, *, latest_only: bool = False,
 
 
 def _shown_group(sums: GroupSums, frames: Sequence[_Frame]) -> GroupUsagePoints:
+    frames = steady_frames(frames)
     bounded = bool(sums.whole.uncounted or sums.opening.missing_runs or sums.expired_runs)
 
     def shown(item: _PartSum) -> GroupPartPoints:
@@ -1598,6 +1599,65 @@ def _shown_group(sums: GroupSums, frames: Sequence[_Frame]) -> GroupUsagePoints:
         is_complete=sums.is_complete, reasons=sums.reasons,
         unpriced_models=tuple(sorted({model for run in sums.runs
                                       for model in run.unpriced_models})))
+
+
+# --- steady rates --------------------------------------------------------------------
+
+#: An account window whose conservative rate is more than this many times its
+#: optimistic one has no steady rate, and a figure on it is not shown.
+STEADY_SPREAD = 3.0
+NOT_STEADY = "rate not steady yet"
+
+
+def is_steady(rate: _Rate) -> bool:
+    """Whether a window's conservative rate is at most `STEADY_SPREAD` times its
+    optimistic one."""
+    return rate.conservative <= STEADY_SPREAD * rate.optimistic
+
+
+def steady_frames(frames: Sequence[_Frame]) -> list[_Frame]:
+    """`frames` with each window whose rate is not steady given no rate, and
+    `NOT_STEADY` as the reason, so no figure on it is shown."""
+    out = []
+    for frame in frames:
+        windows = tuple(
+            item if item.rate is None or is_steady(item.rate)
+            else replace(item, rate=None, calibration=replace(
+                item.calibration, reasons=(NOT_STEADY, *item.calibration.reasons)))
+            for item in frame.windows)
+        out.append(replace(frame, windows=windows))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class WeekRate:
+    """One account's weekly window and its typical rate, never shown, or None with the
+    reason (`NOT_STEADY` where it is not steady)."""
+
+    usage_account: str
+    account_name: str
+    typical: float | None
+    reason: str | None = None
+
+
+def week_rates(*, now: float | None = None,
+               env: Mapping[str, str] | None = None) -> dict[str, WeekRate]:
+    """Each account whose weekly window has a rate, by id: its typical rate when it is
+    steady, else none and `NOT_STEADY`. An account whose weekly window has no rate yet
+    is left out. Reads the stores as they stand."""
+    at = _clock() if now is None else float(now)
+    found: dict[str, WeekRate] = {}
+    for frame in _rate_frames(None, at, env, _table(env)):
+        for item in frame.windows:
+            if (item.plan_window.minutes != window_names.SEVEN_DAY or item.rate is None
+                    or frame.account.id in found):
+                continue
+            steady = is_steady(item.rate)
+            found[frame.account.id] = WeekRate(
+                usage_account=frame.account.id, account_name=frame.account.name,
+                typical=item.rate.typical if steady else None,
+                reason=None if steady else NOT_STEADY)
+    return found
 
 
 # --- a floor of usage points left ----------------------------------------------------
@@ -1839,6 +1899,7 @@ __all__ = [
     "GroupSums",
     "GroupUsagePoints",
     "JobUsagePoints",
+    "NOT_STEADY",
     "PointBounds",
     "ProfileCost",
     "ProvenancedNumber",
@@ -1847,14 +1908,18 @@ __all__ = [
     "UsagePointProfile",
     "UsagePoints",
     "UsageWindowPoints",
+    "WeekRate",
     "WindowCost",
     "WorkProfile",
     "floor_windows",
     "group_sums",
     "group_usage_points",
+    "is_steady",
     "job_usage_points",
     "shown_points",
+    "steady_frames",
     "usage_point_jobs",
     "usage_points",
+    "week_rates",
     "work_profiles",
 ]

@@ -312,15 +312,16 @@ TYPES = _types(
               required=("stage", "level", "as_set", "rank", "by")),
     # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
     # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what
-    # it `left` and what is `owed` (each its text, empty for `none`), `files`, the count at
+    # it `left` and what is `owed` (each its text, items joined by `; `, empty for `none`),
+    # `owed_lines`, each item owed (left out in a record written before it), `files`, the count at
     # the tip (`{count, generated, one_line, binary, total}`, None when git can't be read,
     # with `uncounted` the reason), `files_typed`, a `files:` line the block held, which
     # is not the count, `block`, where the block was read (`hand-off`, `report`, or
     # `none`), the `base` it was counted from (the merge-base with the target), the `tip`
     # and the `file` read.
     EventType("build.handed_in",
-              ("stage", "job", "run", "state", "left", "owed", "files", "files_typed",
-               "block", "base", "tip", "file", "uncounted"),
+              ("stage", "job", "run", "state", "left", "owed", "owed_lines", "files",
+               "files_typed", "block", "base", "tip", "file", "uncounted"),
               required=("stage", "state", "block")),
     # The driver acted on a step of an open build: the `row` that matched, the `stage`
     # and `step`, what it did (`act`, `queued`), the `brief` it wrote (None for a queued

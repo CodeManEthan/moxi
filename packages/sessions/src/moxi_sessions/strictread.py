@@ -49,17 +49,8 @@ characters of shell text read inside them (their substitutions, scripts and `eva
 ordinary call nearest to one is a command of about a thousand existing files, at `LOOKUPS`:
 each costs one for itself and one for each folder above it, so 1,000 pass seven folders
 deep and 650 twelve deep. A path that isn't there costs one or two, as does each comma in a
-JSON body's word, so some ten thousand of those pass.
-
-turns' shell reader goes over the words a command opens with again for each word after
-them, so a text is refused too when a command in it opens with more than `CHAINED` words
-that each leave the next one a command's first (`{`, `!`, `time`, `if` and the like,
-`function` with its name, an assignment beside one that holds a `${`; in PowerShell the
-targets of an assignment); when it holds over `PS_WORDS` words in PowerShell, or a word over
-`SPLIT_CHARS` long with a `${name:-default}`; and when subscripts it opens (`${a[`) take
-over `INDEX_CHARS` characters to look through for their end. turns' own reading says which
-words those are, so the same words in quotes, a comment or a heredoc don't count, and a long
-text's start is read before the whole, so one past a bound is refused early.
+JSON body's word, so some ten thousand of those pass. A long text's start is read before
+the whole, so one past a bound is refused early.
 
 Not read: a path inside a quoted program or message (a word with blanks before the path) or
 in a heredoc's text, one built while the command runs (a variable, a substitution), one
@@ -109,13 +100,6 @@ COMMAND_CHARS = 1 << 20
 SHELL_CHARS = 1 << 16
 WORDS = 20_000
 NESTED = 64
-#: The most of one command turns' reader is given: words that each leave the next one a
-#: command's first, words of a PowerShell command, characters of a word whose default bash
-#: splits, and characters looked through for the end of a subscript.
-CHAINED = 64
-PS_WORDS = 1000
-SPLIT_CHARS = 1 << 16
-INDEX_CHARS = 1 << 26
 #: The lookups one `~name` counts as, since the system's user list answers it.
 _USER_LOOKUPS = 50
 
@@ -147,26 +131,8 @@ _FILE_URL = re.compile(r"(?i)(?:(?<![a-z0-9])|(?<=^-[a-z0-9]))file:(?=[/\\])"
 _IS_FILE_URL = re.compile(r"(?i)file:[/\\]|[a-z][a-z0-9+.\-]*:///")
 _WEB_URL = re.compile(r"(?i)[a-z][a-z0-9+.\-]*://[^/]")
 _USER = re.compile(r"~[A-Za-z_][\w.\-]*\Z")
-#: The words after which the next one is still a command's first.
-_OPENERS = frozenset({"!", "do", "elif", "else", "function", "if", "then", "time", "until",
-                      "while", "{"})
-#: Where such a word, or an assignment, may start in `sh` text, a joined line inside it
-#: included.
-_SH_OPENS = re.compile(
-    r"(?<![^\s;&|()<>])(?:(?:"
-    + "|".join(r"(?:\\\n)*".join(map(re.escape, word)) for word in sorted(_OPENERS))
-    + r")(?=[\s;&|()<>\\]|\Z)|[^\W\d](?:\w|\\\n)*=)")
-#: Where a word may start in PowerShell text; the quote that ends a here-string starts none.
-_PS_OPENS = re.compile(r"(?<![^\s=])(?!['\"]@)[^\s=]")
-#: A word that is an assignment's target or its operator in PowerShell.
-_PS_TARGET = re.compile(r",*(?:[$\[]|\Z)|(?:\?\?|[-+*/%])?=\Z")
-#: A default or an alternate in a `${...}`.
-_SPLITS = re.compile(r"\$\{!?(?:\w+|[@*#?$!])(?:\[[^\]]{0,99}\])?:?[-+=]")
 #: How much of a long text is read first; each further look doubles it.
 _FIRST_CHARS = 1 << 16
-#: A subscript opened in a `${...}`, and what ends the look for its end.
-_INDEXED = re.compile(r"\$\{!?\w+\[")
-_INDEX_ENDS = re.compile(r"[\]\n]")
 _ASSIGNS = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 
 
@@ -874,7 +840,7 @@ def _commands(text: object, dialects: Iterable[str], budget: _Budget) -> Iterato
 
 class _Text(NamedTuple):
     """Shell text to read: its dialect, how many scripts deep one inside it may still be,
-    and whether the text it stands in was checked for chains with it."""
+    and whether the text it stands in was checked with it."""
 
     text: str
     dialect: str
@@ -923,112 +889,29 @@ def _subs(command) -> Iterator[str]:
 
 
 def _read_text(turns, text: str, dialect: str, budget: _Budget):
-    """turns' reading of `text`, its words and commands charged and its chains checked."""
+    """turns' reading of `text`, its words and commands charged."""
     shell = turns.read_shell(text, dialect=dialect)
     if not shell.commands and any(mark.kind == "unclosed" for mark in shell.marks):
         raise ValueError("its command is nested too deep to read")
     budget.take_words(sum(1 + len(command.words) + len(command.redirects)
                           for command in shell.commands))
-    _check_chains(shell, dialect)
     return shell
 
 
 def _check_readable(turns, text: str, dialect: str, budget: _Budget) -> None:
-    """Raise ValueError when turns' reader would be slow on `text` or on a substitution in
-    it. Its start is read first, then twice as much until the whole is next, against a copy
-    of `budget`. A start with words enough for too long a chain is read with `_CUT` before
-    each word that would make one: it ends a command, so turns' reader meets no long chain,
-    and `_check_chains` counts across it. In quotes, a comment or a heredoc it is text like
-    the words around it."""
-    if dialect == "sh":
-        looked = sum(len(part) * len(_INDEXED.findall(part))
-                     for part in _INDEX_ENDS.split(text) if "${" in part)
-        if looked > INDEX_CHARS:
-            raise ValueError("its command opens more subscripts than can be read")
+    """Raise ValueError when the start of `text`, or of a substitution in it, already
+    passes a bound of `budget`. Its start is read first, then twice as much until the whole
+    is next, against a copy of `budget`."""
     end = _FIRST_CHARS
-    while True:
-        start = text[:end]
-        first = _unchained(start, dialect)
+    while end < len(text):
         trial = copy.copy(budget)
-        todo = [first] if end < len(text) or first != start else []
+        todo = [text[:end]]
         while todo:
             for command in _read_text(turns, todo.pop(), dialect, trial).commands:
                 for sub in _subs(command):
                     trial.take_shell(len(sub))
                     todo.append(sub)
-        if end >= len(text):
-            return
         end *= 2
-
-
-#: What ends a command before a word that would make a chain too long: no shell's text has
-#: an empty command between a `&` and a `;`, so `_check_chains` knows it.
-_CUT = " &;"
-
-
-def _unchained(text: str, dialect: str) -> str:
-    """`text` with `_CUT` before each word that would make too long a chain."""
-    opens = {"powershell": _PS_OPENS, "sh": _SH_OPENS}.get(dialect)
-    if opens is None:
-        return text
-    cuts = [found.start() for found in
-            itertools.islice(opens.finditer(text), CHAINED + 1, None, CHAINED + 1)]
-    return _CUT.join(text[a:b] for a, b in itertools.pairwise((0, *cuts, len(text))))
-
-
-def _check_chains(shell, dialect: str) -> None:
-    """Raise ValueError when a command of `shell`, read on past each `_CUT`, is one turns'
-    reader is slow on."""
-    opening = length = 0
-    chained, ended_by = True, ""
-    for command in shell.commands:
-        cut = (ended_by, command.ended_by) == ("&", ";") and not (command.words
-                                                                  or command.redirects)
-        if not cut and ended_by != _CUT:
-            opening, length, chained = 0, 0, True
-        ended_by = _CUT if cut else command.ended_by
-        if cut:
-            continue
-        if any(len(word.text) > SPLIT_CHARS and _splits_long(word) for word in command.words):
-            raise ValueError("a word in it with a ${name:-default} is too long to read "
-                             f"(over {SPLIT_CHARS} characters)")
-        words = [word.text for word in command.words]
-        count, whole = (_ps_opening if dialect == "powershell" else _opening)(words)
-        opening += count * chained
-        length += len(words)
-        chained = chained and whole
-        if opening > CHAINED:
-            raise ValueError(f"a command in it opens with more than {CHAINED} words such as "
-                             "{, ! and time, or assignments")
-        if dialect == "powershell" and length > PS_WORDS:
-            raise ValueError(f"a PowerShell command in it has more than {PS_WORDS} words")
-
-
-def _splits_long(word) -> bool:
-    """Whether a long word holds a default that bash splits, or one still open where the
-    text read ends."""
-    found = list(_SPLITS.finditer(word.text))
-    return bool(found) and bool(word.fields or _ASSIGNS.match(word.text)
-                                or "}" not in word.text[found[-1].end():])
-
-
-def _opening(words: list[str]) -> tuple[int, bool]:
-    """How many words of an `sh` command leave the next one its first (reserved words, and
-    its assignments when one holds a `${`), and whether it holds no other."""
-    count = k = 0
-    while k < len(words) and words[k] in _OPENERS:
-        count += 1
-        k += 2 if words[k] == "function" or words[k:k + 2] == ["time", "-p"] else 1
-    assigned = list(itertools.takewhile(_ASSIGNS.match, words[k:]))
-    split = any("${" in word for word in assigned)
-    return count + len(assigned) * split, k + len(assigned) >= len(words)
-
-
-def _ps_opening(words: list[str]) -> tuple[int, bool]:
-    """How many words an assignment's targets open a PowerShell command with, and whether
-    it holds no other."""
-    count = sum(1 for _ in itertools.takewhile(_PS_TARGET.match, words))
-    return count, count == len(words)
 
 
 def _code(command: Simple) -> Iterator[str]:
@@ -1259,17 +1142,13 @@ def _shown(word: str) -> str:
 __all__ = [
     "BRACES",
     "BRACE_CHARS",
-    "CHAINED",
     "COMMAND_CHARS",
     "COMMAND_KEYS",
     "CWD_KEYS",
-    "INDEX_CHARS",
     "LOOKUPS",
     "NESTED",
     "Named",
-    "PS_WORDS",
     "SHELL_CHARS",
-    "SPLIT_CHARS",
     "Simple",
     "TEXT_CHARS",
     "WORDS",

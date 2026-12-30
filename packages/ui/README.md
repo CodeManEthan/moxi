@@ -432,7 +432,7 @@ const { ok, text } = await pin("work-session", id, name);
 `pin` and `unpin` resolve with `{ok, text}`. If the result is uncertain, `text` asks you
 to check the pin before trying again. A refusal gives its words in `text`. `pins` gives
 the function that ends the subscription. The shell keeps the pins in its state directory
-and sends them as the topic `ui.pins`. No shipped module announces a kind yet.
+and sends them as the topic `ui.pins`.
 Home's Pinned section shows the pins of every kind announced.
 [docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md) has the file, the routes and declaring a kind.
 

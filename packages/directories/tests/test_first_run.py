@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from moxi.terminal import pasted_line
 from moxi_directories import backup, cli, doctor, state
 
 from dirs_kit import home, moxi_cmd, set_row
@@ -142,7 +143,10 @@ def test_a_root_changed_to_an_empty_one_runs_nothing_by_itself(destination):
     assert "failed" not in held and "backup.media" not in records()
     row = {r.name: r for r in doctor.rows()}["media: backup"]
     assert row.state == "warn" and "passes run nothing until one by hand" in row.detail
-    assert row.fix == "moxi directories backup media"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The root changed after the last backup, so passes run nothing until one by hand",
+        "Back it up by hand, which first shows what it will back up and asks",
+        pasted_line(["moxi", "directories", "backup", "media"]))
 
 
 @pytest.mark.parametrize("lost", ["empty", "gone"])
@@ -186,14 +190,19 @@ def test_the_refusals_fix_leads_no_one_past_the_check(destination, monkeypatch):
     assert kept(destination) == THREE
     assert code == 3
     assert os.listdir(media_root()) == []
-    # The refusal's fix says to mount the disk, and what the flag does before naming it.
-    fix = records()["backup.media"]["fix"]
-    assert fix == backup.marker_fix(media())
-    assert fix.startswith("mount the disk that holds the root; ")
-    says, after = fix.split("moxi directories backup media --new-root")
+    # The record's words say to mount the disk, and what the flag does before naming
+    # it; the command stands in them whole and is no command of its own.
+    record = records()["backup.media"]
+    words = record["fix_words"]
+    assert words == record["fix"] == backup.marker_words(media())
+    assert "fix_command" not in record
+    assert words.startswith("Mount the disk that holds the root, or, ")
+    says, after = words.split("moxi directories backup media --new-root")
     assert "deletes at the destination" in says and after == ""
+    # The refusal the command prints stays as it was.
     assert f"lacks the marker file {state.MARKER}" in out
-    assert fix in out
+    assert backup.marker_fix(media()) in out
+    assert backup.marker_fix(media()).startswith("mount the disk that holds the root; ")
 
 
 def test_a_backup_that_works_today_goes_on_with_no_word_and_no_question(destination,

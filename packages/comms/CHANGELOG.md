@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A reply that carries the operator's words, such as one from a name in `[words] from`,
+  is now handed to the module that keeps questions whoever sent it, so the module can
+  mark the question it answers. Before, only a person's reply was handed over. An
+  agent's reply without words is handed over no more than before, and a reply with
+  words that wants an answer from a person is still asked to name its question.
+- `moxi comms codex --name N` takes `--instructions-file F`: your own text for the
+  thread's developer instructions, after comms' own. Moxi's launcher uses it to give a
+  Codex seat its instructions outside the start context. A roster launch refuses the
+  flag.
 - The Python API exposes the message character cap, including the routing line.
 - When you reply to a message that put questions to you, the answer to your reply now
   says what became of them wherever you sent it from. `moxi comms reply` prints the same

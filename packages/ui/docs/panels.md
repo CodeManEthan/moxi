@@ -174,8 +174,7 @@ Down and the arrow keys scroll it.
 ## Pins
 
 A person can pin a thing, such as a work session, from any page. The shell keeps the
-pins; a page that shows a kind of thing places the control that pins it. No shipped module
-announces a kind yet, and no shipped page places the control, so nothing shows one today.
+pins; a page that shows a kind of thing places the control that pins it.
 
 ### The file
 

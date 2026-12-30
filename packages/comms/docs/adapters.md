@@ -520,7 +520,7 @@ moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
                  [--no-policy-directors] [--steered-by WHO] [--lead NAME]
                  [--model M] [--sandbox MODE | --permissions PROFILE]
                  [--option KEY=VALUE]... [--options-file F]
-                 [--no-window] [--dry-run]
+                 [--instructions-file F] [--no-window] [--dry-run]
 
 moxi-comms-codex IDENTITY [--config PATH] [--window] [--dry-run]
 ```
@@ -534,7 +534,10 @@ directory, with the host's window unless it passes `--no-window`.
 The wrapper checks the whole host line with turns' own parser before anything starts,
 binds the name, forks the session's adapter, writes the comms instructions to a 0600
 file in the session's runtime directory, and execs the host with them, so the host is
-the session's process in the terminal. To every launch comms adds multi-agent off
+the session's process in the terminal. With `--instructions-file F` (the first form
+only) that file holds the comms instructions, a blank line, then F's text, read when the
+launch is planned; a launch that goes without comms' start text hands the host F as it
+is. To every launch comms adds multi-agent off
 (`--option agents.enabled=false`); with no sandbox or permission profile named,
 `--sandbox workspace-write`; and on a sandbox, network access unless the launch sets it
 (the agent's shell needs it to reach the daemon socket) and comms' state directory in
