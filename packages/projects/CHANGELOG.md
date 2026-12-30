@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Home's Add project form has `Also make a GitHub repo for it`, off unless ticked, shown
+  only while `gh` is signed in to github.com and there is a Git repo to connect. Ticked,
+  `Private` is picked and `Public` is one click; with `Public`, a second tick, on at
+  first, switches on the check for keys and private names, while a package offers it. A
+  name the account has already holds the add. The repo is asked for after the add, and
+  the form says what came of it, the command for what was left included.
 - The page server can make a project's GitHub repo with `gh`, on github.com only:
   `GET /api/github-account` gives the account `gh` is signed in to, or null,
   `GET /api/github-name` whether it has a repo of a name, and `POST /api/github-create`
