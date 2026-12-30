@@ -1,0 +1,37 @@
+{
+  "tip": "bad600d226215cbce9b8ed2cc08d27be8c68f7e8",
+  "base": "913c7f20ec5d0e15966ecbebacc81849a06a3a1d",
+  "command": "uv run --locked moxi-dev check --base 913c7f20ec5d0e15966ecbebacc81849a06a3a1d",
+  "exit": 0,
+  "packages": {
+    "turns": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "moxi-dev": 17,
+    "launcher": 10,
+    "sessions": 1,
+    "cache": 8,
+    "comms": 8,
+    "usage": 0,
+    "projects": 0,
+    "services": 0,
+    "notes": 0,
+    "loadout": 0,
+    "rounds": 2,
+    "memory": 5,
+    "directories": 0,
+    "fleet": 0,
+    "cloud": 0,
+    "machines": 0,
+    "browsers": 2,
+    "tracker": 0
+  },
+  "duration_s": 2592,
+  "notes": "All suites passed (readers too), browser tests ran with preinstalled Chromium 1243 linked as 1248. git 2.43.0 (git-core PPA blocked by proxy), so repo may run in fallback mode; memory not capped (no systemd user manager)."
+}
